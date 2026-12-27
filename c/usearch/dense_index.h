@@ -49,9 +49,9 @@
  *  Planes stay device-resident and never migrate, so an index outgrowing its devices fails rather
  *  than paging to the host - the answer to a dataset past one accelerator is to name more of them.
  *
- *  Devices are named by USearch ordinal, a position in @c usearch_gpu_devices, so one binary drives
- *  NVIDIA, AMD and Apple GPUs alike. An index spans one vendor and one generation; Apple's unified
- *  memory counts as device memory, since the GPU manages it, and its single device hosts one shard.
+ *  Devices are named by their positions in @c usearch_gpu_devices, so one binary drives NVIDIA, AMD
+ *  and Apple GPUs alike. An index spans one vendor and one generation; Apple's unified memory
+ *  counts as device memory, since the GPU manages it, and its single device hosts one shard.
  *
  *  Inputs already on the executor's device in the right layout are read in place, pinned and
  *  managed host inputs upload directly, and only pageable host inputs pass through the executor's
@@ -344,7 +344,7 @@ typedef struct usearch_dense_init_vram_t {
     /** Upper bound on entries sharing one key; zero is unbounded. */
     size_t values_per_key;
 
-    /** The devices to place one shard on apiece, by USearch ordinal. */
+    /** The devices to place one shard on apiece, by position in the listing. */
     usearch_vram_options_t vram;
 
     /** The newest class dispatch may pick, capping the best class every named device loads, so a
@@ -512,7 +512,7 @@ typedef struct usearch_dense_load_vram_t {
  *    @c connectivity narrower than the checkpoint's or not a power of two, the executor driving no
  *    stream on some shard's device, or the checkpoint's geometry, dtypes or metric differing from
  *    the shards'.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound.
@@ -649,7 +649,7 @@ typedef struct usearch_dense_load_vram_buffer_t {
  *    @c connectivity narrower than the checkpoint's or not a power of two, the executor driving no
  *    stream on some shard's device, or the checkpoint's geometry, dtypes or metric differing from
  *    the shards'.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound.

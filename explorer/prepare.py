@@ -105,7 +105,8 @@ def prepare_molecules(source: pathlib.Path, output: pathlib.Path, molecules: int
             titles.append(smiles)
         identities.append(ordinals[row])
         # Hydrogens follow the heavy atoms, so the leading points are the molecule's skeleton.
-        shapes.append(np.asarray(coordinates, dtype="<f4").reshape(-1, 3)[:heavy_atoms])
+        points = np.asarray(coordinates, dtype="<f4").reshape(-1, 3)
+        shapes.append(points[:heavy_atoms])
 
     offsets = np.zeros(len(shapes) + 1, dtype="<u4")
     offsets[1:] = np.cumsum([len(points) for points in shapes])
@@ -120,7 +121,8 @@ def prepare_molecules(source: pathlib.Path, output: pathlib.Path, molecules: int
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    summary, _, _ = __doc__.partition("\n\n")
+    parser = argparse.ArgumentParser(description=summary)
     datasets = parser.add_subparsers(dest="dataset", required=True)
     wikipedia = datasets.add_parser("wikipedia")
     wikipedia.add_argument("--output", type=pathlib.Path, default=pathlib.Path("data/wikipedia-simple"))

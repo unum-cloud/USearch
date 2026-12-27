@@ -20,6 +20,7 @@ from usearch import (
     VramOptions,
     CPUClass,
     GPUClass,
+    GPUDevice,
     GPUVendor,
     HostAccess,
     SequenceCosts,
@@ -324,7 +325,7 @@ def test_engine_round_trips_when_present() raises:
     var matches = on.search(RowsView.of(query, 3), 2, arena, DenseSearchConfig(stats=Pointer(to=stats)))
     assert_equal(len(matches), 1, "one query answered")
     assert_equal(len(matches.query_keys(0)), 2, "the one query filled its own output")
-    assert_true(matches.query_keys(0)[0] == Key(integer=0), "the nearest entry is the query itself")
+    assert_true(matches.key(0, 0) == Key(integer=0), "the nearest entry is the query itself")
     assert_equal(Int(stats.computed_distances), 3, "the walk reported what it computed")
     var counted = on.search(RowsView.of(query, 3), 0, arena)
     assert_equal(len(counted.query_keys(0)), 0, "a zero wanted lands only the counts")
@@ -483,6 +484,30 @@ def test_host_reads_follow_host_access() raises:
     assert_true(refusal == Status.DEVICE or access == HostAccess.READABLE, "only an arena the host reads is made")
 
 
+def test_gpu_devices_answer_to_their_names() raises:
+    """The listing fills no more entries than it is given, and a vendor's name reads as a position in it."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var devices = List[GPUDevice]()
+    for _ in range(4):
+        devices.append(GPUDevice())
+    var count = library.gpu_devices(devices)
+    for position in range(min(count, len(devices))):
+        assert_true(devices[position].memory_bytes > 0 and devices[position].name().byte_length() > 0)
+        if devices[position].vendor == GPUVendor.NVIDIA:
+            var name = String("cuda:", devices[position].vendor_ordinal)
+            assert_equal(Int(library.device_from_name(name)), position)
+    var refusals = List[Status]()
+    for name in ["cuda", "cuda:4096"]:
+        try:
+            _ = library.device_from_name(name)
+        except error:
+            refusals.append(error.status)
+    assert_true(refusals == [Status.INVALID_ARGUMENT, Status.DEVICE])
+
+
 def test_arena_survives_a_failed_call() raises:
     """An arena stays valid through a refusal, and the next call rewinds and refills it."""
     if not _library_is_present():
@@ -525,7 +550,7 @@ def test_caller_thread_executor_drives_every_verb() raises:
     var query = [Float32(4), 4]
     var arena = Arena(inline)
     var matches = on.search(RowsView.of(query, 2), 1, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=2), "the inline walk still finds the nearest entry")
+    assert_true(matches.key(0, 0) == Key(integer=2), "the inline walk still finds the nearest entry")
     inline.drain(Mood.SPINNING)
 
 
@@ -551,7 +576,8 @@ def test_buffers_round_trip_through_the_arena() raises:
 
     var restored = DenseIndex.load_ram_buffer(executor, monolith.bytes())
     assert_equal(Int(restored.describe().size), 2, "both entries load back")
-    assert_equal(restored.get[DType.float32](Key(integer=6), arena)[0][1], Float32(4), "with their values")
+    var restored_rows = restored.get[DType.float32](Key(integer=6), arena)
+    assert_equal(restored_rows[0][1], Float32(4), "with their values")
 
 
 def test_search_stream_pulls_in_distance_order() raises:
@@ -576,8 +602,8 @@ def test_search_stream_pulls_in_distance_order() raises:
         return
     var stream = index.on(executor).search_stream(RowsView.of(query, 2))
     var arena = Arena(executor)
-    assert_true(stream.next(1, arena).query_keys(0)[0] == Key(integer=2), "the first pull lands the nearest")
-    assert_true(stream.next(1, arena).query_keys(0)[0] == Key(integer=1), "the second resumes to the farther")
+    assert_true(stream.next(1, arena).key(0, 0) == Key(integer=2), "the first pull lands the nearest")
+    assert_true(stream.next(1, arena).key(0, 0) == Key(integer=1), "the second resumes to the farther")
     assert_equal(len(stream.next(1, arena).query_keys(0)), 0, "then the stream is drained")
 
 
@@ -593,10 +619,10 @@ def test_cursor_walks_every_row_once() raises:
     var arena = Arena(executor)
     var batch = cursor.on(executor).next_links(1, arena)
     assert_equal(len(batch), 1, "the first batch holds one entry")
-    assert_true(batch.keys()[0] == Key(integer=0), "the first key")
+    assert_true(batch.key(0) == Key(integer=0), "the first key")
     _ = batch.links(0)
     var keys = cursor.next_keys(1, arena)
-    assert_true(keys.keys()[0] == Key(integer=1), "the key column alone")
+    assert_true(keys.key(0) == Key(integer=1), "the key column alone")
     var status = Status.SUCCESS
     try:
         _ = keys.links(0)
@@ -653,8 +679,9 @@ def test_reshard_gathers_its_sources() raises:
     var parts = List[DenseIndex]()
     parts.append(_basis(library))
     parts.append(shard^)
-    var plan = DenseReshardPlan(parts, Span(parts)[0:1])
-    var report = dense_reshard(executor, parts, Span(parts)[0:1], DenseReshardConfig(plan=Pointer(to=plan)))
+    var shards = Span(parts)
+    var plan = DenseReshardPlan(parts, shards[0:1])
+    var report = dense_reshard(executor, parts, shards[0:1], DenseReshardConfig(plan=Pointer(to=plan)))
     assert_true(plan.address != NULL_ADDRESS, "a reshard passed a plan opens it")
     assert_equal(Int(parts[0].describe().size), 3, "the shard's entry joined")
     assert_equal(parts[0].count(Key(integer=3)), 1, "under its own key")
@@ -692,10 +719,11 @@ def test_reshard_cuts_and_sample_draws() raises:
         var target = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER, values_per_key=2))
         target.reserve(2)
         parts.append(target^)
+    var shards = Span(parts)
     _ = dense_reshard(
         Executor(library),
-        Span(parts)[0:1],
-        Span(parts)[1:3],
+        shards[0:1],
+        shards[1:3],
         DenseReshardConfig(seed=_stream_key(_run_seed(), "reshard")),
     )
     assert_equal(Int(parts[0].describe().size), 0, "the source is left empty")
@@ -812,7 +840,7 @@ def test_scans_find_every_query_itself() raises:
     var matches = index.search(RowsView.of(rows, 2), 1, arena, DenseSearchConfig(traversal=Traversal.SCAN))
     assert_equal(len(matches), 3, "every row is a query")
     for query in range(3):
-        assert_true(matches.query_keys(query)[0] == keys[query], "each query finds itself first")
+        assert_true(matches.key(query, 0) == keys[query], "each query finds itself first")
 
 
 def _stop_at_first_report(completed: Int, total: Int, reports: Pointer[Int, MutAnyOrigin]) -> Continuation:
@@ -912,9 +940,9 @@ def test_deferred_calls_wait_until_final() raises:
         call.status() == Status.DEFERRED or call.status() == Status.SUCCESS,
         "pending or already finished by the pool's thread 0",
     )
-    assert_true(call.wait().query_keys(0)[0] == Key(integer=1), "the nearest entry")
+    assert_true(call.wait().key(0, 0) == Key(integer=1), "the nearest entry")
     assert_true(call.status() == Status.SUCCESS, "final once waited")
-    assert_true(call.wait().query_keys(0)[0] == Key(integer=1), "and the same answer when asked again")
+    assert_true(call.wait().key(0, 0) == Key(integer=1), "and the same answer when asked again")
 
 
 def test_a_later_call_ends_earlier_results() raises:
@@ -928,7 +956,7 @@ def test_a_later_call_ends_earlier_results() raises:
     var query = [Float32(0), 1]
     var arena = Arena(executor)
     var first = index.on(executor).search(RowsView.of(query, 2), 1, arena)
-    assert_true(first.query_keys(0)[0] == Key(integer=1), "the latest call's result reads")
+    assert_true(first.key(0, 0) == Key(integer=1), "the latest call's result reads")
     _ = index.on(executor).search(RowsView.of(query, 2), 1, arena)
     var raised = False
     try:
@@ -1038,7 +1066,7 @@ def test_deferred_results_view_the_callers_arena() raises:
         status = error.status
     assert_true(status == Status.CONTENDED, "the arena serves the deferred search alone")
     gate.released.store(1)
-    assert_true(searched.wait().query_keys(0)[0] == Key(integer=8), "the refused call left the holder's view readable")
+    assert_true(searched.wait().key(0, 0) == Key(integer=8), "the refused call left the holder's view readable")
     # The handler reaches the gate by address, which is not a use, so it is kept past the wait.
     _ = gate^
     assert_equal(index.count(Key(integer=8)), 1, "and the deferred insertion published")
@@ -1061,7 +1089,7 @@ async def _search_both[
     _ = await east_call
     ref east_matches = east_call.wait()
     ref west_matches = await west_call
-    return east_matches.query_keys(0)[0].as_integer().value() + west_matches.query_keys(0)[0].as_integer().value()
+    return east_matches.key(0, 0).as_integer().value() + west_matches.key(0, 0).as_integer().value()
 
 
 def test_awaited_fan_out_answers_both_shards() raises:
@@ -1124,7 +1152,7 @@ def test_arenas_free_before_their_executor() raises:
     var query = [Float32(0), 1]
     for _ in range(2):
         var matches = index.search(RowsView.of(query, 2), 1, arena)
-        assert_true(matches.query_keys(0)[0] == Key(integer=1), "the arena serves calls after its executor's last use")
+        assert_true(matches.key(0, 0) == Key(integer=1), "the arena serves calls after its executor's last use")
 
 
 # endregion Deferred Calls
@@ -1146,7 +1174,7 @@ def test_multiplication_reports_every_scored_pair() raises:
     var arena = Arena(executor)
     var every = on.multiply(RowsView.of(left, 2), arena)
     assert_equal(len(every.keys()), 2, "both columns are scored")
-    assert_equal(Int(every.offsets()[1]), 2, "and the one row spans both")
+    assert_equal(len(every.query_keys(0)), 2, "and the one row spans both")
 
     var cut = on.multiply(RowsView.of(left, 2), arena, DenseMultiplyConfig(wanted=1))
     assert_equal(len(cut.keys()), 1, "one pair kept")
@@ -1165,10 +1193,10 @@ def test_late_interaction_scores_over_documents() raises:
     var arena = Arena(library)
     var matches = index.maxsim(RowsView.of(tokens, 2), 2, 2, arena)
     assert_equal(matches.queries, 1, "two token rows are one query")
-    var bounded = Int(matches.offsets()[1] - matches.offsets()[0])
+    var bounded = len(matches.query_scores(0))
     assert_equal(bounded, 2, "over two documents")
     var every = index.maxsim(RowsView.of(tokens, 2), 2, 0, arena)
-    assert_true(Int(every.offsets()[1] - every.offsets()[0]) >= bounded, "a zero wanted keeps every scored key")
+    assert_true(len(every.query_scores(0)) >= bounded, "a zero wanted keeps every scored key")
 
 
 # endregion Linear Algebra
@@ -1268,7 +1296,8 @@ def test_sequence_index_starts_empty_and_keeps_its_metric() raises:
     except error:
         status = error.status
     assert_true(status == Status.CONFIG_MISMATCH, "a containment under costs is the engine's refusal")
-    var short = SequenceCosts(Span(similarities)[0:256], 2)
+    var every_cost = Span(similarities)
+    var short = SequenceCosts(every_cost[0:256], 2)
     status = Status.SUCCESS
     try:
         _ = SequenceIndex.init_ram(library, SequenceOptions(costs=short))
@@ -1306,8 +1335,8 @@ def test_sequence_overlap_finds_a_reverse_complement() raises:
     query.append("TGCTGCAAATCGATCGTAACCGGTTAAGCC")
     var arena = Arena(library)
     var matches = index.search(query.view(), 2, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=2), "the reverse complement comes first")
-    assert_equal(matches.query_distances(0)[0], 0, "at distance zero")
+    assert_true(matches.key(0, 0) == Key(integer=2), "the reverse complement comes first")
+    assert_equal(matches.distance(0, 0), 0, "at distance zero")
 
 
 def test_sequence_alignment_weighs_costs() raises:
@@ -1329,8 +1358,8 @@ def test_sequence_alignment_weighs_costs() raises:
     query.append("ACGTTGCAACGT")
     var arena = Arena(library)
     var matches = index.search(query.view(), 2, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=1), "the near substitution comes first")
-    assert_true(matches.query_distances(0)[0] < matches.query_distances(0)[1], "strictly nearer")
+    assert_true(matches.key(0, 0) == Key(integer=1), "the near substitution comes first")
+    assert_true(matches.distance(0, 0) < matches.distance(0, 1), "strictly nearer")
 
 
 def test_sequence_containment_finds_the_holding_text() raises:
@@ -1350,7 +1379,7 @@ def test_sequence_containment_finds_the_holding_text() raises:
     query.append("BROWN FOX jumps")
     var arena = Arena(library)
     var matches = index.search(query.view(), 2, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=1), "the holding text comes first")
+    assert_true(matches.key(0, 0) == Key(integer=1), "the holding text comes first")
 
 
 def test_sequence_search_get_and_count() raises:
@@ -1373,8 +1402,8 @@ def test_sequence_search_get_and_count() raises:
     query.append("sitting")
     var arena = Arena(library)
     var matches = index.search(query.view(), 1, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=2), "the word finds itself first")
-    assert_equal(matches.query_distances(0)[0], 0, "at distance zero")
+    assert_true(matches.key(0, 0) == Key(integer=2), "the word finds itself first")
+    assert_equal(matches.distance(0, 0), 0, "at distance zero")
 
     var stats = index.count(Key(integer=2))
     assert_equal(Int(stats.entries), 1, "one entry under the key")
@@ -1466,7 +1495,8 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     var parts = List[SequenceIndex]()
     for stream in range(3):
         parts.append(_sequences(library, executor, 16, 16 * stream, stream))
-    var report = sequence_reshard(executor, parts, Span(parts)[0:1])
+    var shards = Span(parts)
+    var report = sequence_reshard(executor, parts, shards[0:1])
     assert_true(report.changed <= report.reselected, "the closing round changes only what it re-selected")
     assert_equal(Int(parts[0].describe().size), 48, "every entry gathers into the target")
     assert_equal(Int(parts[0].count(Key(integer=40)).entries), 1, "under its own key")
@@ -1476,7 +1506,8 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     cut.append(_sequences(library, executor, 32))
     cut.append(SequenceIndex.init_ram(library))
     cut.append(SequenceIndex.init_ram(library))
-    var plan = SequenceReshardPlan(Span(cut)[0:1], Span(cut)[1:3])
+    var cut_shards = Span(cut)
+    var plan = SequenceReshardPlan(cut_shards[0:1], cut_shards[1:3])
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1484,8 +1515,8 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     try:
         _ = sequence_reshard(
             executor,
-            Span(cut)[0:1],
-            Span(cut)[1:3],
+            cut_shards[0:1],
+            cut_shards[1:3],
             SequenceReshardConfig(
                 seed=seed,
                 progress=ProgressArguments.of[_stop_at_first_report](reports),
@@ -1498,8 +1529,8 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     assert_equal(Int(cut[1].describe().size + cut[2].describe().size), 32, "a stop keeps every entry moved")
     _ = sequence_reshard(
         executor,
-        Span(cut)[0:1],
-        Span(cut)[1:3],
+        cut_shards[0:1],
+        cut_shards[1:3],
         SequenceReshardConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)),
     )
     assert_true(progress.phase == Phase.DONE, "the next call naming the plan ends its rounds")
@@ -1512,20 +1543,21 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     pair.append(first^)
     pair.append(_sequences(library, executor, 8, 8, 1))
     var status = Status.SUCCESS
+    var pair_shards = Span(pair)
     try:
-        _ = sequence_reshard(executor, Span(pair)[0:1], Span(pair)[0:1])
+        _ = sequence_reshard(executor, pair_shards[0:1], pair_shards[0:1])
     except error:
         status = error.status
     assert_true(status == Status.UNSUPPORTED, "one index as its only source and target has nothing to recut")
     status = Status.SUCCESS
     try:
-        _ = sequence_reshard(executor, Span(pair)[0:0], Span(pair)[0:1])
+        _ = sequence_reshard(executor, pair_shards[0:0], pair_shards[0:1])
     except error:
         status = error.status
     assert_true(status == Status.INVALID_ARGUMENT, "an empty list is malformed")
     status = Status.SUCCESS
     try:
-        _ = sequence_reshard(executor, Span(pair)[0:1], Span(pair)[1:2])
+        _ = sequence_reshard(executor, pair_shards[0:1], pair_shards[1:2])
     except error:
         status = error.status
     assert_true(status == Status.CONFIG_MISMATCH, "a target holding foreign entries mismatches")
@@ -1615,9 +1647,10 @@ def test_shapes_search_get_and_count() raises:
     assert_equal(Int(described.total_points), 27, "with every point counted")
 
     var arena = Arena(executor)
-    var query = TapeView.of[width=3](Span(clouds.elements), Span(clouds.offsets)[2:4])
+    var offsets = Span(clouds.offsets)
+    var query = TapeView.of[width=3](Span(clouds.elements), offsets[2:4])
     var matches = index.on(executor).search(query, 1, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=3), "the cloud finds itself first")
+    assert_true(matches.key(0, 0) == Key(integer=3), "the cloud finds itself first")
 
     var stats = index.count(Key(integer=3))
     assert_equal(Int(stats.entries), 1, "one entry under the key")
@@ -1630,7 +1663,7 @@ def test_shapes_search_get_and_count() raises:
 
     var cursor = index.cursor(_keys(2, 1))
     assert_true(
-        cursor.on(executor).next_links(8, arena).keys()[0] == Key(integer=2), "a walk from a start key yields it first"
+        cursor.on(executor).next_links(8, arena).key(0) == Key(integer=2), "a walk from a start key yields it first"
     )
     var sampled = index.deferred(executor).sample(2, arena)
     assert_true(len(sampled.wait()) <= 2, "a deferred sample draws at most what it wants")
@@ -1674,25 +1707,26 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
     var parts = List[ShapesIndex]()
     for stream in range(2):
         parts.append(_shapes(library, executor, 8, 8 * stream, stream))
-    _ = shapes_reshard(executor, parts, Span(parts)[0:1])
+    var shards = Span(parts)
+    _ = shapes_reshard(executor, parts, shards[0:1])
     assert_equal(Int(parts[0].describe().size), 16, "every entry gathers into the target")
     assert_equal(Int(parts[1].describe().size), 0, "the other source ends empty")
     var status = Status.SUCCESS
     try:
-        _ = shapes_reshard(executor, Span(parts)[0:1], Span(parts)[0:1])
+        _ = shapes_reshard(executor, shards[0:1], shards[0:1])
     except error:
         status = error.status
     assert_true(status == Status.UNSUPPORTED, "one index as its only source and target has nothing to recut")
     status = Status.SUCCESS
     try:
-        _ = shapes_reshard(executor, Span(parts)[0:0], Span(parts)[0:1])
+        _ = shapes_reshard(executor, shards[0:0], shards[0:1])
     except error:
         status = error.status
     assert_true(status == Status.INVALID_ARGUMENT, "an empty list is malformed")
     parts[1].on(executor).insert(_keys(64, 1), _clouds(1, 9).view())
     status = Status.SUCCESS
     try:
-        _ = shapes_reshard(executor, Span(parts)[0:1], Span(parts)[1:2])
+        _ = shapes_reshard(executor, shards[0:1], shards[1:2])
     except error:
         status = error.status
     assert_true(status == Status.CONFIG_MISMATCH, "a target holding foreign entries mismatches")
@@ -1791,20 +1825,22 @@ def test_geospatial_search_within_get_and_count() raises:
     assert_equal(Int(index.describe().size), 3, "three observations stored")
 
     var arena = Arena(executor)
-    var matches = index.on(executor).search(Span(stops)[1:2], 1, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=2), "the observation finds itself first")
-    assert_equal(matches.query_distances(0)[0], 0, "at zero chord metres")
+    var stop_rows = Span(stops)
+    var matches = index.on(executor).search(stop_rows[1:2], 1, arena)
+    assert_true(matches.key(0, 0) == Key(integer=2), "the observation finds itself first")
+    assert_equal(matches.distance(0, 0), 0, "at zero chord metres")
 
-    var nearby = index.on(executor).within(Span(stops)[0:1], 2000, arena)
+    var nearby = index.on(executor).within(stop_rows[0:1], 2000, arena)
     assert_equal(len(nearby.query_keys(0)), 2, "a kilometre away falls inside two, Berlin does not")
     assert_equal(nearby.written, 2, "and the report counts both")
-    var deferred = index.deferred(executor).within(Span(stops)[2:3], 2000, arena)
-    assert_true(deferred.wait().query_keys(0)[0] == Key(integer=3), "a deferred radius finds Berlin alone")
+    var deferred = index.deferred(executor).within(stop_rows[2:3], 2000, arena)
+    assert_true(deferred.wait().key(0, 0) == Key(integer=3), "a deferred radius finds Berlin alone")
 
     assert_equal(Int(index.count(Key(integer=1)).entries), 1, "one observation under the key")
     var exported = index.get(Key(integer=1), arena)
     assert_equal(len(exported), 1, "one observation exported")
-    assert_almost_equal(exported.view()[0].latitude_degrees, 48.8566, atol=1e-6, msg="within centimetres")
+    var exported_rows = exported.view()
+    assert_almost_equal(exported_rows[0].latitude_degrees, 48.8566, atol=1e-6, msg="within centimetres")
     assert_equal(len(index.get(Key(integer=9), arena)), 0, "an absent key exports nothing")
 
 
@@ -1846,25 +1882,26 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
     var parts = List[GeospatialIndex]()
     for stream in range(2):
         parts.append(_places(library, executor, 8, 8 * stream, stream))
-    _ = geospatial_reshard(executor, parts, Span(parts)[0:1])
+    var shards = Span(parts)
+    _ = geospatial_reshard(executor, parts, shards[0:1])
     assert_equal(Int(parts[0].describe().size), 16, "every entry gathers into the target")
     assert_equal(Int(parts[1].describe().size), 0, "the other source ends empty")
     var status = Status.SUCCESS
     try:
-        _ = geospatial_reshard(executor, Span(parts)[0:1], Span(parts)[0:1])
+        _ = geospatial_reshard(executor, shards[0:1], shards[0:1])
     except error:
         status = error.status
     assert_true(status == Status.UNSUPPORTED, "one index as its only source and target has nothing to recut")
     status = Status.SUCCESS
     try:
-        _ = geospatial_reshard(executor, Span(parts)[0:0], Span(parts)[0:1])
+        _ = geospatial_reshard(executor, shards[0:0], shards[0:1])
     except error:
         status = error.status
     assert_true(status == Status.INVALID_ARGUMENT, "an empty list is malformed")
     parts[1].on(executor).insert(_keys(64, 1), _stops(1, 9))
     status = Status.SUCCESS
     try:
-        _ = geospatial_reshard(executor, Span(parts)[0:1], Span(parts)[1:2])
+        _ = geospatial_reshard(executor, shards[0:1], shards[1:2])
     except error:
         status = error.status
     assert_true(status == Status.CONFIG_MISMATCH, "a target holding foreign entries mismatches")
@@ -1891,8 +1928,8 @@ def test_readme_quickstart() raises:
     var query = Tape[DType.uint8]()
     query.append("BROWN FOX")
     var matches = sequences.search(query.view(), 1, arena)
-    assert_true(matches.query_keys(0)[0] == Key(integer=1), "the holding text")
-    assert_true(matches.query_distances(0)[0] < 1.0 / 32768, "holds every query window, whatever the case")
+    assert_true(matches.key(0, 0) == Key(integer=1), "the holding text")
+    assert_true(matches.distance(0, 0) < 1.0 / 32768, "holds every query window, whatever the case")
 
     var shapes = ShapesIndex.init_ram(library)
     var clouds = Tape[DType.float32, 3]()
@@ -1901,7 +1938,7 @@ def test_readme_quickstart() raises:
     shapes.insert([Key(integer=1), Key(integer=2)], clouds.view())
     var probe = Tape[DType.float32, 3]()
     probe.append([Float32(0), 0, 0, 1, 0, 0])
-    assert_true(shapes.search(probe.view(), 1, arena).query_keys(0)[0] == Key(integer=1), "the nearer pair")
+    assert_true(shapes.search(probe.view(), 1, arena).key(0, 0) == Key(integer=1), "the nearer pair")
 
     var places = GeospatialIndex.init_ram(library)
     var stops = [
@@ -1910,7 +1947,8 @@ def test_readme_quickstart() raises:
         GeospatialObservation(52.52, 13.405),
     ]
     places.insert([Key(integer=1), Key(integer=2), Key(integer=3)], stops)
-    var nearby = places.within(Span(stops)[0:1], 2000, arena)
+    var stop_rows = Span(stops)
+    var nearby = places.within(stop_rows[0:1], 2000, arena)
     assert_equal(len(nearby.query_keys(0)), 2, "both Paris stops within two kilometres")
 
 

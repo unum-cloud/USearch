@@ -38,6 +38,7 @@ export type {
   ExecutorForNvmeConfig,
   ExecutorForRamConfig,
   ExecutorForVramConfig,
+  GpuDevice,
   Key,
   KeyLike,
   KeysLike,
@@ -158,6 +159,7 @@ export type {
 } from "./geospatial_index";
 
 import { compiled } from "./library";
+import type { GpuDevice } from "./types";
 import {
   Arena,
   Deferred,
@@ -225,44 +227,32 @@ import {
 } from "./geospatial_index";
 
 /** The library's version, as the release tooling stamped it. */
-export function version(): string {
-  return compiled.version();
-}
+export const version: string = compiled.version();
 
 /** The hardware capabilities this binary was compiled with, comma-separated. */
-export function capabilitiesCompiled(): string {
-  return compiled.capabilitiesCompiled();
-}
+export const capabilitiesCompiled: string = compiled.capabilitiesCompiled();
 
-/** The hardware capabilities the current machine offers at runtime, comma-separated. */
-export function capabilitiesAvailable(): string {
-  return compiled.capabilitiesAvailable();
+/** The position in `usearch.gpuDevices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N` or
+ *  `metal:N`. Another spelling throws {@link Status.InvalidArgument}, and a GPU this process cannot
+ *  drive {@link Status.Device}. */
+export function deviceFromName(name: string): number {
+  return compiled.deviceFromName(name);
 }
 
 /** The scalar types a dense index can store in this build, bit `n` set for scalar value `n`. */
-export function denseDTypesCompiled(): bigint {
-  return compiled.denseDTypesCompiled();
-}
+export const denseDTypesCompiled: bigint = compiled.denseDTypesCompiled();
 
 /** The shapes metrics this build holds, bit `n` set for metric value `n`, zero without any. */
-export function shapesMetricsCompiled(): bigint {
-  return compiled.shapesMetricsCompiled();
-}
+export const shapesMetricsCompiled: bigint = compiled.shapesMetricsCompiled();
 
 /** The scalars a shapes index stores in this build, bit `n` for scalar `n`, zero with no metric. */
-export function shapesDTypesCompiled(): bigint {
-  return compiled.shapesDTypesCompiled();
-}
+export const shapesDTypesCompiled: bigint = compiled.shapesDTypesCompiled();
 
 /** The sequence metrics this build holds, bit `n` set for metric value `n`, zero without any. */
-export function sequenceMetricsCompiled(): bigint {
-  return compiled.sequenceMetricsCompiled();
-}
+export const sequenceMetricsCompiled: bigint = compiled.sequenceMetricsCompiled();
 
 /** The geospatial relations this build holds, bit `n` for relation value `n`, zero without any. */
-export function geospatialRelationsCompiled(): bigint {
-  return compiled.geospatialRelationsCompiled();
-}
+export const geospatialRelationsCompiled: bigint = compiled.geospatialRelationsCompiled();
 
 const usearch = {
   Arena,
@@ -313,9 +303,9 @@ const usearch = {
   Status,
   Tape,
   Traversal,
-  capabilitiesAvailable,
   capabilitiesCompiled,
   denseDTypesCompiled,
+  deviceFromName,
   formatKey,
   geospatialRelationsCompiled,
   integerFromKey,
@@ -328,5 +318,17 @@ const usearch = {
   shapesDTypesCompiled,
   shapesMetricsCompiled,
   version,
+
+  /** The hardware capabilities the current machine offers, comma-separated, read on each access,
+   *  which asks Linux for the AMX tiles dispatch may use. */
+  get capabilitiesAvailable(): string {
+    return compiled.capabilitiesAvailable();
+  },
+
+  /** Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple; empty without
+   *  GPUs. Each access opens every GPU it lists, and throws if a vendor's runtime refuses. */
+  get gpuDevices(): GpuDevice[] {
+    return compiled.gpuDevices();
+  },
 };
 export default usearch;

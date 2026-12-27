@@ -254,7 +254,10 @@ final class BasicCalls {
         });
     }
 
-    /** One {@code usearch_<family>_metric_from_name}, which reads a spelling into an enumerator. */
+    /**
+     * One {@code usearch_<family>_metric_from_name}, which reads a spelling into an enumerator, or
+     * {@code usearch_device_from_name}, which reads one into a position.
+     */
     static MethodHandle nameReader(String name) {
         return Library.downcall(name, FunctionDescriptor.of(Library.ENUM, Library.BYTES_VIEW, Library.POINTER));
     }
@@ -278,7 +281,7 @@ final class BasicCalls {
                 throw Library.rethrow(failure);
             }
             if (status != Status.SUCCESS.code()) {
-                throw new USearchException(Status.of(status), "no kind is spelled \"" + name + "\"");
+                throw new USearchException(Status.of(status), "no kind or device is spelled \"" + name + "\"");
             }
             return code.get(Library.ENUM, 0L);
         }

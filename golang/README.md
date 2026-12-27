@@ -632,6 +632,7 @@ streams, err := usearch.ExecutorForVram([]int32{0, 1}, usearch.GPUClassUnknown, 
 err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then keeps spinning
 ```
 
+`ExecutorForVram` takes positions in the listing `GPUDevices` fills, and `DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
 `ExecutorForVram` adopts your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, instead of opening its own.
 A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
 Goroutines that genuinely overlap take one executor and one arena apiece, while index handles stay freely shared with no lock of your own.
@@ -700,7 +701,7 @@ These parts of the C interface have no Go counterpart yet:
 
 - `hints` on dense and shape searches.
 - Terrain: `usearch_geospatial_terrain_t` stays unset, so every geospatial handle answers the visible relation with `StatusUnsupported`, since its heights would have to outlive the handle, which no call can pin.
-- `usearch_gpu_devices`, and the numeric `usearch_version`, whose name `Version` answers.
+- The numeric `usearch_version`, whose name `Version` answers.
 
 ## Design
 

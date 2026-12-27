@@ -11,7 +11,6 @@ Date: August 16, 2026
 
 import os
 import random
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import NoReturn
@@ -240,10 +239,10 @@ def bf16_rounded(rows: npt.ArrayLike) -> npt.NDArray[np.float32]:
 
 def requires_capability(codename: str) -> pytest.MarkDecorator:
     """Skips when dispatch on this machine would not reach that kernel family."""
-    return pytest.mark.skipif(codename not in usearch.capabilities_available().split(","), reason=f"needs {codename}")
+    return pytest.mark.skipif(codename not in usearch.capabilities_available.split(","), reason=f"needs {codename}")
 
 
-_MEMBER_LISTS: dict[type[IntEnum], tuple[Callable[[], int], str]] = {
+_MEMBER_LISTS: dict[type[IntEnum], tuple[int, str]] = {
     Scalar: (usearch.dense_dtypes_compiled, "USEARCH_DENSE_DTYPES"),
     ShapesMetric: (usearch.shapes_metrics_compiled, "USEARCH_SHAPES_METRICS"),
     SequenceMetric: (usearch.sequence_metrics_compiled, "USEARCH_SEQUENCE_METRICS"),
@@ -257,9 +256,9 @@ def built_without(member: IntEnum | type[IntEnum]) -> str | None:
     members = member if isinstance(member, type) else type(member)
     compiled, switch = _MEMBER_LISTS[members]
     if member is members:
-        return None if compiled() else f"built without {switch}"
+        return None if compiled else f"built without {switch}"
     spelled = member.name.lower().replace("_", "-")
-    return None if compiled() >> member & 1 else f"built without {spelled} in {switch}"
+    return None if compiled >> member & 1 else f"built without {spelled} in {switch}"
 
 
 def requires_member(member: IntEnum | type[IntEnum]) -> pytest.MarkDecorator:

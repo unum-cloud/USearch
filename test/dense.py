@@ -42,6 +42,7 @@ from base import (
 )
 
 import numkong as nk
+import usearch
 from usearch import (
     Arena,
     ArenaDescription,
@@ -65,6 +66,7 @@ from usearch import (
     DeviceError,
     Executor,
     GPUClass,
+    GPUDevice,
     GPUVendor,
     HostAccess,
     InvalidArgumentError,
@@ -88,6 +90,7 @@ from usearch import (
     UninitializedError,
     UnknownKindError,
     UnsupportedError,
+    device_from_name,
 )
 from usearch.eval import index_keys, random_vectors, self_recall
 from usearch.keys import integers_to_keys, keys_to_integers
@@ -341,14 +344,42 @@ def test_host_reads_follow_the_description(host_access: HostAccess, refused: boo
         _refuse_host_read(description)
 
 
+def test_devices_are_positions_names_or_listed_gpus():
+    """A `devices` option takes each GPU as its position, its vendor's name or its entry in `gpu_devices`."""
+    absent = GPUDevice((GPUVendor.NVIDIA, 4096, None, 1, 1, "absent"))
+    for device, refusal in (
+        ("cuda", InvalidArgumentError),
+        ("0", InvalidArgumentError),
+        ("cuda:4096", DeviceError),
+        (absent, DeviceError),
+        (0.5, TypeError),
+    ):
+        with pytest.raises(refusal):
+            Executor.for_vram(devices=[device])
+    for lone in ("cuda:0", absent, 0):
+        with pytest.raises(TypeError):
+            Executor.for_vram(devices=lone)
+    assert isinstance(usearch.gpu_devices, tuple)
+    runtimes = {GPUVendor.NVIDIA: "cuda", GPUVendor.AMD: "rocm", GPUVendor.APPLE: "metal"}
+    for position, device in enumerate(usearch.gpu_devices):
+        assert device.memory_bytes > 0
+        assert device.name
+        assert device_from_name(f"{runtimes[device.vendor]}:{device.vendor_ordinal}") == position
+        if device.gpu_class is not None:
+            Executor.for_vram(devices=[device]).close()
+    with pytest.raises(AttributeError):
+        _ = usearch.gpu_device
+
+
 def test_output_verbs_make_their_own_arena(executor, seed: int):
     """A call naming no arena makes one its result owns, so that result outlives every later call."""
     index, vectors = build_index(8, 8, executor, seed=seed)
     first = index.on(executor).search(vectors[:1], 1)
     for _ in range(3):
         index.on(executor).search(vectors[1:2], 1)
-    assert keys_to_integers(first.keys)[0, 0] == 0
-    assert keys_to_integers(index.search(vectors[:1], 1, None).keys)[0, 0] == 0
+    assert int(first[0][0].key) == 0
+    unnamed = index.search(vectors[:1], 1, None)
+    assert int(unnamed[0][0].key) == 0
     assert len(index.cursor().next(1)) == 1
     with pytest.raises(TypeError):
         index.search(vectors[:1], 1, 0)
@@ -387,7 +418,8 @@ def test_a_deferred_call_answered_after_a_later_rewind_raises(executor, seed: in
     while earlier.status is Status.DEFERRED:
         pass
     later = index.deferred(executor).search(vectors[1:2], 1, arena)
-    assert keys_to_integers(later.wait().keys)[0, 0] == 1
+    matches = later.wait()
+    assert int(matches[0][0].key) == 1
     with pytest.raises(ValueError):
         earlier.wait()
 
@@ -399,7 +431,7 @@ def test_closing_an_executor_stops_its_verbs_and_keeps_results(seed: int):
     matches = index.on(pool).search(vectors[:1], 1)
     assert pool.__exit__(None, None, None) is None
     assert pool.__exit__(KeyError, KeyError(1), None) is None
-    assert keys_to_integers(matches.keys)[0, 0] == 0
+    assert int(matches[0][0].key) == 0
     with pytest.raises(UninitializedError):
         index.on(pool)
 
@@ -412,7 +444,8 @@ def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(executor, 
     pending = index.deferred(executor).search(vectors[1:2], 1, arena)
     with pytest.raises(ValueError):
         earlier[0]
-    assert keys_to_integers(pending.wait().keys)[0, 0] == 1
+    matches = pending.wait()
+    assert int(matches[0][0].key) == 1
 
 
 # endregion Executors
@@ -478,7 +511,7 @@ def test_deferred_call_awaits(executor, seed: int):
         return await call
 
     matches = asyncio.run(search())
-    assert keys_to_integers(matches.keys)[:, 0].tolist() == [0, 1]
+    assert [int(found[0].key) for found in matches] == [0, 1]
 
 
 def test_awaiting_leaves_the_loop_a_turn_per_poll(seed: int):
@@ -501,7 +534,7 @@ def test_awaiting_leaves_the_loop_a_turn_per_poll(seed: int):
 
     turns, matches = asyncio.run(main())
     assert turns > 8, "the awaiting coroutine never blocked the loop"
-    assert keys_to_integers(matches.keys)[0, 0] == 0
+    assert int(matches[0][0].key) == 0
 
 
 def test_polling_alone_finishes_a_deferred_call(executor, seed: int):
@@ -526,7 +559,8 @@ def test_held_executor_answers_contended(seed: int):
     with pytest.raises(ContendedError):
         second.wait()
     released.set()
-    assert keys_to_integers(first.wait().keys)[0, 0] == 0
+    matches = first.wait()
+    assert int(matches[0][0].key) == 0
 
 
 def test_dropping_an_unfinished_deferred_waits(executor, seed: int):
@@ -564,7 +598,8 @@ def test_deferred_call_views_its_arena(executor, seed: int):
     with pytest.raises(ContendedError):
         index.get(2, arena)
     released.set()
-    assert keys_to_integers(call.wait().keys)[0, 0] == 0
+    matches = call.wait()
+    assert int(matches[0][0].key) == 0
     assert np.asarray(index.get(2, arena)).shape == (1, 8)
 
 
@@ -662,11 +697,12 @@ def test_insert_gathers_integer_vectors_as_keys(executor, seed: int):
     """An integer vector of any width or stride reads as the identities its integers spell, negatives refused."""
     index = DenseIndex.init_ram(dimensions=4, quantization=Scalar.BF16)
     index.reserve(8)
+    adjacent = np.arange(10, 14, dtype=np.int64)
     for keys in (
         np.array([7, 200], np.uint8),
         np.array([7, 300], np.int16),
         np.array([2**64 - 1, 5], np.uint64),
-        np.arange(10, 14, dtype=np.int64)[::2],
+        adjacent[::2],
     ):
         index.on(executor).insert(keys, random_vectors(2, 4, seed=seed))
     spelled = (7, 200, 300, 2**64 - 1, 5, 10, 12, 11)
@@ -759,7 +795,8 @@ def test_search_shapes(executor, ndim: int, seed: int):
 def test_search_queries_are_matches(executor, seed: int):
     """A query's result is a tuple of scored entries, nearest first."""
     index, vectors = build_index(64, 32, executor, seed=seed)
-    found = index.on(executor).search(vectors[:1], 4, Arena(executor))[0]
+    matches = index.on(executor).search(vectors[:1], 4, Arena(executor))
+    found = matches[0]
     assert all(isinstance(match, Match) for match in found)
     assert isinstance(found[0].key, Key)
     assert found[0].distance <= found[-1].distance
@@ -769,9 +806,9 @@ def test_search_reports_fewer_matches_than_asked(executor, seed: int):
     """A count bounds its own row, so an index holding less than `wanted` still answers."""
     index, vectors = build_index(3, 8, executor, seed=seed)
     matches = index.on(executor).search(vectors[:1], 10, Arena(executor))
-    count = int(np.asarray(matches.counts)[0])
-    assert count <= 3
-    assert len(matches[0]) == count
+    counts = np.asarray(matches.counts)
+    assert counts[0] <= 3
+    assert len(matches[0]) == counts[0]
 
 
 class ArrowArrayColumn:
@@ -832,7 +869,7 @@ def test_search_reuses_one_arena(executor, seed: int):
     first = keys_to_integers(index.on(executor).search(vectors[:2], 4, arena).keys)
     second = index.on(executor).search(vectors[4:6], 4, arena)
     assert not np.array_equal(first, keys_to_integers(second.keys))
-    assert int(np.asarray(second.counts)[0]) == 4
+    assert len(second[0]) == 4
 
 
 def test_search_rejects_an_overflowing_request(executor, seed: int):
@@ -902,12 +939,11 @@ def test_distances_agree_with_the_reference(executor, quantization: Scalar, seed
     index, vectors = build_index(128, 64, executor, quantization=quantization, seed=seed)
     queries = vectors[:8]
     matches = index.on(executor).search(queries, 1, Arena(executor))
-    found = keys_to_integers(matches.keys)[:, 0]
-    reported = np.asarray(matches.distances)[:, 0]
+    found, reported = keys_to_integers(matches.keys), np.asarray(matches.distances)
     truth = np.asarray(nk.cdist(queries, vectors, "angular", out_dtype="float64"))
-    expected = truth[np.arange(len(queries)), found]
+    expected = truth[np.arange(len(queries)), found[:, 0]]
     atol, rtol = distance_tolerances(quantization)
-    np.testing.assert_allclose(reported, expected, atol=atol, rtol=rtol)
+    np.testing.assert_allclose(reported[:, 0], expected, atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize(
@@ -918,7 +954,7 @@ def test_integer_rows_keep_their_direction_at_any_magnitude(quantization: Scalar
     so small that the top over their largest magnitude overflows a float; unsigned types clip negatives."""
     index = init_ram_or_skip(dimensions=16, metric=DenseMetric.ANGULAR, quantization=quantization)
     index.reserve(2)
-    row = np.sin(np.arange(1, 17, dtype=np.float32))[np.newaxis]
+    row = np.sin(np.arange(1, 17, dtype=np.float32)).reshape(1, 16)
     index.insert([0, 1], np.concatenate([row, row * np.float32(1e-38)]))
     stored = [np.asarray(index.get(key, Arena(), outputs_dtype=Scalar.F32)) for key in (0, 1)]
     assert np.abs(stored[0]).max() == top
@@ -983,7 +1019,7 @@ def test_scan_finds_every_row_itself(executor, seed: int):
     """A scan scores every entry exactly, so each self-query finds itself first."""
     index, vectors = build_index(64, 16, executor, seed=seed)
     matches = index.on(executor).search(vectors, 4, Arena(executor), traversal=Traversal.SCAN)
-    assert keys_to_integers(matches.keys)[:, 0].tolist() == list(range(64))
+    assert [int(found[0].key) for found in matches] == list(range(64))
 
 
 # endregion Search
@@ -1179,8 +1215,10 @@ def test_search_stream_yields_nearest_first(executor, seed: int):
         stream, arena = index.on(executor).search_stream(vectors[0]), Arena(executor)
     except UnsupportedError:
         return
-    streamed = [match.distance for match in stream.next(8, arena)[0]]
-    streamed += [match.distance for match in stream.next(8, arena)[0]]
+    streamed = []
+    for _ in range(2):
+        pulled = stream.next(8, arena)
+        streamed += [match.distance for match in pulled[0]]
     assert len(streamed) == 16
     assert streamed == sorted(streamed)
 
@@ -1199,7 +1237,8 @@ def test_walks_close_before_they_are_collected(executor, seed: int):
     except UnsupportedError:
         return
     with stream:
-        assert int(stream.next(1, arena)[0][0].key) == 0
+        pulled = stream.next(1, arena)
+        assert int(pulled[0][0].key) == 0
     with pytest.raises(UninitializedError):
         stream.next(1, arena)
 
@@ -1521,9 +1560,9 @@ def test_maxsim_scores_each_document_once(executor, seed: int):
     index, tokens = late_interaction_index(executor, seed)
     documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor))
     begin, end = np.asarray(documents.offsets).tolist()
-    found = keys_to_integers(documents.keys)[begin:end]
+    found = keys_to_integers(documents.keys)
     assert end > begin
-    assert len(set(found.tolist())) == end - begin
+    assert len(set(found[begin:end].tolist())) == end - begin
 
 
 def test_maxsim_orders_by_summed_maxima(executor, seed: int):
@@ -1531,8 +1570,9 @@ def test_maxsim_orders_by_summed_maxima(executor, seed: int):
     index, tokens = late_interaction_index(executor, seed)
     documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor))
     begin, end = np.asarray(documents.offsets).tolist()
-    scored = np.asarray(documents.scores)[begin:end]
-    assert list(scored) == sorted(scored, reverse=True)
+    scores = np.asarray(documents.scores)
+    scored = scores[begin:end].tolist()
+    assert scored == sorted(scored, reverse=True)
 
 
 def test_maxsim_refuses_ragged_queries(executor, seed: int):

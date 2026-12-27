@@ -1022,7 +1022,8 @@ public class ModalitiesTest {
             assertEquals(Key.of(2), matches.key(0, 0));
             assertEquals(0, matches.score(0, 0));
             assertEquals(1, index.count(Key.of(2)));
-            Observation stored = index.on(POOL).get(Key.of(2), arena)[0];
+            Observation[] exported = index.on(POOL).get(Key.of(2), arena);
+            Observation stored = exported[0];
             assertEquals(52.52, stored.latitudeDegrees(), 1e-6);
             assertTrue(Double.isNaN(stored.headingDegrees()));
         }

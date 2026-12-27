@@ -153,10 +153,10 @@ The engine declares the stream before implementing it, so opening one reports `u
 ```swift
 let stream = try index.on(executor).searchStream(query)
 while true {
-    let pulled = try stream.next(wanted: 64, arena: arena)[0]              // nearest first, empty once drained
-    let close = pulled.prefix { $0.distance < 0.25 }
+    let pulled = try stream.next(wanted: 64, arena: arena)                 // one query, empty once drained
+    let close = pulled[0].prefix { $0.distance < 0.25 }                    // nearest first
     for match in close { print(match.key) }
-    guard !close.isEmpty, close.count == pulled.count else { break }
+    guard !close.isEmpty, close.count == pulled[0].count else { break }
 }
 ```
 
@@ -263,12 +263,12 @@ print(try index.count(key: 42), try index.contains(key: 42))
 let reachability = try index.on(executor).health()
 print(reachability.reachable, "of", reachability.audited, "entries reachable at depth", reachability.depthFromRoot)
 
-print(version(), capabilitiesCompiled(), capabilitiesAvailable())
+print(version, capabilitiesCompiled, capabilitiesAvailable)
 ```
 
 `health` measures how much of the graph a search reaches from the root; entries it misses stay unfound until a `refine` re-links them.
-`denseDTypesCompiled()`, `shapesMetricsCompiled()`, `shapesDTypesCompiled()`, `sequenceMetricsCompiled()` and `geospatialRelationsCompiled()` are masks of the members the linked build ships, bit `n` for the member the library numbers `n`, and a member left out is refused as `.unsupported`.
-Each member's `code` is its bit, as in `shapesMetricsCompiled() & (1 << ShapesMetric.chamfer.code) != 0`.
+`denseDTypesCompiled`, `shapesMetricsCompiled`, `shapesDTypesCompiled`, `sequenceMetricsCompiled` and `geospatialRelationsCompiled` are masks of the members the linked build ships, bit `n` for the member the library numbers `n`, and a member left out is refused as `.unsupported`.
+Each member's `code` is its bit, as in `shapesMetricsCompiled & (1 << ShapesMetric.chamfer.code) != 0`.
 
 ## Sequence Indexes
 
@@ -415,6 +415,7 @@ try hostThreads.drain(mood: .spinning)                                       // 
 ```
 
 `forVram` opens one stream per device, or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+Its `devices` are positions in `gpuDevices`, and `device(named: "rocm:0")` reads one position from its vendor's name for the device.
 `forNvme` takes an `NVMeClass` to submit through, opened exactly or refused, while nil tries io_uring, then AIO, then blocking reads.
 Index handles stay freely shareable across threads and tasks, while two calls that genuinely overlap take an executor apiece.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
@@ -433,7 +434,8 @@ for batch in batches {
     total += matches.joined().reduce(0) { $0 + $1.distance }
 }
 let found = try Arena(), fetched = try Arena()                                   // two live results, two arenas
-for match in try index.search(query, wanted: 10, arena: found)[0] {
+let matches = try index.search(query, wanted: 10, arena: found)
+for match in matches[0] {
     rerank(match.key, try index.get(key: match.key, as: Float.self, arena: fetched))
 }
 ```

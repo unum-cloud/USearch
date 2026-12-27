@@ -5,7 +5,7 @@
  *  @brief The executor, arena and outcome verbs every modality shares, as one forward apiece, kept
  *      apart from the dense exports so a core replacing those still links them.
  */
-#include "executor.cuh"
+#include "executor.cuh" // `serve_gpu_devices`, `device_from_name` - the bodies of the verbs
 
 extern "C" {
 
@@ -42,6 +42,10 @@ USEARCH_EXPORT void usearch_executor_for_vram(usearch_executor_for_vram_t* argum
 }
 
 USEARCH_EXPORT void usearch_gpu_devices(usearch_gpu_devices_t* arguments) { run_alone<&serve_gpu_devices>(arguments); }
+
+USEARCH_EXPORT usearch_status_t usearch_device_from_name(usearch_bytes_view_t name, int32_t* device) {
+    return device_from_name(name, device);
+}
 
 USEARCH_EXPORT void usearch_executor_for_nvme(usearch_executor_for_nvme_t* arguments) {
     run_alone<&serve_executor_for_nvme>(arguments);

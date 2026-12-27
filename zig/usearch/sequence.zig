@@ -750,7 +750,8 @@ extern fn usearch_sequence_describe(arguments: *usearch_sequence_describe_t) voi
 /// defer arena.deinit();
 /// const query = [_]u64{ 0, 9 };
 /// const matches = try index.search(try .of(u8, u64, "BROWN FOX", &query), 1, &arena, .{});
-/// const nearest = (try matches.query(0)).keys[0];
+/// const hits = try matches.query(0);
+/// const nearest = hits.keys[0];
 /// ```
 pub const SequenceIndex = extern struct {
     /// The opaque `usearch_sequence_index_t` the ABI hands back.
@@ -1560,12 +1561,14 @@ test "sequences cross as one tape, and each search finds its own entry first" {
     defer arena.deinit();
     const matches = try index.on(executor).search(try .of(u8, u64, words, &offsets), 1, &arena, .{});
     for (keys, 0..) |key, query| {
-        try std.testing.expectEqual(key, (try matches.query(query)).keys[0]);
-        try std.testing.expectEqual(@as(f64, 0), (try matches.query(query)).scores[0]);
+        const hits = try matches.query(query);
+        try std.testing.expectEqual(key, hits.keys[0]);
+        try std.testing.expectEqual(@as(f64, 0), hits.scores[0]);
     }
     const nearly = [_]u64{ 0, 6 };
     const near = try index.search(try .of(u8, u64, "SITTIN", &nearly), 1, &arena, .{});
-    try std.testing.expectEqual(keys[1], (try near.query(0)).keys[0]);
+    const nearest = try near.query(0);
+    try std.testing.expectEqual(keys[1], nearest.keys[0]);
 
     const stats = try index.on(executor).count(keys[1]);
     try std.testing.expectEqual(SequenceKeyStats{ .entries = 1, .total_bytes = 7, .largest_bytes = 7 }, stats);
@@ -1628,8 +1631,9 @@ test "an overlap finds a read from its reverse complement at distance zero" {
     defer arena.deinit();
     const query = [_]u64{ 0, 30 };
     const matches = try index.search(try .of(u8, u64, "TGCTGCAAATCGATCGTAACCGGTTAAGCC", &query), 2, &arena, .{});
-    try std.testing.expectEqual(keys[1], (try matches.query(0)).keys[0]);
-    try std.testing.expectEqual(@as(f64, 0), (try matches.query(0)).scores[0]);
+    const hits = try matches.query(0);
+    try std.testing.expectEqual(keys[1], hits.keys[0]);
+    try std.testing.expectEqual(@as(f64, 0), hits.scores[0]);
 }
 
 test "an alignment under costs ranks a near substitution above a far one" {
@@ -1649,8 +1653,9 @@ test "an alignment under costs ranks a near substitution above a far one" {
     defer arena.deinit();
     const query = [_]u64{ 0, 12 };
     const matches = try index.search(try .of(u8, u64, "ACGTTGCAACGT", &query), 2, &arena, .{});
-    try std.testing.expectEqual(keys[0], (try matches.query(0)).keys[0]);
-    try std.testing.expect((try matches.query(0)).scores[0] < (try matches.query(0)).scores[1]);
+    const hits = try matches.query(0);
+    try std.testing.expectEqual(keys[0], hits.keys[0]);
+    try std.testing.expect(hits.scores[0] < hits.scores[1]);
 }
 
 test "a containment over text finds the entry holding the query, and takes no costs" {
@@ -1667,7 +1672,8 @@ test "a containment over text finds the entry holding the query, and takes no co
     defer arena.deinit();
     const query = [_]u64{ 0, 15 };
     const matches = try index.search(try .of(u8, u64, "BROWN FOX jumps", &query), 2, &arena, .{});
-    try std.testing.expectEqual(keys[0], (try matches.query(0)).keys[0]);
+    const hits = try matches.query(0);
+    try std.testing.expectEqual(keys[0], hits.keys[0]);
 
     const costs: SequenceCosts = .{ .similarities = &std.mem.zeroes([256][256]i8), .gap = 1 };
     try std.testing.expectError(Error.ConfigMismatch, SequenceIndex.initRam(.{ .metric = .utf8_containment, .costs = &costs }, &.{}));

@@ -989,7 +989,7 @@ pytest prints the same header, opening with `USearch <version> from <path>` and 
 | `USEARCH_SCALE`           | `--scale`           | `1`                   | the C++ iteration multiplier ³             |
 | `USEARCH_TRAP_ON_FAILURE` | `--trap-on-failure` | unset                 | C++: `SIGTRAP` at the first failed check ⁴ |
 | `USEARCH_NO_SKIPS`        | `--no-skips`        | unset                 | C++: exit 3 when any case skipped ⁵        |
-| `USEARCH_DEVICES`         | `--devices`         | first of every vendor | C++: device ordinals, like `0,2` ⁶         |
+| `USEARCH_DEVICES`         | `--devices`         | first of every vendor | C++: GPU positions, like `0,2` ⁶           |
 | `USEARCH_NVME_PATHS`      | `--nvme-paths`      | unset                 | C++: NVMe namespaces ⁷                     |
 | `USEARCH_DIMS`            |                     | ten counts ⁸          | Python: the dense dimensions swept         |
 
@@ -998,7 +998,7 @@ pytest prints the same header, opening with `USearch <version> from <path>` and 
 > ³ Multiplies every baseline iteration count, like `0.1` or `10`; pytest prints it.
 > ⁴ To stop there under a debugger.
 > ⁵ For runners that must cover everything.
-> ⁶ Comma-separated USearch device ordinals, as [Devices](#devices) explains.
+> ⁶ Comma-separated GPU positions, as [Devices](#devices) explains.
 > ⁷ Comma-separated, in the grammar of `usearch_nvme_options_t::paths`.
 > ⁸ `1,3,15,16,17,63,64,65,97,256`, replaced by one count or a comma list.
 
@@ -1061,7 +1061,7 @@ Their rows take the label grammar of the tests, and they print the same header, 
 
 ### Devices
 
-`usearch_test_vram` runs on the GPUs `USEARCH_DEVICES` names, comma-separated USearch device ordinals like `0` or `0,2`, positions in the listing `usearch_gpu_devices` reports: NVIDIA devices first, then AMD, then Apple.
+`usearch_test_vram` runs on the GPUs `USEARCH_DEVICES` names, comma-separated GPU positions like `0` or `0,2`, positions in the listing `usearch_gpu_devices` reports: NVIDIA devices first, then AMD, then Apple.
 Unset, it takes the first device of every vendor present, and an ordinal past the listing prints the listing and exits 1.
 It links one object library per vendor the build holds, and each device opens with its vendor's line: `- CUDA: <device> nvidia-<class> #<ordinal>, <N> SMs, <M> MiB`, `- ROCm: device #<ordinal> amd-cdna<N>` or `- Metal: device #<ordinal> apple-metal<N>`.
 Without any GPU, every GPU case reports `skipped: no GPU device`.

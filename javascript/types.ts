@@ -103,6 +103,23 @@ export enum GpuVendor {
   Apple = "apple",
 }
 
+/** One GPU this process can drive, which every VRAM placement names by its position in
+ *  `usearch.gpuDevices`. */
+export interface GpuDevice {
+  /** The vendor whose runtime drives the device. */
+  vendor: GpuVendor;
+  /** The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` lists it. */
+  vendorOrdinal: number;
+  /** The class its kernels run by, like "nvidia-hopper"; "unknown" where this build lacks it. */
+  gpuClass: string;
+  /** Streaming multiprocessors, compute units or GPU cores. */
+  computeUnits: number;
+  /** Device memory in bytes, or the working set Metal recommends for unified memory. */
+  memoryBytes: number;
+  /** The vendor's own name for the device. */
+  name: string;
+}
+
 /** Whether host code may read an arena's outputs, as `usearch_host_access_t` names it.
  *  @enum {string}
  *  @readonly */
@@ -401,7 +418,7 @@ export interface ExecutorForRamConfig {
 
 /** Which devices a VRAM executor drives, and on which streams. */
 export interface ExecutorForVramConfig {
-  /** Device ordinals to drive; absent drives every listed device of the first vendor with a known
+  /** GPU positions to drive; absent drives every listed device of the first vendor with a known
    *  class. */
   devices?: number[];
   /** The caller's stream addresses, one per device in `devices` order. A CUDA or HIP stream

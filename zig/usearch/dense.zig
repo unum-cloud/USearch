@@ -433,7 +433,7 @@ pub const DenseSearchConfig = struct {
 pub const DenseReshardConfig = struct {
     /// NUMA node IDs of a RAM placement recut in place.
     memory_domains: ?[]const i32 = null,
-    /// Device ordinals of a VRAM placement recut in place.
+    /// GPU positions of a VRAM placement recut in place.
     devices: ?[]const i32 = null,
     /// Drives of an NVMe placement recut in place.
     paths: ?[]const BytesView = null,
@@ -975,7 +975,8 @@ extern fn usearch_dense_maxsim(arguments: *usearch_dense_maxsim_t) void;
 /// var arena = try usearch.Arena.init(null);
 /// defer arena.deinit();
 /// const matches = try index.search(try .ofRow(f32, &query), 10, &arena, .{});
-/// const nearest = (try matches.query(0)).keys[0];
+/// const hits = try matches.query(0);
+/// const nearest = hits.keys[0];
 /// ```
 pub const DenseIndex = extern struct {
     /// The opaque `usearch_dense_index_t` the ABI hands back.
@@ -2211,12 +2212,14 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     defer arena.deinit();
     try std.testing.expectEqual(types.ArenaDescription{ .residency = .ram, .device = null, .vendor = .unknown, .vendor_ordinal = null, .host_access = .readable }, try arena.describe());
     const matches = try index.on(executor).search(try .ofRow(f32, slab[0..dimensions]), 2, &arena, .{ .stats = &stats });
-    try std.testing.expectEqual(@as(usize, 2), (try matches.query(0)).keys.len);
-    try std.testing.expectEqual(keys[0], (try matches.query(0)).keys[0]);
+    const hits = try matches.query(0);
+    try std.testing.expectEqual(@as(usize, 2), hits.keys.len);
+    try std.testing.expectEqual(keys[0], hits.keys[0]);
 
     // The caller's own thread answers the same search.
     const again = try index.search(try .ofRow(f32, slab[0..dimensions]), 2, &arena, .{});
-    try std.testing.expectEqual(keys[0], (try again.query(0)).keys[0]);
+    const repeated = try again.query(0);
+    try std.testing.expectEqual(keys[0], repeated.keys[0]);
     try std.testing.expectError(Error.Contended, matches.query(0));
 
     // A zero `wanted` lands the counts alone, so a row reads empty rather than through absent keys.
@@ -2375,7 +2378,10 @@ test "a scan scores every entry, so every query finds itself first" {
     var arena: Arena = try .init(null);
     defer arena.deinit();
     const matches = try index.search(try .of(f32, &slab, dimensions), 1, &arena, .{ .traversal = .scan });
-    for (keys, 0..) |key, query| try std.testing.expectEqual(key, (try matches.query(query)).keys[0]);
+    for (keys, 0..) |key, query| {
+        const hits = try matches.query(query);
+        try std.testing.expectEqual(key, hits.keys[0]);
+    }
 
     // Sub-byte rows report their own stride, so no width arithmetic happens here.
     const nibbles = try index.get(Scalar.U4x2, keys[3], &arena);

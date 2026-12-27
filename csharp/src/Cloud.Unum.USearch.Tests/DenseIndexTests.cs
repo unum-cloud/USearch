@@ -310,7 +310,8 @@ public sealed class DenseIndexTests : IDisposable
         Matches found = await searched;
         DenseReachability reachability = await audited;
         Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
-        Assert.Equal(Key.FromUInt64(1), (await searched)[0].Keys[0]);
+        Matches again = await searched;
+        Assert.Equal(Key.FromUInt64(1), again[0].Keys[0]);
         Assert.True(stats.ComputedDistances > 0);
         Assert.Equal(2UL, reachability.Reachable);
     }
@@ -643,7 +644,8 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(3UL, report.Reachability.Audited);
         Assert.Equal(3UL, reachability.Audited);
         Assert.Equal(3UL, reachability.Reachable);
-        Assert.Equal(Key.FromUInt64(3), index.Search(Rows(RowOf(3f)), wanted: 1, this._arena)[0].Keys[0]);
+        Matches nearest = index.Search(Rows(RowOf(3f)), wanted: 1, this._arena);
+        Assert.Equal(Key.FromUInt64(3), nearest[0].Keys[0]);
     }
 
     [Fact]
@@ -741,10 +743,9 @@ public sealed class DenseIndexTests : IDisposable
         float[] query = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f];
         DenseProducts scored = index.On(this._pool).Maxsim(Rows(query), rowsPerQuery: 2, wanted: 2, this._arena);
 
-        Assert.Equal(2, scored.Keys(0).Length);
-        Assert.Equal(Key.FromUInt64(1), scored.Keys(0)[0]);
-        Assert.Equal(2d, scored.Scores(0)[0], 6);
-        Assert.Equal(Key.FromUInt64(2), scored.Keys(0)[1]);
+        Assert.Equal([Key.FromUInt64(1), Key.FromUInt64(2)], scored.Keys(0).ToArray());
+        ReadOnlySpan<double> scores = scored.Scores(0);
+        Assert.Equal(2d, scores[0], 6);
         int bounded = scored.Keys(0).Length;
         Assert.True(index.Maxsim(Rows(query), rowsPerQuery: 2, wanted: 0, this._arena).Keys(0).Length >= bounded);
         Assert.Equal(
@@ -766,9 +767,11 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(4UL, products.Required);
 
         Dictionary<Key, double> second = [];
-        for (int pair = 0; pair < products.Keys(1).Length; pair++)
+        ReadOnlySpan<Key> keys = products.Keys(1);
+        ReadOnlySpan<double> scores = products.Scores(1);
+        for (int pair = 0; pair < keys.Length; pair++)
         {
-            second[products.Keys(1)[pair]] = products.Scores(1)[pair];
+            second[keys[pair]] = scores[pair];
         }
 
         Assert.Equal(0d, second[1UL], 6);
@@ -928,8 +931,8 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Contains(first, KeysOf(2, 3));
         Assert.Equal(Key.FromUInt64(1), Assert.Single(products.Keys(1).ToArray()));
         Assert.Equal(3UL, products.Required);
-        Assert.Equal(first == Key.FromUInt64(2) ? 40d : 50d, products.Scores(0)[0], 6);
-        Assert.Equal(40d, products.Scores(1)[0], 6);
+        Assert.Equal(first == Key.FromUInt64(2) ? 40d : 50d, Assert.Single(products.Scores(0).ToArray()), 6);
+        Assert.Equal(40d, Assert.Single(products.Scores(1).ToArray()), 6);
 
         DenseProducts none = index.On(this._pool).Multiply(
             Rows(RowOf(1f)), this._arena, predicate: KeyPredicate.Each(_ => false));
@@ -1090,8 +1093,8 @@ public sealed class DenseIndexTests : IDisposable
             using DenseIndex restored = DenseIndex.LoadRam(path, executor: this._pool);
             Assert.Equal((ulong)Dimensions, restored.Describe().Metadata.Dimensions);
             Assert.Equal(2UL, restored.Describe().Size);
-            Assert.Equal(
-                Key.FromUInt64(2), restored.On(this._pool).Search(Rows(RowOf(2f)), wanted: 1, this._arena)[0].Keys[0]);
+            Matches nearest = restored.On(this._pool).Search(Rows(RowOf(2f)), wanted: 1, this._arena);
+            Assert.Equal(Key.FromUInt64(2), nearest[0].Keys[0]);
 
             // An NVMe view resolves keys only through the key table it was opened with.
             using (Executor drives = Executor.ForNvme(threads: 1))
@@ -1169,8 +1172,18 @@ public sealed class DenseIndexTests : IDisposable
     [Fact]
     public void LibraryProbesReportSomething()
     {
-        Assert.NotEmpty(USearchCapabilities.CapabilitiesCompiled());
-        Assert.NotEmpty(USearchCapabilities.CapabilitiesAvailable());
+        Assert.NotEmpty(USearchCapabilities.CapabilitiesCompiled);
+        Assert.NotEmpty(USearchCapabilities.CapabilitiesAvailable);
+        Assert.All(USearchCapabilities.GpuDevices, device => Assert.True(device.MemoryBytes > 0 && device.Name.Length > 0));
+    }
+
+    [Fact]
+    public void GpuNamesReadAsPositions()
+    {
+        Assert.Equal(Status.InvalidArgument,
+            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda")).Status);
+        Assert.Equal(Status.Device,
+            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda:4096")).Status);
     }
 
     #endregion Introspection

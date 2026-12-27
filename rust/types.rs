@@ -389,6 +389,25 @@ pub struct usearch_executor_for_vram_t {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct usearch_gpu_device_t {
+    pub vendor: usearch_gpu_vendor_t,
+    pub vendor_ordinal: u32,
+    pub gpu_class: usearch_gpu_class_t,
+    pub compute_units: u32,
+    pub memory_bytes: u64,
+    pub name: [c_char; 64],
+}
+
+#[repr(C)]
+pub struct usearch_gpu_devices_t {
+    pub outcome: *mut usearch_outcome_t,
+    pub devices: *mut usearch_gpu_device_t,
+    pub devices_capacity: usize,
+    pub devices_count: *mut usize,
+}
+
+#[repr(C)]
 pub struct usearch_executor_for_nvme_t {
     pub executor: *mut usearch_executor_t,
     pub outcome: *mut usearch_outcome_t,
@@ -416,6 +435,8 @@ unsafe extern "C" {
 
     pub fn usearch_executor_for_ram(arguments: *mut usearch_executor_for_ram_t);
     pub fn usearch_executor_for_vram(arguments: *mut usearch_executor_for_vram_t);
+    pub fn usearch_gpu_devices(arguments: *mut usearch_gpu_devices_t);
+    pub fn usearch_device_from_name(name: usearch_bytes_view_t, device: *mut i32) -> usearch_status_t;
     pub fn usearch_executor_for_nvme(arguments: *mut usearch_executor_for_nvme_t);
     pub fn usearch_executor_drain(arguments: *mut usearch_executor_drain_t);
     pub fn usearch_executor_free(executor: usearch_executor_t);
@@ -1650,6 +1671,27 @@ pub enum GPUClass {
     AppleMetal10 = 12,
 }
 
+impl GPUClass {
+    /// Reads a class this build does not know, or a device of no class, as `None`.
+    fn from_raw(value: usearch_gpu_class_t) -> Option<Self> {
+        match value {
+            1 => Some(GPUClass::NVIDIAAmpere),
+            2 => Some(GPUClass::NVIDIAAda),
+            3 => Some(GPUClass::NVIDIAHopper),
+            4 => Some(GPUClass::NVIDIABlackwell),
+            5 => Some(GPUClass::NVIDIABlackwellRTX),
+            6 => Some(GPUClass::NVIDIARubin),
+            7 => Some(GPUClass::AMDCDNA3),
+            8 => Some(GPUClass::AMDCDNA4),
+            9 => Some(GPUClass::AMDCDNA5),
+            10 => Some(GPUClass::AppleMetal7),
+            11 => Some(GPUClass::AppleMetal9),
+            12 => Some(GPUClass::AppleMetal10),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for GPUClass {
     /// Writes the class's name, as an index description reports it.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2210,8 +2252,8 @@ impl Executor {
 
     /// Opens one non-blocking stream on every named device, created and destroyed with the
     /// executor, all of them driven by the one host thread that calls the verbs - which is why this
-    /// takes no thread count. Empty `devices` drives every listed device of the first vendor with a
-    /// known class.
+    /// takes no thread count. `devices` are positions in what [`gpu_devices`] lists, and empty ones
+    /// drive every listed device of the first vendor with a known class.
     ///
     /// Zero `scratch_limit` lets scratch grow as geometry asks. A `gpu_class_ceiling` no named
     /// device loads is refused with [`Status::Unsupported`].
@@ -2396,7 +2438,7 @@ impl Drop for Arena<'_> {
 pub struct ArenaDescription {
     /// [`Residency::Ram`] for host pages, [`Residency::Vram`] for one device's memory.
     pub residency: Residency,
-    /// The device ordinal, as [`Executor::for_vram`] takes it; `None` for host pages.
+    /// The position in [`gpu_devices`], as [`Executor::for_vram`] takes it; `None` for host pages.
     pub device: Option<u32>,
     /// Which vendor's memory it is; [`GPUVendor::Unknown`] for host pages.
     pub vendor: GPUVendor,
@@ -2441,6 +2483,113 @@ impl GPUVendor {
             _ => GPUVendor::Unknown,
         }
     }
+}
+
+/// One GPU, which every VRAM placement names by its position in what [`gpu_devices`] lists.
+///
+/// Mirrors `usearch_gpu_device_t`.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct GPUDevice(usearch_gpu_device_t);
+
+impl Default for GPUDevice {
+    fn default() -> Self {
+        GPUDevice(usearch_gpu_device_t {
+            vendor: 0,
+            vendor_ordinal: 0,
+            gpu_class: 0,
+            compute_units: 0,
+            memory_bytes: 0,
+            name: [0; 64],
+        })
+    }
+}
+
+impl GPUDevice {
+    /// The vendor whose runtime drives the device.
+    pub fn vendor(&self) -> GPUVendor {
+        GPUVendor::from_raw(self.0.vendor)
+    }
+
+    /// The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it.
+    pub fn vendor_ordinal(&self) -> u32 {
+        self.0.vendor_ordinal
+    }
+
+    /// The class whose kernels run on it; `None` for one this build has no kernels for.
+    pub fn gpu_class(&self) -> Option<GPUClass> {
+        GPUClass::from_raw(self.0.gpu_class)
+    }
+
+    /// Streaming multiprocessors, compute units or GPU cores.
+    pub fn compute_units(&self) -> u32 {
+        self.0.compute_units
+    }
+
+    /// Device memory in bytes, or the working set Metal recommends for unified memory.
+    pub fn memory_bytes(&self) -> u64 {
+        self.0.memory_bytes
+    }
+
+    /// The vendor's own name for the device, cut before a character the truncation split.
+    pub fn name(&self) -> &str {
+        // Safety: `c_char` and `u8` share size and alignment, so the name reads as bytes in place.
+        let bytes = unsafe { core::slice::from_raw_parts(self.0.name.as_ptr().cast::<u8>(), self.0.name.len()) };
+        let name = &bytes[..bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len())];
+        match core::str::from_utf8(name) {
+            Ok(name) => name,
+            Err(error) => unsafe { core::str::from_utf8_unchecked(&name[..error.valid_up_to()]) },
+        }
+    }
+}
+
+impl fmt::Debug for GPUDevice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GPUDevice")
+            .field("vendor", &self.vendor())
+            .field("vendor_ordinal", &self.vendor_ordinal())
+            .field("gpu_class", &self.gpu_class())
+            .field("compute_units", &self.compute_units())
+            .field("memory_bytes", &self.memory_bytes())
+            .field("name", &self.name())
+            .finish()
+    }
+}
+
+/// Lists every GPU this process can drive into `devices`, NVIDIA devices first, then AMD, then
+/// Apple, and answers how many there are, which may exceed what `devices` holds.
+///
+/// A vendor this build does not compile, or whose runtime is absent, lists no devices, so a machine
+/// without GPUs answers zero. The listing opens every GPU in it.
+///
+/// Calls `usearch_gpu_devices`.
+pub fn gpu_devices(devices: &mut [GPUDevice]) -> Result<usize> {
+    let mut count = 0;
+    let mut outcome = usearch_outcome_t::default();
+    unsafe {
+        usearch_gpu_devices(&mut usearch_gpu_devices_t {
+            outcome: &mut outcome,
+            devices: devices.as_mut_ptr().cast(),
+            devices_capacity: devices.len(),
+            devices_count: &mut count,
+        })
+    };
+    check(outcome).map(|()| count)
+}
+
+/// Reads a GPU's position in what [`gpu_devices`] lists from its vendor's name for it: `cuda:N`,
+/// `rocm:N` or `metal:N`, where `N` is its ordinal in that vendor's runtime.
+///
+/// Any other spelling fails with [`Status::InvalidArgument`], and a device this process cannot
+/// drive with [`Status::Device`].
+///
+/// Calls `usearch_device_from_name`.
+pub fn device_from_name(name: &str) -> Result<i32> {
+    let mut device = -1;
+    let status = unsafe { usearch_device_from_name(name.as_bytes().into(), &mut device) };
+    Status::from_raw(status).map_err(|status| fail(status, "the name spells no GPU this process drives"))?;
+    Ok(device)
 }
 
 /// Whether host code may read an arena's pages.
@@ -2745,6 +2894,24 @@ mod tests {
     use super::*;
     use crate::DenseVerbs;
     use crate::testing::skipped;
+
+    /// Every listed GPU answers to its vendor's name for it.
+    #[test]
+    fn gpu_names_read_as_positions() {
+        let refused = |name: &str| device_from_name(name).unwrap_err().status;
+        assert_eq!((refused("cuda"), refused("cuda:4096")), (Status::InvalidArgument, Status::Device));
+        let mut devices = [GPUDevice::default(); 8];
+        let count = gpu_devices(&mut devices).unwrap();
+        for (position, device) in devices.iter().take(count).enumerate() {
+            let runtime = match device.vendor() {
+                GPUVendor::Amd => "rocm",
+                GPUVendor::Apple => "metal",
+                _ => "cuda",
+            };
+            let named = device_from_name(&format!("{runtime}:{}", device.vendor_ordinal())).unwrap();
+            assert_eq!((named as usize, device.name().is_empty()), (position, false));
+        }
+    }
 
     #[test]
     fn keys_round_trip_through_their_rendering() {

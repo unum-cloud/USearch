@@ -309,7 +309,8 @@ var arena = try usearch.Arena.init(null);
 defer arena.deinit();
 const query = [_]u64{ 0, 9 };
 const matches = try index.search(try .of(u8, u64, "BROWN FOX", &query), 1, &arena, .{});
-std.debug.assert(matches.query(0).scores[0] < 1.0 / 32768.0); // holds every query window, whatever the case
+const hits = try matches.query(0);
+std.debug.assert(hits.scores[0] < 1.0 / 32768.0); // holds every query window, whatever the case
 ```
 
 The `.metric` is `.protein_alignment`, `.dna_overlap` or `.utf8_containment`, the default.
@@ -347,7 +348,8 @@ try index.insert(&.{ .fromInteger(1), .fromInteger(2) }, try .of([3]f32, u64, &p
 
 const probe = [_][3]f32{ .{ 0, 0, 0 }, .{ 1, 0, 0 } };
 const matches = try index.search(try .of([3]f32, u64, &probe, &.{ 0, 2 }), 1, &arena, .{});
-const pair = try index.get(f32, matches.query(0).keys[0], &arena); // `TapeEntries([3]f32)`
+const hits = try matches.query(0);
+const pair = try index.get(f32, hits.keys[0], &arena); // `TapeEntries([3]f32)`
 ```
 
 The metrics are `.chamfer`, `.hausdorff`, `.gromov_wasserstein`, `.wasserstein_procrustes` and `.warping_procrustes`, over `.f16` or `.f32` storage, whatever scalar the points arrive in.
@@ -468,6 +470,7 @@ var uring = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .nvm
 ```
 
 `forVram` takes no thread count, and adopts your `.streams`, one CUDA or HIP stream or Metal command queue per device, when given.
+Its `.devices` are positions in the listing `gpuDevices` fills, and `deviceFromName("rocm:0")` reads one position from its vendor's name for the device.
 `forNvme` submits through its `nvme_class`, opened exactly or refused, while `.unknown` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch as.
 `drain(mood)` lets the threads go `.parked` or stay `.spinning` once idle.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
@@ -483,7 +486,8 @@ var arena = try usearch.Arena.init(executor); // `Arena.init(null)` is host page
 defer arena.deinit();
 for (batches) |batch| {
     const matches = try index.on(executor).search(batch, 10, &arena, .{}); // rewinds: the last batch's matches are gone
-    total += matches.query(0).scores[0];
+    const hits = try matches.query(0);
+    total += hits.scores[0];
 }
 
 var found = try usearch.Arena.init(null); // two live results, two arenas

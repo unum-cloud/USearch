@@ -725,8 +725,9 @@ void test_hash_sketch_kit(u64_t seed) {
         if (texts++) expect_equal(distance, unequal);
         previous = sketch;
     }
-    std::string const text = generate_texts(2, stream_key(seed, "held"), "abcdefghijklmnopqrstuvwxyz ", 400)[1];
-    std::string const other = generate_texts(2, stream_key(seed, "other"), "abcdefghijklmnopqrstuvwxyz ", 400)[1];
+    auto const texts_held = generate_texts(2, stream_key(seed, "held"), "abcdefghijklmnopqrstuvwxyz ", 400);
+    auto const texts_other = generate_texts(2, stream_key(seed, "other"), "abcdefghijklmnopqrstuvwxyz ", 400);
+    std::string const &text = texts_held[1], &other = texts_other[1];
     auto const distance_between = [&](std::string_view first, std::string_view second) {
         kit_t::sketch_write({}, bytes_of(first.data(), first.size()), bytes_of(sketch.data(), sketch.size()), scratch);
         kit_t::sketch_write({}, bytes_of(second.data(), second.size()), bytes_of(expected.data(), expected.size()),

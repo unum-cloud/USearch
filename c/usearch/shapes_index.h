@@ -617,7 +617,7 @@ typedef struct usearch_shapes_load_vram_t {
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a @c connectivity narrower than
  *    the checkpoint's or not a power of two, the executor driving no stream on some shard's
  *    device, or the checkpoint's columns differing from the shards' in dtype, shape or key width.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap.
@@ -682,7 +682,7 @@ typedef struct usearch_shapes_load_vram_buffer_t {
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a @c connectivity narrower than
  *    the checkpoint's or not a power of two, the executor driving no stream on some shard's
  *    device, or the checkpoint's columns differing from the shards' in dtype, shape or key width.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap.

@@ -283,6 +283,14 @@ void usearch_gpu_devices(usearch_gpu_devices_t* arguments) {
     if (arguments->devices_count) *arguments->devices_count = 0;
 }
 
+usearch_status_t usearch_device_from_name(usearch_bytes_view_t name, int32_t* device) {
+    // The stand-in lists no device, so every well-formed name is of one it cannot drive.
+    util::gpu_device_t named;
+    if (!device || util::read_device_name(as_text(name), named).code == util::status_code_t::invalid_argument_k)
+        return usearch_status_invalid_argument_k;
+    return usearch_status_device_k;
+}
+
 void usearch_executor_drain(usearch_executor_drain_t* arguments) {
     // Every call is final when it returns, so nothing waits behind a drain.
     deferred_outcome_t outcome(arguments->outcome);

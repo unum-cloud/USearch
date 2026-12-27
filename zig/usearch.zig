@@ -33,7 +33,8 @@
 //! var arena = try usearch.Arena.init(executor);
 //! defer arena.deinit();
 //! const matches = try index.on(executor).search(try .of(f32, &slab, 256), 10, &arena, .{});
-//! const nearest = matches.query(0).keys[0];
+//! const hits = try matches.query(0);
+//! const nearest = hits.keys[0];
 //! ```
 //!
 //! This root re-exports every public symbol from the modules that mirror the C headers - `types`
@@ -81,6 +82,10 @@ pub const ExecutorForNvmeConfig = types.ExecutorForNvmeConfig;
 pub const Executor = types.Executor;
 pub const Arena = types.Arena;
 pub const ArenaDescription = types.ArenaDescription;
+pub const GPUDevice = types.GPUDevice;
+pub const GPUVendor = types.GPUVendor;
+pub const gpuDevices = types.gpuDevices;
+pub const deviceFromName = types.deviceFromName;
 pub const version = types.version;
 pub const capabilitiesCompiled = types.capabilitiesCompiled;
 pub const capabilitiesAvailable = types.capabilitiesAvailable;

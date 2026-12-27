@@ -320,7 +320,7 @@ static char const doc_DenseIndex_init_vram[] =                                  
     "``init_vram(dimensions, metric=DenseMetric.ANGULAR, quantization=Scalar.BF16, *, connectivity=0,\n" //
     "values_per_key=0, devices=None, gpu_class_ceiling=None, shard_capacity=0) -> DenseIndex``\n"        //
     "\n"                                                                                                 //
-    "Starts an empty, mutable graph on CUDA devices, one shard per named ordinal.\n"                     //
+    "Starts an empty, mutable graph on CUDA devices, one shard per named GPU.\n"                         //
     "Calls `usearch_dense_init_vram`.\n"                                                                 //
     "\n"                                                                                                 //
     "Entries are sharded and never replicated, so eight devices host eight slices of one\n"              //
@@ -333,7 +333,7 @@ static char const doc_DenseIndex_init_vram[] =                                  
     "  quantization (Scalar, optional): The stored scalar type. Defaults to `Scalar.BF16`.\n"            //
     "  connectivity (int, optional): Connections per node; 0 derives it from the geometry.\n"            //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                       //
-    "  devices (Sequence[int], optional): Device ordinals to shard across; None takes device\n"          //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to shard across; None takes device\n"   //
     "    zero.\n"                                                                                        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"       //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"                  //
@@ -352,7 +352,7 @@ static PyObject* DenseIndex_init_vram(PyTypeObject* type, PyObject* const* args,
     int gpu_class_ceiling = 0;
     if (geometry_parse("init_vram", args, positional_args_count, args_names_tuple, "devices", &devices_object,
                        &usearch_py_gpu_class, &gpu_class_ceiling, &geometry) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         return NULL;
 
     usearch_dense_index_t handle = NULL;
@@ -1100,7 +1100,8 @@ static char const doc_DenseIndex_search[] =                                     
     "  >>> index.reserve(1)\n"                                                                 //
     "  >>> query = array('d', [0.1, 0.2, 0.3, 0.4])\n"                                         //
     "  >>> index.insert([7], query)\n"                                                         //
-    "  >>> key, distance = index.search(query, 1)[0][0]\n"                                     //
+    "  >>> matches = index.search(query, 1)\n"                                                 //
+    "  >>> key, distance = matches[0][0]\n"                                                    //
     "  >>> int(key)\n"                                                                         //
     "  7";
 
@@ -1520,60 +1521,60 @@ static PyObject* DenseIndex_maxsim(PyObject* self, PyObject* const* args, Py_ssi
 
 #pragma region Composition
 
-static char const doc_DenseIndex_reshard[] =                                                     //
-    "``reshard(sources, targets, /, *, memory_domains=None, devices=None, paths=None,\n"         //
-    "shard_capacity=0, expansion_factor=0, memory_limit=0, seed=0, progress=None,\n"             //
-    "progress_steps=0, stats=None, plan=None) -> RefineReport``\n"                               //
-    "\n"                                                                                         //
-    "Moves the entries of `sources` into `targets`, keeping their links rather than\n"           //
-    "re-inserting their vectors, then runs a round on every target that took entries. Several\n" //
-    "sources into one target, itself among them, gather into it; one source into several\n"      //
-    "targets cuts it into one graph-local part per target; one index as its only source and\n"   //
-    "target recuts its own shards in place under the placement's `shard_capacity`. Every\n"      //
-    "index stays the caller's, and a source the targets do not name ends empty and live. The\n"  //
-    "receiver names where the call runs, and need not be among them. Readers of a RAM target\n"  //
-    "keep searching throughout, while a VRAM target admits no overlapping search.\n"             //
-    "\n"                                                                                         //
-    "The handler stops the closing rounds alone, never a move: a stop raises `CancelledError`\n" //
-    "with every entry moved, or, with a `plan`, leaves it live for the next call naming it to\n" //
-    "continue, until `reshard_plan_finish(plan)` closes it. Calls `usearch_dense_reshard`.\n"    //
-    "\n"                                                                                         //
-    "A live plan holds no index, so each index it names must outlive its finish.\n"              //
-    "\n"                                                                                         //
-    "Args:\n"                                                                                    //
-    "  sources (Sequence[DenseIndex]): The indexes whose entries move, each named once.\n"       //
-    "  targets (Sequence[DenseIndex]): The indexes they move into, each a source or empty.\n"    //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs of a RAM placement recut in\n"    //
-    "    place; None keeps the placement.\n"                                                     //
-    "  devices (Sequence[int], optional): Device ordinals of a VRAM placement; None keeps it.\n" //
-    "  paths (Sequence[str | bytes | PathLike], optional): Drives of an NVMe placement;\n"       //
-    "    None keeps it.\n"                                                                       //
-    "  shard_capacity (int, optional): Entries per shard of the RAM or VRAM placement; 0\n"      //
-    "    keeps the handle's own bound.\n"                                                        //
-    "  expansion_factor (int, optional): Breadth of any walk beside the rounds; 0 derives it.\n" //
-    "  memory_limit (int, optional): Bytes a loaded NVMe handle holds for the part it\n"         //
-    "    rewrites; 0 derives what rounds that part in RAM.\n"                                    //
-    "  seed (int, optional): Picks the part roots of a cut; equal seeds cut equally.\n"          //
-    "  progress (callable, optional): Called with (completed, total) units of each phase of\n"   //
-    "    the closing rounds; returning False stops them, None continues.\n"                      //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"      //
-    "  stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.\n"         //
-    "  plan (DenseReshardPlan, optional): The reshard to open or continue; None runs it to\n"    //
-    "    its end.\n"                                                                             //
-    "\n"                                                                                         //
-    "Returns:\n"                                                                                 //
-    "  RefineReport: What the closing rounds did to the graph, across the targets.\n"            //
-    "\n"                                                                                         //
-    "Example:\n"                                                                                 //
-    "  >>> from array import array\n"                                                            //
-    "  >>> base, donor = usearch.DenseIndex.init_ram(2), usearch.DenseIndex.init_ram(2)\n"       //
-    "  >>> base.reserve(1)\n"                                                                    //
-    "  >>> donor.reserve(1)\n"                                                                   //
-    "  >>> base.insert([1], array('d', [0.1, 0.2]))\n"                                           //
-    "  >>> donor.insert([2], array('d', [0.3, 0.4]))\n"                                          //
-    "  >>> pool = usearch.Executor.for_ram(threads=2)\n"                                         //
-    "  >>> _ = base.on(pool).reshard([base, donor], [base])\n"                                   //
-    "  >>> len(base), len(donor)\n"                                                              //
+static char const doc_DenseIndex_reshard[] =                                                            //
+    "``reshard(sources, targets, /, *, memory_domains=None, devices=None, paths=None,\n"                //
+    "shard_capacity=0, expansion_factor=0, memory_limit=0, seed=0, progress=None,\n"                    //
+    "progress_steps=0, stats=None, plan=None) -> RefineReport``\n"                                      //
+    "\n"                                                                                                //
+    "Moves the entries of `sources` into `targets`, keeping their links rather than\n"                  //
+    "re-inserting their vectors, then runs a round on every target that took entries. Several\n"        //
+    "sources into one target, itself among them, gather into it; one source into several\n"             //
+    "targets cuts it into one graph-local part per target; one index as its only source and\n"          //
+    "target recuts its own shards in place under the placement's `shard_capacity`. Every\n"             //
+    "index stays the caller's, and a source the targets do not name ends empty and live. The\n"         //
+    "receiver names where the call runs, and need not be among them. Readers of a RAM target\n"         //
+    "keep searching throughout, while a VRAM target admits no overlapping search.\n"                    //
+    "\n"                                                                                                //
+    "The handler stops the closing rounds alone, never a move: a stop raises `CancelledError`\n"        //
+    "with every entry moved, or, with a `plan`, leaves it live for the next call naming it to\n"        //
+    "continue, until `reshard_plan_finish(plan)` closes it. Calls `usearch_dense_reshard`.\n"           //
+    "\n"                                                                                                //
+    "A live plan holds no index, so each index it names must outlive its finish.\n"                     //
+    "\n"                                                                                                //
+    "Args:\n"                                                                                           //
+    "  sources (Sequence[DenseIndex]): The indexes whose entries move, each named once.\n"              //
+    "  targets (Sequence[DenseIndex]): The indexes they move into, each a source or empty.\n"           //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs of a RAM placement recut in\n"           //
+    "    place; None keeps the placement.\n"                                                            //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs of a VRAM placement; None keeps it.\n" //
+    "  paths (Sequence[str | bytes | PathLike], optional): Drives of an NVMe placement;\n"              //
+    "    None keeps it.\n"                                                                              //
+    "  shard_capacity (int, optional): Entries per shard of the RAM or VRAM placement; 0\n"             //
+    "    keeps the handle's own bound.\n"                                                               //
+    "  expansion_factor (int, optional): Breadth of any walk beside the rounds; 0 derives it.\n"        //
+    "  memory_limit (int, optional): Bytes a loaded NVMe handle holds for the part it\n"                //
+    "    rewrites; 0 derives what rounds that part in RAM.\n"                                           //
+    "  seed (int, optional): Picks the part roots of a cut; equal seeds cut equally.\n"                 //
+    "  progress (callable, optional): Called with (completed, total) units of each phase of\n"          //
+    "    the closing rounds; returning False stops them, None continues.\n"                             //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"             //
+    "  stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.\n"                //
+    "  plan (DenseReshardPlan, optional): The reshard to open or continue; None runs it to\n"           //
+    "    its end.\n"                                                                                    //
+    "\n"                                                                                                //
+    "Returns:\n"                                                                                        //
+    "  RefineReport: What the closing rounds did to the graph, across the targets.\n"                   //
+    "\n"                                                                                                //
+    "Example:\n"                                                                                        //
+    "  >>> from array import array\n"                                                                   //
+    "  >>> base, donor = usearch.DenseIndex.init_ram(2), usearch.DenseIndex.init_ram(2)\n"              //
+    "  >>> base.reserve(1)\n"                                                                           //
+    "  >>> donor.reserve(1)\n"                                                                          //
+    "  >>> base.insert([1], array('d', [0.1, 0.2]))\n"                                                  //
+    "  >>> donor.insert([2], array('d', [0.3, 0.4]))\n"                                                 //
+    "  >>> pool = usearch.Executor.for_ram(threads=2)\n"                                                //
+    "  >>> _ = base.on(pool).reshard([base, donor], [base])\n"                                          //
+    "  >>> len(base), len(donor)\n"                                                                     //
     "  (2, 0)";
 
 /** A @c usearch_dense_reshard call and the placements it passes, inside the record's arguments. */
@@ -1654,7 +1655,7 @@ static PyObject* DenseIndex_reshard(PyObject* self, PyObject* const* args, Py_ss
         indexes_from_object(targets_object, "targets", &call->holds.targets, &call->blocks[1], &targets_count) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", (int32_t**)&call->blocks[2],
                                         &memory_domains_count) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", (int32_t**)&call->blocks[3], &devices_count) != 0 ||
+        usearch_py_devices_from_object(devices_object, (int32_t**)&call->blocks[3], &devices_count) != 0 ||
         usearch_py_paths_from_object(paths_object, &call->paths) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         plan_parse(call, plan_object, &DenseReshardPlanType) != 0)
@@ -2454,9 +2455,11 @@ static char const doc_DenseIndex_search_stream[] =                              
     "  >>> index.reserve(1)\n"                                                               //
     "  >>> index.insert([5], array('d', [0.1, 0.2]))\n"                                      //
     "  >>> stream, arena = index.search_stream(array('d', [0.1, 0.2])), usearch.Arena()\n"   //
-    "  >>> [int(match.key) for match in stream.next(4, arena)[0]]\n"                         //
+    "  >>> pulled = stream.next(4, arena)\n"                                                 //
+    "  >>> [int(match.key) for match in pulled[0]]\n"                                        //
     "  [5]\n"                                                                                //
-    "  >>> len(stream.next(4, arena)[0])\n"                                                  //
+    "  >>> drained = stream.next(4, arena)\n"                                                //
+    "  >>> len(drained[0])\n"                                                                //
     "  0";
 
 static PyObject* DenseIndex_search_stream(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -2830,7 +2833,7 @@ static char const doc_DenseIndex_load_vram[] =                                  
     "\n"                                                                                            //
     "Args:\n"                                                                                       //
     "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                     //
-    "  devices (Sequence[int], optional): Device ordinals to place the parts on.\n"                 //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place the parts on.\n"          //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"  //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"             //
     "  executor (Executor, optional): The streams the upload runs on, one per device; None\n"       //
@@ -2858,7 +2861,7 @@ static PyObject* DenseIndex_load_vram(PyTypeObject* type, PyObject* const* args,
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
                    &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_dense_index_t handle = NULL;
@@ -2897,7 +2900,7 @@ static char const doc_DenseIndex_load_vram_buffer[] =                           
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  buffer (buffer): One serialized monolith.\n"                                                //
-    "  devices (Sequence[int], optional): Device ordinals to place shards on.\n"                   //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place shards on.\n"            //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
     "  executor (Executor, optional): The streams the upload runs on, one per device; None\n"      //
@@ -2925,7 +2928,7 @@ static PyObject* DenseIndex_load_vram_buffer(PyTypeObject* type, PyObject* const
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
                    &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
         checkpoint_view(buffer_object, &backing) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_dense_index_t handle = NULL;

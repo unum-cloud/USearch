@@ -37,8 +37,8 @@ from usearch.keys import integers_to_keys, keys_to_integers
 
 def test_capabilities_are_reported():
     """Both capability probes answer, whatever this machine turns out to be."""
-    assert isinstance(usearch.capabilities_compiled(), str)
-    assert isinstance(usearch.capabilities_available(), str)
+    assert isinstance(usearch.capabilities_compiled, str)
+    assert isinstance(usearch.capabilities_available, str)
 
 
 @pytest.mark.parametrize(
@@ -54,9 +54,8 @@ def test_capabilities_are_reported():
 )
 def test_compiled_members_are_enum_values(compiled, members: type[IntEnum]):
     """Each bit a member mask sets is the value of a member its enum names."""
-    mask = compiled()
-    assert isinstance(mask, int)
-    assert mask & ~sum(1 << member for member in members) == 0
+    assert isinstance(compiled, int)
+    assert compiled & ~sum(1 << member for member in members) == 0
 
 
 def test_extension_names_itself():

@@ -202,8 +202,7 @@ def test_sequence_search_finds_the_inserted_entry():
     index.insert([1, 2, 3], ["kitten", b"sitting", bytearray(b"mitten")])
     assert len(index) == index.describe().size == 3
     matches = index.search(["sitting"], 1, Arena())
-    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [2]
-    assert np.asarray(matches.distances)[0, 0] == 0
+    assert [(int(match.key), match.distance) for match in matches[0]] == [(2, 0)]
 
 
 def nucleotide_similarities(match: int, near: int) -> npt.NDArray[np.int8]:
@@ -222,8 +221,8 @@ def test_sequence_overlap_scores_the_reverse_complement():
     reads = [b"ACGTTGCAAGGCTTAACCGGTTACGATCGA", b"GGCTTAACCGGTTACGATCGATTTGCAGCA", b"T" * 30]
     index.insert([1, 2, 3], reads)
     matches = index.search([b"TGCTGCAAATCGATCGTAACCGGTTAAGCC"], 2, Arena())
-    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist()[0] == 2
-    assert np.asarray(matches.distances)[0, 0] == 0
+    nearest = matches[0][0]
+    assert (int(nearest.key), nearest.distance) == (2, 0)
 
 
 @requires_member(SequenceMetric.PROTEIN_ALIGNMENT)
@@ -232,9 +231,9 @@ def test_sequence_alignment_ranks_by_similarities():
     index = SequenceIndex.init_ram(SequenceMetric.PROTEIN_ALIGNMENT, similarities=nucleotide_similarities(4, 3), gap=4)
     index.insert([1, 2], [b"GCGTTGCAACGT", b"CCGTTGCAACGT"])
     matches = index.search([b"ACGTTGCAACGT"], 2, Arena())
-    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [1, 2]
-    distances = np.asarray(matches.distances)[0]
-    assert distances[0] < distances[1]
+    nearest, next_nearest = matches[0]
+    assert (int(nearest.key), int(next_nearest.key)) == (1, 2)
+    assert nearest.distance < next_nearest.distance
 
 
 @requires_member(SequenceMetric.UTF8_CONTAINMENT)
@@ -246,7 +245,7 @@ def test_sequence_containment_finds_the_holding_text():
         ["The Quick Brown Fox jumps over the lazy dog", "a journey of a thousand miles begins with a single step"],
     )
     matches = index.search(["BROWN FOX JUMPS"], 2, Arena())
-    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist()[0] == 1
+    assert int(matches[0][0].key) == 1
     with pytest.raises(Error):
         SequenceIndex.init_ram(SequenceMetric.UTF8_CONTAINMENT, similarities=nucleotide_similarities(2, 0), gap=2)
 
@@ -261,7 +260,7 @@ def test_shapes_search_finds_the_inserted_entry(seed: int):
     assert len(index) == index.describe().size == 3
     assert index.describe().total_points == 27
     matches = index.search(shapes[2], 1, Arena())
-    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [3]
+    assert [int(match.key) for match in matches[0]] == [3]
 
 
 @requires_member(GeospatialRelation.NEAR)
@@ -272,8 +271,7 @@ def test_geospatial_search_finds_the_inserted_entry():
     index.insert([1, 2, 3], batch)
     assert len(index) == index.describe().size == 3
     matches = index.search(batch[1], 1, Arena(), relation=GeospatialRelation.NEAR)
-    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [2]
-    assert np.asarray(matches.distances)[0, 0] == 0
+    assert [(int(match.key), match.distance) for match in matches[0]] == [(2, 0)]
 
 
 @requires_member(GeospatialRelation.NEAR)
@@ -498,7 +496,8 @@ def test_terrain_blocks_the_sight_lines_it_crosses():
 
     def fill(first_row: int, first_column: int, window: memoryview) -> None:
         rows, columns = window.shape
-        np.asarray(window)[:] = grid[first_row : first_row + rows, first_column : first_column + columns]
+        heights = np.asarray(window)
+        heights[:] = grid[first_row : first_row + rows, first_column : first_column + columns]
 
     filled = {**ridged, "callback": fill, "rows": grid.shape[0], "columns": grid.shape[1]}
     ridged["heights"] = grid

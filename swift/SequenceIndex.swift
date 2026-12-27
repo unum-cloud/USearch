@@ -19,7 +19,7 @@ import USearchC
 public struct SequenceMetric: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_sequence_metric_t
-    /// The number the library gives this metric, its bit in `sequenceMetricsCompiled()`.
+    /// The number the library gives this metric, its bit in `sequenceMetricsCompiled`.
     public var code: UInt64 { UInt64(raw.rawValue) }
 
     /// No metric named - an unset field, refused by every constructor.

@@ -727,7 +727,8 @@ extern fn usearch_shapes_describe(arguments: *usearch_shapes_describe_t) void;
 /// defer arena.deinit();
 /// const probe = [_][3]f32{ .{ 0, 0, 0 }, .{ 1, 0, 0 } };
 /// const matches = try index.search(try .of([3]f32, u64, &probe, &.{ 0, 2 }), 1, &arena, .{});
-/// const nearest = (try matches.query(0)).keys[0];
+/// const hits = try matches.query(0);
+/// const nearest = hits.keys[0];
 /// ```
 pub const ShapesIndex = extern struct {
     /// The opaque `usearch_shapes_index_t` the ABI hands back.
@@ -1547,7 +1548,10 @@ test "shapes of different point counts share one tape, and each finds itself fir
     var arena: Arena = try .init(executor);
     defer arena.deinit();
     const matches = try index.on(executor).search(try .of([3]f32, u64, &cloud, &offsets), 1, &arena, .{});
-    for (keys, 0..) |key, query| try std.testing.expectEqual(key, (try matches.query(query)).keys[0]);
+    for (keys, 0..) |key, query| {
+        const hits = try matches.query(query);
+        try std.testing.expectEqual(key, hits.keys[0]);
+    }
 
     try std.testing.expectEqual(ShapesKeyStats{ .entries = 1, .total_points = 9, .largest_points = 9 }, try index.on(executor).count(keys[1]));
     try std.testing.expectEqual(true, try index.contains(keys[2]));

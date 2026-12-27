@@ -419,7 +419,7 @@ napi_value usearch_js_scalars(napi_env env);
 size_t usearch_js_row_bytes(usearch_scalar_t scalar, size_t columns);
 
 /**
- *  @brief Reads NUMA node IDs or device ordinals from an array of numbers.
+ *  @brief Reads NUMA node IDs or GPU positions from an array of numbers.
  *
  *  A residency arm views its array only for the length of one factory call, so the
  *  allocation lives no longer than the constructor that made it.
@@ -590,6 +590,12 @@ napi_value usearch_js_capabilities_compiled(napi_env env, napi_callback_info inf
 
 /** Answers with the kernel families this machine can run, and dispatch picks from. */
 napi_value usearch_js_capabilities_available(napi_env env, napi_callback_info info);
+
+/** Answers with every GPU this process can drive, NVIDIA devices first, then AMD, then Apple. */
+napi_value usearch_js_gpu_devices(napi_env env, napi_callback_info info);
+
+/** Answers with the position in the device listing of the GPU a name like @c "cuda:0" spells. */
+napi_value usearch_js_device_from_name(napi_env env, napi_callback_info info);
 
 /** Answers with the dense storage dtypes this build holds, bit @c n for scalar value @c n. */
 napi_value usearch_js_dense_dtypes_compiled(napi_env env, napi_callback_info info);

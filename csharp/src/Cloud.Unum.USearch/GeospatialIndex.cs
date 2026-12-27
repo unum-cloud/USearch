@@ -325,7 +325,7 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <summary>Creates an empty, mutable geospatial index in device memory. Calls
     /// <c>usearch_geospatial_init_vram</c>.</summary>
     /// <param name="options">The terrain and the graph's bounds.</param>
-    /// <param name="devices">Device ordinals to place one shard on apiece; empty derives one.</param>
+    /// <param name="devices">GPU positions to place one shard on apiece; empty derives one.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The new index.</returns>
     public static GeospatialIndex InitVram(

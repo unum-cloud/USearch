@@ -885,7 +885,7 @@ pub struct DenseLoadVramConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload runs on; `None` uploads on the default stream of each device.
     pub executor: Option<&'config Executor>,
-    /// Device ordinals to place the parts on, part `p` loading whole into device `p` modulo
+    /// GPU positions to place the parts on, part `p` loading whole into device `p` modulo
     /// their count; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
@@ -975,7 +975,7 @@ pub struct DenseLoadVramBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload runs on; `None` uploads on the default stream of each device.
     pub executor: Option<&'config Executor>,
-    /// Device ordinals to place shards on, the monolith loading whole into the first; empty
+    /// GPU positions to place shards on, the monolith loading whole into the first; empty
     /// takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
@@ -1269,7 +1269,7 @@ pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan<'con
     pub targets: &'config [&'config DenseIndex],
     /// NUMA node IDs of a RAM placement recut in place; `None` keeps the placement.
     pub memory_domains: Option<&'config [i32]>,
-    /// Device ordinals of a VRAM placement recut in place; `None` keeps it.
+    /// GPU positions of a VRAM placement recut in place; `None` keeps it.
     pub devices: Option<&'config [i32]>,
     /// Drives of an NVMe placement recut in place; `None` keeps it.
     pub paths: Option<&'config [&'config Path]>,
@@ -3323,9 +3323,8 @@ mod tests {
 
     /// The rows a `get` exported, laid end to end.
     fn flattened<Value: Element>(rows: MatrixView<'_, Value>) -> Vec<Value> {
-        (0..rows.shape()[0])
-            .flat_map(|row| rows.slice_leading(row).unwrap().as_contiguous_slice().unwrap().to_vec())
-            .collect()
+        let &[count, ..] = rows.shape() else { return Vec::new() };
+        (0..count).flat_map(|row| rows.slice_leading(row).unwrap().as_contiguous_slice().unwrap().to_vec()).collect()
     }
 
     /// The spacing of bf16 values at one, the suites' stored kind.
@@ -3494,11 +3493,8 @@ mod tests {
         let found = index.get::<f32>(keys[1], &mut arena).unwrap();
         assert_eq!(found.view().unwrap().shape(), &[1, DIMENSIONS]);
         assert_eq!(flattened(found.view().unwrap()), [0.0, 1.0, 0.0, 0.0]);
-        assert_eq!(
-            index.get::<f32>(Key::from(7u64), &mut arena).unwrap().view().unwrap().shape()[0],
-            0,
-            "an absent key yields no rows"
-        );
+        let absent = index.get::<f32>(Key::from(7u64), &mut arena).unwrap();
+        assert!(flattened(absent.view().unwrap()).is_empty(), "an absent key yields no rows");
     }
 
     /// An empty batch is a shape rather than a mistake, so it publishes nothing and reports no

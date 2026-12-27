@@ -226,6 +226,23 @@ public static partial class Names
         return read;
     }
 
+    /// <summary>Reads a GPU's position in <see cref="USearchCapabilities.GpuDevices"/>, which
+    /// <see cref="Executor.ForVram"/> takes, from its vendor's name for it. Calls
+    /// <c>usearch_device_from_name</c>.</summary>
+    /// <param name="name"><c>cuda:N</c>, <c>rocm:N</c> or <c>metal:N</c>, where <c>N</c> is the
+    /// device's ordinal in that vendor's runtime.</param>
+    /// <returns>The device's position.</returns>
+    /// <exception cref="USearchException"><see cref="Status.InvalidArgument"/> on any other spelling,
+    /// and <see cref="Status.Device"/> on a device this process cannot drive.</exception>
+    public static int DeviceFromName(string name)
+    {
+        int device = default;
+        Status status = Read(name, view => usearch_device_from_name(view, out device));
+        return status == Status.Success
+            ? device
+            : throw new USearchException(status, $"\"{name}\" spells no GPU this process drives");
+    }
+
     /// <summary>Copies a static spelling out of the library.</summary>
     private static string Spelled(IntPtr spelling) => Marshal.PtrToStringUTF8(spelling) ?? string.Empty;
 
@@ -1134,6 +1151,17 @@ public enum GpuVendor : int
     Apple = 3,
 }
 
+/// <summary>One GPU this process can drive, which every VRAM placement names by its position in
+/// <see cref="USearchCapabilities.GpuDevices"/>. Mirrors <c>usearch_gpu_device_t</c>.</summary>
+/// <param name="Vendor">The vendor whose runtime drives the device.</param>
+/// <param name="VendorOrdinal">The device's ordinal in its vendor's runtime.</param>
+/// <param name="GpuClass">The class whose kernels run on it; null for one this build has no kernels for.</param>
+/// <param name="ComputeUnits">Streaming multiprocessors, compute units or GPU cores.</param>
+/// <param name="MemoryBytes">Device memory in bytes, or the working set Metal recommends.</param>
+/// <param name="Name">The vendor's own name for the device.</param>
+public readonly record struct GpuDevice(
+    GpuVendor Vendor, int VendorOrdinal, GPUClass? GpuClass, int ComputeUnits, long MemoryBytes, string Name);
+
 /// <summary>Whether host code may read an arena's pages. Mirrors <c>usearch_host_access_t</c>.</summary>
 public enum HostAccess : int
 {
@@ -1264,8 +1292,8 @@ public enum NVMeClass : int
 /// that spawns rather than hidden in a constructor.
 /// <para>
 /// One factory per C constructor, each taking only what its own hardware has: host workers and
-/// memory domains for RAM, one submission ring apiece per device path for NVMe, and device
-/// ordinals with optional caller's streams for VRAM, where a single host thread drives one stream
+/// memory domains for RAM, one submission ring apiece per device path for NVMe, and GPU
+/// positions with optional caller's streams for VRAM, where a single host thread drives one stream
 /// per device and there is no thread count to name.
 /// The kind must match the residency of every handle the executor drives, and a mismatch fails
 /// the call with <see cref="Status.Device"/>.
@@ -1398,8 +1426,9 @@ public sealed unsafe class Executor : IDisposable
     /// executor, all of them driven by the one host thread that calls the verbs - which is why
     /// this factory takes no thread count. Calls <c>usearch_executor_for_vram</c>.
     /// </summary>
-    /// <param name="devices">Device ordinals to place shards on, NVIDIA first, then AMD, then Apple;
-    /// empty drives every listed device of the first vendor with a known class.</param>
+    /// <param name="devices">Positions in <see cref="USearchCapabilities.GpuDevices"/>, as
+    /// <see cref="Names.DeviceFromName"/> reads them; empty drives every listed device of the first
+    /// vendor with a known class.</param>
     /// <param name="streams">The caller's streams to adopt, one per device in that order, an
     /// <c>id&lt;MTLCommandQueue&gt;</c> on Apple: a CUDA or HIP stream becomes the executor's, which
     /// destroys it when disposed, and a Metal queue is retained, the executor releasing its own
@@ -1874,47 +1903,71 @@ internal static unsafe class Calls
 /// </summary>
 public static class USearchCapabilities
 {
-    /// <summary>Reports the version of the linked library. Calls <c>usearch_version_name</c>.</summary>
-    /// <returns>The version string.</returns>
-    public static string Version() => Marshal.PtrToStringUTF8(usearch_version_name()) ?? "unknown";
+    /// <summary>The version of the linked library. Calls <c>usearch_version_name</c>.</summary>
+    public static string Version => Marshal.PtrToStringUTF8(usearch_version_name()) ?? "unknown";
 
-    /// <summary>Lists the hardware capabilities the linked binary was compiled with, comma separated.
+    /// <summary>The hardware capabilities the linked binary was compiled with, comma separated.
     /// Calls <c>usearch_capabilities_compiled</c>.</summary>
-    /// <returns>The capability names.</returns>
-    public static string CapabilitiesCompiled() =>
+    public static string CapabilitiesCompiled =>
         Marshal.PtrToStringUTF8(usearch_capabilities_compiled()) ?? "serial";
 
     /// <summary>A mask of the dense storage scalars the linked binary was compiled with, bit <c>n</c> set for
     /// the <see cref="Scalar"/> of value <c>n</c>; every other scalar is refused as
     /// <see cref="Status.Unsupported"/>.</summary>
-    /// <returns>The mask of compiled scalars.</returns>
-    public static ulong DenseDTypesCompiled() => usearch_dense_dtypes_compiled();
+    public static ulong DenseDTypesCompiled => usearch_dense_dtypes_compiled();
 
     /// <summary>A mask of the shapes metrics the linked binary was compiled with, bit <c>n</c> set for the
     /// <see cref="ShapesMetric"/> of value <c>n</c>; zero when it leaves shapes out.</summary>
-    /// <returns>The mask of compiled metrics.</returns>
-    public static ulong ShapesMetricsCompiled() => usearch_shapes_metrics_compiled();
+    public static ulong ShapesMetricsCompiled => usearch_shapes_metrics_compiled();
 
     /// <summary>A mask of the shapes storage widths the linked binary was compiled with, bit <c>n</c> set for
     /// the <see cref="Scalar"/> of value <c>n</c>; zero when it leaves shapes out.</summary>
-    /// <returns>The mask of compiled widths.</returns>
-    public static ulong ShapesDTypesCompiled() => usearch_shapes_dtypes_compiled();
+    public static ulong ShapesDTypesCompiled => usearch_shapes_dtypes_compiled();
 
     /// <summary>A mask of the sequence metrics the linked binary was compiled with, bit <c>n</c> set for the
     /// <see cref="SequenceMetric"/> of value <c>n</c>; zero when it leaves sequences out.</summary>
-    /// <returns>The mask of compiled metrics.</returns>
-    public static ulong SequenceMetricsCompiled() => usearch_sequence_metrics_compiled();
+    public static ulong SequenceMetricsCompiled => usearch_sequence_metrics_compiled();
 
     /// <summary>A mask of the geospatial relations the linked binary was compiled with, bit <c>n</c> set for
     /// the <see cref="GeospatialRelation"/> of value <c>n</c>; zero when it leaves geospatial indexes out.</summary>
-    /// <returns>The mask of compiled relations.</returns>
-    public static ulong GeospatialRelationsCompiled() => usearch_geospatial_relations_compiled();
+    public static ulong GeospatialRelationsCompiled => usearch_geospatial_relations_compiled();
 
-    /// <summary>Lists the hardware capabilities the current machine offers at runtime, comma separated.
+    /// <summary>The hardware capabilities the current machine offers at runtime, comma separated.
     /// Calls <c>usearch_capabilities_available</c>.</summary>
-    /// <returns>The capability names.</returns>
-    public static string CapabilitiesAvailable() =>
+    public static string CapabilitiesAvailable =>
         Marshal.PtrToStringUTF8(usearch_capabilities_available()) ?? "serial";
+
+    /// <summary>Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at
+    /// the position a VRAM placement names it by; empty on a machine without GPUs. Each read opens
+    /// every GPU it lists. Calls <c>usearch_gpu_devices</c>.</summary>
+    /// <exception cref="USearchException">A vendor's runtime is present but refuses the listing.</exception>
+    public static unsafe GpuDevice[] GpuDevices
+    {
+        get
+        {
+            NativeOutcome outcome = default;
+            nuint count = 0;
+            NativeGpuDevices arguments = new() { Outcome = &outcome, DevicesCount = &count };
+            usearch_gpu_devices(&arguments);
+            outcome.ThrowIfFailed();
+            NativeGpuDevice[] listed = new NativeGpuDevice[count];
+            fixed (NativeGpuDevice* devices = listed)
+            {
+                arguments.Devices = devices;
+                arguments.DevicesCapacity = count;
+                usearch_gpu_devices(&arguments);
+            }
+
+            outcome.ThrowIfFailed();
+            return Array.ConvertAll(listed, device => new GpuDevice(
+                device.Vendor,
+                (int)device.VendorOrdinal,
+                device.GpuClass == 0 ? null : (GPUClass)device.GpuClass,
+                (int)device.ComputeUnits,
+                (long)device.MemoryBytes,
+                Marshal.PtrToStringUTF8((IntPtr)device.Name) ?? string.Empty));
+        }
+    }
 }
 
 #endregion Introspection
@@ -2052,10 +2105,10 @@ internal struct NativeRamOptions
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeVramOptions
 {
-    /// <summary>Device ordinals to place shards on; null puts an index on device zero and an
+    /// <summary>GPU positions to place shards on; null puts an index on device zero and an
     /// executor on every listed device of the first vendor with a known class.</summary>
     public IntPtr Devices;
-    /// <summary>How many ordinals the list holds; zero derives.</summary>
+    /// <summary>How many devices the list holds; zero derives.</summary>
     public nuint DevicesCount;
 }
 
@@ -2116,6 +2169,28 @@ internal unsafe struct NativeExecutorForVram
     public int GpuClassCeiling;
     public IntPtr Streams;
     public nuint ScratchLimit;
+}
+
+/// <summary>One listed GPU, laid out as <c>usearch_gpu_device_t</c>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeGpuDevice
+{
+    public GpuVendor Vendor;
+    public uint VendorOrdinal;
+    public int GpuClass;
+    public uint ComputeUnits;
+    public ulong MemoryBytes;
+    public fixed byte Name[64];
+}
+
+/// <summary>The arguments of <c>usearch_gpu_devices</c>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeGpuDevices
+{
+    public NativeOutcome* Outcome;
+    public NativeGpuDevice* Devices;
+    public nuint DevicesCapacity;
+    public nuint* DevicesCount;
 }
 
 /// <summary>The arguments of <c>usearch_executor_for_nvme</c>.</summary>
@@ -2246,6 +2321,10 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial Status usearch_device_from_name(NativeBytesView name, out int device);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial IntPtr usearch_status_name(Status status);
 
     [LibraryImport(LibraryName)]
@@ -2307,6 +2386,10 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_executor_for_vram(NativeExecutorForVram* arguments);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_gpu_devices(NativeGpuDevices* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

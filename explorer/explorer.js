@@ -253,7 +253,10 @@ export async function explore(elements, parameters) {
   /** @param {number} ordinal */
   const bytesOf = (ordinal) => keyBytes.slice(ordinal * 16, ordinal * 16 + 16);
   /** @param {string} name */
-  const firstOrdinal = (name) => ordinalsByKey.get(name)?.[0];
+  const firstOrdinal = (name) => {
+    const known = ordinalsByKey.get(name);
+    return known?.[0];
+  };
   /** @param {number} ordinal */
   const labelOf = (ordinal) => {
     const text = keyText(keyBytes, ordinal * 16);
@@ -989,8 +992,8 @@ export async function explore(elements, parameters) {
     const down = y - cssHeight() / 2;
     // The point under the cursor stays there, at the depth of the last node found near the pointer, so zooming into a
     // surface lands on it rather than inside it.
-    const depth = pointerAnchor ? screenOf(pointerAnchor)[2] : 0;
-    const sight = rotationOf(camera)[2];
+    const [, , depth] = pointerAnchor ? screenOf(pointerAnchor) : [0, 0, 0];
+    const [, , sight] = rotationOf(camera);
     const before = alongView(camera, right, down);
     const target = camera.center.map((value, axis) => value + before[axis] + depth * sight[axis]);
     camera.scale = Math.max(1e-3, Math.min(1e7, camera.scale * factor));
@@ -1026,8 +1029,8 @@ export async function explore(elements, parameters) {
     frame.setPointerCapture(event.pointerId);
     const [x, y] = local(event);
     const hovered = hover ? positions.get(hover.node) : null;
-    const onNode =
-      hover && hovered && Math.hypot(screenOf(hovered)[0] - x, screenOf(hovered)[1] - y) <= pickRadiusPixels;
+    const [hoveredX, hoveredY] = hovered ? screenOf(hovered) : [Infinity, Infinity];
+    const onNode = hover && hovered && Math.hypot(hoveredX - x, hoveredY - y) <= pickRadiusPixels;
     const node = event.altKey && onNode && hover ? hover.node : null;
     drag = { x, y, lastX: x, lastY: y, moved: false, node, panning: event.shiftKey || event.button === 2 };
   });

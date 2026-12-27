@@ -91,7 +91,8 @@ def exact_matches(vectors, queries, wanted: int, *, metric: DenseMetric = DenseM
         scores = np.asarray(nk.cdist(queries[start : start + block], vectors, metric_name, out_dtype="float64"))
         if metric in _DESCENDING_METRICS:
             np.negative(scores, out=scores)
-        candidates = np.argpartition(scores, wanted - 1, axis=1)[:, :wanted]
+        partitioned = np.argpartition(scores, wanted - 1, axis=1)
+        candidates = partitioned[:, :wanted]
         ordering = np.take_along_axis(scores, candidates, axis=1).argsort(axis=1)
         matches[start : start + block] = np.take_along_axis(candidates, ordering, axis=1)
     return matches
@@ -181,7 +182,8 @@ def self_recall(
         vectors = None if vectors is None else vectors[chosen]
     if vectors is None:
         # `get` answers every entry under a key; one row each keeps queries aligned with keys.
-        vectors = np.stack([np.array(receiver.get(key, arena))[0] for key in keys])
+        entries = (np.array(receiver.get(key, arena)) for key in keys)
+        vectors = np.stack([rows[0] for rows in entries])
 
     stats = DenseTraversalStats() if stats is None else stats
     matches = receiver.search(vectors, count, arena, expansion_factor=expansion_factor, stats=stats)
@@ -189,7 +191,8 @@ def self_recall(
     # All sixteen bytes take part, as string and UUID identities have no integer form.
     expected = np.ascontiguousarray(keys).view(np.uint64)
     found = np.ascontiguousarray(matches.keys).view(np.uint64)
-    returned = np.arange(found.shape[1]) < np.asarray(matches.counts)[:, None]
+    counts = np.asarray(matches.counts)
+    returned = np.arange(found.shape[1]) < counts[:, None]
     count_matches = int(((found == expected[:, None]).all(axis=2) & returned).any(axis=1).sum())
 
     return SearchStats(

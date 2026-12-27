@@ -2587,8 +2587,9 @@ void test_sequence_saves_and_loads_a_file(void) {
                                                         .written = &written,
                                                         .arena = arena});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        expect_at(written == 1 && offsets_of(got)[1] - offsets_of(got)[0] == 7 &&
-                      memcmp(usearch_advance_bytes_const_(got.data, offsets_of(got)[0]), "sitting", 7) == 0,
+        size_t const* const got_offsets = offsets_of(got);
+        expect_at(written == 1 && got_offsets[1] - got_offsets[0] == 7 &&
+                      memcmp(usearch_advance_bytes_const_(got.data, got_offsets[0]), "sitting", 7) == 0,
                   __FILE__, __LINE__, "Get hands the stored bytes back");
         if (reloaded) break;
 
@@ -2721,10 +2722,10 @@ void test_sequence_saves_and_loads_a_file(void) {
                                                         .written = &viewed_written,
                                                         .arena = arena});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        expect_at(
-            viewed_written == 1 && offsets_of(viewed_got)[1] - offsets_of(viewed_got)[0] == 7 &&
-                memcmp(usearch_advance_bytes_const_(viewed_got.data, offsets_of(viewed_got)[0]), "sitting", 7) == 0,
-            __FILE__, __LINE__, "A view from storage hands the stored bytes back");
+        size_t const* const viewed_offsets = offsets_of(viewed_got);
+        expect_at(viewed_written == 1 && viewed_offsets[1] - viewed_offsets[0] == 7 &&
+                      memcmp(usearch_advance_bytes_const_(viewed_got.data, viewed_offsets[0]), "sitting", 7) == 0,
+                  __FILE__, __LINE__, "A view from storage hands the stored bytes back");
         usearch_sequence_refine(
             &(usearch_sequence_refine_t) {.index = viewed, .executor = storage, .outcome = &outcome});
         expect_at(outcome.status == usearch_status_read_only_k, __FILE__, __LINE__,
@@ -3340,9 +3341,10 @@ void test_shapes_saves_and_loads_a_file(void) {
                                                     .arena = arena,
                                                     .outputs_scalar = usearch_scalar_f32_k});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        expect_at(written == 1 && offsets_of(got)[1] - offsets_of(got)[0] == 4, __FILE__, __LINE__,
+        size_t const* const got_offsets = offsets_of(got);
+        expect_at(written == 1 && got_offsets[1] - got_offsets[0] == 4, __FILE__, __LINE__,
                   "Get hands every point back");
-        float const* const exported = (float const*)got.data + offsets_of(got)[0] * 3;
+        float const* const exported = (float const*)got.data + got_offsets[0] * 3;
         for (size_t coordinate = 0; coordinate != 12; ++coordinate)
             expect_at(fabsf(exported[coordinate] - points[24 + coordinate]) < 1e-6f, __FILE__, __LINE__,
                       "Get hands the stored pose back");
@@ -3438,9 +3440,10 @@ void test_shapes_saves_and_loads_a_file(void) {
                                                     .arena = arena,
                                                     .outputs_scalar = usearch_scalar_f32_k});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        expect_at(viewed_written == 1 && offsets_of(viewed_got)[1] - offsets_of(viewed_got)[0] == 4, __FILE__, __LINE__,
+        size_t const* const viewed_offsets = offsets_of(viewed_got);
+        expect_at(viewed_written == 1 && viewed_offsets[1] - viewed_offsets[0] == 4, __FILE__, __LINE__,
                   "A view from storage hands every point back");
-        float const* const viewed_points = (float const*)viewed_got.data + offsets_of(viewed_got)[0] * 3;
+        float const* const viewed_points = (float const*)viewed_got.data + viewed_offsets[0] * 3;
         for (size_t coordinate = 0; coordinate != 12; ++coordinate)
             expect_at(fabsf(viewed_points[coordinate] - points[24 + coordinate]) < 1e-6f, __FILE__, __LINE__,
                       "A view from storage hands the stored pose back");
@@ -5589,6 +5592,47 @@ static int shapes_metric_from_name(usearch_bytes_view_t name) {
     return usearch_shapes_metric_from_name(name, &metric) == usearch_status_success_k ? (int)metric : -1;
 }
 
+/** Every listed GPU answers to its vendor's name, and a name of none leaves the output be. */
+void test_gpu_names_read_as_positions(void) {
+    usearch_outcome_t outcome = {0};
+    usearch_gpu_device_t devices[8];
+    size_t devices_count = 0;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
+                                                  .devices = devices,
+                                                  .devices_capacity = 8,
+                                                  .devices_count = &devices_count});
+    expect_at(!outcome.message, __FILE__, __LINE__, outcome.message);
+    for (size_t position = 0; position != devices_count && position != 8; ++position) {
+        char const* const runtime = devices[position].vendor == usearch_gpu_vendor_nvidia_k ? "cuda"
+                                    : devices[position].vendor == usearch_gpu_vendor_amd_k  ? "rocm"
+                                                                                            : "metal";
+        char name[32];
+        int32_t named = -1;
+        snprintf(name, sizeof(name), "%s:%u", runtime, devices[position].vendor_ordinal);
+        usearch_status_t const read = usearch_device_from_name((usearch_bytes_view_t) {(uint8_t*)name, strlen(name)},
+                                                               &named);
+        expect_at(read == usearch_status_success_k && named == (int32_t)position, __FILE__, __LINE__, name);
+    }
+
+    char const* const malformed[] = {"",        "cuda",   "cuda:", "cuda:-1", "cuda:+1",
+                                     "cuda:1 ", "CUDA:0", "gpu:0", "0",       "cuda:99999999999999999999x"};
+    char const* const absent[] = {"cuda:4096", "rocm:4096", "metal:4096", "cuda:99999999999999999999"};
+    int32_t untouched = 7;
+    for (size_t name = 0; name != sizeof(malformed) / sizeof(malformed[0]); ++name)
+        expect_at(
+            usearch_device_from_name((usearch_bytes_view_t) {(uint8_t const*)malformed[name], strlen(malformed[name])},
+                                     &untouched) == usearch_status_invalid_argument_k,
+            __FILE__, __LINE__, malformed[name]);
+    for (size_t name = 0; name != sizeof(absent) / sizeof(absent[0]); ++name)
+        expect_at(usearch_device_from_name((usearch_bytes_view_t) {(uint8_t const*)absent[name], strlen(absent[name])},
+                                           &untouched) == usearch_status_device_k,
+                  __FILE__, __LINE__, absent[name]);
+    expect_at(usearch_device_from_name((usearch_bytes_view_t) {(uint8_t const*)"cuda:0", 6}, NULL) ==
+                  usearch_status_invalid_argument_k,
+              __FILE__, __LINE__, "A name needs somewhere to write its position");
+    expect_at(untouched == 7, __FILE__, __LINE__, "A refused name leaves the output untouched");
+}
+
 /** Every @c _name and @c _from_name pair against the spellings its enumerators carry. */
 void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
     named_value_t const statuses[] = {
@@ -6934,8 +6978,9 @@ void test_arrow_tapes(void) {
             usearch_tape_view_from_arrow(&schema, &array.array, &viewed, &viewed_count) == usearch_status_success_k,
             __FILE__, __LINE__, "Shapes import"))
         return;
+    size_t const* const viewed_offsets = offsets_of(viewed);
     expect_at(viewed.data == got.data && viewed.scalar == usearch_scalar_f32_k && viewed_count == 1 &&
-                  offsets_of(viewed)[1] - offsets_of(viewed)[0] == 3,
+                  viewed_offsets[1] - viewed_offsets[0] == 3,
               __FILE__, __LINE__, "An import views the very points an export named");
     release_column(&schema, &array);
 
@@ -7088,6 +7133,9 @@ int main(int argc, char* argv[]) {
     finish_test_case(NULL);
     start_test_case("test_left_out_members_are_unsupported");
     finish_test_case(test_left_out_members_are_unsupported());
+    start_test_case("test_gpu_names_read_as_positions");
+    test_gpu_names_read_as_positions();
+    finish_test_case(NULL);
     start_test_case("test_names_round_trip_through_the_library_and_refuse_strangers");
     test_names_round_trip_through_the_library_and_refuse_strangers();
     finish_test_case(NULL);

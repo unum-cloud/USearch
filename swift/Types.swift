@@ -1228,6 +1228,74 @@ func withPaths<Value>(
     }
 }
 
+/// One GPU this process can drive, which every VRAM placement names by its position in
+/// `gpuDevices`. Mirrors `usearch_gpu_device_t`.
+public struct GPUDevice: Sendable {
+    /// The vendor whose runtime drives the device.
+    public var vendor: GpuVendor
+    /// The device's ordinal in its vendor's runtime.
+    public var vendorOrdinal: UInt32
+    /// The class whose kernels run on it, or nil for none.
+    public var gpuClass: GPUClass?
+    /// Streaming multiprocessors, compute units or GPU cores.
+    public var computeUnits: UInt32
+    /// Device memory in bytes, or the working set Metal recommends for unified memory.
+    public var memoryBytes: UInt64
+    /// The vendor's own name for the device.
+    public var name: String
+
+    init(_ raw: usearch_gpu_device_t) {
+        vendor = GpuVendor(raw: raw.vendor)
+        vendorOrdinal = raw.vendor_ordinal
+        gpuClass = raw.gpu_class == usearch_gpu_class_unknown_k ? nil : GPUClass(raw: raw.gpu_class)
+        computeUnits = raw.compute_units
+        memoryBytes = raw.memory_bytes
+        name = withUnsafeBytes(of: raw.name) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+}
+
+/// Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple; empty on a machine
+/// without GPUs. Each read opens every GPU it lists, throwing if a vendor's runtime refuses.
+/// Calls `usearch_gpu_devices`.
+public var gpuDevices: [GPUDevice] {
+    get throws(USearchError) {
+        let callState = CallState()
+        let count = callState.slots(0)
+        var arguments = usearch_gpu_devices_t(
+            outcome: callState.outcome,
+            devices: nil,
+            devices_capacity: 0,
+            devices_count: count
+        )
+        usearch_gpu_devices(&arguments)
+        try callState.wait()
+        let capacity = count.pointee
+        let devices = callState.slots(usearch_gpu_device_t(), count: capacity)
+        arguments.devices = devices
+        arguments.devices_capacity = capacity
+        usearch_gpu_devices(&arguments)
+        try callState.wait()
+        return (0 ..< capacity).map { GPUDevice(devices[$0]) }
+    }
+}
+
+/// The position in `gpuDevices` of the GPU its vendor's runtime names: `cuda:N`,
+/// `rocm:N` or `metal:N`, where `N` is its ordinal there. Another spelling throws
+/// `.invalidArgument`, and a device this process cannot drive `.device`. Calls
+/// `usearch_device_from_name`.
+public func device(named name: String) throws(USearchError) -> Int32 {
+    var position: Int32 = -1
+    let status = Array(name.utf8).withUnsafeBufferPointer {
+        usearch_device_from_name(usearch_bytes_view_t(data: $0.baseAddress, length: $0.count), &position)
+    }
+    guard status == usearch_status_success_k else {
+        throw USearchError(status: Status(raw: status), message: "the name spells no GPU this process drives")
+    }
+    return position
+}
+
 // MARK: - Arenas
 
 /// Memory the library writes every output whose length scales with a call into - matches, rows,
@@ -1401,30 +1469,30 @@ let hostRefusal = "the outputs are memory the host may not read"
 // MARK: - Introspection
 
 /// The version of the linked library, like `3.0.0`.
-public func version() -> String { String(cString: usearch_version_name()) }
+public var version: String { String(cString: usearch_version_name()) }
 
 /// The hardware capabilities the linked binary was compiled with, comma separated.
-public func capabilitiesCompiled() -> String { String(cString: usearch_capabilities_compiled()) }
+public var capabilitiesCompiled: String { String(cString: usearch_capabilities_compiled()) }
 
 /// A mask of the dense storage scalars the linked binary was compiled with, bit `n` set for the
 /// scalar the library numbers `n`; every other scalar is refused as `unsupported`.
-public func denseDTypesCompiled() -> UInt64 { usearch_dense_dtypes_compiled() }
+public var denseDTypesCompiled: UInt64 { usearch_dense_dtypes_compiled() }
 
 /// A mask of the shapes metrics the linked binary was compiled with, bit `n` set for the metric the
 /// library numbers `n`; zero when it leaves shapes out.
-public func shapesMetricsCompiled() -> UInt64 { usearch_shapes_metrics_compiled() }
+public var shapesMetricsCompiled: UInt64 { usearch_shapes_metrics_compiled() }
 
 /// A mask of the shapes storage widths the linked binary was compiled with, bit `n` set for the
 /// scalar the library numbers `n`; zero when it leaves shapes out.
-public func shapesDTypesCompiled() -> UInt64 { usearch_shapes_dtypes_compiled() }
+public var shapesDTypesCompiled: UInt64 { usearch_shapes_dtypes_compiled() }
 
 /// A mask of the sequence metrics the linked binary was compiled with, bit `n` set for the metric
 /// the library numbers `n`; zero when it leaves sequences out.
-public func sequenceMetricsCompiled() -> UInt64 { usearch_sequence_metrics_compiled() }
+public var sequenceMetricsCompiled: UInt64 { usearch_sequence_metrics_compiled() }
 
 /// A mask of the geospatial relations the linked binary was compiled with, bit `n` set for the
 /// relation the library numbers `n`; zero when it leaves geospatial indexes out.
-public func geospatialRelationsCompiled() -> UInt64 { usearch_geospatial_relations_compiled() }
+public var geospatialRelationsCompiled: UInt64 { usearch_geospatial_relations_compiled() }
 
 /// The hardware capabilities the current machine offers at runtime, comma separated.
-public func capabilitiesAvailable() -> String { String(cString: usearch_capabilities_available()) }
+public var capabilitiesAvailable: String { String(cString: usearch_capabilities_available()) }

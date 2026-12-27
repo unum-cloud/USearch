@@ -1177,6 +1177,10 @@ static void test_arena_devices_and_version() {
     expect_true(us::arena_t {}.describe().status == us::status_code_t::uninitialized_k,
                 "An empty arena must be refused");
     expect_success(us::gpu_devices({}).status, "counting the GPUs");
+    expect_true(us::device_from_name("cuda").status == us::status_code_t::invalid_argument_k,
+                "A GPU name must carry a number");
+    expect_true(us::device_from_name("cuda:4096").status == us::status_code_t::device_k,
+                "A GPU name must spell a device this process drives");
     expect_true(!us::version_name().empty(), "The library must name its version");
 }
 

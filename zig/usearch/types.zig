@@ -18,6 +18,7 @@ const std = @import("std");
 extern fn usearch_executor_for_ram(arguments: *usearch_executor_for_ram_t) void;
 extern fn usearch_executor_for_nvme(arguments: *usearch_executor_for_nvme_t) void;
 extern fn usearch_executor_for_vram(arguments: *usearch_executor_for_vram_t) void;
+extern fn usearch_gpu_devices(arguments: *usearch_gpu_devices_t) void;
 extern fn usearch_executor_drain(arguments: *usearch_executor_drain_t) void;
 extern fn usearch_executor_free(executor: ?*anyopaque) void;
 extern fn usearch_arena_init(arguments: *usearch_arena_init_t) void;
@@ -41,6 +42,7 @@ extern fn usearch_mood_from_name(name: BytesView, mood: *Mood) Status;
 extern fn usearch_phase_name(phase: Phase) [*:0]const u8;
 extern fn usearch_phase_from_name(name: BytesView, phase: *Phase) Status;
 extern fn usearch_nvme_class_name(nvme_class: NVMeClass) [*:0]const u8;
+extern fn usearch_device_from_name(name: BytesView, device: *i32) Status;
 extern fn usearch_nvme_class_from_name(name: BytesView, nvme_class: *NVMeClass) Status;
 extern fn usearch_load_path_name(load_path: usearch_load_path_t) [*:0]const u8;
 
@@ -601,7 +603,7 @@ const usearch_ram_options_t = extern struct {
 
 /// The devices a VRAM-resident index places its shards in. Mirrors `usearch_vram_options_t`.
 const usearch_vram_options_t = extern struct {
-    /// Device ordinals to place shards on; null puts an index on device zero and an executor on
+    /// GPU positions to place shards on; null puts an index on device zero and an executor on
     /// every listed device of the first vendor with a known class.
     devices: ?[*]const i32 = null,
     /// Entries in `devices`; zero derives.
@@ -884,6 +886,13 @@ const usearch_executor_for_ram_t = extern struct {
     scratch_limit: usize = 0,
 };
 
+const usearch_gpu_devices_t = extern struct {
+    outcome: *Outcome,
+    devices: ?[*]GPUDevice,
+    devices_capacity: usize,
+    devices_count: *usize,
+};
+
 const usearch_executor_for_vram_t = extern struct {
     executor: *?*anyopaque,
     outcome: *Outcome,
@@ -944,8 +953,8 @@ pub const ExecutorForRamConfig = struct {
 
 /// Optional settings of `Executor.forVram`, mirroring `usearch_executor_for_vram_t`.
 pub const ExecutorForVramConfig = struct {
-    /// The devices of the indexes it will drive; empty drives every listed device of the first
-    /// vendor with a known class.
+    /// The devices of the indexes it will drive, as positions in what `gpuDevices` lists; empty
+    /// drives every listed device of the first vendor with a known class.
     devices: []const i32 = &.{},
     /// The caller's streams to adopt, one per device in `devices` order, an `id<MTLCommandQueue>`
     /// on Apple: a CUDA or HIP stream becomes the executor's, which destroys it when freed, and a
@@ -1172,6 +1181,50 @@ pub const GPUVendor = enum(c_int) {
     _,
 };
 
+/// One GPU, which every VRAM placement names by its position in what `gpuDevices` lists. Mirrors
+/// `usearch_gpu_device_t`, so the library writes it in place.
+pub const GPUDevice = extern struct {
+    /// The vendor whose runtime drives the device.
+    vendor: GPUVendor = .unknown,
+    /// The device's ordinal in its vendor's runtime.
+    vendor_ordinal: u32 = 0,
+    /// The class whose kernels run on it, as the library numbers it; zero for none in this build.
+    gpu_class: c_int = 0,
+    /// Streaming multiprocessors, compute units or GPU cores.
+    compute_units: u32 = 0,
+    /// Device memory in bytes, or the working set Metal recommends for unified memory.
+    memory_bytes: u64 = 0,
+    /// The vendor's own name for the device, null-terminated.
+    name: [64]u8 = @splat(0),
+};
+
+/// Lists every GPU this process can drive into `devices`, NVIDIA devices first, then AMD, then
+/// Apple, and answers how many there are, which may exceed `devices.len`. The listing opens every
+/// GPU in it. Calls `usearch_gpu_devices`.
+pub fn gpuDevices(devices: []GPUDevice) Error!usize {
+    var outcome: Outcome = .{};
+    var count: usize = 0;
+    var arguments: usearch_gpu_devices_t = .{
+        .outcome = &outcome,
+        .devices = devices.ptr,
+        .devices_capacity = devices.len,
+        .devices_count = &count,
+    };
+    usearch_gpu_devices(&arguments);
+    try outcome.check();
+    return count;
+}
+
+/// Reads a GPU's position in what `gpuDevices` lists from its vendor's name for it: `cuda:N`,
+/// `rocm:N` or `metal:N`, where `N` is its ordinal in that vendor's runtime. Any other spelling
+/// fails with `Error.InvalidArgument`, and a device this process cannot drive with `Error.Device`.
+/// Calls `usearch_device_from_name`.
+pub fn deviceFromName(text: []const u8) Error!i32 {
+    var device: i32 = undefined;
+    const status = usearch_device_from_name(.of(text), &device);
+    return if (status == .success) device else refuse(status);
+}
+
 /// Whether host code may read an arena's pages. Mirrors `usearch_host_access_t`.
 pub const HostAccess = enum(c_int) {
     /// Device memory, which host code must not read.
@@ -1295,6 +1348,15 @@ test "host reads refuse memory the host may not read" {
     shared.vendor = .apple;
     shared.host_access = .readable;
     try shared.host();
+}
+
+test "GPU names read as positions" {
+    try std.testing.expectError(Error.InvalidArgument, deviceFromName("cuda"));
+    try std.testing.expectError(Error.InvalidArgument, deviceFromName("0"));
+    try std.testing.expectError(Error.Device, deviceFromName("cuda:4096"));
+    var devices: [8]GPUDevice = @splat(.{});
+    for (devices[0..@min(try gpuDevices(&devices), devices.len)]) |device|
+        try std.testing.expect(device.memory_bytes > 0 and device.name[0] != 0);
 }
 
 test "integer identities park in the low eight bytes" {

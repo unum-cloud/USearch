@@ -34,7 +34,7 @@ Create an index, insert a vector, and search it on an executor, writing the matc
 
 ```js
 const assert = require('node:assert');
-const usearch = require('usearch');
+const { default: usearch } = require('usearch');
 
 const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
 index.insert(42n, new Float32Array([0.2, 0.6, 0.4]));
@@ -293,9 +293,9 @@ const containsKey = index.contains(42n);               // Whether a key is in th
 const count = index.count(42n);                        // The number of vectors under a key
 const { audited, reachable } = index.health();         // How much of the graph a search reaches
 
-usearch.version();
-usearch.capabilitiesCompiled();
-usearch.capabilitiesAvailable();
+usearch.version;
+usearch.capabilitiesCompiled;
+usearch.capabilitiesAvailable;                          // Read on each access, as is `gpuDevices`
 ```
 
 `health` audits from the search landmarks, and entries it misses stay unfound until a `refine` re-links them; its `depthFromRoot` counts the depths the check took to converge.
@@ -310,8 +310,8 @@ const { Arena, SequenceIndex, SequenceMetric, integerFromKey } = require("usearc
 
 const words = SequenceIndex.initRam({ metric: SequenceMetric.Utf8Containment });
 words.insert([1n, 2n, 3n], ["Kitten", "Sitting", "Mitten"]);
-const matches = words.search(["SITTING"], 1, new Arena());
-console.log(integerFromKey(matches.get(0).keys), matches.get(0).scores[0]); // 2n 0
+const { keys, scores } = words.search(["SITTING"], 1, new Arena()).get(0);
+console.log(integerFromKey(keys), scores[0]);                               // 2n 0
 console.log(new TextDecoder().decode(words.get(2n, new Arena()).get(0)));   // "sitting"
 ```
 
@@ -457,6 +457,7 @@ hostPool.drain(usearch.Mood.Spinning); // waits out the holding call, then keeps
 ```
 
 `forVram` adopts `streams` given as `BigInt` addresses of CUDA or HIP streams or Metal command queues, one per device.
+Its `devices` are positions in `usearch.gpuDevices`, and `deviceFromName('rocm:0')` reads one position from its vendor's name for the device.
 The collector frees an executor eventually, and `free()` waits out the call holding it and joins its workers now.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 

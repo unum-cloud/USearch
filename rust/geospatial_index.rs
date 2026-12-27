@@ -808,7 +808,7 @@ pub struct GeospatialLoadVramConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// Device ordinals to place the parts on; empty takes device zero.
+    /// GPU positions to place the parts on; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
@@ -901,7 +901,7 @@ pub struct GeospatialLoadVramBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// Device ordinals to place shards on; empty takes device zero.
+    /// GPU positions to place shards on; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
@@ -2720,7 +2720,8 @@ mod tests {
             return;
         }
         let index = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]).unwrap();
-        assert!(refused(index.insert(keys(0, 3), &capitals()[..1]), Status::ShapeMismatch));
+        let capitals = capitals();
+        assert!(refused(index.insert(keys(0, 3), &capitals[..1]), Status::ShapeMismatch));
         assert_eq!(size(&index).unwrap(), 0);
     }
 

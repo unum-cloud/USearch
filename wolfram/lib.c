@@ -661,8 +661,9 @@ static usearch_status_t call_points_tape(WolframLibraryData library_data, call_t
     MTensor const points = MArgument_getMTensor(argument);
     call_hold_tensor(library_data, call, points);
     if (!call_ready(call)) return call->outcome.status;
+    mint const* const extents = library_data->MTensor_getDimensions(points);
     if (library_data->MTensor_getType(points) != MType_Real || library_data->MTensor_getRank(points) != 2 ||
-        library_data->MTensor_getDimensions(points)[1] != 3)
+        extents[1] != 3)
         return call_refuse(call, usearch_status_shape_mismatch_k, "points are a real matrix of three columns");
     tape->data = library_data->MTensor_getRealData(points);
     tape->scalar = usearch_scalar_f64_k;
@@ -682,13 +683,13 @@ static usearch_status_t call_observations(WolframLibraryData library_data, call_
     if (!call_ready(call)) return call->outcome.status;
     MTensor const values = MArgument_getMTensor(values_argument), recorded = MArgument_getMTensor(recorded_argument);
     size_t const fields = sizeof(usearch_geospatial_observation_t) / sizeof(double);
+    mint const* const extents = library_data->MTensor_getDimensions(values);
     if (library_data->MTensor_getType(values) != MType_Real || library_data->MTensor_getRank(values) != 2 ||
-        (size_t)library_data->MTensor_getDimensions(values)[1] != fields ||
-        library_data->MTensor_getType(recorded) != MType_Integer ||
+        (size_t)extents[1] != fields || library_data->MTensor_getType(recorded) != MType_Integer ||
         library_data->MTensor_getFlattenedLength(recorded) != library_data->MTensor_getFlattenedLength(values))
         return call_refuse(call, usearch_status_shape_mismatch_k,
                            "observations are a real matrix of eleven columns beside its recorded mask");
-    *count = (size_t)library_data->MTensor_getDimensions(values)[0];
+    *count = (size_t)extents[0];
     double* const copy = (double*)call_own(call, malloc(sizeof(usearch_geospatial_observation_t) * (*count + 1)));
     if (!copy) return call_refuse(call, usearch_status_out_of_memory_k, "the kernel could not copy the observations");
     double const* const cells = library_data->MTensor_getRealData(values);
@@ -1230,6 +1231,56 @@ EXTERN_C DLLEXPORT int ExecutorDrain(WolframLibraryData library_data, mint argum
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_executor_drain(&(usearch_executor_drain_t) {.executor = executor, .outcome = &outcome, .mood = mood});
     return answer_outcome(library_data, &outcome, result);
+}
+
+/** Calls @c usearch_gpu_devices: one nameless store per GPU, in the listing's order. */
+EXTERN_C DLLEXPORT int GPUDevices(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                  MArgument result) {
+    WolframIOLibrary_Functions const io = library_data->ioLibraryFunctions;
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    size_t count = 0;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices_count = &count});
+    if (outcome.status != usearch_status_success_k) return answer_outcome(library_data, &outcome, result);
+    usearch_gpu_device_t* const devices = (usearch_gpu_device_t*)calloc(count ? count : 1, sizeof(*devices));
+    if (!devices) return LIBRARY_MEMORY_ERROR;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices = devices, .devices_capacity = count});
+    int answered = answer_outcome(library_data, &outcome, result);
+    if (outcome.status != usearch_status_success_k) count = 0;
+    for (size_t position = 0; answered == LIBRARY_NO_ERROR && position != count; ++position) {
+        usearch_gpu_device_t const* const device = &devices[position];
+        DataStore const listed = io->createDataStore();
+        if (!listed) {
+            answered = LIBRARY_MEMORY_ERROR;
+            break;
+        }
+        store_text(library_data, listed, "Vendor", usearch_gpu_vendor_name(device->vendor));
+        store_size(library_data, listed, "VendorOrdinal", device->vendor_ordinal);
+        store_text(library_data, listed, "GPUClass", usearch_gpu_class_name(device->gpu_class));
+        store_size(library_data, listed, "ComputeUnits", device->compute_units);
+        store_size(library_data, listed, "MemoryBytes", (size_t)device->memory_bytes);
+        store_text(library_data, listed, "Name", device->name);
+        io->DataStore_addDataStore(MArgument_getDataStore(result), listed);
+    }
+    free(devices);
+    return answered;
+}
+
+/** Calls @c usearch_device_from_name: @c name → @c Device, its place in the listing. */
+EXTERN_C DLLEXPORT int DeviceFromName(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                      MArgument result) {
+    char* name = MArgument_getUTF8String(arguments[0]);
+    int32_t device = 0;
+    usearch_status_t const named = usearch_device_from_name(bytes_from_text(name), &device);
+    library_data->UTF8String_disown(name);
+    if (named != usearch_status_success_k)
+        return answer_failure(library_data, named,
+                              named == usearch_status_device_k ? "this process cannot drive the named GPU"
+                                                               : "a GPU is named \"cuda:N\", \"rocm:N\" or \"metal:N\"",
+                              result);
+    int const answered = answer_nothing(library_data, result);
+    if (answered != LIBRARY_NO_ERROR) return answered;
+    library_data->ioLibraryFunctions->DataStore_addNamedInteger(MArgument_getDataStore(result), "Device", device);
+    return LIBRARY_NO_ERROR;
 }
 
 /** Calls @c usearch_arena_init: @c arena → @c executor, a zero ID making host pages for the

@@ -24,7 +24,7 @@ cd csharp && dotnet test
 
 The package holds the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no sequence, shapes or geospatial member, which answer `Status.Unsupported`.
 The `relwithdebinfo` preset above compiles every member, and `-D USEARCH_SEQUENCE_METRICS`, `-D USEARCH_SHAPES_METRICS` and `-D USEARCH_GEOSPATIAL_RELATIONS` name a narrower set.
-`USearchCapabilities.DenseDTypesCompiled()`, `ShapesMetricsCompiled()`, `ShapesDTypesCompiled()`, `SequenceMetricsCompiled()` and `GeospatialRelationsCompiled()` report what the loaded library holds, as masks.
+`USearchCapabilities.DenseDTypesCompiled`, `ShapesMetricsCompiled`, `ShapesDTypesCompiled`, `SequenceMetricsCompiled` and `GeospatialRelationsCompiled` report what the loaded library holds, as masks.
 
 ## Quickstart
 
@@ -248,11 +248,11 @@ Describe an index, audit how much of its graph a search reaches, count the entri
 DenseIndexDescription description = index.Describe();       // Metadata, size, capacity, memory, capabilities
 DenseReachability reachability = index.On(pool).Health();   // Audited, Reachable, DepthFromRoot
 ulong stored = index.On(pool).Count(key);                   // Entries under the key; Contains(key) tests for any
-string kernels = USearchCapabilities.CapabilitiesAvailable();
+string kernels = USearchCapabilities.CapabilitiesAvailable;
 ```
 
 `Health` measures how much of the graph a search reaches from the root; entries it misses stay unfound until a refinement re-links them.
-`USearchCapabilities` also reports the linked library's `Version()` and the `CapabilitiesCompiled()` into it, tied to no index.
+`USearchCapabilities` also reports the linked library's `Version` and the `CapabilitiesCompiled` into it, tied to no index.
 
 ## Sequence Indexes
 
@@ -424,6 +424,7 @@ threads.Drain(Mood.Spinning);                                          // Waits 
 ```
 
 `ForVram` has no thread count, since a single host thread drives one stream per device.
+Its devices are positions in `USearchCapabilities.GpuDevices`, and `Names.DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
 `ForNvme` submits through the `NVMeClass` it names, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
 Handles stay freely concurrent, so a caller wanting genuine concurrency gives each thread its own executor.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
@@ -443,7 +444,8 @@ foreach (RowsView batch in batches)
 }
 
 using Arena found = new(), fetched = new();                        // Two live results, two arenas
-foreach (Key key in index.Search(query, 10, found)[0].Keys)
+Matches nearest = index.Search(query, 10, found);
+foreach (Key key in nearest[0].Keys)
 {
     Rerank(key, index.Get<F32>(key, fetched));
 }
@@ -477,7 +479,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 - __Arrow converters.__
   The Arrow converters of `c/usearch/arrow.h`, which view an Arrow column as an input and export an arena's output as one.
 - __Version numbers and class names.__
-  `usearch_version` and the CPU and GPU class spellings stay unbound; `USearchCapabilities.Version()` answers the version as text.
+  `usearch_version` and the CPU and GPU class spellings stay unbound; `USearchCapabilities.Version` answers the version as text.
 
 ## Design
 

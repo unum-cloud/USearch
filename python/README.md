@@ -102,7 +102,8 @@ index.on(pool).search(queries, 10, predicate=lambda key: int(key) % 2 == 0)
 
 
 def even(keys, admissions):  # a (count, 16) view of key bytes, and a (count,) view to write 1 into
-    np.asarray(admissions)[:] = keys_to_integers(keys) % 2 == 0
+    admitted = np.asarray(admissions)
+    admitted[:] = keys_to_integers(keys) % 2 == 0
 
 
 index.on(pool).search(queries, 10, predicate=usearch.Batch(even))
@@ -124,8 +125,10 @@ arena = usearch.Arena(pool)  # One arena every pull rewinds, so each batch is co
 while batch := cursor.on(pool).next(1024, arena, links=True):  # each pull names its executor
     ...  # batch.keys, and batch.links as (offsets, keys) when asked; vectors come from `get`
 with index.on(pool).search_stream(query) as stream:  # resumable best-first stream
-    while pulled := stream.next(16, arena)[0]:  # one query of `Matches`, empty once drained
-        if pulled[-1].distance > 0.3:
+    while True:
+        pulled = stream.next(16, arena)  # one query of `Matches`, empty once drained
+        nearest = pulled[0]
+        if not nearest or nearest[-1].distance > 0.3:
             break
 ```
 
@@ -206,7 +209,7 @@ index.count(42)  # entries sharing this key
 len(index)  # stored entries
 index.describe()  # a DenseIndexDescription: .metadata, .size, .capacity, .memory_usage, .cpu_class, .gpu_class, .shards_count
 index.health()  # a DenseReachability: .audited, .reachable, .depth_from_root
-usearch.capabilities_available()  # the kernel families this machine can run
+usearch.capabilities_available  # the kernel families this machine can run
 ```
 
 `cpu_class_ceiling=` and `gpu_class_ceiling=` on a constructor, `view_*` or `load_*` name the newest class dispatch may pick, and the description reports the class picked.
@@ -218,15 +221,13 @@ Every docstring names the C symbol it calls, or says the method is Python-only.
 Its verbs and receivers are the dense ones, and a batch is a list of `str` or bytes-like objects, each `str` read as UTF-8.
 
 ```python
-import numpy as np
 from usearch import SequenceIndex, SequenceMetric
-from usearch.keys import keys_to_integers
 
 reads = SequenceIndex.init_ram(SequenceMetric.DNA_OVERLAP)
 reads.insert([1, 2, 3], [b"ACGTTGCAAGGCTTAACCGGTTACGATCGA", b"GGCTTAACCGGTTACGATCGATTTGCAGCA", b"T" * 30])
 matches = reads.search([b"TGCTGCAAATCGATCGTAACCGGTTAAGCC"], 2)
-assert keys_to_integers(np.asarray(matches.keys)[0]).tolist()[0] == 2
-assert np.asarray(matches.distances)[0, 0] == 0
+nearest = matches[0][0]
+assert (int(nearest.key), nearest.distance) == (2, 0)
 ```
 
 The query is the reverse complement of the second read, so it comes back first at distance zero.
@@ -258,7 +259,6 @@ A batch is a list of `(points, 3)` matrices, which may differ in their point cou
 ```python
 import numpy as np
 from usearch import Arena, ShapesIndex, ShapesMetric
-from usearch.keys import keys_to_integers
 
 generator = np.random.default_rng(42)
 shapes = [generator.random((points, 3), dtype=np.float32) for points in (5, 9, 13)]
@@ -266,7 +266,7 @@ conformers = ShapesIndex.init_ram(ShapesMetric.HAUSDORFF)
 conformers.insert([1, 2, 3], shapes)
 assert conformers.describe().total_points == 27
 matches = conformers.search(shapes[2], 1, Arena())
-assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [3]
+assert [int(match.key) for match in matches[0]] == [3]
 ```
 
 A non-zero `points` freezes the count every shape holds, and `quantization` picks `Scalar.F16` or `Scalar.F32` storage.
@@ -378,11 +378,12 @@ There is a constructor per residency:
 
 ```python
 pool = usearch.Executor.for_ram(threads=8, memory_domains=[0, 1])  # 0 threads derives from the hardware
-device_pool = usearch.Executor.for_vram(devices=[0, 1])            # One host thread, one stream per device
+device_pool = usearch.Executor.for_vram(devices=["cuda:0", 1])     # One host thread, one stream per device
 disk_pool = usearch.Executor.for_nvme(threads=8, paths=["/mnt/nvme0", "/mnt/nvme1"])
 pool.drain(usearch.Mood.SPINNING)  # Waits, then keeps idle workers hot
 ```
 
+`usearch.gpu_devices` lists the GPUs this process can drive, and `devices` takes its entries, their positions in it or names such as `"cuda:0"`, here and in every index constructor.
 `memory_domains` are the NUMA nodes the threads stay local to, and `for_nvme` opens one submission ring per worker.
 The index and its receivers never change after they are made, so threads share them freely, and the extension declares `Py_MOD_GIL_NOT_USED` for free-threaded builds.
 Callbacks of a call on a pool run on the pool's threads under the GIL.
@@ -398,7 +399,8 @@ An arena holds its executor, whose threads live as long as the arena does.
 
 ```python
 fetched = usearch.Arena()                      # One arena, rewound by every `get`
-for key, _ in index.search(query, 10)[0]:      # The matches own their memory
+matches = index.search(query, 10)  # The matches own their memory
+for key, _ in matches[0]:
     rerank(np.array(index.get(key, fetched)))  # A copy, so the next `get` may rewind
 ```
 

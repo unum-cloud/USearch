@@ -30,9 +30,9 @@ def pytest_report_header() -> list[str]:
     this hook always shows, and survives `-q`, xdist, and report capture.
     """
     return [
-        f"USearch {usearch.version()} from {usearch.lib.__file__}",
-        f"- Compiled for: {usearch.capabilities_compiled()}",
-        f"- This machine: {usearch.capabilities_available()} on {platform.platform()}",
+        f"USearch {usearch.version} from {usearch.lib.__file__}",
+        f"- Compiled for: {usearch.capabilities_compiled}",
+        f"- This machine: {usearch.capabilities_available} on {platform.platform()}",
         f"- Seed: {SETTINGS.seed}, scale: {SETTINGS.scale:g}",
         f"- Dims: {','.join(map(str, SETTINGS.dims))}",
     ]

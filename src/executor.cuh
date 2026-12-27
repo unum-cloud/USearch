@@ -225,7 +225,7 @@ inline static prepared_call_t serve_executor_for_vram(usearch_executor_for_vram_
     for (std::size_t shard = 0; shard != devices.size(); ++shard) {
         std::size_t const ordinal = named_ordinal(vram, shard);
         if (ordinal >= listed.size())
-            return propagate_error(usearch_status_device_k, outcome, "A device ordinal is past the listing"), prepared;
+            return propagate_error(usearch_status_device_k, outcome, "A device position is past the listing"), prepared;
         devices[shard] = listed[ordinal];
     }
     auto const [placement, placed_status] = resolve_placement(vram, arguments.gpu_class_ceiling);
@@ -269,6 +269,19 @@ inline static prepared_call_t serve_gpu_devices(usearch_gpu_devices_t& arguments
     if (arguments.devices_count) *arguments.devices_count = listed.size();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
+}
+
+/** Finds the GPU @p name spells in the listing, writing its position into @p device. */
+inline static usearch_status_t device_from_name(usearch_bytes_view_t name, std::int32_t* device) noexcept {
+    if (!device) return usearch_status_invalid_argument_k;
+    util::gpu_device_t named;
+    if (util::status_t const read = util::read_device_name(as_text(name), named); failed(read))
+        return static_cast<usearch_status_t>(read.code);
+    std::span<util::gpu_device_t const> const listed = gpu_devices();
+    for (std::size_t position = 0; position != listed.size(); ++position)
+        if (listed[position].vendor == named.vendor && listed[position].vendor_ordinal == named.vendor_ordinal)
+            return *device = static_cast<std::int32_t>(position), usearch_status_success_k;
+    return usearch_status_device_k;
 }
 
 inline static prepared_call_t serve_executor_for_nvme(usearch_executor_for_nvme_t& arguments) noexcept {

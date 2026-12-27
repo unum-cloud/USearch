@@ -208,7 +208,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <summary>Creates an empty, mutable shapes index in device memory. Calls
     /// <c>usearch_shapes_init_vram</c>.</summary>
     /// <param name="options">The scoring kind, the point quantization and the graph's bounds.</param>
-    /// <param name="devices">Device ordinals to place one shard on apiece; empty derives one.</param>
+    /// <param name="devices">GPU positions to place one shard on apiece; empty derives one.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The new index.</returns>
     public static ShapesIndex InitVram(

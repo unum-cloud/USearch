@@ -59,7 +59,7 @@ build_release/usearch_bench_dense_index_search \
 
 Every binary over the C interface reads the same placement flags.
 
-- `--residency` defaults to `ram`: `ram`, `vram` over the `USEARCH_DEVICES` ordinals, or `nvme`, which builds in RAM, saves and searches a view.
+- `--residency` defaults to `ram`: `ram`, `vram` over the `USEARCH_DEVICES` GPUs, or `nvme`, which builds in RAM, saves and searches a view.
 - `--cpu-class-ceiling` defaults to none: the newest class to dispatch as, like `intel-icelake` or `serial`, intersected with what the CPU runs, so a class the CPU lacks narrows the pick rather than failing the run.
 - `--gpu-class-ceiling` defaults to none: the newest GPU class to dispatch as, like `nvidia-ampere`, capping the best class every named device loads.
 - `--nvme-class` is derived by default: the NVMe class, `posix`, `linux-aio`, `linux-uring`, `linux-uring-passthrough`, `linux-spdk` or `windows-ioring`.
@@ -69,7 +69,7 @@ Every binary over the C interface reads the same placement flags.
 - `--checkpoint` defaults to none: a file or a device address like `/dev/nvme1n1@64GiB` to save the built index to and reopen it from in its residency.
   One that already holds a live graph is reopened as it is, with nothing built or saved.
   An NVMe run without one saves to the temporary directory, which is a tmpfs on many hosts, so its view measures the page cache rather than a drive.
-- `USEARCH_DEVICES` and `USEARCH_NVME_PATHS` - environment variables, not flags - name the USearch device ordinals a VRAM index places shards on and the paths an NVMe view serves its parts from, one per part.
+- `USEARCH_DEVICES` and `USEARCH_NVME_PATHS` - environment variables, not flags - name the GPU positions a VRAM index places shards on and the paths an NVMe view serves its parts from, one per part.
 
 The dense binaries add their dataset and graph flags.
 

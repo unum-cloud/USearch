@@ -717,8 +717,8 @@ class arena_t {
 };
 
 /** Fills @p devices with the GPUs this process can drive, NVIDIA first, then AMD, then Apple, so a
- *  device's position is the ordinal @c executor_t::for_vram names it by, answering how many there
- *  are, which may exceed what @p devices holds. */
+ *  device's position is what @c executor_t::for_vram names it by, answering how many there are,
+ *  which may exceed what @p devices holds. */
 inline expected<std::size_t> gpu_devices(std::span<usearch_gpu_device_t> devices) noexcept {
     return answered_<expected<std::size_t>>([&](usearch_outcome_t* outcome, outputs<std::size_t>* written) noexcept {
         usearch_gpu_devices_t arguments {.outcome = outcome,
@@ -727,6 +727,15 @@ inline expected<std::size_t> gpu_devices(std::span<usearch_gpu_device_t> devices
                                          .devices_count = &written->value};
         usearch_gpu_devices(&arguments);
     });
+}
+
+/** Reads a GPU's position in what @ref gpu_devices lists from its vendor's @p name for it, such as
+ *  "cuda:0", "rocm:0" or "metal:0". */
+inline expected<std::int32_t> device_from_name(std::string_view name) noexcept {
+    std::int32_t position = -1;
+    auto const code = static_cast<status_code_t>(usearch_device_from_name(bytes_view(name), &position));
+    if (code != status_code_t::success_k) return {{}, {code, "The name spells no GPU this process drives"}};
+    return {position};
 }
 
 /** The linked library's version, a release-candidate suffix included. */

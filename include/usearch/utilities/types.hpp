@@ -17,6 +17,7 @@
 #include <array>       // `std::array` - a quad's keys and admissions
 #include <atomic>      // `std::atomic_ref` - under `standard_atomic_ref`
 #include <bit>         // `std::bit_cast` - hashing `uuid128_t` as two words, `std::bit_width` - the bijection's span
+#include <charconv>    // `std::from_chars` - a GPU's ordinal in its name
 #include <compare>     // `std::strong_ordering` - a `shard_node`'s order, shard first
 #include <concepts>    // `std::convertible_to` - the string-view conversion's constraint, `std::unsigned_integral`
 #include <functional>  // `std::hash` - specialized for `uuid128_t` below, `std::less`
@@ -2105,6 +2106,30 @@ struct gpu_device_t {
     /** The vendor's own name for the device, NUL-terminated and truncated to fit. */
     char name[64] = {};
 };
+
+/** Reads the vendor and its ordinal from a @p name like @c cuda:0 , @c rocm:0 or @c metal:0 into
+ *  @p device , or fails with @c invalid_argument_k, and with @c device_k for an ordinal past what
+ *  any vendor's own numbering can reach. */
+inline status_t read_device_name(std::string_view name, gpu_device_t& device) noexcept {
+    struct runtime_t {
+        std::string_view prefix;
+        gpu_vendor_t vendor;
+    };
+    runtime_t const runtimes[] = {
+        {"cuda:", gpu_vendor_t::nvidia_k},
+        {"rocm:", gpu_vendor_t::amd_k},
+        {"metal:", gpu_vendor_t::apple_k},
+    };
+    for (auto const& [prefix, vendor] : runtimes) {
+        if (!name.starts_with(prefix)) continue;
+        char const *const digits = name.data() + prefix.size(), *const end = name.data() + name.size();
+        std::from_chars_result const read = std::from_chars(digits, end, device.vendor_ordinal);
+        if (digits == end || read.ptr != end) return status_code_t::invalid_argument_k;
+        device.vendor = vendor;
+        return read.ec == std::errc {} ? status_code_t::success_k : status_code_t::device_k;
+    }
+    return status_code_t::invalid_argument_k;
+}
 
 /** Devices one vendor's listing holds at most, so the process-wide listing needs no heap. */
 inline constexpr std::size_t gpu_devices_capacity_k = 64;

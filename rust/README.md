@@ -575,6 +575,7 @@ threads.drain(Mood::Spinning)?;                                           // wai
 ```
 
 `for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
+`for_vram` takes positions in the listing `gpu_devices` fills, and `device_from_name("rocm:0")` reads one position from its vendor's name for the device.
 `for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, and stays `unsafe`, since every stream must be live on its device.
 An executor is `Send` but not `Sync`, so two threads that genuinely overlap take one apiece, while index handles stay freely shared.
 Dropping an executor drains it, then frees it.

@@ -1871,3 +1871,25 @@ func TestSearchesWhileInserting(t *testing.T) {
 }
 
 // endregion: Concurrency
+
+func TestGPUDevicesAnswerToTheirNames(t *testing.T) {
+	t.Parallel()
+	if _, err := DeviceFromName("cuda"); !errors.Is(err, StatusInvalidArgument) {
+		t.Errorf("a name without a number read with %v", err)
+	}
+	if _, err := DeviceFromName("cuda:4096"); !errors.Is(err, StatusDevice) {
+		t.Errorf("a device no process drives read with %v", err)
+	}
+	devices := make([]GPUDevice, 8)
+	count, err := GPUDevices(devices)
+	if err != nil {
+		t.Fatalf("the listing failed: %v", err)
+	}
+	runtimes := map[GPUVendor]string{GPUVendorNVIDIA: "cuda", GPUVendorAMD: "rocm", GPUVendorApple: "metal"}
+	for position, device := range devices[:min(count, 8)] {
+		named, err := DeviceFromName(fmt.Sprintf("%s:%d", runtimes[device.Vendor], device.VendorOrdinal))
+		if err != nil || int(named) != position || device.Name() == "" {
+			t.Errorf("device %d answered as %d with %v", position, named, err)
+		}
+	}
+}

@@ -989,6 +989,19 @@ example(rejects = "call_chained_subscript", path = "include/usearch/probe.hpp",
 example(accepts = "call_chained_subscript", path = "include/usearch/probe.hpp",
         text = source_file("include/usearch/probe.hpp", "inline int probe(matrix_t matrix, int *owner) { return matrix(0, 1) + (*owner)[1]; }\n"))
 
+check("binding_call_subscript", paths = BINDING_SOURCES + ["*.md"], exclude = ["test/*", "*test.*", "*_test.go", "python/*.c"], view = "raw",
+      patterns = {"chained": r"[A-Za-z0-9_>\]]\(([^()]|\([^()]*\))*\)(\?|\.unwrap\(\))?\[($|[^\]^u]|u[^n])"},
+      message = "{path} subscripts a call result; add an accessor taking the position, like matches.key(query, rank),\n" +
+                "            or name the result first:")
+example(rejects = "binding_call_subscript", path = "mojo/usearch/probe.mojo",
+        text = source_file("mojo/usearch/probe.mojo", "    var key = matches.keys()[1]\n"))
+example(rejects = "binding_call_subscript", path = "python/usearch/probe.py",
+        text = source_file("python/usearch/probe.py", "import usearch\n\nFIRST = usearch.capabilities_compiled.split(\",\")[0]\n\"\"\"The first capability compiled in.\"\"\"\n"))
+example(accepts = "binding_call_subscript", path = "mojo/usearch/probe.mojo",
+        text = source_file("mojo/usearch/probe.mojo", "    var key = matches.key(0, 1)\n    return outcome.unsafe_bitcast[Int]()[]\n"))
+example(accepts = "binding_call_subscript", path = "README.md",
+        text = source_file("README.md", "[Matches](python/README.md)[^1] unpack as `keys, distances = matches`.\n"))
+
 check("cuda_raw_atomics", paths = ["*.cu", "*.cuh", "*.hip"], view = "raw",
       patterns = {"atomic": r"(^|[^A-Za-z0-9_])atomic(Add|Sub|Or|And|Xor|CAS|Exch|Min|Max|Inc|Dec)(_block|_system)?\("},
       message = "{path} calls a CUDA atomic intrinsic; use cuda_atomic_ref with an explicit memory order:")
@@ -1353,7 +1366,7 @@ check("python_version_probe", paths = ["*.py", "*.pyi"], view = "raw", patterns 
       message = "{path} parses `sys.version`, a human-readable string; use `sys.version_info` for\n" +
                 "            comparisons or `platform.python_version()` for display:")
 example(rejects = "python_version_probe", path = "python/probe.py",
-        text = source_file("python/probe.py", "import sys\n\nBANNER = \"Python \" + sys.version.split()[0]\n\"\"\"The banner the tool prints.\"\"\"\n"))
+        text = source_file("python/probe.py", "import sys\n\nBANNER = \"Python \" + sys.version.strip()\n\"\"\"The banner the tool prints.\"\"\"\n"))
 example(accepts = "python_version_probe", path = "python/probe.py",
         text = source_file("python/probe.py", "import sys\n\nMODERN = sys.version_info >= (3, 10)\n\"\"\"Whether the interpreter is recent.\"\"\"\n"))
 

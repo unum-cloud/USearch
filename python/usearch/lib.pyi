@@ -47,6 +47,7 @@ __all__: list[str] = [
     "Error",
     "Executor",
     "GPUClass",
+    "GPUDevice",
     "GPUVendor",
     "GeospatialCursor",
     "GeospatialIndex",
@@ -100,7 +101,9 @@ __all__: list[str] = [
     "capabilities_available",
     "capabilities_compiled",
     "dense_dtypes_compiled",
+    "device_from_name",
     "geospatial_relations_compiled",
+    "gpu_devices",
     "sequence_metrics_compiled",
     "shapes_dtypes_compiled",
     "shapes_metrics_compiled",
@@ -115,37 +118,50 @@ def _refuse_host_read(description: ArenaDescription, /) -> None:
     """The host-read guard, applied to a hand-built description: raises `DeviceError` unless READABLE. Python-only."""
     ...
 
-def version() -> str:
-    """The library's semantic version."""
+version: Final[str]
+"""The library's semantic version. Calls `usearch_version_name`."""
+
+capabilities_compiled: Final[str]
+"""The kernel families this build holds. Calls `usearch_capabilities_compiled`."""
+
+capabilities_available: str
+"""The kernel families this machine can run, computed on each read, which asks Linux for the AMX tiles
+dispatch may use. Calls `usearch_capabilities_available`."""
+
+gpu_devices: tuple[GPUDevice, ...]
+"""Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, computed on each read.
+
+A read opens every GPU listed and raises if a vendor's runtime refuses; without a GPU it answers an empty
+tuple. Calls `usearch_gpu_devices`.
+
+Example:
+  >>> for device in usearch.gpu_devices:
+  ...     with usearch.Executor.for_vram(devices=[device]):
+  ...         pass
+"""
+
+def device_from_name(name: str, /) -> int:
+    """The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N` or `metal:N`.
+
+    Any other spelling raises `InvalidArgumentError`, and a GPU this process cannot drive `DeviceError`.
+    Calls `usearch_device_from_name`.
+    """
     ...
 
-def capabilities_compiled() -> str:
-    """The kernel families this build holds."""
-    ...
+dense_dtypes_compiled: Final[int]
+"""The quantizations a dense index can store in this build, bit `n` set for `Scalar(n)`."""
 
-def capabilities_available() -> str:
-    """The kernel families this machine can run."""
-    ...
+shapes_metrics_compiled: Final[int]
+"""The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`, zero without any."""
 
-def dense_dtypes_compiled() -> int:
-    """The quantizations a dense index can store in this build, bit `n` set for `Scalar(n)`."""
-    ...
+shapes_dtypes_compiled: Final[int]
+"""The quantizations a shapes index can store in this build, bit `n` set for `Scalar(n)`, zero without any shapes metric."""
 
-def shapes_metrics_compiled() -> int:
-    """The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`, zero without any."""
-    ...
+sequence_metrics_compiled: Final[int]
+"""The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`, zero without any."""
 
-def shapes_dtypes_compiled() -> int:
-    """The quantizations a shapes index can store in this build, bit `n` set for `Scalar(n)`, zero without any shapes metric."""
-    ...
-
-def sequence_metrics_compiled() -> int:
-    """The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`, zero without any."""
-    ...
-
-def geospatial_relations_compiled() -> int:
-    """The geospatial relations this build holds, bit `n` set for `GeospatialRelation(n)`, zero without any."""
-    ...
+geospatial_relations_compiled: Final[int]
+"""The geospatial relations this build holds, bit `n` set for `GeospatialRelation(n)`, zero without any."""
 
 # endregion: Library Probes
 
@@ -586,7 +602,7 @@ class Executor:
     def for_vram(
         cls,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
         scratch_limit: int = 0,
     ) -> Executor:
@@ -657,7 +673,7 @@ class ArenaDescription(structseq[Any], tuple[Residency, int | None, GPUVendor | 
 
     @property
     def device(self) -> int | None:
-        """The device ordinal, as `Executor.for_vram` takes it; None for host pages."""
+        """The position in `gpu_devices`, as `Executor.for_vram` takes it; None for host pages."""
         ...
 
     @property
@@ -673,6 +689,49 @@ class ArenaDescription(structseq[Any], tuple[Residency, int | None, GPUVendor | 
     @property
     def host_access(self) -> HostAccess:
         """Whether host code may read the outputs."""
+        ...
+
+@final
+class GPUDevice(structseq[Any], tuple[GPUVendor, int, GPUClass | None, int, int, str]):
+    """One GPU this process can drive, as `gpu_devices` lists it, which a `devices` option takes."""
+
+    __match_args__: Final = (
+        "vendor",
+        "vendor_ordinal",
+        "gpu_class",
+        "compute_units",
+        "memory_bytes",
+        "name",
+    )
+
+    @property
+    def vendor(self) -> GPUVendor:
+        """The vendor whose runtime drives the device."""
+        ...
+
+    @property
+    def vendor_ordinal(self) -> int:
+        """The device's ordinal in its vendor's runtime, as nvidia-smi or rocm-smi list it."""
+        ...
+
+    @property
+    def gpu_class(self) -> GPUClass | None:
+        """The class whose kernels run on it, or None for one this build has no kernels for."""
+        ...
+
+    @property
+    def compute_units(self) -> int:
+        """Streaming multiprocessors, compute units or GPU cores."""
+        ...
+
+    @property
+    def memory_bytes(self) -> int:
+        """Device memory in bytes, or the working set Metal recommends for unified memory."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """The vendor's own name for the device."""
         ...
 
 class ArenaBuffer:
@@ -1106,7 +1165,8 @@ class On[TargetT]:
           >>> index.reserve(1)
           >>> query = array('d', [0.1, 0.2, 0.3, 0.4])
           >>> index.insert([7], query)
-          >>> key, distance = index.search(query, 1)[0][0]
+          >>> matches = index.search(query, 1)
+          >>> key, distance = matches[0][0]
           >>> int(key)
           7
         """
@@ -1315,7 +1375,7 @@ class On[TargetT]:
         /,
         *,
         memory_domains: Sequence[int] | None = None,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         paths: Sequence[_PathLike] | None = None,
         shard_capacity: int = 0,
         expansion_factor: int = 0,
@@ -1345,7 +1405,7 @@ class On[TargetT]:
           targets (Sequence[DenseIndex]): The indexes they move into, each a source or empty.
           memory_domains (Sequence[int], optional): NUMA node IDs of a RAM placement recut in
             place; None keeps the placement.
-          devices (Sequence[int], optional): Device ordinals of a VRAM placement; None keeps it.
+          devices (Sequence[int | str | GPUDevice], optional): GPUs of a VRAM placement; None keeps it.
           paths (Sequence[str | bytes | PathLike], optional): Drives of an NVMe placement;
             None keeps it.
           shard_capacity (int, optional): Entries per shard of the RAM or VRAM placement; 0
@@ -1615,9 +1675,11 @@ class On[TargetT]:
           >>> index.reserve(1)
           >>> index.insert([5], array('d', [0.1, 0.2]))
           >>> stream, arena = index.search_stream(array('d', [0.1, 0.2])), usearch.Arena()
-          >>> [int(match.key) for match in stream.next(4, arena)[0]]
+          >>> pulled = stream.next(4, arena)
+          >>> [int(match.key) for match in pulled[0]]
           [5]
-          >>> len(stream.next(4, arena)[0])
+          >>> drained = stream.next(4, arena)
+          >>> len(drained[0])
           0
         """
         ...
@@ -1922,7 +1984,8 @@ class DeferredOn[TargetT]:
           >>> index.reserve(1)
           >>> query = array('d', [0.1, 0.2, 0.3, 0.4])
           >>> index.insert([7], query)
-          >>> key, distance = index.search(query, 1)[0][0]
+          >>> matches = index.search(query, 1)
+          >>> key, distance = matches[0][0]
           >>> int(key)
           7
         """
@@ -2133,7 +2196,7 @@ class DeferredOn[TargetT]:
         /,
         *,
         memory_domains: Sequence[int] | None = None,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         paths: Sequence[_PathLike] | None = None,
         shard_capacity: int = 0,
         expansion_factor: int = 0,
@@ -2163,7 +2226,7 @@ class DeferredOn[TargetT]:
           targets (Sequence[DenseIndex]): The indexes they move into, each a source or empty.
           memory_domains (Sequence[int], optional): NUMA node IDs of a RAM placement recut in
             place; None keeps the placement.
-          devices (Sequence[int], optional): Device ordinals of a VRAM placement; None keeps it.
+          devices (Sequence[int | str | GPUDevice], optional): GPUs of a VRAM placement; None keeps it.
           paths (Sequence[str | bytes | PathLike], optional): Drives of an NVMe placement;
             None keeps it.
           shard_capacity (int, optional): Entries per shard of the RAM or VRAM placement; 0
@@ -2807,7 +2870,7 @@ class DenseIndex:
         *,
         connectivity: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
     ) -> DenseIndex:
@@ -2856,7 +2919,7 @@ class DenseIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -2874,7 +2937,7 @@ class DenseIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3063,7 +3126,7 @@ class DenseIndex:
         /,
         *,
         memory_domains: Sequence[int] | None = None,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         paths: Sequence[_PathLike] | None = None,
         shard_capacity: int = 0,
         expansion_factor: int = 0,
@@ -3317,7 +3380,7 @@ class SequenceIndex:
         connectivity: int = 0,
         sketch_bytes: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
     ) -> SequenceIndex:
@@ -3368,7 +3431,7 @@ class SequenceIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3387,7 +3450,7 @@ class SequenceIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3717,7 +3780,7 @@ class ShapesIndex:
         points: int = 0,
         connectivity: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
     ) -> ShapesIndex:
@@ -3766,7 +3829,7 @@ class ShapesIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3784,7 +3847,7 @@ class ShapesIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -4115,7 +4178,7 @@ class GeospatialIndex:
         *,
         connectivity: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
         terrain: _GeospatialTerrain | None = None,
@@ -4167,7 +4230,7 @@ class GeospatialIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -4186,7 +4249,7 @@ class GeospatialIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int] | None = None,
+        devices: Sequence[int | str | GPUDevice] | None = None,
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,

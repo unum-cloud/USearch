@@ -42,7 +42,7 @@ def main() raises:
     var arena = Arena(executor)
     var query = [Float32(0.2), 0.6, 0.4]
     var matches = index.on(executor).search(RowsView.of(query, 3), 10, arena)  # the same verb, on an executor
-    print(matches.query_keys(0)[0], matches.query_distances(0)[0])  # 00000000-0000-0000-0000-00000000002a 0.0
+    print(matches.key(0, 0), matches.distance(0, 0))  # 00000000-0000-0000-0000-00000000002a 0.0
 ```
 
 An index owns entries; an `Executor` owns the threads or streams a call runs on; an `Arena` owns the outputs a call writes.
@@ -95,7 +95,7 @@ A search answers `Matches`: a queries-by-`wanted` grid of keys, the distances pa
 var matches = index.search(queries, 10, arena)
 for query in range(len(matches)):
     for rank in range(len(matches.query_keys(query))):
-        print(query, matches.query_keys(query)[rank], matches.query_distances(query)[rank])
+        print(query, matches.key(query, rank), matches.distance(query, rank))
 ```
 
 The breadth of the candidates rides each call as `expansion_factor` rather than the handle, so a recall sweep runs against one immutable index with no mutation between points.
@@ -142,7 +142,7 @@ while True:
     var batch = cursor.on(executor).next_links(1024, arena)  # each pull names its executor; empty once exhausted
     if len(batch) == 0:
         break
-    print(batch.keys()[0], len(batch.links(0)))
+    print(batch.key(0), len(batch.links(0)))
 ```
 
 A search stream is a resumable best-first traversal, so callers that post-filter aggressively pull until satisfied instead of guessing "k" upfront.
@@ -204,8 +204,9 @@ Both lists are spans of one list of indexes, so an index can be a source and a t
 var parts = List[DenseIndex]()
 parts.append(index^)
 parts.append(shard^)
-_ = dense_reshard(executor, parts, Span(parts)[0:1])  # gathers the shard into the index, leaving it empty
-_ = dense_reshard(executor, Span(parts)[0:1], Span(parts)[0:1], DenseReshardConfig(ram=RamOptions(), shard_capacity=10_000_000))
+var shards = Span(parts)
+_ = dense_reshard(executor, parts, shards[0:1])  # gathers the shard into the index, leaving it empty
+_ = dense_reshard(executor, shards[0:1], shards[0:1], DenseReshardConfig(ram=RamOptions(), shard_capacity=10_000_000))
 ```
 
 `dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` made from the same sources and targets resumes it as a refine plan does, keeping them alive until finished, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
@@ -225,7 +226,7 @@ for row in range(left_rows):
 
 `maxsim` is late interaction: every query row takes its best match within a key, and those maxima sum to that key's score.
 A document is one key holding its token rows, which is what a `values_per_key` above one exists for, and the wanted count is over documents rather than rows.
-The keys land as `multiply`'s pairs do, query `i` spanning `offsets()[i]` up to `offsets()[i + 1]`, largest score first, and a zero `wanted` keeps every key a query scored.
+The keys land as `multiply`'s pairs do, `query_keys(i)` and `query_scores(i)` holding query `i`'s, largest score first, and a zero `wanted` keeps every key a query scored.
 
 ```mojo
 var documents = index.on(executor).maxsim(tokens, tokens_per_query, 10, arena)  # DenseProducts, as multiply answers
@@ -266,7 +267,7 @@ index.insert([Key(integer=1), Key(integer=2), Key(integer=3)], words.view())
 var query = Tape[DType.uint8]()
 query.append("BROWN FOX")
 var matches = index.search(query.view(), 1, arena)
-print(matches.query_keys(0)[0], matches.query_distances(0)[0])  # 1, whatever the case
+print(matches.key(0, 0), matches.distance(0, 0))  # 1, whatever the case
 ```
 
 The metric is `SequenceMetric.PROTEIN_ALIGNMENT`, `DNA_OVERLAP` or `UTF8_CONTAINMENT`, the default.
@@ -293,7 +294,7 @@ index.insert([Key(integer=1), Key(integer=2)], clouds.view())
 
 var probe = Tape[DType.float32, 3]()
 probe.append([Float32(0), 0, 0, 1, 0, 0])
-print(index.search(probe.view(), 1, arena).query_keys(0)[0])  # 1
+print(index.search(probe.view(), 1, arena).key(0, 0))  # 1
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
@@ -315,7 +316,8 @@ var stops = [
 ]
 index.insert([Key(integer=1), Key(integer=2), Key(integer=3)], stops)
 
-var nearby = index.within(Span(stops)[0:1], 2000, arena)
+var origins = Span(stops)
+var nearby = index.within(origins[0:1], 2000, arena)
 print(len(nearby.query_keys(0)))  # 2: both Paris stops within two kilometres, in chord metres
 ```
 
@@ -423,6 +425,7 @@ threads.drain(Mood.SPINNING)                                                # wa
 ```
 
 `for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
+`for_vram` takes positions in the listing `library.gpu_devices(devices)` fills, and `library.device_from_name("rocm:0")` reads one position from its vendor's name for the device.
 Threads that genuinely overlap take one executor apiece, while index handles stay freely concurrent.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
@@ -437,7 +440,7 @@ Every result is read in place as a host `Span`, so `Arena(executor)` refuses wit
 var arena = Arena(executor)  # Arena(library) makes host pages for the calling thread
 for position in range(len(batches)):
     var matches = index.on(executor).search(batches[position], 10, arena)  # rewinds: the last batch's matches are gone
-    total += matches.query_distances(0)[0]
+    total += matches.distance(0, 0)
 
 var found = Arena(executor)
 var fetched = Arena(executor)  # two live results, two arenas

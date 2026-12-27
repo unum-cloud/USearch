@@ -83,6 +83,7 @@ from usearch.types import (
     _cross,
     _in_arena,
     text_at,
+    written_in,
 )
 
 # region Configuration
@@ -555,6 +556,18 @@ struct DenseBatch[origin: MutOrigin](Movable, Sized):
         self.viewing.close()
         return viewed
 
+    def key(self, entry: Int) raises Error -> Key:
+        """One entry's key.
+
+        Args:
+            entry: Which entry, below `len(self)`.
+
+        Returns:
+            The key, copied out of the arena.
+        """
+        var keys = self.keys()
+        return keys[entry]
+
     def links(ref self, entry: Int) raises Error -> Span[Key, origin_of(self)]:
         """The keys one entry links to, as the graph stored them when the pull ran. Binding-only.
 
@@ -644,8 +657,8 @@ struct DenseDraws[origin: MutOrigin](Movable, Sized):
 @fieldwise_init
 struct DenseProducts[origin: MutOrigin](Movable):
     """The ragged output of `multiply` and `maxsim` - `usearch_matches_tape_view_t` - read in place
-    from its arena: query `i` spans pairs `offsets()[i]` up to `offsets()[i + 1]` of `keys()` and
-    `scores()`.
+    from its arena: `query_keys(i)` and `query_scores(i)` are the pairs of query `i`, and `offsets()`
+    where each begins in `keys()` and `scores()`.
 
     Parameters:
         origin: The arena the pairs live in, which this result views.
@@ -696,6 +709,32 @@ struct DenseProducts[origin: MutOrigin](Movable):
         var viewed = _in_arena[Distance, origin_of(self)](self.view.scores, self.pairs)
         self.viewing.close()
         return viewed
+
+    def query_keys(ref self, query: Int) raises Error -> Span[Key, origin_of(self)]:
+        """One query's indexed entries.
+
+        Args:
+            query: The left-hand row or query, below `queries`.
+
+        Returns:
+            One key per pair of that query, viewed from the arena this result reads.
+        """
+        var offsets = self.offsets()
+        var keys = self.keys()
+        return keys[Int(offsets[query]) : Int(offsets[query + 1])]
+
+    def query_scores(ref self, query: Int) raises Error -> Span[Distance, origin_of(self)]:
+        """One query's products, positionally paired with `query_keys`.
+
+        Args:
+            query: The left-hand row or query, below `queries`.
+
+        Returns:
+            One score per pair of that query, viewed from the arena this result reads.
+        """
+        var offsets = self.offsets()
+        var scores = self.scores()
+        return scores[Int(offsets[query]) : Int(offsets[query + 1])]
 
 
 # endregion Configuration
@@ -831,7 +870,7 @@ struct DenseReshardConfig[
 
     Parameters:
         ram_origin: The RAM placement's viewed domain array, inferred where one is named.
-        vram_origin: The VRAM placement's viewed ordinal array, inferred where one is named.
+        vram_origin: The VRAM placement's viewed device array, inferred where one is named.
         nvme_origin: The NVMe placement's viewed path array, inferred where one is named.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
@@ -2465,8 +2504,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             library.symbols().dense_init_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_init_ram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_dense_init_ram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def init_vram[
@@ -2481,7 +2520,7 @@ struct DenseIndex(DenseVerbs, Movable):
         """Initializes an empty, mutable index in device memory. Calls `usearch_dense_init_vram`.
 
         Parameters:
-            vram_origin: The options' viewed ordinal array, inferred from the argument.
+            vram_origin: The options' viewed device array, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -2515,8 +2554,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             library.symbols().dense_init_vram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_init_vram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_dense_init_vram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def load_ram[
@@ -2648,8 +2687,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             verb,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), detail)
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def load_vram[
@@ -2668,7 +2707,7 @@ struct DenseIndex(DenseVerbs, Movable):
 
         Parameters:
             path_origin: The path bytes' origin, inferred from the argument.
-            vram_origin: The options' viewed ordinal array, inferred from the argument.
+            vram_origin: The options' viewed device array, inferred from the argument.
 
         Args:
             executor: The executor the upload runs on, one stream per device; it also supplies its queues.
@@ -2714,7 +2753,7 @@ struct DenseIndex(DenseVerbs, Movable):
 
         Parameters:
             buffer_origin: The source bytes' origin, inferred from the argument.
-            vram_origin: The options' viewed ordinal array, inferred from the argument.
+            vram_origin: The options' viewed device array, inferred from the argument.
 
         Args:
             executor: The executor the upload runs on, one stream per device; it also supplies its queues.
@@ -2776,8 +2815,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             verb,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), detail)
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def view_ram[
@@ -2818,8 +2857,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             library.symbols().dense_view_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_view_ram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_dense_view_ram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def view_nvme[
@@ -2869,8 +2908,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             executor.library.symbols().dense_view_nvme,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_view_nvme")
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), "usearch_dense_view_nvme")
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def load_nvme[
@@ -2920,8 +2959,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             executor.library.symbols().dense_load_nvme,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_load_nvme")
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), "usearch_dense_load_nvme")
+        return Self(library=executor.library, address=written_in(created))
 
     def __deinit__(deinit self):
         """Releases the index and everything it owns. Calls `usearch_dense_free`.
@@ -3809,10 +3848,10 @@ struct DenseCursor[origin: ImmOrigin]:
             ),
             library.symbols().dense_cursor_init,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_cursor_init")
+        library._check(written_in(outcome), "usearch_dense_cursor_init")
         self.library = library
         self.index = index
-        self.address = created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+        self.address = written_in(created)
 
     def __deinit__(deinit self):
         """Releases the cursor. Calls `usearch_dense_cursor_free`.
@@ -3989,11 +4028,11 @@ struct DenseSearchStream[origin: ImmOrigin]:
             ),
             library.symbols().dense_search_stream_init,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_dense_search_stream_init")
+        library._check(written_in(outcome), "usearch_dense_search_stream_init")
         self.library = library
         self.index = index
         self.executor = executor
-        self.address = created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+        self.address = written_in(created)
 
     def __deinit__(deinit self):
         """Releases the stream and the walk state it keeps. Calls `usearch_dense_search_stream_free`.
@@ -4063,7 +4102,7 @@ def dense_reshard[
         sources_origin: The sources' origin, inferred from the argument.
         targets_origin: The targets' origin, inferred from the argument.
         ram_origin: The RAM placement's viewed domain array, inferred from the config.
-        vram_origin: The VRAM placement's viewed ordinal array, inferred with it.
+        vram_origin: The VRAM placement's viewed device array, inferred with it.
         nvme_origin: The NVMe placement's viewed path array, inferred with it.
         stats_origin: The passed telemetry slot's origin, inferred with it.
         plan_origin: The passed plan's origin, inferred with it.
@@ -4177,8 +4216,8 @@ def _read_metadata(
         ),
         verb,
     )
-    executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-    return described.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+    executor.library._check(written_in(outcome), detail)
+    return written_in(described)
 
 
 def dense_metadata_read[

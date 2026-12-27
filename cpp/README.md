@@ -535,7 +535,8 @@ us::status_t const drained = threads.drain({.mood = usearch_mood_spinning_k}); /
 Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead of opened: a stream dies with the executor, a queue is retained, and every one stays yours when creation fails.
 Two threads that genuinely overlap take one executor apiece, while index handles stay freely shared.
 Destroying an executor drains it, so every arena it made is destroyed first.
-`us::gpu_devices(devices)` fills a span of `usearch_gpu_device_t` and answers how many GPUs the process can drive, a device's position there being the ordinal `for_vram` names it by, while `us::version_name()` spells the linked library's version.
+`us::gpu_devices(devices)` fills a span of `usearch_gpu_device_t` and answers how many GPUs the process can drive, a device's position there being what `for_vram` names it by, while `us::version_name()` spells the linked library's version.
+`us::device_from_name("rocm:0")` reads that position from the vendor's own name for a device.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas

@@ -413,7 +413,7 @@ public struct DenseReshardConfig {
     /// NUMA node IDs of a RAM placement of a handle recut in place, one shard per node at least;
     /// empty derives them.
     public var memoryDomains: [Int32]?
-    /// Device ordinals of a VRAM placement, one shard per device at least.
+    /// GPU positions of a VRAM placement, one shard per device at least.
     public var devices: [Int32]?
     /// Drives of an NVMe placement, one shard per drive at least.
     public var paths: [String]?

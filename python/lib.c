@@ -30,6 +30,7 @@ static struct {
     {"Executor", &ExecutorType, NULL},
     {"Arena", &ArenaType, NULL},
     {"ArenaDescription", &ArenaDescriptionType, &usearch_py_arena_description_desc},
+    {"GPUDevice", &GPUDeviceType, &usearch_py_gpu_device_desc},
     {"ArenaBuffer", &ArenaBufferType, NULL},
     {"DenseVectors", &DenseVectorsType, NULL},
     {"DenseProducts", &DenseProductsType, NULL},
@@ -75,18 +76,22 @@ static struct {
 };
 
 static PyMethodDef module_methods[] = {
-    {"version", (PyCFunction)api_version, METH_NOARGS, doc_version},                                              //
-    {"_refuse_host_read", (PyCFunction)api_refuse_host_read, METH_O, doc_refuse_host_read},                       //
-    {"capabilities_compiled", (PyCFunction)api_capabilities_compiled, METH_NOARGS, doc_capabilities_compiled},    //
-    {"capabilities_available", (PyCFunction)api_capabilities_available, METH_NOARGS, doc_capabilities_available}, //
-    {"dense_dtypes_compiled", (PyCFunction)api_dense_dtypes_compiled, METH_NOARGS, doc_dense_dtypes_compiled},    //
-    {"shapes_metrics_compiled", (PyCFunction)api_shapes_metrics_compiled, METH_NOARGS, doc_shapes_metrics_compiled},
-    {"shapes_dtypes_compiled", (PyCFunction)api_shapes_dtypes_compiled, METH_NOARGS, doc_shapes_dtypes_compiled},
-    {"sequence_metrics_compiled", (PyCFunction)api_sequence_metrics_compiled, METH_NOARGS,
-     doc_sequence_metrics_compiled},
-    {"geospatial_relations_compiled", (PyCFunction)api_geospatial_relations_compiled, METH_NOARGS,
-     doc_geospatial_relations_compiled},
+    {"_refuse_host_read", (PyCFunction)api_refuse_host_read, METH_O, doc_refuse_host_read},
+    {"device_from_name", (PyCFunction)api_device_from_name, METH_O, doc_device_from_name},
+    {"__getattr__", (PyCFunction)api_getattr, METH_O, doc_getattr},
     {NULL, NULL, 0, NULL},
+};
+
+/** The masks of what this build holds, each an attribute the import sets. */
+static struct {
+    char const* name;
+    uint64_t (*read)(void);
+} const module_masks[] = {
+    {"dense_dtypes_compiled", usearch_dense_dtypes_compiled},
+    {"shapes_metrics_compiled", usearch_shapes_metrics_compiled},
+    {"shapes_dtypes_compiled", usearch_shapes_dtypes_compiled},
+    {"sequence_metrics_compiled", usearch_sequence_metrics_compiled},
+    {"geospatial_relations_compiled", usearch_geospatial_relations_compiled},
 };
 
 // The dotted name the extension is built as, so `lib.__name__` agrees with where the import
@@ -114,8 +119,17 @@ PyMODINIT_FUNC PyInit_lib(void) {
 #endif
 
     if (usearch_py_register_error_types(module) < 0 || usearch_py_register_enums(module) < 0 ||
-        PyModule_AddStringConstant(module, "__version__", usearch_version_name()) < 0)
+        PyModule_AddStringConstant(module, "__version__", usearch_version_name()) < 0 ||
+        PyModule_AddStringConstant(module, "version", usearch_version_name()) < 0 ||
+        PyModule_AddStringConstant(module, "capabilities_compiled", usearch_capabilities_compiled()) < 0)
         goto failed;
+
+    for (size_t mask = 0; mask != usearch_py_table_size_(module_masks); ++mask) {
+        PyObject* const value = PyLong_FromUnsignedLongLong(module_masks[mask].read());
+        int const added = PyModule_AddObjectRef(module, module_masks[mask].name, value);
+        Py_XDECREF(value);
+        if (added < 0) goto failed;
+    }
 
     for (size_t type_index = 0; type_index != types_count; ++type_index) {
         char const* const name = module_types[type_index].name;

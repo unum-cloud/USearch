@@ -1388,6 +1388,64 @@ napi_value usearch_js_capabilities_available(napi_env env, napi_callback_info in
     return usearch_js_static_string(env, usearch_capabilities_available());
 }
 
+/** @c gpuDevices() → @c [{vendor, vendorOrdinal, gpuClass, computeUnits, memoryBytes, name}],
+ *  counted first and then filled. */
+napi_value usearch_js_gpu_devices(napi_env env, napi_callback_info info) {
+    (void)info;
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    size_t count = 0;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices_count = &count});
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
+    usearch_gpu_device_t* const devices = (usearch_gpu_device_t*)calloc(count ? count : 1,
+                                                                        sizeof(usearch_gpu_device_t));
+    if (!devices) {
+        usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the device listing");
+        return NULL;
+    }
+    size_t const capacity = count;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
+                                                  .devices = devices,
+                                                  .devices_capacity = capacity,
+                                                  .devices_count = &count});
+    napi_value listing = NULL;
+    bool listed = usearch_js_succeeded(env, &outcome) && napi_create_array(env, &listing) == napi_ok;
+    if (count > capacity) count = capacity;
+    static char const* const names[] = {"vendor", "vendorOrdinal", "gpuClass", "computeUnits", "memoryBytes", "name"};
+    for (size_t position = 0; listed && position != count; ++position) {
+        usearch_gpu_device_t const* const device = &devices[position];
+        napi_value const values[] = {usearch_js_static_string(env, usearch_gpu_vendor_name(device->vendor)),
+                                     usearch_js_number(env, device->vendor_ordinal),
+                                     usearch_js_static_string(env, usearch_gpu_class_name(device->gpu_class)),
+                                     usearch_js_number(env, device->compute_units),
+                                     usearch_js_number(env, (size_t)device->memory_bytes),
+                                     usearch_js_static_string(env, device->name)};
+        napi_value const entry = usearch_js_object(env, sizeof(names) / sizeof(names[0]), names, values);
+        listed = entry && napi_set_element(env, listing, (uint32_t)position, entry) == napi_ok;
+    }
+    free(devices);
+    return listed ? listing : NULL;
+}
+
+/** @c deviceFromName(name) → the position in the device listing of the GPU its vendor's runtime
+ *  calls @c name , like @c "cuda:0" . */
+napi_value usearch_js_device_from_name(napi_env env, napi_callback_info info) {
+    size_t arguments_count = 1;
+    napi_value value = NULL, answer = NULL;
+    usearch_bytes_view_t name = {0};
+    napi_get_cb_info(env, info, &arguments_count, &value, NULL, NULL);
+    char* const text = usearch_js_string_from_value(env, value, "name", &name);
+    if (!text) return NULL;
+    int32_t position = -1;
+    usearch_status_t const status = usearch_device_from_name(name, &position);
+    free(text);
+    if (status != usearch_status_success_k) {
+        usearch_js_throw(env, status, "The name spells no GPU this process drives");
+        return NULL;
+    }
+    napi_create_int32(env, position, &answer);
+    return answer;
+}
+
 /** Answers @p mask as a bigint, since JavaScript's bitwise operators on numbers see 32 bits. */
 static napi_value usearch_js_mask(napi_env env, uint64_t mask) {
     napi_value value = NULL;

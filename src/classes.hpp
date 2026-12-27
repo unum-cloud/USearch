@@ -748,7 +748,7 @@ struct gpu_placement_t {
  *
  *  @par Statuses:
  *  - @c invalid_argument_k The ceiling is a value no class takes.
- *  - @c device_k An ordinal is past the listing.
+ *  - @c device_k A position is past the listing.
  *  - @c config_mismatch_k The devices span vendors.
  *  - @c unsupported_k The devices share no class this build holds at or under the ceiling.
  */
@@ -768,7 +768,7 @@ inline util::expected<gpu_placement_t> resolve_placement(std::span<util::gpu_dev
     for (std::int32_t const ordinal : placement.positions) {
         std::size_t const position = static_cast<std::size_t>(ordinal);
         if (ordinal < 0 || position >= table.size())
-            return {{}, {util::status_code_t::device_k, "A device ordinal is past the listing"}};
+            return {{}, {util::status_code_t::device_k, "A device position is past the listing"}};
         util::gpu_vendor_t const vendor = table[position].vendor;
         if (placement.vendor != util::gpu_vendor_t::unknown_k && vendor != placement.vendor)
             return {{}, {util::status_code_t::config_mismatch_k, "The devices must share one vendor"}};

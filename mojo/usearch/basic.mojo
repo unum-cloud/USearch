@@ -219,7 +219,7 @@ struct TapeEntries[dtype: DType, origin: MutOrigin, width: Int = 1](Movable, Siz
     def _offset(self, position: Int) -> Int:
         """One offset of the tape, as wide as `layout` says."""
         if self.view.layout == TapeLayout.U32:
-            return Int(
-                Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)[unsafe_offset=position]
-            )
-        return Int(Pointer[UInt64, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)[unsafe_offset=position])
+            var narrow = Pointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)
+            return Int(narrow[unsafe_offset=position])
+        var wide = Pointer[UInt64, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)
+        return Int(wide[unsafe_offset=position])

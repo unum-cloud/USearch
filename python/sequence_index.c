@@ -245,7 +245,8 @@ static char const doc_SequenceIndex[] =                                         
     "Example:\n"                                                                                   //
     "  >>> index = usearch.SequenceIndex.init_ram(usearch.SequenceMetric.UTF8_CONTAINMENT)\n"      //
     "  >>> index.insert([7], ['MKTAYIAKQR'])\n"                                                    //
-    "  >>> key, distance = index.search(['MKTAYIAKQR'], 1)[0][0]\n"                                //
+    "  >>> matches = index.search(['MKTAYIAKQR'], 1)\n"                                            //
+    "  >>> key, distance = matches[0][0]\n"                                                        //
     "  >>> int(key), distance\n"                                                                   //
     "  (7, 0.0)";
 
@@ -400,30 +401,30 @@ static PyObject* SequenceIndex_init_ram(PyTypeObject* type, PyObject* const* arg
     return index_adopt(type, handle, &outcome);
 }
 
-static char const doc_SequenceIndex_init_vram[] =                                                  //
-    "``init_vram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
-    "connectivity=0, sketch_bytes=0, values_per_key=0, devices=None,\n"                            //
-    "gpu_class_ceiling=None, shard_capacity=0) -> SequenceIndex``\n"                               //
-    "\n"                                                                                           //
-    "Starts an empty, mutable graph on GPU devices, one shard per named ordinal. Entries are\n"    //
-    "sharded and never replicated, and an index outgrowing them fails rather than paging to\n"     //
-    "the host.\n"                                                                                  //
-    "Calls `usearch_sequence_init_vram`.\n"                                                        //
-    "\n"                                                                                           //
-    "Args:\n"                                                                                      //
-    "  metric (SequenceMetric, optional): What the sequences are and how two are scored.\n"        //
-    "  similarities (buffer, optional): 256 × 256 signed scores between raw bytes, which fold\n"   //
-    "    bytes into classes and a checkpoint records; None keeps the metric's own costs, and a\n"  //
-    "    containment takes none.\n"                                                                //
-    "  gap (int, optional): The cost of one unaligned symbol, beside the similarities.\n"          //
-    "  connectivity (int, optional): Connections per node; 0 derives it.\n"                        //
-    "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"    //
-    "    multiple of four; 0 takes the metric's default, and a DNA overlap keeps none.\n"          //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
-    "  devices (Sequence[int], optional): GPU ordinals to shard across; None picks device zero.\n" //
-    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens on the\n"      //
+static char const doc_SequenceIndex_init_vram[] =                                                        //
+    "``init_vram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"              //
+    "connectivity=0, sketch_bytes=0, values_per_key=0, devices=None,\n"                                  //
+    "gpu_class_ceiling=None, shard_capacity=0) -> SequenceIndex``\n"                                     //
+    "\n"                                                                                                 //
+    "Starts an empty, mutable graph on GPU devices, one shard per named GPU. Entries are\n"              //
+    "sharded and never replicated, and an index outgrowing them fails rather than paging to\n"           //
+    "the host.\n"                                                                                        //
+    "Calls `usearch_sequence_init_vram`.\n"                                                              //
+    "\n"                                                                                                 //
+    "Args:\n"                                                                                            //
+    "  metric (SequenceMetric, optional): What the sequences are and how two are scored.\n"              //
+    "  similarities (buffer, optional): 256 × 256 signed scores between raw bytes, which fold\n"         //
+    "    bytes into classes and a checkpoint records; None keeps the metric's own costs, and a\n"        //
+    "    containment takes none.\n"                                                                      //
+    "  gap (int, optional): The cost of one unaligned symbol, beside the similarities.\n"                //
+    "  connectivity (int, optional): Connections per node; 0 derives it.\n"                              //
+    "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"          //
+    "    multiple of four; 0 takes the metric's default, and a DNA overlap keeps none.\n"                //
+    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                       //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to shard on; None picks device zero.\n" //
+    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"       //
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"                  //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the\n"            //
     "    same devices, while their memory lasts; 0 derives 2^32 - 2.";
 
 static PyObject* SequenceIndex_init_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -436,7 +437,7 @@ static PyObject* SequenceIndex_init_vram(PyTypeObject* type, PyObject* const* ar
     if (options_parse("init_vram", args, positional_args_count, args_names_tuple, "devices", &devices_object,
                       &usearch_py_gpu_class, &gpu_class_ceiling, &options) != 0)
         return NULL;
-    if (usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0) {
+    if (usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0) {
         costs_release(&options.costs);
         return NULL;
     }
@@ -1830,7 +1831,7 @@ static char const doc_SequenceIndex_load_vram[] =                               
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
-    "  devices (Sequence[int], optional): GPU ordinals to place the parts on.\n"                   //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place the parts on.\n"         //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
     "  values_per_key (int, optional): Zero alone, as a GPU index keeps no key lookup.\n"          //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
@@ -1857,7 +1858,7 @@ static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* ar
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
                    &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_sequence_index_t handle = NULL;
@@ -1896,7 +1897,7 @@ static char const doc_SequenceIndex_load_vram_buffer[] =                        
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
-    "  devices (Sequence[int], optional): GPU ordinals to place shards on.\n"                      //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place shards on.\n"            //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
     "  values_per_key (int, optional): Zero alone, as a GPU index keeps no key lookup.\n"          //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
@@ -1923,7 +1924,7 @@ static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* co
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
                    &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_sequence_index_t handle = NULL;

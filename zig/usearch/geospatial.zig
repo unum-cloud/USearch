@@ -1743,8 +1743,9 @@ test "observations cross as the library's own structs, and a search finds each a
     defer arena.deinit();
     const matches = try index.on(executor).search(&cities, 1, &arena, .{ .relation = .near });
     for (keys, 0..) |key, query| {
-        try std.testing.expectEqual(key, (try matches.query(query)).keys[0]);
-        try std.testing.expectEqual(@as(f64, 0), (try matches.query(query)).scores[0]);
+        const hits = try matches.query(query);
+        try std.testing.expectEqual(key, hits.keys[0]);
+        try std.testing.expectEqual(@as(f64, 0), hits.scores[0]);
     }
     // A handle without terrain refuses a line of sight.
     try std.testing.expectError(Error.Unsupported, index.search(cities[0..1], 1, &arena, .{ .relation = .visible }));
@@ -1804,7 +1805,8 @@ test "within reports every entry inside the radius, and refuses a zero one" {
     for ((try nearby.query(0)).keys, &found) |key, *integer| integer.* = key.asInteger().?;
     std.mem.sort(u64, &found, {}, std.sort.asc(u64));
     try std.testing.expectEqual([2]u64{ 1, 2 }, found);
-    try std.testing.expectEqual(nearby.written, (try nearby.offsets())[1]);
+    const offsets = try nearby.offsets();
+    try std.testing.expectEqual(nearby.written, offsets[1]);
     try std.testing.expectError(Error.InvalidArgument, index.within(places[0..1], 0, &arena, .{}));
 
     // A deferred call is the same verb, final once waited on.

@@ -1157,7 +1157,8 @@ export class NeighborhoodProjection {
     this.device.queue.submit([encoder.finish()]);
     await readback.mapAsync(GPUMapMode.READ);
     const mapped = readback.getMappedRange();
-    const found = Math.min(new Uint32Array(mapped, 4, 1)[0], candidatesLimit);
+    const [counted] = new Uint32Array(mapped, 4, 1);
+    const found = Math.min(counted, candidatesLimit);
     const words = new Uint32Array(mapped, 16, found * 8);
     const values = new Float32Array(mapped, 16, found * 8);
     const order = Array.from({ length: found }, (_, index) => index).sort(

@@ -47,6 +47,7 @@ import cloud.unum.usearch.Types.BatchPredicate;
 import cloud.unum.usearch.Types.Deferred;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.Extents;
+import cloud.unum.usearch.Types.GPUDevice;
 import cloud.unum.usearch.Types.GpuVendor;
 import cloud.unum.usearch.Types.HostAccess;
 import cloud.unum.usearch.Types.Key;
@@ -253,6 +254,19 @@ public class DenseIndexTest {
             try (readable) {
                 assertEquals(HostAccess.READABLE, readable.describe().hostAccess());
             }
+        }
+    }
+
+    @Test
+    public void gpuNamesReadAsPositions() {
+        assertEquals(
+                Status.INVALID_ARGUMENT,
+                assertThrows(USearchException.class, () -> Types.deviceFromName("cuda")).status());
+        assertEquals(
+                Status.DEVICE,
+                assertThrows(USearchException.class, () -> Types.deviceFromName("cuda:4096")).status());
+        for (GPUDevice device : Types.gpuDevices()) {
+            assertTrue(device.memoryBytes() > 0 && !device.name().isEmpty());
         }
     }
 

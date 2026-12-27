@@ -6,7 +6,7 @@ Date: May 10, 2023
 """
 
 from usearch.lib import *  # noqa: F403
-from usearch.lib import Status, __version__
+from usearch.lib import Status, __getattr__, __version__
 
 
 async def _settled(call):

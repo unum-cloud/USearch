@@ -567,7 +567,7 @@ typedef struct usearch_sequence_load_vram_t {
  *  - @c usearch_status_config_mismatch_k A @c connectivity narrower than the checkpoint's or not a
  *    power of two, or the checkpoint's columns differing from the shards' in dtype, shape or key
  *    width.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap.
@@ -635,7 +635,7 @@ typedef struct usearch_sequence_load_vram_buffer_t {
  *    buffer in device memory, a @c values_per_key bound, or devices that load no class under @c
  *    gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k The mismatches @c usearch_sequence_load_vram lists.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap.

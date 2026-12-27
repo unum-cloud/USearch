@@ -158,9 +158,9 @@ export const sequence = {
   async develop(parameters, report) {
     const source = sourceOf("../data/leipzig-1m/leipzig1M_en.txt", parameters);
     const entries = Number(parameters.get("entries") ?? 5000);
-    const size = Number(
-      ((await fetch(source, { headers: { Range: "bytes=0-0" } })).headers.get("Content-Range") ?? "/0").split("/")[1],
-    );
+    const probe = await fetch(source, { headers: { Range: "bytes=0-0" } });
+    const [, total] = (probe.headers.get("Content-Range") ?? "/0").split("/");
+    const size = Number(total);
     report(`Reading ${entries.toLocaleString("en-US")} sentences…`);
     const chunks = 64;
     const chunkBytes = 96 << 10;

@@ -558,7 +558,7 @@ typedef struct usearch_geospatial_load_vram_t {
  *    step is not positive, the executor driving no stream on some shard's device, a
  *    @c connectivity narrower than the checkpoint's, or the checkpoint's columns differing from
  *    the shards' in dtype, shape or key width.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap, or
@@ -627,7 +627,7 @@ typedef struct usearch_geospatial_load_vram_buffer_t {
  *    step is not positive, the executor driving no stream on some shard's device, a
  *    @c connectivity narrower than the checkpoint's, or the checkpoint's columns differing from
  *    the shards' in dtype, shape or key width.
- *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap, or

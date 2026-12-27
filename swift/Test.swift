@@ -237,8 +237,18 @@ struct VocabularyTests {
     }
 
     @Test func theLibraryNamesItsCapabilities() {
-        #expect(!capabilitiesCompiled().isEmpty)
-        #expect(!capabilitiesAvailable().isEmpty)
+        #expect(!capabilitiesCompiled.isEmpty)
+        #expect(!capabilitiesAvailable.isEmpty)
+    }
+
+    @Test func gpusAnswerToTheirNames() throws {
+        #expect(failureStatus(of: try device(named: "cuda")) == .invalidArgument)
+        #expect(failureStatus(of: try device(named: "cuda:4096")) == .device)
+        for (position, device) in try gpuDevices.enumerated() {
+            #expect(device.memoryBytes > 0 && !device.name.isEmpty)
+            let runtime = device.vendor == .nvidia ? "cuda" : device.vendor == .amd ? "rocm" : "metal"
+            #expect(try USearch.device(named: "\(runtime):\(device.vendorOrdinal)") == position)
+        }
     }
 }
 
@@ -374,10 +384,10 @@ struct ResultTests {
         let arena = try Arena()
 
         let admitted = DenseSearchConfig(predicate: .each { $0 == Key(2) })
-        #expect(try index.search(query, wanted: 3, arena: arena, config: admitted)[0].map(\.key) == [2])
+        #expect(try index.search(query, wanted: 3, arena: arena, config: admitted).first?.map(\.key) == [2])
 
         let rejected = DenseSearchConfig(predicate: .each { _ in false })
-        #expect(try index.search(query, wanted: 3, arena: arena, config: rejected)[0].isEmpty)
+        #expect(try index.search(query, wanted: 3, arena: arena, config: rejected).first?.isEmpty == true)
 
         // A batch handler admits the same key whether asked once per round or as candidates arrive.
         for cost in [PredicateCost.expensive, .cheap] {
@@ -386,7 +396,7 @@ struct ResultTests {
                     for position in keys.indices where keys[position] == Key(2) { admissions[position] = .admit }
                 }
             )
-            #expect(try index.search(query, wanted: 3, arena: arena, config: batch)[0].map(\.key) == [2])
+            #expect(try index.search(query, wanted: 3, arena: arena, config: batch).first?.map(\.key) == [2])
         }
     }
 
@@ -541,7 +551,7 @@ struct LifetimeTests {
         #expect(failureStatus(of: try index.multiply(left, arena: arena)) == .configMismatch)
         let first = try index.get(key: 1, as: Float.self, arena: arena)
         #expect(Array(first[0]) == [1, 0])
-        #expect(Array(try index.get(key: 3, as: Float.self, arena: arena)[0]) == [1, 1])
+        #expect(try index.get(key: 3, as: Float.self, arena: arena).first.map(Array.init) == [1, 1])
     }
 
     /// A viewed checkpoint is served in place, so every mutating verb on it is refused.
@@ -670,7 +680,7 @@ struct DeferredTests {
         #expect(refused.status == .contended)
         #expect(failureStatus(of: try refused.wait()) == .contended)
         gate.signal()
-        #expect(try held.wait()[0].map(\.key) == [1])
+        #expect(try held.wait().first?.map(\.key) == [1])
     }
 
     /// A deferred call uses its arena as a blocking one does, so a call on the same arena
@@ -697,8 +707,8 @@ struct DeferredTests {
         #expect(failureStatus(of: try index.get(key: 2, as: Float.self, arena: arena)) == .contended)
         #expect(try index.deferred(executor).get(key: 2, as: Float.self, arena: arena).status == .contended)
         gate.signal()
-        #expect(try call.wait()[0].map(\.key) == [1])
-        #expect(Array(try index.get(key: 2, as: Float.self, arena: arena)[0]) == [0, 1])
+        #expect(try call.wait().first?.map(\.key) == [1])
+        #expect(try index.get(key: 2, as: Float.self, arena: arena).first.map(Array.init) == [0, 1])
     }
 
     /// The rows a deferred insertion reads stay alive with the call, whatever the caller drops.

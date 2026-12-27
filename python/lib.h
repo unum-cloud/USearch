@@ -198,6 +198,7 @@ extern PyTypeObject MatchesType;
 extern PyTypeObject ExecutorType;
 extern PyTypeObject ArenaType;
 extern PyTypeObject ArenaDescriptionType;
+extern PyTypeObject GPUDeviceType;
 extern PyTypeObject ArenaBufferType;
 extern PyTypeObject DenseVectorsType;
 extern PyTypeObject DenseProductsType;
@@ -242,6 +243,7 @@ extern PyTypeObject GeospatialCursorType;
 /** The layouts of the struct sequences, which `lib.c` readies through their own initializer. */
 extern PyStructSequence_Desc usearch_py_match_desc;
 extern PyStructSequence_Desc usearch_py_arena_description_desc;
+extern PyStructSequence_Desc usearch_py_gpu_device_desc;
 extern PyStructSequence_Desc usearch_py_dense_metadata_desc;
 extern PyStructSequence_Desc usearch_py_sequence_metadata_desc;
 extern PyStructSequence_Desc usearch_py_shapes_metadata_desc;
@@ -618,7 +620,7 @@ int usearch_py_path_from_object(PyObject* object, usearch_bytes_view_t* path, Py
 int usearch_py_register_error_types(PyObject* module);
 
 /**
- *  @brief Reads a sequence of NUMA node IDs or device ordinals into a caller-freed array.
+ *  @brief Reads a sequence of NUMA node IDs into a caller-freed array.
  *
  *  Residency variants view their arrays only for the duration of the factory call, so the
  *  allocation lives no longer than the constructor that made it.
@@ -627,6 +629,10 @@ int usearch_py_register_error_types(PyObject* module);
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t** ordinals, size_t* count);
+
+/** Reads as @ref usearch_py_ordinals_from_object does the GPUs of a @c devices option, each a
+ *  position in @c gpu_devices , a name such as "cuda:0" or a listed device, as that position. */
+int usearch_py_devices_from_object(PyObject* object, int32_t** positions, size_t* count);
 
 /**
  *  @brief Reads a sequence of filesystem or transport identifiers a residency arm views.
@@ -859,25 +865,13 @@ PyObject* usearch_py_matches_new(PyObject* arena, uint64_t generation, usearch_m
 PyObject* usearch_py_products_new(PyObject* arena, uint64_t generation, usearch_matches_tape_view_t const* products,
                                   size_t queries, size_t pairs, size_t required);
 
-extern char const doc_version[];
 extern char const doc_refuse_host_read[];
-extern char const doc_capabilities_compiled[];
-extern char const doc_capabilities_available[];
-extern char const doc_dense_dtypes_compiled[];
-extern char const doc_shapes_metrics_compiled[];
-extern char const doc_shapes_dtypes_compiled[];
-extern char const doc_sequence_metrics_compiled[];
-extern char const doc_geospatial_relations_compiled[];
+extern char const doc_device_from_name[];
+extern char const doc_getattr[];
 
-PyObject* api_version(PyObject* self, PyObject* unused);
 PyObject* api_refuse_host_read(PyObject* self, PyObject* description);
-PyObject* api_capabilities_compiled(PyObject* self, PyObject* unused);
-PyObject* api_capabilities_available(PyObject* self, PyObject* unused);
-PyObject* api_dense_dtypes_compiled(PyObject* self, PyObject* unused);
-PyObject* api_shapes_metrics_compiled(PyObject* self, PyObject* unused);
-PyObject* api_shapes_dtypes_compiled(PyObject* self, PyObject* unused);
-PyObject* api_sequence_metrics_compiled(PyObject* self, PyObject* unused);
-PyObject* api_geospatial_relations_compiled(PyObject* self, PyObject* unused);
+PyObject* api_device_from_name(PyObject* self, PyObject* name);
+PyObject* api_getattr(PyObject* self, PyObject* name);
 
 #pragma endregion Shared Helpers
 

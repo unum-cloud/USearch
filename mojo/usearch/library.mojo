@@ -14,7 +14,7 @@ Author: Ash Vardanian
 Date: September 7, 2026
 """
 
-from std.ffi import OwnedDLHandle, __fn_type_is_cabi, c_int
+from std.ffi import OwnedDLHandle, __fn_type_is_cabi, c_int, c_size_t
 from std.memory import ArcPointer, stack_allocation
 from std.sys.info import CompilationTarget
 
@@ -142,6 +142,9 @@ from usearch.types import (
     ArenaInit,
     CPUClass,
     GPUClass,
+    GPUDevice,
+    GPUDevices,
+    GPUDevicesArguments,
     HostAccess,
     BytesView,
     CString,
@@ -161,7 +164,9 @@ from usearch.types import (
     Status,
     StatusRelease,
     Traversal,
+    _cross,
     text_at,
+    written_in,
 )
 
 comptime LIBRARY_FILE = StaticString(
@@ -204,7 +209,8 @@ def _resolve[
     comptime assert __fn_type_is_cabi[Signature](), 'the signature must hold abi("C")'
     guard case .some(address) = handle.get_symbol[NoneType](name) else:
         raise Error(Status.SYMBOL_MISSING, name)
-    return Pointer(to=address).unsafe_bitcast[Signature]()[]
+    var function = Pointer(to=address).unsafe_bitcast[Signature]()
+    return function[]
 
 
 struct Symbols:
@@ -269,6 +275,10 @@ struct Symbols:
     """`usearch_cpu_class_name`."""
     var gpu_class_name: NameOf
     """`usearch_gpu_class_name`."""
+    var gpu_devices: GPUDevices
+    """`usearch_gpu_devices`."""
+    var device_from_name: FromName
+    """`usearch_device_from_name`."""
     var dense_metric_name: NameOf
     """`usearch_dense_metric_name`."""
     var dense_metric_from_name: FromName
@@ -596,6 +606,8 @@ struct Symbols:
         self.refine_verdict_from_name = _resolve[FromName](handle, "usearch_refine_verdict_from_name")
         self.cpu_class_name = _resolve[NameOf](handle, "usearch_cpu_class_name")
         self.gpu_class_name = _resolve[NameOf](handle, "usearch_gpu_class_name")
+        self.gpu_devices = _resolve[GPUDevices](handle, "usearch_gpu_devices")
+        self.device_from_name = _resolve[FromName](handle, "usearch_device_from_name")
         self.dense_metric_name = _resolve[NameOf](handle, "usearch_dense_metric_name")
         self.dense_metric_from_name = _resolve[FromName](handle, "usearch_dense_metric_from_name")
 
@@ -840,6 +852,44 @@ struct Library(ImplicitlyCopyable):
             A comma-separated list of capability names.
         """
         return text_at(self.symbols().capabilities_available())
+
+    def gpu_devices[devices_origin: MutOrigin, //](self, devices: Span[GPUDevice, devices_origin]) raises Error -> Int:
+        """Fills `devices` with every GPU this process can drive, in the order whose positions every
+        VRAM call names them by. Calls `usearch_gpu_devices`.
+
+        Args:
+            devices: Where the listing lands, as many entries as fit; may be empty to only count.
+
+        Returns:
+            How many devices this process can drive, which may exceed `len(devices)`.
+
+        Raises:
+            `Error` if a vendor runtime is present but refuses the listing.
+        """
+        var count = stack_allocation[1, c_size_t]()
+        count[unsafe_offset=0] = 0
+        var outcome = stack_allocation[1, Outcome]()
+        outcome[unsafe_offset=0] = Outcome()
+        var listed: Optional[Pointer[GPUDevice, MutUntrackedOrigin]] = None
+        if len(devices):
+            listed = devices.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        _cross(
+            GPUDevicesArguments(
+                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
+                listed,
+                c_size_t(len(devices)),
+                count.unsafe_origin_cast[MutUntrackedOrigin](),
+            ),
+            self.symbols().gpu_devices,
+        )
+        self._check(written_in(outcome), "usearch_gpu_devices")
+        return Int(written_in(count))
+
+    def device_from_name(self, name: StringSpan) raises Error -> Int32:
+        """The position in `gpu_devices` of the GPU its vendor's runtime names: `cuda:N`, `rocm:N` or `metal:N`,
+        where `N` is its ordinal there. Another spelling raises `INVALID_ARGUMENT`, and a device this process
+        cannot drive `DEVICE`. Calls `usearch_device_from_name`."""
+        return self._from_name(self.symbols().device_from_name, name, "usearch_device_from_name")
 
     def dense_dtypes_compiled(self) -> UInt64:
         """The dense storage kinds this build of the engine was compiled with; every other kind is refused

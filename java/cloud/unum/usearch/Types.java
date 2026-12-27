@@ -50,6 +50,45 @@ public final class Types {
     }
 
     /**
+     * Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at the
+     * position a VRAM placement names it by; empty on a machine without GPUs. Each call opens every
+     * GPU it lists. Calls {@code usearch_gpu_devices}.
+     *
+     * @throws USearchException when a vendor's runtime is present but refuses the listing.
+     */
+    public static List<GPUDevice> gpuDevices() {
+        int capacity = Call.block(GPU_DEVICES, null, null, call -> {
+            MemorySegment count = call.output(GPU_DEVICES_COUNT, Library.SIZE);
+            return () -> Math.toIntExact((long) count.get(ValueLayout.JAVA_LONG, 0));
+        });
+        return Call.block(GPU_DEVICES, null, null, call -> {
+            MemorySegment listed =
+                    call.output(GPU_DEVICES_DEVICES, MemoryLayout.sequenceLayout(Math.max(capacity, 1), GPU_DEVICE));
+            call.size(GPU_DEVICES_CAPACITY, capacity);
+            return () -> {
+                List<GPUDevice> devices = new ArrayList<>(capacity);
+                for (int position = 0; position != capacity; ++position) {
+                    devices.add(GPUDevice.lift(
+                            listed.asSlice(position * GPU_DEVICE.byteSize(), GPU_DEVICE.byteSize())));
+                }
+                return List.copyOf(devices);
+            };
+        });
+    }
+
+    /**
+     * Reads a GPU's position in {@link #gpuDevices}, which {@link Executor#forVram} takes, from its
+     * vendor's name for it: {@code cuda:N}, {@code rocm:N} or {@code metal:N}, where
+     * {@code N} is its ordinal in that vendor's runtime. Calls {@code usearch_device_from_name}.
+     *
+     * @throws USearchException INVALID_ARGUMENT on any other spelling, and DEVICE on a device this
+     *     process cannot drive.
+     */
+    public static int deviceFromName(String name) {
+        return BasicCalls.fromName(DEVICE_FROM_NAME, name);
+    }
+
+    /**
      * The hardware capabilities the linked binary was compiled with, comma separated. Calls
      * {@code usearch_capabilities_compiled}.
      */
@@ -797,7 +836,7 @@ public final class Types {
      *
      * <p>
      * One factory per C constructor, each taking every argument its own kind takes: memory domains
-     * and a thread count for RAM, device ordinals and optional streams for VRAM, where a single host
+     * and a thread count for RAM, device positions and optional streams for VRAM, where a single host
      * thread drives one stream per device, and device paths and a thread count for NVMe. Naming no
      * hardware derives it, and the kind must match the residency of every handle it drives.
      *
@@ -860,7 +899,7 @@ public final class Types {
          * <p>
          * Calls {@code usearch_executor_for_vram}.
          *
-         * @param devices Device ordinals to place shards on, NVIDIA first, then AMD, then Apple, as
+         * @param devices GPU positions to place shards on, NVIDIA first, then AMD, then Apple, as
          *     {@code gpuDevices} lists them; an empty list drives every listed device of the first
          *     vendor with a known class.
          * @param gpuClassCeiling the newest class dispatch may pick, capped below the best class
@@ -1166,6 +1205,44 @@ public final class Types {
         /** Runs {@code copy}, which reads the result, under an open export; see {@link Arena#read}. */
         <T> T read(java.util.function.Supplier<T> copy) {
             return arena.read(generation, copy);
+        }
+    }
+
+    /**
+     * One GPU this process can drive, which every VRAM placement names by its position in
+     * {@link Types#gpuDevices}. Mirrors {@code usearch_gpu_device_t}.
+     *
+     * @param vendor the vendor whose runtime drives the device.
+     * @param vendorOrdinal the device's ordinal in its vendor's runtime.
+     * @param gpuClass the class whose kernels run on it, null for one this build has no kernels for.
+     * @param computeUnits streaming multiprocessors, compute units or GPU cores.
+     * @param memoryBytes device memory in bytes, or the working set Metal recommends.
+     * @param name the vendor's own name for the device.
+     */
+    public record GPUDevice(
+            GpuVendor vendor,
+            int vendorOrdinal,
+            @Nullable GPUClass gpuClass,
+            int computeUnits,
+            long memoryBytes,
+            String name) {
+
+        /** Lifts a {@code usearch_gpu_device_t}. */
+        static GPUDevice lift(MemorySegment device) {
+            int code = (int) DEVICE_GPU_CLASS.get(device, 0L);
+            GPUClass gpuClass = null;
+            for (GPUClass candidate : GPUClass.values()) {
+                if (candidate.code() == code) {
+                    gpuClass = candidate;
+                }
+            }
+            return new GPUDevice(
+                    GpuVendor.of((int) DEVICE_VENDOR.get(device, 0L)),
+                    (int) DEVICE_VENDOR_ORDINAL.get(device, 0L),
+                    gpuClass,
+                    (int) DEVICE_COMPUTE_UNITS.get(device, 0L),
+                    (long) DEVICE_MEMORY_BYTES.get(device, 0L),
+                    device.asSlice(DEVICE_NAME).getString(0));
         }
     }
 
@@ -2228,7 +2305,8 @@ public final class Types {
 
         /** Names the phase a code holds. */
         static Phase of(int code) {
-            return values()[code];
+            Phase[] phases = values();
+            return phases[code];
         }
 
         /** Renders the phase as the library spells it. Calls {@code usearch_phase_name}. */
@@ -2324,6 +2402,8 @@ public final class Types {
 
     private static final MethodHandle VERSION =
             Library.downcall("usearch_version_name", FunctionDescriptor.of(Library.POINTER));
+
+    private static final MethodHandle DEVICE_FROM_NAME = BasicCalls.nameReader("usearch_device_from_name");
 
     private static final MethodHandle CAPABILITIES_COMPILED =
             Library.downcall("usearch_capabilities_compiled", FunctionDescriptor.of(Library.POINTER));
@@ -2467,6 +2547,35 @@ public final class Types {
     /** {@code usearch_arena_free}, which comes after every Arrow export of the outputs is released. */
     private static final MethodHandle ARENA_FREE =
             Library.downcall("usearch_arena_free", FunctionDescriptor.ofVoid(Library.POINTER));
+
+    /** {@code usearch_gpu_device_t}. */
+    private static final StructLayout GPU_DEVICE = MemoryLayout.structLayout(
+            Library.ENUM.withName("vendor"),
+            ValueLayout.JAVA_INT.withName("vendor_ordinal"),
+            Library.ENUM.withName("gpu_class"),
+            ValueLayout.JAVA_INT.withName("compute_units"),
+            ValueLayout.JAVA_LONG.withName("memory_bytes"),
+            MemoryLayout.sequenceLayout(64, ValueLayout.JAVA_BYTE).withName("name"));
+
+    private static final VarHandle DEVICE_VENDOR = Library.field(GPU_DEVICE, "vendor");
+    private static final VarHandle DEVICE_VENDOR_ORDINAL = Library.field(GPU_DEVICE, "vendor_ordinal");
+    private static final VarHandle DEVICE_GPU_CLASS = Library.field(GPU_DEVICE, "gpu_class");
+    private static final VarHandle DEVICE_COMPUTE_UNITS = Library.field(GPU_DEVICE, "compute_units");
+    private static final VarHandle DEVICE_MEMORY_BYTES = Library.field(GPU_DEVICE, "memory_bytes");
+    private static final long DEVICE_NAME = GPU_DEVICE.byteOffset(MemoryLayout.PathElement.groupElement("name"));
+
+    /** {@code usearch_gpu_devices_t}. */
+    private static final Verb GPU_DEVICES = new Verb(
+            "usearch_gpu_devices",
+            MemoryLayout.structLayout(
+                    Library.POINTER.withName("outcome"),
+                    Library.POINTER.withName("devices"),
+                    Library.SIZE.withName("devices_capacity"),
+                    Library.POINTER.withName("devices_count")));
+
+    private static final VarHandle GPU_DEVICES_DEVICES = GPU_DEVICES.field("devices");
+    private static final VarHandle GPU_DEVICES_CAPACITY = GPU_DEVICES.field("devices_capacity");
+    private static final VarHandle GPU_DEVICES_COUNT = GPU_DEVICES.field("devices_count");
 
     /** {@code usearch_arena_description_t}. */
     private static final StructLayout ARENA_DESCRIPTION = MemoryLayout.structLayout(

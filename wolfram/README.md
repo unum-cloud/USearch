@@ -331,6 +331,7 @@ ExecutorDrain[executor, "parked"]                                    (* or "spin
 `ExecutorForNvme` submits through its `"NVMeClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class its workers dispatch as.
 `ExecutorDrain` takes `parked` when the mood is left out.
 `ExecutorClose[executor]` and `ArenaClose[arena]` release what each holds at once, so later calls naming it fail as `uninitialized`, while the kernel frees the small handle left once nothing references it.
+`"Devices"` lists positions in `GPUDevices[]`, and `DeviceFromName["rocm:0"]` reads one position from its vendor's name for the device.
 `"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 

@@ -445,6 +445,7 @@ public final class DenseIndex implements AutoCloseable {
 
         /** Lifts a {@code usearch_refine_report_t}. */
         static RefineReport lift(MemorySegment report) {
+            RefineVerdict[] verdicts = RefineVerdict.values();
             return new RefineReport(
                     (long) REPORT_RESELECTED.get(report, 0L),
                     (long) REPORT_CHANGED.get(report, 0L),
@@ -454,7 +455,7 @@ public final class DenseIndex implements AutoCloseable {
                     (long) REPORT_WIDEST_NEIGHBORHOOD.get(report, 0L),
                     (long) REPORT_ADDED_LINKS.get(report, 0L),
                     (long) REPORT_DROPPED_LINKS.get(report, 0L),
-                    RefineVerdict.values()[(int) REPORT_VERDICT.get(report, 0L)],
+                    verdicts[(int) REPORT_VERDICT.get(report, 0L)],
                     DenseReachability.lift(report.asSlice(REPORT_OPENING, REACHABILITY.byteSize())),
                     DenseReachability.lift(report.asSlice(REPORT_REACHABILITY, REACHABILITY.byteSize())));
         }
@@ -630,7 +631,7 @@ public final class DenseIndex implements AutoCloseable {
             return this;
         }
 
-        /** Device ordinals of a VRAM placement, one shard per device at least. */
+        /** GPU positions of a VRAM placement, one shard per device at least. */
         public DenseReshardConfig devices(int[] devices) {
             this.devices = devices;
             return this;
@@ -2291,7 +2292,7 @@ public final class DenseIndex implements AutoCloseable {
      * Creates an empty, mutable index in device memory, one shard per device named. Calls
      * {@code usearch_dense_init_vram}.
      *
-     * @param devices Device ordinals to place shards on; an empty list takes device zero.
+     * @param devices GPU positions to place shards on; an empty list takes device zero.
      * @throws USearchException UNKNOWN_KIND on a metric this build cannot name, and DEVICE when no
      *     device answers.
      */
@@ -2377,7 +2378,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param executor the executor the upload runs on, or {@code null} for each device's default
      *     stream.
-     * @param devices Device ordinals to place the parts on; an empty list takes device zero.
+     * @param devices GPU positions to place the parts on; an empty list takes device zero.
      * @param gpuClassCeiling the newest class dispatch may pick, capped below the best class every
      *     named device loads; a ceiling no named device loads is refused as UNSUPPORTED; {@code
      *     null} means no ceiling.

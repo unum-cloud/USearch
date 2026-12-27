@@ -83,6 +83,7 @@ from usearch.types import (
     _anchor,
     _block,
     _cross,
+    written_in,
 )
 
 # region Configuration
@@ -1287,8 +1288,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             ),
             library.symbols().shapes_init_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_shapes_init_ram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_shapes_init_ram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def init_vram[
@@ -1303,7 +1304,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
         """Initializes an empty, mutable index in device memory. Calls `usearch_shapes_init_vram`.
 
         Parameters:
-            vram_origin: The placement's viewed ordinal array, inferred from the argument.
+            vram_origin: The placement's viewed device array, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -1338,8 +1339,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             ),
             library.symbols().shapes_init_vram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_shapes_init_vram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_shapes_init_vram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def load_ram[
@@ -1466,8 +1467,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             ),
             verb,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), detail)
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def load_vram[
@@ -1485,7 +1486,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
 
         Parameters:
             path_origin: The path bytes' origin, inferred from the argument.
-            vram_origin: The placement's viewed ordinal array, inferred from the argument.
+            vram_origin: The placement's viewed device array, inferred from the argument.
 
         Args:
             executor: The executor the upload runs on; it also supplies its queues.
@@ -1531,7 +1532,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
 
         Parameters:
             buffer_origin: The source bytes' origin, inferred from the argument.
-            vram_origin: The placement's viewed ordinal array, inferred from the argument.
+            vram_origin: The placement's viewed device array, inferred from the argument.
 
         Args:
             executor: The executor the upload runs on; it also supplies its queues.
@@ -1593,8 +1594,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             ),
             verb,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), detail)
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def view_ram[
@@ -1632,8 +1633,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             ),
             library.symbols().shapes_view_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_shapes_view_ram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_shapes_view_ram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def view_nvme[
@@ -1683,8 +1684,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             ),
             executor.library.symbols().shapes_view_nvme,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_shapes_view_nvme")
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), "usearch_shapes_view_nvme")
+        return Self(library=executor.library, address=written_in(created))
 
     def __deinit__(deinit self):
         """Releases the index and everything it owns. Calls `usearch_shapes_free`.
@@ -2342,10 +2343,10 @@ struct ShapesCursor[origin: ImmOrigin]:
             ),
             library.symbols().shapes_cursor_init,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_shapes_cursor_init")
+        library._check(written_in(outcome), "usearch_shapes_cursor_init")
         self.library = library
         self.index = index
-        self.address = created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+        self.address = written_in(created)
 
     def __deinit__(deinit self):
         """Releases the cursor. Calls `usearch_shapes_cursor_free`."""
@@ -2601,8 +2602,8 @@ def _read_metadata(
         ),
         verb,
     )
-    executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-    return described.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+    executor.library._check(written_in(outcome), detail)
+    return written_in(described)
 
 
 def shapes_metadata_read[

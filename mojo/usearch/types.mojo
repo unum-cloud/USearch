@@ -49,6 +49,7 @@ from std.memory import stack_allocation
 from std.os import abort
 from std.runtime._asyncrt import _async_execute
 from std.sys.info import size_of
+from std.utils import StaticTuple
 
 from usearch.library import Library
 
@@ -71,7 +72,8 @@ comptime NULL_ADDRESS = 0
 
 def _anchor[origin: Origin]() -> ref[origin] NoneType:
     """A reference of the given origin, read only inside `origin_of` to union parameter origins."""
-    return Pointer[NoneType, origin](unsafe_from_address=NULL_ADDRESS)[]
+    var nothing = Pointer[NoneType, origin](unsafe_from_address=NULL_ADDRESS)
+    return nothing[]
 
 
 # endregion Pointers
@@ -219,6 +221,19 @@ struct Error(Copyable, ImplicitlyCopyable, Writable):
         writer.write(" [", self.detail, "]")
         if case .some(message) = self.message:
             writer.write(": ", text_at(message))
+
+
+def written_in[T: ImplicitlyCopyable, origin: MutOrigin, //](slot: Pointer[T, origin]) -> T:
+    """The value a call wrote into a stack slot, read through an origin the compiler knows others write.
+
+    Args:
+        slot: The slot, which the call has finished with.
+
+    Returns:
+        A copy of what it holds.
+    """
+    var written = slot.unsafe_origin_cast[MutAnyOrigin]()
+    return written[unsafe_offset=0]
 
 
 def text_at(text: Optional[CString]) -> String:
@@ -649,7 +664,8 @@ struct ProgressArguments(Defaultable, ImplicitlyCopyable):
         """
         var callback: ProgressCallback = _progress_trampoline[State, handler]
         var progress = Self()
-        progress.callback = Pointer(to=callback).unsafe_bitcast[Address]()[]
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        progress.callback = address[]
         progress.state = Int(state)
         progress.steps = c_size_t(steps)
         return progress
@@ -726,7 +742,8 @@ struct PredicateArguments(ImplicitlyCopyable):
             The predicate a filtered search takes.
         """
         var callback: PredicateCallback = _each_trampoline[State, judge]
-        return Self(Pointer(to=callback).unsafe_bitcast[Address]()[], Int(state), PredicateCost.CHEAP)
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        return Self(address[], Int(state), PredicateCost.CHEAP)
 
     @staticmethod
     def batch[
@@ -751,7 +768,8 @@ struct PredicateArguments(ImplicitlyCopyable):
             The predicate a filtered search takes.
         """
         var callback: PredicateCallback = _batch_trampoline[State, judge]
-        return Self(Pointer(to=callback).unsafe_bitcast[Address]()[], Int(state), cost)
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        return Self(address[], Int(state), cost)
 
 
 comptime PredicateCallback = def(
@@ -1133,11 +1151,38 @@ struct Matches[origin: MutOrigin](Movable, Sized):
         self.viewing.close()
         return viewed
 
+    def key(self, query: Int, rank: Int) raises Error -> Key:
+        """One match's key.
+
+        Args:
+            query: The query's offset in the batch, below `len(self)`.
+            rank: The match's place among that query's, nearest first.
+
+        Returns:
+            The key, copied out of the arena.
+        """
+        var keys = self.query_keys(query)
+        return keys[rank]
+
+    def distance(self, query: Int, rank: Int) raises Error -> Distance:
+        """One match's score, that of `key` at the same `query` and `rank`.
+
+        Args:
+            query: The query's offset in the batch, below `len(self)`.
+            rank: The match's place among that query's, nearest first.
+
+        Returns:
+            The score, copied out of the arena.
+        """
+        var distances = self.query_distances(query)
+        return distances[rank]
+
     def _found(self, query: Int) -> Int:
         """The matches written for one query; a pull with nothing to report left the counts null."""
         if self.view.counts == NULL_ADDRESS:
             return 0
-        return Int(Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.counts)[unsafe_offset=query])
+        var counts = Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.counts)
+        return Int(counts[unsafe_offset=query])
 
 
 @fieldwise_init
@@ -1177,6 +1222,8 @@ comptime NameOf = def(c_int) thin abi("C") -> Optional[CString]
 comptime FromName = def(BytesView[ImmUntrackedOrigin], Pointer[c_int, MutAnyOrigin]) thin abi("C") -> c_int
 """The `_from_name` family: reads a spelling back through its pointer, answering a status."""
 
+comptime GPUDevices = Verb[GPUDevicesArguments]
+"""`usearch_gpu_devices`."""
 comptime ExecutorForRam = Verb[ExecutorForRamArguments]
 """`usearch_executor_for_ram`."""
 comptime ExecutorForVram = Verb[ExecutorForVramArguments]
@@ -1256,17 +1303,17 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     than paging to the host, and the answer is to name more devices.
 
     Parameters:
-        origin: The viewed ordinal array, named so it outlives the constructor that reads it.
+        origin: The viewed array of positions, named so it outlives the constructor that reads it.
     """
 
     var devices: Optional[Pointer[Int32, Self.origin]]
-    """The device ordinals to place shards on.
+    """The positions in `Library.gpu_devices` to place shards on.
 
     `None` puts an index on device zero and an executor on every listed device of the first vendor
     with a known class.
     """
     var devices_count: c_size_t
-    """How many ordinals the array holds; zero derives."""
+    """How many devices the array holds; zero derives."""
 
     def __init__(out self):
         """Names no device.
@@ -1279,13 +1326,13 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
 
     @staticmethod
     def on[devices_origin: ImmOrigin, //](devices: Span[Int32, devices_origin]) -> VramOptions[devices_origin]:
-        """Names the device ordinals explicitly, viewing the caller's array for the call.
+        """Names the devices by their positions in `Library.gpu_devices`, viewing the caller's array for the call.
 
         Parameters:
             devices_origin: The run's origin, inferred from the argument.
 
         Args:
-            devices: The device ordinals to place one shard on apiece.
+            devices: The GPU positions to place one shard on apiece.
 
         Returns:
             Options naming exactly those devices, one shard apiece.
@@ -1507,10 +1554,10 @@ struct Executor:
             ),
             library.symbols().executor_for_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_executor_for_ram")
+        library._check(written_in(outcome), "usearch_executor_for_ram")
         return Self(
             library=library,
-            address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0],
+            address=written_in(created),
         )
 
     @staticmethod
@@ -1569,10 +1616,10 @@ struct Executor:
             ),
             library.symbols().executor_for_nvme,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_executor_for_nvme")
+        library._check(written_in(outcome), "usearch_executor_for_nvme")
         return Self(
             library=library,
-            address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0],
+            address=written_in(created),
         )
 
     @staticmethod
@@ -1592,7 +1639,7 @@ struct Executor:
         adding host threads would buy nothing, which is why this constructor takes no thread count.
 
         Parameters:
-            vram_origin: The options' viewed ordinal array, inferred from the argument.
+            vram_origin: The options' viewed device array, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -1626,10 +1673,10 @@ struct Executor:
             ),
             library.symbols().executor_for_vram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_executor_for_vram")
+        library._check(written_in(outcome), "usearch_executor_for_vram")
         return Self(
             library=library,
-            address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0],
+            address=written_in(created),
         )
 
     def drain(self, mood: Mood = Mood.PARKED) raises Error:
@@ -1651,7 +1698,7 @@ struct Executor:
             ExecutorDrainArguments(self.address, outcome.unsafe_origin_cast[MutUntrackedOrigin](), mood),
             self.library.symbols().executor_drain,
         )
-        self.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_executor_drain")
+        self.library._check(written_in(outcome), "usearch_executor_drain")
 
 
 # endregion Executors
@@ -1694,6 +1741,47 @@ struct GPUVendor(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """AMD, through the HIP runtime."""
     comptime APPLE = Self(3)
     """Apple, through Metal."""
+
+
+struct GPUDevice(Copyable, Defaultable, Movable):
+    """One GPU this process can drive, `usearch_gpu_device_t`, which every VRAM placement names by its
+    position in `Library.gpu_devices`."""
+
+    var vendor: GPUVendor
+    """The vendor whose runtime drives the device."""
+    var vendor_ordinal: UInt32
+    """The device's ordinal in its vendor's runtime."""
+    var gpu_class: GPUClass
+    """The class whose kernels run on it; `UNKNOWN` for one this build has no kernels for."""
+    var compute_units: UInt32
+    """Streaming multiprocessors, compute units or GPU cores."""
+    var memory_bytes: UInt64
+    """Device memory in bytes, or the working set Metal recommends for unified memory."""
+    var _name: StaticTuple[UInt8, 64]
+    """The vendor's own name for the device, NUL-terminated and truncated to fit."""
+
+    def __init__(out self):
+        """An empty entry for the listing to fill."""
+        self.vendor = GPUVendor.UNKNOWN
+        self.vendor_ordinal = 0
+        self.gpu_class = GPUClass.UNKNOWN
+        self.compute_units = 0
+        self.memory_bytes = 0
+        self._name = StaticTuple[UInt8, 64](fill=0)
+
+    def name(self) -> String:
+        """The vendor's own name for the device."""
+        return text_at(Pointer(to=self._name).unsafe_bitcast[Int8]().unsafe_origin_cast[ImmUntrackedOrigin]())
+
+
+@fieldwise_init
+struct GPUDevicesArguments(ImplicitlyCopyable):
+    """`usearch_gpu_devices_t`, laid out as the ABI declares it."""
+
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var devices: Optional[Pointer[GPUDevice, MutUntrackedOrigin]]
+    var devices_capacity: c_size_t
+    var devices_count: Pointer[c_size_t, MutUntrackedOrigin]
 
 
 @fieldwise_init
@@ -1744,8 +1832,8 @@ def _arena_init(library: Library, executor: Address) raises Error -> Address:
         ),
         library.symbols().arena_init,
     )
-    library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_arena_init")
-    return created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+    library._check(written_in(outcome), "usearch_arena_init")
+    return written_in(created)
 
 
 def _arena_describe(library: Library, arena: Address) raises Error -> ArenaDescription:
@@ -1764,8 +1852,8 @@ def _arena_describe(library: Library, arena: Address) raises Error -> ArenaDescr
         ),
         library.symbols().arena_describe,
     )
-    library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_arena_describe")
-    return description.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+    library._check(written_in(outcome), "usearch_arena_describe")
+    return written_in(description)
 
 
 struct Arena[origin: ImmOrigin]:
@@ -2146,7 +2234,8 @@ struct Deferred[C: Call, origin: ImmOrigin]:
                 self.state = .failed(self.library._error(written.outcome, Self.C.symbol))
         match self.state:
             case .completed(ref answer):
-                return Pointer(to=answer).unsafe_origin_cast[origin_of(self)]()[]
+                var kept = Pointer(to=answer).unsafe_origin_cast[origin_of(self)]()
+                return kept[]
             case .failed(error):
                 raise error
             case .pending(_):

@@ -38,9 +38,7 @@ _DOCUMENTED: list[str] = [
     "SequenceIndex",
     "ShapesIndex",
     "GeospatialIndex",
-    "version",
-    "capabilities_compiled",
-    "capabilities_available",
+    "device_from_name",
 ]
 """The names holding examples. Docstrings on a C extension's types are not reachable through
 `testmod` on the package, so each type is searched directly."""

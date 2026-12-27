@@ -549,7 +549,8 @@ An index lives in RAM, VRAM or on NVMe, and every lifecycle verb names its actio
 
 The options name where an index lives, never who walks it.
 `usearch_ram_options_t` names NUMA nodes, one shard per node, so a dual-socket box gets two graphs whose walks stay local; payload blocks claim huge pages where a pool is provisioned.
-`usearch_vram_options_t` names device ordinals, one shard per device and never a replica, so an index outgrowing them fails rather than paging to the host.
+`usearch_vram_options_t` names devices by their positions in `usearch_gpu_devices`, one shard per device and never a replica, so an index outgrowing them fails rather than paging to the host.
+`usearch_device_from_name` finds the position of `cuda:0`, `rocm:0` or `metal:0`, whose number is the vendor's own ordinal.
 Every RAM and VRAM init or load takes a `shard_capacity` beside them, the entries one shard may hold, zero meaning the 32-bit ID space: an insertion past it opens another generation of shards on the same nodes or devices, and only the newest generation takes insertions.
 `usearch_nvme_options_t` names paths: a filesystem path selects a kernel I/O engine, a transport identifier like `trtype:PCIe traddr:0000:5e:00.0` selects SPDK in a `-D USEARCH_WITH_LINUX_SPDK=1` build, and a FUSE mount over a bucket reads as an ordinary path.
 

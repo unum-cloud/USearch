@@ -813,8 +813,8 @@ typedef enum usearch_gpu_vendor_t {
     usearch_gpu_vendor_apple_k,
 } usearch_gpu_vendor_t;
 
-/** One GPU as USearch numbers it: its position in @c usearch_gpu_devices is the USearch device
- *  ordinal every VRAM call names. */
+/** One GPU as its vendor's runtime reports it. Every VRAM call names it by its position in
+ *  @c usearch_gpu_devices, read from a name like "cuda:0" by @c usearch_device_from_name. */
 typedef struct usearch_gpu_device_t {
 
     /** The vendor whose runtime drives the device. */
@@ -1098,7 +1098,7 @@ typedef struct usearch_ram_options_t {
 } usearch_ram_options_t;
 
 /**
- *  @brief The devices a VRAM-resident index places its shards on - one shard per named ordinal,
+ *  @brief The devices a VRAM-resident index places its shards on - one shard per named device,
  *      sharded and never replicated, so eight devices host eight slices of one graph rather than
  *      eight copies of it.
  *
@@ -1116,10 +1116,10 @@ typedef struct usearch_ram_options_t {
  */
 typedef struct usearch_vram_options_t {
 
-    /** USearch device ordinals to place shards on, NVIDIA devices first, then AMD, then Apple, as
-     *  @c usearch_gpu_devices lists them, read only during the call. @c NULL places an index on
-     *  device zero, while an executor takes every listed device of the first vendor with a known
-     *  class, each of a known class itself. */
+    /** Positions in @c usearch_gpu_devices of the devices to place shards on, never a vendor's own
+     *  ordinals, which @c usearch_device_from_name reads; read only during the call. @c NULL
+     *  places an index on device zero, while an executor takes every listed device of the first
+     *  vendor with a known class, each of a known class itself. */
     int32_t const* devices;
 
     /** Number of entries in @c devices; zero derives. */
@@ -1413,7 +1413,7 @@ typedef struct usearch_executor_for_vram_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes, a null or default
  *    stream, a device named twice beside @c streams, or @c streams beside no named device at all.
- *  - @c usearch_status_device_k An ordinal past the listing, no device listed, or a device refused
+ *  - @c usearch_status_device_k A position past the listing, no device listed, or a device refused
  *    its stream.
  *  - @c usearch_status_config_mismatch_k Devices of more than one vendor, or a stream on another
  *    device than its entry names.
@@ -1428,7 +1428,7 @@ typedef struct usearch_gpu_devices_t {
     /** Output for the outcome, final when the call returns. */
     usearch_outcome_t* outcome;
 
-    /** Output for up to @c devices_capacity devices, in USearch ordinal order; may be @c NULL. */
+    /** Output for up to @c devices_capacity devices, in listing order; may be @c NULL. */
     usearch_gpu_device_t* devices;
 
     /** Entries @c devices holds. */
@@ -1440,7 +1440,7 @@ typedef struct usearch_gpu_devices_t {
 
 /**
  *  @brief Lists every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, so
- *      the position of a device is the USearch ordinal @c usearch_vram_options_t names it by.
+ *      @c usearch_vram_options_t names a device by its position here.
  *
  *  Each vendor's runtime loads on first use, and a vendor whose runtime is absent lists no devices,
  *  so the call succeeds with a zero count on a machine without GPUs. The listing is taken once per
@@ -1948,6 +1948,16 @@ USEARCH_EXPORT usearch_status_t usearch_gpu_class_from_name(usearch_bytes_view_t
 
 /** The canonical spelling of a GPU vendor, as @c usearch_gpu_vendor_nvidia_k spells "nvidia". */
 USEARCH_EXPORT char const* usearch_gpu_vendor_name(usearch_gpu_vendor_t vendor);
+
+/**
+ *  @brief Reads a GPU's position in @c usearch_gpu_devices from its vendor's name for it:
+ *      @c cuda:N , @c rocm:N or @c metal:N , the decimal @c N its ordinal in that runtime.
+ *  @param[in] name The name, whose number is required.
+ *  @param[out] device Receives the position, untouched on failure.
+ *  @return @c usearch_status_success_k ; @c usearch_status_invalid_argument_k for any other
+ *      spelling or a @c NULL output; or @c usearch_status_device_k for an undrivable device.
+ */
+USEARCH_EXPORT usearch_status_t usearch_device_from_name(usearch_bytes_view_t name, int32_t* device);
 
 /** The canonical spelling of an NVMe class, as the I/O engine ladder names its rungs. */
 USEARCH_EXPORT char const* usearch_nvme_class_name(usearch_nvme_class_t nvme_class);

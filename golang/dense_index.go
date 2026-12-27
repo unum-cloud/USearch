@@ -221,7 +221,7 @@ type DenseLoadRamConfig struct {
 type DenseLoadVramConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the device ordinals to place the parts on, part p loading whole onto device p modulo
+	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
 	// their count; empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
@@ -269,7 +269,7 @@ type DenseLoadRamBufferConfig struct {
 type DenseLoadVramBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the device ordinals to place shards on, the monolith loading whole onto the first;
+	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
 	// empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
@@ -423,7 +423,7 @@ type DenseReshardConfig struct {
 	// MemoryDomains are the NUMA node IDs of a RAM placement of a handle recut in place, one shard
 	// per node at least; nil keeps the placement, and an empty non-nil slice derives them.
 	MemoryDomains []int32
-	// Devices are the ordinals of a VRAM placement, one shard per device at least; nil keeps it.
+	// Devices are the GPU positions of a VRAM placement, one shard per device at least; nil keeps it.
 	Devices []int32
 	// Paths are the drives of an NVMe placement, one shard per drive at least; nil keeps it.
 	Paths []string
@@ -719,8 +719,8 @@ func DenseInitRam(options DenseOptions, memoryDomains []int32) (*DenseIndex, err
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseInitVram creates an empty, mutable index in device memory, sharded across the device
-// ordinals devices names and never replicated; empty takes device zero.
+// DenseInitVram creates an empty, mutable index in device memory, sharded across the GPUs
+// devices names and never replicated; empty takes device zero.
 func DenseInitVram(options DenseOptions, devices []int32) (*DenseIndex, error) {
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_init_vram_t](&call)

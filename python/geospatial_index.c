@@ -454,13 +454,13 @@ static char const doc_GeospatialIndex_init_vram[] =                             
     "``init_vram(*, connectivity=0, values_per_key=0, devices=None, gpu_class_ceiling=None,\n"     //
     "shard_capacity=0, terrain=None) -> GeospatialIndex``\n"                                       //
     "\n"                                                                                           //
-    "Starts an empty, mutable graph on GPU devices, one shard per named ordinal.\n"                //
+    "Starts an empty, mutable graph on GPU devices, one shard per named GPU.\n"                    //
     "Calls `usearch_geospatial_init_vram`.\n"                                                      //
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  connectivity (int, optional): Connections per node; 0 derives twelve.\n"                    //
     "  values_per_key (int, optional): Observations sharing one key; 0 is unbounded.\n"            //
-    "  devices (Sequence[int], optional): GPU ordinals to shard across.\n"                         //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to shard across.\n"               //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
     "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n" //
@@ -478,7 +478,7 @@ static PyObject* GeospatialIndex_init_vram(PyTypeObject* type, PyObject* const* 
     if (geometry_parse("init_vram", args, positional_args_count, args_names_tuple, "devices", &devices_object,
                        &usearch_py_gpu_class, &gpu_class_ceiling, &geometry) != 0)
         return NULL;
-    if (usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0) {
+    if (usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0) {
         terrain_free(geometry.terrain);
         return NULL;
     }
@@ -1965,7 +1965,7 @@ static char const doc_GeospatialIndex_load_vram[] =                             
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
-    "  devices (Sequence[int], optional): GPU ordinals to place the parts on.\n"                   //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place the parts on.\n"         //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
@@ -1993,7 +1993,7 @@ static PyObject* GeospatialIndex_load_vram(PyTypeObject* type, PyObject* const* 
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
                    &progress_steps, &shard_capacity, &connectivity, &terrain) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_geospatial_index_t handle = NULL;
@@ -2033,7 +2033,7 @@ static char const doc_GeospatialIndex_load_vram_buffer[] =                      
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
-    "  devices (Sequence[int], optional): GPU ordinals to place shards on.\n"                      //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place shards on.\n"            //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
@@ -2061,7 +2061,7 @@ static PyObject* GeospatialIndex_load_vram_buffer(PyTypeObject* type, PyObject* 
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
                    &progress, &progress_steps, &shard_capacity, &connectivity, &terrain) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_geospatial_index_t handle = NULL;

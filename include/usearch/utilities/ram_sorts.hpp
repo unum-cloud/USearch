@@ -54,7 +54,8 @@ void radix_group(std::span<value_type_> values, key_type_ value_type_::* key, st
     static_assert(std::is_trivially_copyable_v<key_type_>, "Keys group by their object bytes");
     if (values.size() < 2 || position == sizeof(key_type_)) return;
     auto digit = [&](value_type_ const& value) noexcept {
-        return std::to_integer<std::size_t>(std::as_bytes(std::span {&(value.*key), 1})[position]);
+        auto const bytes = std::as_bytes(std::span {&(value.*key), 1});
+        return std::to_integer<std::size_t>(bytes[position]);
     };
     std::array<u32_t, 256> next {}, ends {};
     for (value_type_ const& value : values) ++ends[digit(value)];

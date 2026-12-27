@@ -16,13 +16,13 @@ import Testing
 import USearch
 
 /// The members the cases need, by the numbers the library gives them.
-private let shipsChamfer = shapesMetricsCompiled() & (UInt64(1) << ShapesMetric.chamfer.code) != 0
-private let shipsHausdorff = shapesMetricsCompiled() & (UInt64(1) << ShapesMetric.hausdorff.code) != 0
-private let shipsProteinAlignment = sequenceMetricsCompiled() & (UInt64(1) << SequenceMetric.proteinAlignment.code) != 0
-private let shipsDNAOverlap = sequenceMetricsCompiled() & (UInt64(1) << SequenceMetric.dnaOverlap.code) != 0
-private let shipsUTF8Containment = sequenceMetricsCompiled() & (UInt64(1) << SequenceMetric.utf8Containment.code) != 0
-private let shipsNear = geospatialRelationsCompiled() & (UInt64(1) << GeospatialRelation.near.code) != 0
-private let shipsGeospatial = geospatialRelationsCompiled() != 0
+private let shipsChamfer = shapesMetricsCompiled & (UInt64(1) << ShapesMetric.chamfer.code) != 0
+private let shipsHausdorff = shapesMetricsCompiled & (UInt64(1) << ShapesMetric.hausdorff.code) != 0
+private let shipsProteinAlignment = sequenceMetricsCompiled & (UInt64(1) << SequenceMetric.proteinAlignment.code) != 0
+private let shipsDNAOverlap = sequenceMetricsCompiled & (UInt64(1) << SequenceMetric.dnaOverlap.code) != 0
+private let shipsUTF8Containment = sequenceMetricsCompiled & (UInt64(1) << SequenceMetric.utf8Containment.code) != 0
+private let shipsNear = geospatialRelationsCompiled & (UInt64(1) << GeospatialRelation.near.code) != 0
+private let shipsGeospatial = geospatialRelationsCompiled != 0
 
 /// One executor per test, so no test waits behind another's calls.
 private func executor() throws(USearchError) -> Executor { try Executor.forRam() }
@@ -590,8 +590,8 @@ struct ShapesIndexTests {
         #expect(try index.describe().size == 3)
         #expect(try index.describe().totalPoints == 27)
         let arena = try Arena()
-        #expect(try index.search([shapes[2]], wanted: 1, arena: arena)[0][0].key == 3)
-        #expect(try index.get(key: 3, as: Float.self, arena: arena)[0].count == 39)
+        #expect(try index.search([shapes[2]], wanted: 1, arena: arena).first?.first?.key == 3)
+        #expect(try index.get(key: 3, as: Float.self, arena: arena).first?.count == 39)
         let stats = try index.count(key: 2)
         #expect(stats.entries == 1 && stats.totalPoints == 9 && stats.largestPoints == 9)
         // A tape counts points, so only the binding sees a shape holding part of one.

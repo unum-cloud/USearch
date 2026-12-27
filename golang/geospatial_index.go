@@ -232,7 +232,7 @@ type GeospatialLoadRamConfig struct {
 type GeospatialLoadVramConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the device ordinals to place the parts on, part p loading whole onto device p modulo
+	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
 	// their count; empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
@@ -279,7 +279,7 @@ type GeospatialLoadRamBufferConfig struct {
 type GeospatialLoadVramBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the device ordinals to place shards on, the monolith loading whole onto the first;
+	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
 	// empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
@@ -532,8 +532,8 @@ func GeospatialInitRam(options GeospatialOptions, memoryDomains []int32) (*Geosp
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialInitVram creates an empty, mutable index in device memory, sharded across the device
-// ordinals devices names and never replicated; empty takes device zero.
+// GeospatialInitVram creates an empty, mutable index in device memory, sharded across the GPUs
+// devices names and never replicated; empty takes device zero.
 func GeospatialInitVram(options GeospatialOptions, devices []int32) (*GeospatialIndex, error) {
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_init_vram_t](&call)

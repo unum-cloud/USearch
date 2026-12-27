@@ -679,7 +679,7 @@ pub struct SequenceLoadVramConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// Device ordinals to place the parts on; empty takes device zero.
+    /// GPU positions to place the parts on; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
@@ -774,7 +774,7 @@ pub struct SequenceLoadVramBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// Device ordinals to place shards on; empty takes device zero.
+    /// GPU positions to place shards on; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
@@ -2410,7 +2410,8 @@ mod tests {
 
         let mut arena = Arena::new().unwrap();
         let matches = index.search(Tape::of(["BROWN FOX JUMPS"]), 2, &mut arena).unwrap();
-        assert_eq!(matches.query(0).unwrap().keys[0], Key::from(1u64));
+        let hits = matches.query(0).unwrap();
+        assert_eq!(hits.keys[0], Key::from(1u64));
 
         let costs = SequenceCosts { similarities: Some(&nucleotide_similarities(2, 0)), gap: 2 };
         let costed = SequenceOptions { costs: Some(costs), ..options };

@@ -35,6 +35,8 @@ NAPI_MODULE_INIT() {
         {"version", NULL, usearch_js_version, NULL, NULL, NULL, napi_default, NULL},
         {"capabilitiesCompiled", NULL, usearch_js_capabilities_compiled, NULL, NULL, NULL, napi_default, NULL},
         {"capabilitiesAvailable", NULL, usearch_js_capabilities_available, NULL, NULL, NULL, napi_default, NULL},
+        {"gpuDevices", NULL, usearch_js_gpu_devices, NULL, NULL, NULL, napi_default, NULL},
+        {"deviceFromName", NULL, usearch_js_device_from_name, NULL, NULL, NULL, napi_default, NULL},
         {"denseDTypesCompiled", NULL, usearch_js_dense_dtypes_compiled, NULL, NULL, NULL, napi_default, NULL},
         {"shapesMetricsCompiled", NULL, usearch_js_shapes_metrics_compiled, NULL, NULL, NULL, napi_default, NULL},
         {"shapesDTypesCompiled", NULL, usearch_js_shapes_dtypes_compiled, NULL, NULL, NULL, napi_default, NULL},

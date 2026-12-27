@@ -1947,17 +1947,82 @@ int usearch_py_arguments_parse(char const* verb, PyObject* const* args, Py_ssize
     return 0;
 }
 
-int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t** ordinals, size_t* count) {
+/** Reads one 32-bit integer of the option @p field; 0, or -1 with an exception set. */
+static int ordinal_from_item(PyObject* item, char const* field, int32_t* ordinal) {
+    // `long` is 32 bits on Windows, so a wide ordinal would fail there as a non-integer.
+    long long const value = PyLong_AsLongLong(item);
+    if (value == -1 && PyErr_Occurred()) {
+        usearch_py_raise_from_cause(PyExc_TypeError, "the '%s' option must hold integers", field);
+        return -1;
+    }
+    if (value < INT32_MIN || value > INT32_MAX)
+        return usearch_py_raise(usearch_status_invalid_argument_k,
+                                "the '%s' option holds %lld, outside the 32-bit range", field, value);
+    *ordinal = (int32_t)value;
+    return 0;
+}
+
+/** Looks a GPU up by its vendor's @p name , without the GIL, as the first call opens every GPU. */
+static usearch_status_t position_from_name(char const* name, Py_ssize_t length, int32_t* position) {
+    usearch_status_t status;
+    Py_BEGIN_ALLOW_THREADS;
+    status = usearch_device_from_name((usearch_bytes_view_t) {(uint8_t const*)name, (size_t)length}, position);
+    Py_END_ALLOW_THREADS;
+    return status;
+}
+
+/** Spells a listed @p device into @p name as its vendor's runtime does, like "cuda:0"; its length,
+ *  or -1 with an exception set. */
+static Py_ssize_t name_from_device(PyObject* device, char (*name)[32]) {
+    long const vendor = PyLong_AsLong(PyStructSequence_GetItem(device, 0));
+    long const vendor_ordinal = PyLong_AsLong(PyStructSequence_GetItem(device, 1));
+    if (PyErr_Occurred()) return -1;
+    char const* const runtime = vendor == usearch_gpu_vendor_nvidia_k  ? "cuda"
+                                : vendor == usearch_gpu_vendor_amd_k   ? "rocm"
+                                : vendor == usearch_gpu_vendor_apple_k ? "metal"
+                                                                       : "unknown";
+    return PyOS_snprintf(*name, sizeof(*name), "%s:%ld", runtime, vendor_ordinal);
+}
+
+/** Reads one GPU of the option @p field: its position, its name or its entry in @c gpu_devices ; 0,
+ *  or -1 with an exception set. */
+static int device_from_item(PyObject* item, char const* field, int32_t* position) {
+    char listed[32];
+    Py_ssize_t length = 0;
+    char const* name = listed;
+    if (Py_IS_TYPE(item, &GPUDeviceType)) length = name_from_device(item, &listed);
+    else if (PyUnicode_Check(item)) name = PyUnicode_AsUTF8AndSize(item, &length);
+    else if (PyIndex_Check(item)) return ordinal_from_item(item, field, position);
+    else
+        return PyErr_Format(PyExc_TypeError,
+                            "the '%s' option takes positions, names & entries of `gpu_devices`, got %S", field,
+                            Py_TYPE(item)),
+               -1;
+    if (!name || length < 0) return -1;
+    usearch_status_t const status = position_from_name(name, length, position);
+    if (status == usearch_status_success_k) return 0;
+    return usearch_py_raise(status,
+                            status == usearch_status_device_k
+                                ? "the '%s' option names '%s', which this process cannot drive"
+                                : "the '%s' option names '%s', expected 'cuda:N', 'rocm:N' or 'metal:N'",
+                            field, name);
+}
+
+/** Reads every item of the sequence @p object through @p read, as the public readers document. */
+static int ordinals_from_sequence(PyObject* object, char const* field,
+                                  int (*read)(PyObject* item, char const* field, int32_t* ordinal), int32_t** ordinals,
+                                  size_t* count) {
     *ordinals = NULL;
     *count = 0;
     if (!object || object == Py_None) return 0;
 
-    PyObject* const sequence = PySequence_Fast(object, "expected a sequence of integers");
+    // A tuple keeps its items while a lookup releases the GIL, which a caller's list may not.
+    PyObject* const sequence = PySequence_Tuple(object);
     if (!sequence) {
-        usearch_py_raise_from_cause(PyExc_TypeError, "the '%s' option must be a sequence of integers", field);
+        usearch_py_raise_from_cause(PyExc_TypeError, "the '%s' option must be a sequence", field);
         return -1;
     }
-    Py_ssize_t const length = PySequence_Fast_GET_SIZE(sequence);
+    Py_ssize_t const length = PyTuple_GET_SIZE(sequence);
     if (length == 0) {
         Py_DECREF(sequence);
         return 0;
@@ -1969,27 +2034,28 @@ int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t
         PyErr_NoMemory();
         return -1;
     }
-    for (Py_ssize_t position = 0; position != length; ++position) {
-        // `long` is 32 bits on Windows, so a wide ordinal would fail there as a non-integer.
-        long long const ordinal = PyLong_AsLongLong(PySequence_Fast_GET_ITEM(sequence, position));
-        if (ordinal == -1 && PyErr_Occurred()) {
+    for (Py_ssize_t position = 0; position != length; ++position)
+        if (read(PyTuple_GET_ITEM(sequence, position), field, &claimed[position]) != 0) {
             PyMem_Free(claimed);
             Py_DECREF(sequence);
-            usearch_py_raise_from_cause(PyExc_TypeError, "the '%s' option must hold integers", field);
             return -1;
         }
-        if (ordinal < INT32_MIN || ordinal > INT32_MAX) {
-            PyMem_Free(claimed);
-            Py_DECREF(sequence);
-            return usearch_py_raise(usearch_status_invalid_argument_k,
-                                    "the '%s' option holds %lld, outside the 32-bit range", field, ordinal);
-        }
-        claimed[position] = (int32_t)ordinal;
-    }
     Py_DECREF(sequence);
     *ordinals = claimed;
     *count = (size_t)length;
     return 0;
+}
+
+int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t** ordinals, size_t* count) {
+    return ordinals_from_sequence(object, field, ordinal_from_item, ordinals, count);
+}
+
+int usearch_py_devices_from_object(PyObject* object, int32_t** positions, size_t* count) {
+    if (object && (PyUnicode_Check(object) || Py_IS_TYPE(object, &GPUDeviceType))) {
+        PyErr_Format(PyExc_TypeError, "the 'devices' option takes a sequence of GPUs, got one %S", Py_TYPE(object));
+        return -1;
+    }
+    return ordinals_from_sequence(object, "devices", device_from_item, positions, count);
 }
 
 /** The encoded objects trailing the views in the single block of @p paths. */
@@ -2892,8 +2958,9 @@ static char const doc_Executor_for_vram[] =                                     
     "Calls `usearch_executor_for_vram`.\n"                                                           //
     "\n"                                                                                             //
     "Args:\n"                                                                                        //
-    "  devices (Sequence[int], optional): Device ordinals to drive; None drives every\n"             //
-    "    listed device of the first vendor with a known class.\n"                                    //
+    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to drive, as\n"                     //
+    "    names such as 'cuda:0'; None drives every listed device of the first vendor with a\n"       //
+    "    known class.\n"                                                                             //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"   //
     "    every device the best class every device loads, else unsupported; None means no ceiling.\n" //
     "  scratch_limit (int, optional): The ceiling on each stream's run of scratch and output\n"      //
@@ -2918,7 +2985,7 @@ static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py
         usearch_py_size_from_object(scratch_limit_object, "scratch_limit", &scratch_limit) != 0 ||
         usearch_py_class_from_object(gpu_class_ceiling_object, "gpu_class_ceiling", &usearch_py_gpu_class,
                                      &gpu_class_ceiling) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
         return NULL;
 
     usearch_executor_t handle = NULL;
@@ -3249,23 +3316,23 @@ static void Arena_dealloc(Arena* self) {
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
-static char const doc_ArenaDescription[] =                                                        //
-    "ArenaDescription(residency, device, vendor, vendor_ordinal, host_access)\n"                  //
-    "\n"                                                                                          //
-    "Where an `Arena`'s outputs live, as `Arena.describe` reports it.\n"                          //
-    "\n"                                                                                          //
-    "Attributes:\n"                                                                               //
-    "  residency (Residency): RAM for host pages, VRAM for one device's memory.\n"                //
-    "  device (int | None): The device ordinal, as `Executor.for_vram` takes it; None for host\n" //
-    "    pages.\n"                                                                                //
-    "  vendor (GPUVendor | None): Whose memory it is; None for host pages.\n"                     //
-    "  vendor_ordinal (int | None): The vendor's own device number, which DLPack and Arrow\n"     //
-    "    name; None for host pages.\n"                                                            //
+static char const doc_ArenaDescription[] =                                                              //
+    "ArenaDescription(residency, device, vendor, vendor_ordinal, host_access)\n"                        //
+    "\n"                                                                                                //
+    "Where an `Arena`'s outputs live, as `Arena.describe` reports it.\n"                                //
+    "\n"                                                                                                //
+    "Attributes:\n"                                                                                     //
+    "  residency (Residency): RAM for host pages, VRAM for one device's memory.\n"                      //
+    "  device (int | None): The position in `gpu_devices`, as `Executor.for_vram` takes it; None for\n" //
+    "    host pages.\n"                                                                                 //
+    "  vendor (GPUVendor | None): Whose memory it is; None for host pages.\n"                           //
+    "  vendor_ordinal (int | None): The vendor's own device number, which DLPack and Arrow\n"           //
+    "    name; None for host pages.\n"                                                                  //
     "  host_access (HostAccess): Whether host code may read the outputs.";
 
 static PyStructSequence_Field ArenaDescription_fields[] = {
     {"residency", "RAM for host pages, VRAM for one device's memory."},
-    {"device", "The device ordinal, as `Executor.for_vram` takes it; None for host pages."},
+    {"device", "The position in `gpu_devices`, as `Executor.for_vram` takes it; None for host pages."},
     {"vendor", "Whose memory it is; None for host pages."},
     {"vendor_ordinal", "The vendor's own device number, which DLPack and Arrow name; None for host pages."},
     {"host_access", "Whether host code may read the outputs."},
@@ -4538,82 +4605,94 @@ int usearch_py_path_from_object(PyObject* object, usearch_bytes_view_t* path, Py
     return 0;
 }
 
-char const doc_version[] =              //
-    "version() -> str\n"                //
-    "\n"                                //
-    "The library's semantic version.\n" //
-    "Calls `usearch_version_name`.";
+static char const doc_GPUDevice[] = "One GPU this process can drive, as `gpu_devices` lists it.";
 
-char const doc_capabilities_compiled[] =                                   //
-    "capabilities_compiled() -> str\n"                                     //
-    "\n"                                                                   //
-    "The kernel families this build holds, whatever the machine offers.\n" //
-    "Calls `usearch_capabilities_compiled`.";
+static PyStructSequence_Field GPUDevice_fields[] = {
+    {"vendor", "The `GPUVendor` whose runtime drives the device."},
+    {"vendor_ordinal", "The device's ordinal in its vendor's runtime, as `nvidia-smi` or `rocm-smi` list it."},
+    {"gpu_class", "The `GPUClass` whose kernels run on it, or None for one this build has no kernels for."},
+    {"compute_units", "Streaming multiprocessors, compute units or GPU cores."},
+    {"memory_bytes", "Device memory in bytes, or the working set Metal recommends for unified memory."},
+    {"name", "The vendor's own name for the device."},
+    {NULL, NULL},
+};
 
-char const doc_capabilities_available[] =                                           //
-    "capabilities_available() -> str\n"                                             //
-    "\n"                                                                            //
-    "The kernel families this machine can actually run, and dispatch picks from.\n" //
-    "Calls `usearch_capabilities_available`.";
+PyStructSequence_Desc usearch_py_gpu_device_desc = {"usearch.GPUDevice", doc_GPUDevice, GPUDevice_fields, 6};
 
-char const doc_dense_dtypes_compiled[] =                                         //
-    "dense_dtypes_compiled() -> int\n"                                           //
-    "\n"                                                                         //
-    "The quantizations a dense index can store in this build, bit `n` set for\n" //
-    "`Scalar(n)`.";
+PyTypeObject GPUDeviceType;
 
-char const doc_shapes_metrics_compiled[] =                                      //
-    "shapes_metrics_compiled() -> int\n"                                        //
-    "\n"                                                                        //
-    "The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`,\n" //
-    "zero without any.";
-
-char const doc_shapes_dtypes_compiled[] =                                         //
-    "shapes_dtypes_compiled() -> int\n"                                           //
-    "\n"                                                                          //
-    "The quantizations a shapes index can store in this build, bit `n` set for\n" //
-    "`Scalar(n)`, zero without any shapes metric.";
-
-char const doc_sequence_metrics_compiled[] =                                        //
-    "sequence_metrics_compiled() -> int\n"                                          //
-    "\n"                                                                            //
-    "The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`,\n" //
-    "zero without any.";
-
-char const doc_geospatial_relations_compiled[] =                   //
-    "geospatial_relations_compiled() -> int\n"                     //
-    "\n"                                                           //
-    "The geospatial relations this build holds, bit `n` set for\n" //
-    "`GeospatialRelation(n)`, zero without any.";
-
-PyObject* api_version(PyObject* self, PyObject* unused) { return PyUnicode_FromString(usearch_version_name()); }
-
-PyObject* api_capabilities_compiled(PyObject* self, PyObject* unused) {
-    return PyUnicode_FromString(usearch_capabilities_compiled());
+/** Lists the GPUs of @p listed as a tuple of @c GPUDevice; a new reference, or NULL. */
+static PyObject* gpu_devices_to_tuple(usearch_gpu_device_t const* listed, size_t count) {
+    PyObject* const devices = PyTuple_New((Py_ssize_t)count);
+    for (size_t position = 0; devices && position != count; ++position) {
+        usearch_gpu_device_t const* const device = &listed[position];
+        PyObject* fields[6] = {
+            usearch_py_class_to_object(&usearch_py_gpu_vendor, device->vendor),
+            PyLong_FromUnsignedLong(device->vendor_ordinal),
+            usearch_py_class_to_object(&usearch_py_gpu_class, device->gpu_class),
+            PyLong_FromUnsignedLong(device->compute_units),
+            PyLong_FromUnsignedLongLong(device->memory_bytes),
+            PyUnicode_FromString(device->name),
+        };
+        PyObject* const item = usearch_py_struct_sequence_steal(&GPUDeviceType, fields, 6);
+        if (!item) {
+            Py_DECREF(devices);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(devices, (Py_ssize_t)position, item);
+    }
+    return devices;
 }
 
-PyObject* api_capabilities_available(PyObject* self, PyObject* unused) {
-    return PyUnicode_FromString(usearch_capabilities_available());
+/** Lists and opens every GPU this process can drive; a new tuple, or NULL with an exception set. */
+static PyObject* gpu_devices_list(void) {
+    size_t count = 0;
+    usearch_outcome_t outcome = {0};
+    usearch_gpu_devices_t arguments = {.outcome = &outcome, .devices_count = &count};
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_gpu_devices(&arguments);
+    Py_END_ALLOW_THREADS;
+    if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
+    usearch_gpu_device_t* const listed = (usearch_gpu_device_t*)PyMem_Calloc(count, sizeof(usearch_gpu_device_t));
+    if (!listed) return PyErr_NoMemory();
+    // The listing never changes within a process, so the second call fills what the first counted
+    arguments = (usearch_gpu_devices_t) {.outcome = &outcome, .devices = listed, .devices_capacity = count};
+    usearch_gpu_devices(&arguments);
+    PyObject* const devices = usearch_py_raise_on_outcome(&outcome) == 0 ? gpu_devices_to_tuple(listed, count) : NULL;
+    PyMem_Free(listed);
+    return devices;
 }
 
-PyObject* api_dense_dtypes_compiled(PyObject* self, PyObject* unused) {
-    return PyLong_FromUnsignedLongLong(usearch_dense_dtypes_compiled());
+char const doc_device_from_name[] =                                                            //
+    "device_from_name(name, /) -> int\n"                                                       //
+    "\n"                                                                                       //
+    "The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N`\n" //
+    "or `metal:N`. Raises `InvalidArgumentError` on any other spelling and `DeviceError` on\n" //
+    "a GPU this process cannot drive. Calls `usearch_device_from_name`.";
+
+PyObject* api_device_from_name(PyObject* self, PyObject* name) {
+    if (!PyUnicode_Check(name)) return PyErr_Format(PyExc_TypeError, "a GPU's name is a str, got %S", Py_TYPE(name));
+    Py_ssize_t length = 0;
+    char const* const text = PyUnicode_AsUTF8AndSize(name, &length);
+    if (!text) return NULL;
+    int32_t position = 0;
+    usearch_status_t const status = position_from_name(text, length, &position);
+    if (status != usearch_status_success_k)
+        return usearch_py_raise(status, "the name spells no GPU this process drives"), NULL;
+    return PyLong_FromLong(position);
 }
 
-PyObject* api_shapes_metrics_compiled(PyObject* self, PyObject* unused) {
-    return PyLong_FromUnsignedLongLong(usearch_shapes_metrics_compiled());
-}
+char const doc_getattr[] =                                                              //
+    "__getattr__(name, /) -> object\n"                                                  //
+    "\n"                                                                                //
+    "Computes the module attributes a read may open something for: `gpu_devices` and\n" //
+    "`capabilities_available`. Calls the C function of that name.";
 
-PyObject* api_shapes_dtypes_compiled(PyObject* self, PyObject* unused) {
-    return PyLong_FromUnsignedLongLong(usearch_shapes_dtypes_compiled());
-}
-
-PyObject* api_sequence_metrics_compiled(PyObject* self, PyObject* unused) {
-    return PyLong_FromUnsignedLongLong(usearch_sequence_metrics_compiled());
-}
-
-PyObject* api_geospatial_relations_compiled(PyObject* self, PyObject* unused) {
-    return PyLong_FromUnsignedLongLong(usearch_geospatial_relations_compiled());
+PyObject* api_getattr(PyObject* self, PyObject* name) {
+    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "gpu_devices") == 0) return gpu_devices_list();
+    if (PyUnicode_Check(name) && PyUnicode_CompareWithASCIIString(name, "capabilities_available") == 0)
+        return PyUnicode_FromString(usearch_capabilities_available());
+    return PyErr_Format(PyExc_AttributeError, "module 'usearch' has no attribute %R", name);
 }
 
 #pragma endregion Paths and Library Probes

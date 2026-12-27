@@ -8,6 +8,10 @@ rather than the handle, so one immutable index serves every point.
 
 Usage:
     uv run bench/dense.py --count 100000 --dims 256
+
+File: bench/dense.py
+Author: Ash Vardanian
+Date: August 16, 2026
 """
 # /// script
 # dependencies = [
@@ -81,8 +85,8 @@ def main():
                 dtype=arguments.dtype,
             )
         )
-        found = keys_to_integers(matches.keys)[:, 0]
-        recall = float(np.mean(found == expected))
+        found = keys_to_integers(matches.keys)
+        recall = float(np.mean(found[:, 0] == expected))
         per_query = matches.computed_distances / len(queries)
         print(f"{expansion_factor:>10} {len(queries) / seconds:>12,.0f} {recall:>10.4f} {per_query:>17,.0f}")
 

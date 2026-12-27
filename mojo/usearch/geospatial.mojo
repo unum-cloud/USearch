@@ -85,6 +85,7 @@ from usearch.types import (
     _block,
     _cross,
     _in_arena,
+    written_in,
 )
 
 # region Configuration
@@ -328,7 +329,8 @@ struct GeospatialTerrain[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopya
         lowered.west_longitude_degrees = west_longitude_degrees
         lowered.row_step_degrees = row_step_degrees
         lowered.column_step_degrees = column_step_degrees
-        lowered.callback = Pointer(to=callback).unsafe_bitcast[Address]()[]
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        lowered.callback = address[]
         lowered.state = Int(state)
         return {lowered}
 
@@ -463,7 +465,7 @@ struct GeospatialObservations[origin: MutOrigin](Movable, Sized):
 @fieldwise_init
 struct GeospatialMatches[origin: MutOrigin](Movable):
     """The ragged output of `within` - `usearch_matches_tape_view_t` - read in place from its arena:
-    query `i` spans matches `offsets()[i]` up to `offsets()[i + 1]` of `keys()` and `distances()`.
+    `query_keys(i)` and `query_distances(i)` are the matches of query `i`.
 
     Parameters:
         origin: The arena the matches live in, which this result views.
@@ -546,11 +548,38 @@ struct GeospatialMatches[origin: MutOrigin](Movable):
         self.viewing.close()
         return viewed
 
+    def key(self, query: Int, rank: Int) raises Error -> Key:
+        """One match's key.
+
+        Args:
+            query: The query's offset in the batch.
+            rank: The match's place among that query's, nearest first.
+
+        Returns:
+            The key, copied out of the arena.
+        """
+        var keys = self.query_keys(query)
+        return keys[rank]
+
+    def distance(self, query: Int, rank: Int) raises Error -> Distance:
+        """One match's distance, that of `key` at the same `query` and `rank`.
+
+        Args:
+            query: The query's offset in the batch.
+            rank: The match's place among that query's, nearest first.
+
+        Returns:
+            The distance, copied out of the arena.
+        """
+        var distances = self.query_distances(query)
+        return distances[rank]
+
     def _offset(self, position: Int) -> Int:
         """One offset of the report; a cancelled call left the offsets null."""
         if self.view.offsets == NULL_ADDRESS:
             return 0
-        return Int(Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)[unsafe_offset=position])
+        var offsets = Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)
+        return Int(offsets[unsafe_offset=position])
 
 
 struct GeospatialRefinePlan[origin: ImmOrigin](Movable):
@@ -1820,8 +1849,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             ),
             library.symbols().geospatial_init_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_geospatial_init_ram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_geospatial_init_ram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def init_vram[
@@ -1837,7 +1866,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
 
         Parameters:
             terrain_origin: The options' viewed terrain, inferred from the argument.
-            vram_origin: The placement's viewed ordinal array, inferred from the argument.
+            vram_origin: The placement's viewed device array, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -1870,8 +1899,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             ),
             library.symbols().geospatial_init_vram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_geospatial_init_vram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_geospatial_init_vram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def load_ram[
@@ -2008,8 +2037,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             ),
             verb,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), detail)
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def load_vram[
@@ -2028,7 +2057,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
 
         Parameters:
             path_origin: The path bytes' origin, inferred from the argument.
-            vram_origin: The placement's viewed ordinal array, inferred from the argument.
+            vram_origin: The placement's viewed device array, inferred from the argument.
             terrain_origin: The viewed terrain, inferred from the argument.
 
         Args:
@@ -2078,7 +2107,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
 
         Parameters:
             buffer_origin: The source bytes' origin, inferred from the argument.
-            vram_origin: The placement's viewed ordinal array, inferred from the argument.
+            vram_origin: The placement's viewed device array, inferred from the argument.
             terrain_origin: The viewed terrain, inferred from the argument.
 
         Args:
@@ -2145,8 +2174,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             ),
             verb,
         )
-        executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        executor.library._check(written_in(outcome), detail)
+        return Self(library=executor.library, address=written_in(created))
 
     @staticmethod
     def view_ram[
@@ -2190,8 +2219,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             ),
             library.symbols().geospatial_view_ram,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_geospatial_view_ram")
-        return Self(library=library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        library._check(written_in(outcome), "usearch_geospatial_view_ram")
+        return Self(library=library, address=written_in(created))
 
     @staticmethod
     def view_nvme[
@@ -2246,9 +2275,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor.library.symbols().geospatial_view_nvme,
         )
         executor.library._check(
-            outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_geospatial_view_nvme"
+            written_in(outcome), "usearch_geospatial_view_nvme"
         )
-        return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
+        return Self(library=executor.library, address=written_in(created))
 
     def __deinit__(deinit self):
         """Releases the index and everything it owns. Calls `usearch_geospatial_free`.
@@ -2984,10 +3013,10 @@ struct GeospatialCursor[origin: ImmOrigin]:
             ),
             library.symbols().geospatial_cursor_init,
         )
-        library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], "usearch_geospatial_cursor_init")
+        library._check(written_in(outcome), "usearch_geospatial_cursor_init")
         self.library = library
         self.index = index
-        self.address = created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+        self.address = written_in(created)
 
     def __deinit__(deinit self):
         """Releases the cursor. Calls `usearch_geospatial_cursor_free`."""
@@ -3251,8 +3280,8 @@ def _read_metadata(
         ),
         verb,
     )
-    executor.library._check(outcome.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0], detail)
-    return described.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0]
+    executor.library._check(written_in(outcome), detail)
+    return written_in(described)
 
 
 def geospatial_metadata_read[

@@ -33,6 +33,8 @@ import (
 #cgo nocallback usearch_outcome_wait
 #cgo noescape usearch_executor_for_ram
 #cgo nocallback usearch_executor_for_ram
+#cgo noescape usearch_gpu_devices
+#cgo nocallback usearch_gpu_devices
 #cgo noescape usearch_executor_for_vram
 #cgo nocallback usearch_executor_for_vram
 #cgo noescape usearch_executor_for_nvme
@@ -67,6 +69,8 @@ import (
 #cgo nocallback usearch_cpu_class_from_name
 #cgo noescape usearch_gpu_class_from_name
 #cgo nocallback usearch_gpu_class_from_name
+#cgo noescape usearch_device_from_name
+#cgo nocallback usearch_device_from_name
 #cgo noescape usearch_nvme_class_from_name
 #cgo nocallback usearch_nvme_class_from_name
 
@@ -527,7 +531,8 @@ func (matches MatchesView) Query(query uint) ([]Key, []Distance, error) {
 	}
 	defer matches.arena.close()
 	columns := matches.Columns()
-	count := min(unsafe.Slice((*uint)(unsafe.Pointer(matches.raw.counts)), matches.queries)[query], columns)
+	counts := unsafe.Slice((*uint)(unsafe.Pointer(matches.raw.counts)), matches.queries)
+	count := min(counts[query], columns)
 	from := query * columns
 	keys := unsafe.Slice((*Key)(unsafe.Pointer(matches.raw.keys)), matches.queries*columns)
 	scores := unsafe.Slice((*Distance)(unsafe.Pointer(matches.raw.scores)), matches.queries*columns)
@@ -997,6 +1002,35 @@ const (
 	GPUVendorApple GPUVendor = C.usearch_gpu_vendor_apple_k
 )
 
+// GPUDevice is one GPU, which every VRAM call names by its position in what GPUDevices fills.
+//
+// Mirrors usearch_gpu_device_t field for field, so the library writes it in place.
+type GPUDevice struct {
+	// Vendor is the runtime that drives the device.
+	Vendor GPUVendor
+	// VendorOrdinal is the device's ordinal in its vendor's runtime.
+	VendorOrdinal uint32
+	// GPUClass is the newest class whose code runs on it, or GPUClassUnknown where none does.
+	GPUClass GPUClass
+	// ComputeUnits counts streaming multiprocessors, compute units or GPU cores.
+	ComputeUnits uint32
+	// MemoryBytes is the device memory, or the working set Metal recommends for unified memory.
+	MemoryBytes uint64
+	name        [64]byte
+}
+
+// Name reports the vendor's own name for the device.
+func (device GPUDevice) Name() string {
+	length := 0
+	for length < len(device.name) && device.name[length] != 0 {
+		length++
+	}
+	return string(device.name[:length])
+}
+
+// The library writes a listed device in place, so its Go twin matches it byte for byte.
+var _ = [1]byte{}[unsafe.Sizeof(GPUDevice{})-C.sizeof_usearch_gpu_device_t]
+
 // NvmeClass is an I/O engine USearch drives external memory through, newest first; an NVMe executor
 // pinned to one tries it and degrades down the ladder the media admit.
 type NvmeClass int32
@@ -1085,10 +1119,39 @@ func ExecutorForNvme(
 	return executorOf(block(&call, nil))
 }
 
+// GPUDevices fills devices with the GPUs this process can drive, NVIDIA first, then AMD, then
+// Apple, and reports how many there are, which may exceed len(devices). The listing opens every GPU
+// in it.
+func GPUDevices(devices []GPUDevice) (uint, error) {
+	var call callWithResult[uint]
+	arguments := open[C.usearch_gpu_devices_t](&call)
+	*arguments = C.usearch_gpu_devices_t{
+		outcome:          call.outcome(),
+		devices:          (*C.usearch_gpu_device_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(devices)), len(devices))),
+		devices_capacity: C.size_t(len(devices)),
+		devices_count:    (*C.size_t)(unsafe.Pointer(call.result)),
+	}
+	C.usearch_gpu_devices(arguments)
+	return block(&call, nil)
+}
+
+// DeviceFromName reads a GPU's position in what GPUDevices fills from its vendor's name for it:
+// "cuda:N", "rocm:N" or "metal:N", where N is its ordinal in that vendor's runtime. Any other
+// spelling fails with StatusInvalidArgument, and a device this process cannot drive with
+// StatusDevice.
+func DeviceFromName(name string) (int32, error) {
+	var device C.int32_t
+	status := C.usearch_device_from_name(view(name), &device)
+	if status != C.usearch_status_success_k {
+		return -1, fail(Status(status), "the name spells no GPU this process drives")
+	}
+	return int32(device), nil
+}
+
 // ExecutorForVram opens or adopts one non-blocking stream on every named device, destroyed when the
 // executor closes, all of them driven by the one host thread that calls the verbs - which is why it
-// takes no thread count. Empty devices drives every listed device of the first vendor with a known
-// class.
+// takes no thread count. Devices are positions in what GPUDevices fills, as DeviceFromName answers;
+// none drive every listed device of the first vendor with a known class.
 //
 // Streams is empty, or the caller's CUDA or HIP streams, or Metal command queues on Apple, one per
 // device in devices order. A CUDA or HIP stream becomes the executor's, destroyed when it closes; a

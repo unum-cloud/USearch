@@ -318,7 +318,9 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
     warp_t::sync();
     for (uint word = walk.lane; word < candidates * walk.fragments_per_row; word += warp_t::width_k) {
         uint const row = walk.row_of_fragment(word), fragment_index = word - row * walk.fragments_per_row;
-        walk.cache_row(row)[fragment_index] = walk.vector_for(walk.candidate_ids[row])[fragment_index];
+        device uint4 const* const vector = walk.vector_for(walk.candidate_ids[row]);
+        device uint4* const cached = walk.cache_row(row);
+        cached[fragment_index] = vector[fragment_index];
     }
     for (uint row = walk.lane; row < candidates; row += warp_t::width_k)
         walk.candidate_norms[row] = walk.norm_for(walk.candidate_ids[row]);
@@ -397,10 +399,14 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
     // Cache the candidate vectors & norms for the pairwise diversity checks, and the node's own row.
     for (uint word = walk.lane; word < candidates_count * walk.fragments_per_row; word += warp_t::width_k) {
         uint const cache_row = walk.row_of_fragment(word), fragment_index = word - cache_row * walk.fragments_per_row;
-        walk.cache_row(cache_row)[fragment_index] = walk.vector_for(candidate_ids[cache_row])[fragment_index];
+        device uint4 const* const vector = walk.vector_for(candidate_ids[cache_row]);
+        device uint4* const cached = walk.cache_row(cache_row);
+        cached[fragment_index] = vector[fragment_index];
     }
+    device uint4 const* const node_vector = walk.vector_for(node_id);
+    device uint4* const cached_query = walk.cache_row(query_row);
     for (uint fragment_index = walk.lane; fragment_index < walk.fragments_per_row; fragment_index += warp_t::width_k)
-        walk.cache_row(query_row)[fragment_index] = walk.vector_for(node_id)[fragment_index];
+        cached_query[fragment_index] = node_vector[fragment_index];
     for (uint cache_row = walk.lane; cache_row < candidates_count; cache_row += warp_t::width_k)
         walk.candidate_norms[cache_row] = walk.norm_for(candidate_ids[cache_row]);
     warp_t::sync();

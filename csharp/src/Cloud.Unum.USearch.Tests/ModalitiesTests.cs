@@ -364,7 +364,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     protected override string DefaultMetricLeftOut => LeftOut(SequenceOptions.Default.Metric);
 
     private static bool Compiled(SequenceMetric metric) =>
-        (USearchCapabilities.SequenceMetricsCompiled() & (1UL << (int)metric)) != 0;
+        (USearchCapabilities.SequenceMetricsCompiled & (1UL << (int)metric)) != 0;
 
     private static string LeftOut(SequenceMetric metric) =>
         $"built without {metric.Name()} in USEARCH_SEQUENCE_METRICS";
@@ -577,7 +577,7 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     protected override string DefaultMetricLeftOut => LeftOut(ShapesOptions.Default.Metric);
 
     private static bool Compiled(ShapesMetric metric) =>
-        (USearchCapabilities.ShapesMetricsCompiled() & (1UL << (int)metric)) != 0;
+        (USearchCapabilities.ShapesMetricsCompiled & (1UL << (int)metric)) != 0;
 
     private static string LeftOut(ShapesMetric metric) => $"built without {metric.Name()} in USEARCH_SHAPES_METRICS";
 
@@ -715,12 +715,12 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
 public sealed class GeospatialIndexTests
     : ModalityTests<GeospatialIndex, GeospatialRefinePlan, GeospatialReshardPlan>
 {
-    protected override bool DefaultMetricCompiled => USearchCapabilities.GeospatialRelationsCompiled() != 0;
+    protected override bool DefaultMetricCompiled => USearchCapabilities.GeospatialRelationsCompiled != 0;
 
     protected override string DefaultMetricLeftOut => "built without any relation in USEARCH_GEOSPATIAL_RELATIONS";
 
     private static void SkipUnlessNearCompiled() => Assert.SkipUnless(
-        (USearchCapabilities.GeospatialRelationsCompiled() & (1UL << (int)GeospatialRelation.Near)) != 0,
+        (USearchCapabilities.GeospatialRelationsCompiled & (1UL << (int)GeospatialRelation.Near)) != 0,
         "built without near in USEARCH_GEOSPATIAL_RELATIONS");
 
     protected override GeospatialIndex InitRam() => GeospatialIndex.InitRam(new GeospatialOptions());

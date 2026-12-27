@@ -223,7 +223,7 @@ type ShapesLoadRamConfig struct {
 type ShapesLoadVramConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the device ordinals to place the parts on, part p loading whole onto device p modulo
+	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
 	// their count; empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
@@ -270,7 +270,7 @@ type ShapesLoadRamBufferConfig struct {
 type ShapesLoadVramBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the device ordinals to place shards on, the monolith loading whole onto the first;
+	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
 	// empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
@@ -501,8 +501,8 @@ func ShapesInitRam(options ShapesOptions, memoryDomains []int32) (*ShapesIndex, 
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesInitVram creates an empty, mutable index in device memory, sharded across the device
-// ordinals devices names and never replicated; empty takes device zero.
+// ShapesInitVram creates an empty, mutable index in device memory, sharded across the GPUs
+// devices names and never replicated; empty takes device zero.
 func ShapesInitVram(options ShapesOptions, devices []int32) (*ShapesIndex, error) {
 	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_init_vram_t](&call)

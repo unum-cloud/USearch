@@ -291,7 +291,7 @@ Object storage joins at the edges: parts are written on a filesystem that admits
 - `--batch` defaults to `65536`: entries per insertion, with two batches staged at once, so one is read while the other is indexed.
 - `--threads` defaults to what the memory domains or the devices' queues allow: executor threads.
 - `--nvme-class` and `--nvme-ram` configure a view, as for `search` below, and an insert passes them by.
-- `USEARCH_DEVICES` is an environment variable, not a flag: comma-separated device ordinals the ranks of a node take in turn.
+- `USEARCH_DEVICES` is an environment variable, not a flag: comma-separated GPU positions the ranks of a node take in turn.
 
 Every verb over a checkpoint opens the same session, so it takes `--residency`, `--nvme-class`, `--threads` and `--nvme-ram` alike, and every verb that refines takes `--expansion-refine` and `--memory-limit`.
 Beyond those, the other verbs take only what they move:

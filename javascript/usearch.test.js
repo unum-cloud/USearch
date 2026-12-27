@@ -296,7 +296,8 @@ test("Batch operations", async (t) => {
     assert.equal(matches.columns, 2, "the run was written two wide");
     assert.deepEqual(matches.counts, new BigUint64Array([2n, 2n]), "both queries found both keys");
     assert.deepEqual(matches.keys, keysFromIntegers(15n, 16n, 15n, 16n));
-    assertAlmostEqual(matches.get(1).scores[0], 0, 1e-3);
+    const { scores } = matches.get(1);
+    assertAlmostEqual(scores[0], 0, 1e-3);
 
     const none = index.search(rows(3, 13, 14, 15, 10, 20, 30), 0, new Arena());
     assert.deepEqual(none.counts, new BigUint64Array([0n, 0n]), "a zero wanted lands only zeroed counts");
@@ -970,7 +971,8 @@ test("Input scalar kinds beyond the four a TypedArray spells", async (t) => {
     index.reserve(1);
     index.insert(1n, new Float64Array([10, 20]));
 
-    assertAlmostEqual(index.search(new Float64Array([10, 20]), 1, new Arena()).get(0).scores[0], 0, 1e-9);
+    const { scores } = index.search(new Float64Array([10, 20]), 1, new Arena()).get(0);
+    assertAlmostEqual(scores[0], 0, 1e-9);
   });
 
   await t.test(
@@ -1076,8 +1078,8 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
 });
 
 test("Library introspection", () => {
-  assert.equal(typeof usearch.capabilitiesCompiled(), "string");
-  assert.equal(typeof usearch.capabilitiesAvailable(), "string");
+  assert.equal(typeof usearch.capabilitiesCompiled, "string");
+  assert.equal(typeof usearch.default.capabilitiesAvailable, "string");
   for (const compiled of [
     usearch.denseDTypesCompiled,
     usearch.shapesMetricsCompiled,
@@ -1085,7 +1087,18 @@ test("Library introspection", () => {
     usearch.sequenceMetricsCompiled,
     usearch.geospatialRelationsCompiled,
   ])
-    assert.equal(typeof compiled(), "bigint");
+    assert.equal(typeof compiled, "bigint");
+});
+
+test("GPUs answer to their names", () => {
+  assert.throws(() => usearch.deviceFromName("cuda"), { code: Status.InvalidArgument });
+  assert.throws(() => usearch.deviceFromName("cuda:4096"), { code: Status.Device });
+  const { GpuVendor } = usearch;
+  const runtimes = { [GpuVendor.Nvidia]: "cuda", [GpuVendor.Amd]: "rocm", [GpuVendor.Apple]: "metal" };
+  usearch.default.gpuDevices.forEach((device, position) => {
+    assert(device.memoryBytes > 0 && device.name.length > 0);
+    assert.equal(usearch.deviceFromName(`${runtimes[device.vendor]}:${device.vendorOrdinal}`), position);
+  });
 });
 
 test("Traversal telemetry", async (t) => {
@@ -1187,8 +1200,7 @@ const MEMBER_LISTS = new Map([
 /** Why this build cannot serve `member` of `members`, or any of them when `member` is absent;
  *  null when it can. */
 function builtWithout(members, member) {
-  const [compiled, list] = MEMBER_LISTS.get(members);
-  const mask = compiled();
+  const [mask, list] = MEMBER_LISTS.get(members);
   if (member === undefined) return mask ? null : `built without ${list}`;
   // A numeric enum holds the library's value; a spelled one lists members in value order from one.
   const value = typeof member === "number" ? member : Object.values(members).indexOf(member) + 1;
@@ -1407,8 +1419,9 @@ test("SequenceIndex: each sequence finds itself, and comes back folded", (t) => 
   index.insert([1n, 2n, 3n], ["kitten", new TextEncoder().encode("sitting"), "mitten"]);
   assert.equal(index.describe().size, 3);
   const matches = index.search(["SITTING"], 1, new Arena());
-  assert.equal(usearch.integerFromKey(matches.get(0).keys), 2n);
-  assert.equal(matches.get(0).scores[0], 0);
+  const { keys, scores } = matches.get(0);
+  assert.equal(usearch.integerFromKey(keys), 2n);
+  assert.equal(scores[0], 0);
   const stored = index.get(2n, new Arena());
   assert.equal(stored.entries, 1);
   assert.equal(new TextDecoder().decode(stored.get(0)), "sitting");
@@ -1434,8 +1447,9 @@ test("SequenceIndex: a DNA overlap finds the read a query reverse-complements", 
     ["ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"],
   );
   const matches = index.search(["TGCTGCAAATCGATCGTAACCGGTTAAGCC"], 2, new Arena());
-  assert.equal(usearch.integerFromKey(usearch.keyAt(matches.get(0).keys, 0)), 2n);
-  assert.equal(matches.get(0).scores[0], 0);
+  const { keys, scores } = matches.get(0);
+  assert.equal(usearch.integerFromKey(usearch.keyAt(keys, 0)), 2n);
+  assert.equal(scores[0], 0);
 });
 
 test("SequenceIndex: an alignment under similarities ranks a near substitution above a far one", (t) => {
@@ -1492,8 +1506,9 @@ test("ShapesIndex: shapes of different point counts share a batch, and each find
   const matches = index.search([shapes[2]], 1, new Arena());
   assert.equal(usearch.integerFromKey(matches.get(0).keys), 3n);
   const stored = index.get(3n, new Arena());
-  assert.equal(stored.get(0).length, 39, "a shape comes back with every point");
-  assertAlmostEqual(stored.get(0)[4], shapes[2][4], 1e-6);
+  const points = stored.get(0);
+  assert.equal(points.length, 39, "a shape comes back with every point");
+  assertAlmostEqual(points[4], shapes[2][4], 1e-6);
 });
 
 test("GeospatialIndex: an observation finds itself, and the radius holds only the near ones", (t) => {
@@ -1507,8 +1522,9 @@ test("GeospatialIndex: an observation finds itself, and the radius holds only th
   const index = GeospatialIndex.initRam();
   index.insert([1n, 2n, 3n], places);
   const matches = index.search(places.subarray(22, 33), GeospatialRelation.Near, 1, new Arena());
-  assert.equal(usearch.integerFromKey(matches.get(0).keys), 3n);
-  assert.equal(matches.get(0).scores[0], 0);
+  const { keys, scores } = matches.get(0);
+  assert.equal(usearch.integerFromKey(keys), 3n);
+  assert.equal(scores[0], 0);
   const within = index.within(places.subarray(0, 11), GeospatialRelation.Near, 2000, new Arena());
   const near = within.get(0);
   const found = [];

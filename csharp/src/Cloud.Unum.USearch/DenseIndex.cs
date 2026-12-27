@@ -488,7 +488,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <summary>Creates an empty, mutable index in device memory, one shard per named device, sharded
     /// and never replicated. Calls <c>usearch_dense_init_vram</c>.</summary>
     /// <param name="options">The geometry and metric the index freezes.</param>
-    /// <param name="devices">Device ordinals to place one shard on apiece; empty takes device
+    /// <param name="devices">GPU positions to place one shard on apiece; empty takes device
     /// zero.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
     /// class every named device loads; a ceiling no named device loads is refused as unsupported;
@@ -1248,7 +1248,7 @@ public readonly unsafe struct DenseIndexOn
     /// <param name="targets">The handles the entries move into, each a source itself or empty.</param>
     /// <param name="memoryDomains">NUMA node IDs of a RAM placement recut in place, one shard per node
     /// at least; null keeps the placement.</param>
-    /// <param name="devices">Device ordinals of a VRAM placement recut in place; null keeps it.</param>
+    /// <param name="devices">GPU positions of a VRAM placement recut in place; null keeps it.</param>
     /// <param name="paths">Drives of an NVMe placement recut in place; null keeps it.</param>
     /// <param name="shardCapacity">Entries per shard of the RAM or VRAM placement; zero keeps the
     /// handle's own bound.</param>

@@ -467,6 +467,7 @@ Executor.forNvme(new String[0], null, 8, NVMeClass.LINUX_URING);         // io_u
 
 `forNvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
 `forVram` takes no thread count, and opens one stream per device or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+Its devices are positions in `Types.gpuDevices()`, and `Types.deviceFromName("rocm:0")` reads one position from its vendor's name for the device.
 Handles may be shared across threads, and every call references the index it names through the FFM scope its handle lives in, so an index's `close()` waits out the calls running on it, deferred ones included.
 An index, executor, arena or deferred call the program drops without closing is released once it is unreachable, and never while a call naming it is unfinished.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).

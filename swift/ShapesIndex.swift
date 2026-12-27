@@ -20,7 +20,7 @@ import USearchC
 public struct ShapesMetric: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_shapes_metric_t
-    /// The number the library gives this metric, its bit in `shapesMetricsCompiled()`.
+    /// The number the library gives this metric, its bit in `shapesMetricsCompiled`.
     public var code: UInt64 { UInt64(raw.rawValue) }
 
     /// No kind named - an unset field, refused by every constructor.

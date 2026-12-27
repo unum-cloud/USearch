@@ -13,6 +13,7 @@ import build from "node-gyp-build";
 import * as path from "path";
 import { existsSync } from "fs";
 import { getFileName, getRoot } from "bindings";
+import type { GpuDevice } from "./types";
 
 /** The C `usearch_completion_t` a verb is submitted with: `0` blocks, `1` defers. */
 export type Completion = 0 | 1;
@@ -704,6 +705,8 @@ export interface Compiled {
   version(): string;
   capabilitiesCompiled(): string;
   capabilitiesAvailable(): string;
+  gpuDevices(): GpuDevice[];
+  deviceFromName(name: string): number;
   denseDTypesCompiled(): bigint;
   shapesMetricsCompiled(): bigint;
   shapesDTypesCompiled(): bigint;

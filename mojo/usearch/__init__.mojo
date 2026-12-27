@@ -25,7 +25,7 @@ def main() raises:
     var arena = Arena(executor)
     var query = [Float32(1), 0, 0]
     var matches = index.on(executor).search(RowsView.of(query, 3), 1, arena)  # on an executor
-    print(t"stored {index.describe().size}, nearest = {matches.query_keys(0)[0]}")
+    print(t"stored {index.describe().size}, nearest = {matches.key(0, 0)}")
 ```
 
 The receiver chooses where a verb runs and how it completes, and the verb stays the same: a verb
@@ -77,6 +77,7 @@ from .types import (
     Error,
     Executor,
     GPUClass,
+    GPUDevice,
     GPUVendor,
     HostAccess,
     Key,
