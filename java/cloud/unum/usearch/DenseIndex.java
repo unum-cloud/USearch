@@ -18,6 +18,7 @@ import java.util.function.Predicate;
 
 import org.jspecify.annotations.Nullable;
 
+import cloud.unum.usearch.BasicCalls.PlanCell;
 import cloud.unum.usearch.DenseCalls.Request;
 import cloud.unum.usearch.Types.Admitter;
 import cloud.unum.usearch.Types.Arena;
@@ -959,38 +960,18 @@ public final class DenseIndex implements AutoCloseable {
      * call and continues on every later one, so a cancel keeps the round in hand resumable. The index
      * admits no insertion and no save while it is open, and every call naming it names the index and
      * executor it was opened with. {@link DenseIndex#refinePlanFinish} closes it on the receiver that
-     * opened it; a plan dropped open is never finished, and keeps the index closed to insertions.
+     * opened it; a plan dropped open reopens the index once the collector frees it.
      */
     public static final class DenseRefinePlan {
 
-        private final MemorySegment plan = java.lang.foreign.Arena.ofAuto().allocate(Library.POINTER);
-        private final MemorySegment phase = java.lang.foreign.Arena.ofAuto().allocate(Library.PHASE_PROGRESS);
-
-        /** The index the plan was opened on, kept reachable until its finish. */
-        private @Nullable DenseIndex index;
+        final PlanCell cell = new PlanCell(REFINE_PLAN_FREE);
 
         /** A plan no call has opened yet. */
         public DenseRefinePlan() {}
 
         /** Where the last call naming the plan stopped. */
         public PhaseProgress phase() {
-            return PhaseProgress.lift(phase);
-        }
-
-        void pass(Call call, DenseIndex index) {
-            call.pointer(REFINE_PLAN, call.keep(plan));
-            call.pointer(REFINE_PHASE, call.keep(phase));
-            if (plan.get(Library.POINTER, 0).equals(MemorySegment.NULL)) {
-                this.index = index;
-            }
-        }
-
-        /** The open plan a finish frees, leaving this one to open afresh on its next call. */
-        MemorySegment take() {
-            MemorySegment open = plan.get(Library.POINTER, 0);
-            plan.set(Library.POINTER, 0, MemorySegment.NULL);
-            index = null;
-            return open;
+            return cell.phase();
         }
     }
 
@@ -1000,41 +981,18 @@ public final class DenseIndex implements AutoCloseable {
      * resuming the closing rounds a cancel stopped. Every index it names admits no insertion and no
      * save while it is open, and every call naming it names the executor it was opened with.
      * {@link DenseIndex#reshardPlanFinish} closes it on a receiver of that executor; a plan dropped
-     * open is never finished, and keeps every index it names closed to insertions.
+     * open reopens every index it names once the collector frees it.
      */
     public static final class DenseReshardPlan {
 
-        private final MemorySegment plan = java.lang.foreign.Arena.ofAuto().allocate(Library.POINTER);
-        private final MemorySegment phase = java.lang.foreign.Arena.ofAuto().allocate(Library.PHASE_PROGRESS);
-
-        /** The sources and targets the plan was opened over, kept reachable until its finish. */
-        private DenseIndex @Nullable [] sources;
-        private DenseIndex @Nullable [] targets;
+        final PlanCell cell = new PlanCell(RESHARD_PLAN_FREE);
 
         /** A plan no call has opened yet. */
         public DenseReshardPlan() {}
 
         /** Where the last call naming the plan stopped. */
         public PhaseProgress phase() {
-            return PhaseProgress.lift(phase);
-        }
-
-        void pass(Call call, DenseIndex[] sources, DenseIndex[] targets) {
-            call.pointer(RESHARD_PLAN, call.keep(plan));
-            call.pointer(RESHARD_PHASE, call.keep(phase));
-            if (plan.get(Library.POINTER, 0).equals(MemorySegment.NULL)) {
-                this.sources = sources;
-                this.targets = targets;
-            }
-        }
-
-        /** The open plan a finish frees, leaving this one to open afresh on its next call. */
-        MemorySegment take() {
-            MemorySegment open = plan.get(Library.POINTER, 0);
-            plan.set(Library.POINTER, 0, MemorySegment.NULL);
-            sources = null;
-            targets = null;
-            return open;
+            return cell.phase();
         }
     }
 
@@ -2007,14 +1965,14 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the round a cancel left in hand, as a stop at its barrier would, and frees the plan
-     * whatever the call answers, reopening the index; the plan opens afresh on its next call. Calls
+     * Closes the round a cancel left in hand, as a stop at its barrier would, and reopens the index.
+     * A refused call leaves the plan live for another try, and one that ran leaves it finished. Calls
      * {@code usearch_dense_refine_plan_finish}.
      *
      * @param plan the plan, opened on this index and executor.
      * @return what the whole plan did to the graph.
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened, or one opened on another
-     *     index or executor.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one or one opened on another index or executor.
      */
     public RefineReport refinePlanFinish(DenseRefinePlan plan) {
         return block(DenseCalls.refinePlanFinishing(plan));
@@ -2154,14 +2112,14 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the rounds a cancel stopped and frees the plan whatever the call answers, reopening
-     * every index it names; a plan whose entries have not all moved runs no round. Calls
-     * {@code usearch_dense_reshard_plan_finish}.
+     * Closes the rounds a cancel stopped and reopens every index the plan names; a plan whose entries
+     * have not all moved runs no round. A refused call leaves the plan live for another try, and one
+     * that ran leaves it finished. Calls {@code usearch_dense_reshard_plan_finish}.
      *
      * @param plan the plan, opened with this receiver's executor.
      * @return what the whole plan did to the graph.
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened, or one opened with another
-     *     executor.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one or one opened with another executor.
      */
     public RefineReport reshardPlanFinish(DenseReshardPlan plan) {
         return block(DenseCalls.reshardPlanFinishing(plan));
@@ -3231,6 +3189,10 @@ public final class DenseIndex implements AutoCloseable {
 
     private static final MethodHandle CURSOR_FREE =
             Library.downcall("usearch_dense_cursor_free", FunctionDescriptor.ofVoid(Library.POINTER));
+    private static final MethodHandle REFINE_PLAN_FREE =
+            Library.downcall("usearch_dense_refine_plan_free", FunctionDescriptor.ofVoid(Library.POINTER));
+    private static final MethodHandle RESHARD_PLAN_FREE =
+            Library.downcall("usearch_dense_reshard_plan_free", FunctionDescriptor.ofVoid(Library.POINTER));
 
     private static final MethodHandle SEARCH_STREAM_FREE =
             Library.downcall("usearch_dense_search_stream_free", FunctionDescriptor.ofVoid(Library.POINTER));

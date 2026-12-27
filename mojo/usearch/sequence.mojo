@@ -42,7 +42,6 @@ from usearch.dense import (
     DenseTraversalStats,
     PhaseProgress,
     RefineOptionsArguments,
-    _plan_slot,
     _slot,
 )
 from usearch.library import Library
@@ -70,6 +69,7 @@ from usearch.types import (
     NULL_ADDRESS,
     NvmeOptions,
     Outcome,
+    PlanHandle,
     PredicateArguments,
     ProgressArguments,
     RamOptions,
@@ -83,6 +83,8 @@ from usearch.types import (
     _anchor,
     _block,
     _cross,
+    _made_over,
+    _opened,
     written_in,
 )
 
@@ -299,35 +301,43 @@ struct SequenceKeyStats(Defaultable, ImplicitlyCopyable):
 struct SequenceRefinePlan[origin: ImmOrigin](Movable):
     """One refine in flight - `usearch_sequence_refine_plan_t`. Binding-only.
 
-    Passed through `SequenceRefineConfig.plan`, it opens on the first refine, stays live past a cancel
-    or the end of a round, continues on every later refine, and closes with `refine_plan_finish`.
-    While it lives, the index admits no insertion and no save.
+    Passed through `SequenceRefineConfig.plan`, it opens on the first refine, stays live past a cancel or the
+    end of a round, continues on every later refine, and closes with `refine_plan_finish`. That finish,
+    or its release by `usearch_sequence_refine_plan_free`, reopens the index, which admits no insertion and
+    no save until then.
     """
 
-    var address: Address
-    """The opaque handle, `NULL_ADDRESS` until a refine opens it."""
+    var handle: PlanHandle
+    """The opaque handle, and the index and executor every refine naming the plan names."""
 
-    def __init__(out self, ref[Self.origin] index: SequenceIndex):
-        """A plan no refine opened yet, which keeps `index` alive until it is finished.
+    def __init__(
+        out self: SequenceRefinePlan[ImmOrigin(origin_of(index))], ref index: SequenceIndex, executor: Executor
+    ):
+        """A plan no refine opened yet, which keeps `index` and `executor` alive as long as it is.
 
         Args:
             index: The index every refine naming the plan runs on.
+            executor: The executor every refine naming the plan runs on.
         """
-        self.address = NULL_ADDRESS
+        self.handle = PlanHandle(
+            executor,
+            executor.shared[].library.symbols().sequence_refine_plan_free,
+            [index.address, executor.shared[].address],
+        )
 
 
 struct SequenceReshardPlan[origin: ImmOrigin](Movable):
-    """One reshard in flight - `usearch_sequence_reshard_plan_t`, with its own lists of sources and
-    targets. Binding-only.
+    """One reshard in flight - `usearch_sequence_reshard_plan_t`, with its own lists of sources and targets.
+    Binding-only.
 
-    Passed through `SequenceReshardConfig.plan`, it opens on the first reshard, stays live past a
-    cancel, moves what is still pending and continues the rounds on every later one, and closes with
-    `sequence_reshard_plan_finish`. While it lives, every index it names admits no insertion and no
-    save.
+    Passed through `SequenceReshardConfig.plan`, it opens on the first reshard, stays live past a cancel,
+    moves what is still pending and continues the rounds on every later one, and closes with
+    `sequence_reshard_plan_finish`. That finish, or its release by `usearch_sequence_reshard_plan_free`,
+    reopens every index it names, which admit no insertion and no save until then.
     """
 
-    var address: Address
-    """The opaque handle, `NULL_ADDRESS` until a reshard opens it."""
+    var handle: PlanHandle
+    """The opaque handle, and the indexes and executor every reshard naming the plan names."""
 
     def __init__[
         sources_origin: ImmOrigin, targets_origin: ImmOrigin, //
@@ -335,8 +345,9 @@ struct SequenceReshardPlan[origin: ImmOrigin](Movable):
         out self: SequenceReshardPlan[ImmOrigin(origin_of(_anchor[sources_origin](), _anchor[targets_origin]()))],
         sources: Span[SequenceIndex, sources_origin],
         targets: Span[SequenceIndex, targets_origin],
+        executor: Executor,
     ):
-        """A plan no reshard opened yet, keeping `sources` and `targets` alive until it is finished.
+        """A plan no reshard opened yet, keeping `sources`, `targets` and `executor` alive as long as it is.
 
         Parameters:
             sources_origin: The sources' origin, inferred from the argument.
@@ -345,8 +356,17 @@ struct SequenceReshardPlan[origin: ImmOrigin](Movable):
         Args:
             sources: The indexes whose entries its reshards move, each named once.
             targets: The indexes the entries move into, each named once, a source itself or empty.
+            executor: The executor every reshard naming the plan runs on.
         """
-        self.address = NULL_ADDRESS
+        self.handle = PlanHandle(
+            executor,
+            executor.shared[].library.symbols().sequence_reshard_plan_free,
+            _made_over(
+                [sources[position].address for position in range(len(sources))],
+                executor.shared[].address,
+                [targets[position].address for position in range(len(targets))],
+            ),
+        )
 
 
 # endregion Configuration
@@ -638,7 +658,7 @@ struct SequenceRefineArguments(ImplicitlyCopyable):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[Address, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -705,7 +725,7 @@ struct SequenceReshardArguments(ImplicitlyCopyable):
     var seed: UInt64
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[Address, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -941,7 +961,7 @@ struct _SequenceRefineCall(Call):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[PlanHandle, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     @staticmethod
@@ -958,9 +978,12 @@ struct _SequenceRefineCall(Call):
             self.refine,
             self.progress,
             self.stats,
-            self.plan,
+            _opened(self.plan),
             self.phase,
         }
+
+    def continues(self, head: CallHead) -> Bool:
+        return not self.plan or self.plan.value()[].made_over == [head.index, head.executor]
 
     def conclude(deinit self, outputs: DenseRefineReport, viewing: ArenaRead) -> DenseRefineReport:
         return outputs
@@ -968,7 +991,7 @@ struct _SequenceRefineCall(Call):
 
 @fieldwise_init
 struct _SequenceRefinePlanFinishCall(Call):
-    """The crossing of `usearch_sequence_refine_plan_finish`, which frees the plan whatever it answers."""
+    """The crossing of `usearch_sequence_refine_plan_finish`."""
 
     comptime Arguments = DenseRefinePlanFinishArguments
     comptime Outputs = DenseRefineReport
@@ -1021,7 +1044,7 @@ struct _SequenceReshardCall(Call):
     var seed: UInt64
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[PlanHandle, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     def __init__[
@@ -1038,7 +1061,7 @@ struct _SequenceReshardCall(Call):
         self.seed = config.seed
         self.progress = config.progress.arguments()
         self.stats = _slot(config.stats)
-        self.plan = _plan_slot[SequenceReshardPlan[ImmUntrackedOrigin]](config.plan)
+        self.plan = _slot(Optional(Pointer(to=config.plan.value()[].handle))) if config.plan else None
         self.phase = _slot(config.phase)
 
     @staticmethod
@@ -1059,9 +1082,12 @@ struct _SequenceReshardCall(Call):
             self.seed,
             self.progress,
             self.stats,
-            self.plan,
+            _opened(self.plan),
             self.phase,
         }
+
+    def continues(self, head: CallHead) -> Bool:
+        return not self.plan or self.plan.value()[].made_over == _made_over(self.sources, head.executor, self.targets)
 
     def conclude(deinit self, outputs: DenseRefineReport, viewing: ArenaRead) -> DenseRefineReport:
         return outputs
@@ -1069,7 +1095,7 @@ struct _SequenceReshardCall(Call):
 
 @fieldwise_init
 struct _SequenceReshardPlanFinishCall(Call):
-    """The crossing of `usearch_sequence_reshard_plan_finish`, which frees the plan whatever it answers."""
+    """The crossing of `usearch_sequence_reshard_plan_finish`."""
 
     comptime Arguments = DenseReshardPlanFinishArguments
     comptime Outputs = DenseRefineReport
@@ -1457,7 +1483,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         """
         return Self._load_ram(
             executor,
-            executor.library.symbols().sequence_load_ram,
+            executor.shared[].library.symbols().sequence_load_ram,
             BytesView.of(path).arguments(),
             ram.arguments(),
             values_per_key,
@@ -1507,7 +1533,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         """
         return Self._load_ram(
             executor,
-            executor.library.symbols().sequence_load_ram_buffer,
+            executor.shared[].library.symbols().sequence_load_ram_buffer,
             BytesView.of(buffer).arguments(),
             ram.arguments(),
             values_per_key,
@@ -1539,7 +1565,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         _cross(
             SequenceLoadRamArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 source,
@@ -1554,8 +1580,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
             ),
             verb,
         )
-        executor.library._check(written_in(outcome), detail)
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), detail)
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     @staticmethod
     def load_vram[
@@ -1595,7 +1621,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         """
         return Self._load_vram(
             executor,
-            executor.library.symbols().sequence_load_vram,
+            executor.shared[].library.symbols().sequence_load_vram,
             BytesView.of(path).arguments(),
             vram.arguments(),
             values_per_key,
@@ -1645,7 +1671,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         """
         return Self._load_vram(
             executor,
-            executor.library.symbols().sequence_load_vram_buffer,
+            executor.shared[].library.symbols().sequence_load_vram_buffer,
             BytesView.of(buffer).arguments(),
             vram.arguments(),
             values_per_key,
@@ -1677,7 +1703,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         _cross(
             SequenceLoadVramArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 source,
@@ -1691,8 +1717,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
             ),
             verb,
         )
-        executor.library._check(written_in(outcome), detail)
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), detail)
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     @staticmethod
     def view_ram[
@@ -1776,7 +1802,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         _cross(
             SequenceViewNvmeArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
@@ -1785,12 +1811,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 c_size_t(sketch_bytes),
                 c_size_t(key_table_limit),
             ),
-            executor.library.symbols().sequence_view_nvme,
+            executor.shared[].library.symbols().sequence_view_nvme,
         )
-        executor.library._check(
-            written_in(outcome), "usearch_sequence_view_nvme"
-        )
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), "usearch_sequence_view_nvme")
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     def __deinit__(deinit self):
         """Releases the index and everything it owns. Calls `usearch_sequence_free`.
@@ -1817,7 +1841,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return SequenceIndexOn[combined](
             Pointer[SequenceIndex, combined](to=self),
-            executor.address,
+            executor.shared[].address,
         )
 
     def deferred(ref self, ref executor: Executor) -> SequenceIndexDeferredOn[ImmOrigin(origin_of(self, executor))]:
@@ -1832,7 +1856,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return SequenceIndexDeferredOn[combined](
             Pointer[SequenceIndex, combined](to=self),
-            executor.address,
+            executor.shared[].address,
         )
 
     def _route[C: Call](self, var call: C) raises Error -> C.Result:
@@ -1978,20 +2002,21 @@ trait SequenceVerbs:
         """
         return self._route(_refine_call(config))
 
-    def refine_plan_finish(self, var plan: SequenceRefinePlan[_]) raises Error -> DenseRefineReport:
-        """Closes and frees a refine plan whatever the call answers, reopening the index.
+    def refine_plan_finish(self, plan: SequenceRefinePlan[_]) raises Error -> DenseRefineReport:
+        """Closes a refine plan and reopens the index; a refused call leaves the plan live for another try.
         Calls `usearch_sequence_refine_plan_finish`.
 
         Args:
-            plan: The plan a refine on this index and executor opened, consumed by the call.
+            plan: The plan a refine on this index and executor opened.
 
         Returns:
             What the whole plan did to the graph.
 
         Raises:
-            `Error` with `INVALID_ARGUMENT` for a plan no refine opened, or one already finished.
+            `Error` with `INVALID_ARGUMENT` for a finished plan, and `UNINITIALIZED` for one no refine
+            opened.
         """
-        return self._route(_SequenceRefinePlanFinishCall(plan.address))
+        return self._route(_SequenceRefinePlanFinishCall(plan.handle.address))
 
     def health(self) raises Error -> DenseReachability:
         """Measures how much of the graph a search reaches from the root. Calls `usearch_sequence_health`.
@@ -2013,7 +2038,7 @@ trait SequenceVerbs:
         config: DenseSampleConfig[
             shown_origin, coordinates_origin, focus_origin, progress_origin
         ] = DenseSampleConfig(),
-    ) raises Error -> DenseDraws[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> DenseDraws[ImmOrigin(origin_of(arena))]:
         """Draws up to `wanted` keys around `config.focus`, or across the whole index, each hanging from
         a shown or earlier draw and placed in three dimensions. Calls `usearch_sequence_sample`.
 
@@ -2034,9 +2059,7 @@ trait SequenceVerbs:
         Raises:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key.
         """
-        return self._route(
-            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config)
-        )
+        return self._route(_sample_call[ImmOrigin(origin_of(arena))](wanted, arena._handle, config))
 
     def search[
         queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
@@ -2046,7 +2069,7 @@ trait SequenceVerbs:
         wanted: Int,
         mut arena: Arena,
         config: DenseSearchConfig[predicate_origin, progress_origin, stats_origin] = DenseSearchConfig(),
-    ) raises Error -> Matches[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Matches[ImmOrigin(origin_of(arena))]:
         """Finds the `wanted` nearest entries of every query sequence, writing the matches in a passed
         arena. Calls `usearch_sequence_search`.
 
@@ -2068,9 +2091,7 @@ trait SequenceVerbs:
         Raises:
             `Error` if the engine refuses the search, or a predicate is passed to a VRAM handle.
         """
-        return self._route(
-            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config)
-        )
+        return self._route(_search_call[ImmOrigin(origin_of(arena))](queries, wanted, arena._handle, config))
 
     def count(self, key: Key) raises Error -> SequenceKeyStats:
         """How many entries one key holds, and their byte lengths. Calls `usearch_sequence_count`.
@@ -2086,9 +2107,7 @@ trait SequenceVerbs:
         """
         return self._route(_SequenceCountCall(key))
 
-    def get(
-        self, key: Key, mut arena: Arena
-    ) raises Error -> TapeEntries[DType.uint8, ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def get(self, key: Key, mut arena: Arena) raises Error -> TapeEntries[DType.uint8, ImmOrigin(origin_of(arena))]:
         """Exports every sequence stored under one key into a passed arena, in insertion order.
         Calls `usearch_sequence_get`.
 
@@ -2102,7 +2121,7 @@ trait SequenceVerbs:
         Raises:
             `Error` if the engine refuses the export.
         """
-        return self._route(_SequenceGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle))
+        return self._route(_SequenceGetCall[ImmOrigin(origin_of(arena))](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_sequence_save`.
@@ -2118,9 +2137,7 @@ trait SequenceVerbs:
         """
         _ = self._route(_SequenceSaveCall(BytesView.of(path).arguments()))
 
-    def save_buffer(
-        self, mut arena: Arena
-    ) raises Error -> Monolith[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def save_buffer(self, mut arena: Arena) raises Error -> Monolith[ImmOrigin(origin_of(arena))]:
         """Serializes the index as one monolith into a passed arena. Calls `usearch_sequence_save_buffer`.
 
         Args:
@@ -2132,7 +2149,7 @@ trait SequenceVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_SequenceSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle))
+        return self._route(_SequenceSaveBufferCall[ImmOrigin(origin_of(arena))](arena._handle))
 
 
 struct SequenceIndexOn[origin: ImmOrigin](ImplicitlyCopyable, SequenceVerbs):
@@ -2168,7 +2185,7 @@ def _refine_call(config: SequenceRefineConfig[...]) -> _SequenceRefineCall:
         RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit)),
         config.progress.arguments(),
         _slot(config.stats),
-        _plan_slot[SequenceRefinePlan[ImmUntrackedOrigin]](config.plan),
+        _slot(Optional(Pointer(to=config.plan.value()[].handle))) if config.plan else None,
         _slot(config.phase),
     )
 
@@ -2326,12 +2343,12 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _refine_call(config), self.index[].address, self.executor}
 
     def refine_plan_finish(
-        self, var plan: SequenceRefinePlan[_]
-    ) -> Deferred[_SequenceRefinePlanFinishCall, Self.origin]:
+        self, ref plan: SequenceRefinePlan[_]
+    ) -> Deferred[_SequenceRefinePlanFinishCall, ImmOrigin(origin_of(_anchor[Self.origin](), plan))]:
         """Submits `SequenceVerbs.refine_plan_finish`. Calls `usearch_sequence_refine_plan_finish`."""
         return {
             self.index[].library,
-            _SequenceRefinePlanFinishCall(plan.address),
+            _SequenceRefinePlanFinishCall(plan.handle.address),
             self.index[].address,
             self.executor,
         }
@@ -2350,7 +2367,7 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
             shown_origin, coordinates_origin, focus_origin, progress_origin
         ] = DenseSampleConfig(),
     ) -> Deferred[
-        _SequenceSampleCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        _SequenceSampleCall[ImmOrigin(origin_of(arena))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](),
@@ -2365,7 +2382,7 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_sequence_sample`."""
         return {
             self.index[].library,
-            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config),
+            _sample_call[ImmOrigin(origin_of(arena))](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2379,7 +2396,7 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         mut arena: Arena,
         config: DenseSearchConfig[predicate_origin, progress_origin, stats_origin] = DenseSearchConfig(),
     ) -> Deferred[
-        _SequenceSearchCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        _SequenceSearchCall[ImmOrigin(origin_of(arena))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](),
@@ -2394,7 +2411,7 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_sequence_search`."""
         return {
             self.index[].library,
-            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config),
+            _search_call[ImmOrigin(origin_of(arena))](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2403,14 +2420,12 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `SequenceVerbs.count`. Calls `usearch_sequence_count`."""
         return {self.index[].library, _SequenceCountCall(key), self.index[].address, self.executor}
 
-    def get(
-        self, key: Key, mut arena: Arena
-    ) -> Deferred[_SequenceGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
+    def get(self, key: Key, mut arena: Arena) -> Deferred[_SequenceGetCall[ImmOrigin(origin_of(arena))], Self.origin]:
         """Submits `SequenceVerbs.get`; the arena must stay allocated and unchanged until final. Calls `usearch_sequence_get`.
         """
         return {
             self.index[].library,
-            _SequenceGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle),
+            _SequenceGetCall[ImmOrigin(origin_of(arena))](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2431,12 +2446,12 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     def save_buffer(
         self, mut arena: Arena
-    ) -> Deferred[_SequenceSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
+    ) -> Deferred[_SequenceSaveBufferCall[ImmOrigin(origin_of(arena))], Self.origin]:
         """Submits `SequenceVerbs.save_buffer`; the arena must stay allocated and unchanged until final.
         Calls `usearch_sequence_save_buffer`."""
         return {
             self.index[].library,
-            _SequenceSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle),
+            _SequenceSaveBufferCall[ImmOrigin(origin_of(arena))](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2503,9 +2518,7 @@ struct SequenceCursor[origin: ImmOrigin]:
         self.library.symbols().sequence_cursor_free(self.address)
         _ = self.library^
 
-    def next_keys(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena, skipping their links.
         Calls `usearch_sequence_cursor_next`.
 
@@ -2520,15 +2533,11 @@ struct SequenceCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.address, False, wanted, arena._handle
-            ),
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena))](self.address, False, wanted, arena._handle),
             NULL_ADDRESS,
         )
 
-    def next_links(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena, each with the keys it links to.
         Calls `usearch_sequence_cursor_next`.
 
@@ -2543,9 +2552,7 @@ struct SequenceCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.address, True, wanted, arena._handle
-            ),
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena))](self.address, True, wanted, arena._handle),
             NULL_ADDRESS,
         )
 
@@ -2561,7 +2568,7 @@ struct SequenceCursor[origin: ImmOrigin]:
         comptime combined = ImmOrigin(origin_of(self, executor))
         return SequenceCursorOn[Self.origin, combined](
             Pointer[SequenceCursor[Self.origin], combined](to=self),
-            executor.address,
+            executor.shared[].address,
         )
 
     def _next[C: Call](self, var call: C, executor: Address) raises Error -> C.Result:
@@ -2592,9 +2599,7 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         self.cursor = cursor
         self.executor = executor
 
-    def next_keys(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, skipping their
         links. Calls `usearch_sequence_cursor_next`.
 
@@ -2609,15 +2614,11 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.cursor[].address, False, wanted, arena._handle
-            ),
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, False, wanted, arena._handle),
             self.executor,
         )
 
-    def next_links(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, each with the
         keys it links to. Calls `usearch_sequence_cursor_next`.
 
@@ -2632,9 +2633,7 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.cursor[].address, True, wanted, arena._handle
-            ),
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, True, wanted, arena._handle),
             self.executor,
         )
 
@@ -2691,7 +2690,12 @@ def sequence_reshard[
         for a target neither a source nor empty, or `UNSUPPORTED` for one index recut in place or
         several sources into several targets.
     """
-    return _block(executor.library, _SequenceReshardCall(sources, targets, config), NULL_ADDRESS, executor.address)
+    return _block(
+        executor.shared[].library,
+        _SequenceReshardCall(sources, targets, config),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    )
 
 
 def sequence_reshard_deferred[
@@ -2727,36 +2731,49 @@ def sequence_reshard_deferred[
 ]:
     """Submits `sequence_reshard` to `executor`, answering a `Deferred` at once; the indexes and slots
     must stay allocated and unchanged until final. Calls `usearch_sequence_reshard`."""
-    return {executor.library, _SequenceReshardCall(sources, targets, config), NULL_ADDRESS, executor.address}
+    return {
+        executor.shared[].library,
+        _SequenceReshardCall(sources, targets, config),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    }
 
 
-def sequence_reshard_plan_finish(
-    executor: Executor, var plan: SequenceReshardPlan[_]
-) raises Error -> DenseRefineReport:
-    """Closes and frees a reshard plan whatever the call answers, reopening every index it names.
+def sequence_reshard_plan_finish(executor: Executor, plan: SequenceReshardPlan[_]) raises Error -> DenseRefineReport:
+    """Closes a reshard plan and reopens every index it names; a refused call leaves the plan live for
+    another try.
     Calls `usearch_sequence_reshard_plan_finish`.
 
     Args:
         executor: The executor the plan was opened with; it also supplies its queues.
-        plan: The plan a reshard opened, consumed by the call.
+        plan: The plan a reshard opened.
 
     Returns:
         What the whole plan did to the graphs; zeros while entries were still to move.
 
     Raises:
-        `Error` with `INVALID_ARGUMENT` for a plan no reshard opened, or one opened with another executor.
+        `Error` with `INVALID_ARGUMENT` for a finished plan, or one opened with another executor, and
+        `UNINITIALIZED` for one no reshard opened.
     """
-    return _block(executor.library, _SequenceReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address)
+    return _block(
+        executor.shared[].library,
+        _SequenceReshardPlanFinishCall(plan.handle.address),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    )
 
 
-def sequence_reshard_plan_finish_deferred[
-    indexes_origin: ImmOrigin, //
-](ref executor: Executor, var plan: SequenceReshardPlan[indexes_origin]) -> Deferred[
-    _SequenceReshardPlanFinishCall, ImmOrigin(origin_of(executor, _anchor[indexes_origin]()))
-]:
+def sequence_reshard_plan_finish_deferred(
+    ref executor: Executor, ref plan: SequenceReshardPlan[_]
+) -> Deferred[_SequenceReshardPlanFinishCall, ImmOrigin(origin_of(executor, plan))]:
     """Submits `sequence_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_sequence_reshard_plan_finish`."""
-    return {executor.library, _SequenceReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address}
+    return {
+        executor.shared[].library,
+        _SequenceReshardPlanFinishCall(plan.handle.address),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    }
 
 
 # endregion Reshard
@@ -2774,7 +2791,7 @@ def _read_metadata(
     outcome[unsafe_offset=0] = Outcome()
     _cross(
         SequenceMetadataReadArguments(
-            executor.address,
+            executor.shared[].address,
             outcome.unsafe_origin_cast[MutUntrackedOrigin](),
             Completion.BLOCKING,
             source,
@@ -2782,7 +2799,7 @@ def _read_metadata(
         ),
         verb,
     )
-    executor.library._check(written_in(outcome), detail)
+    executor.shared[].library._check(written_in(outcome), detail)
     return written_in(described)
 
 
@@ -2806,7 +2823,7 @@ def sequence_metadata_read[
     """
     return _read_metadata(
         executor,
-        executor.library.symbols().sequence_metadata_read,
+        executor.shared[].library.symbols().sequence_metadata_read,
         BytesView.of(path).arguments(),
         "usearch_sequence_metadata_read",
     )
@@ -2833,7 +2850,7 @@ def sequence_metadata_read_buffer[
     """
     return _read_metadata(
         executor,
-        executor.library.symbols().sequence_metadata_read_buffer,
+        executor.shared[].library.symbols().sequence_metadata_read_buffer,
         BytesView.of(buffer).arguments(),
         "usearch_sequence_metadata_read_buffer",
     )

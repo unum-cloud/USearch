@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -1298,13 +1299,15 @@ func TestRefineAndHealthReportTheirSweeps(t *testing.T) {
 }
 
 // A plan keeps a stopped round live and the index closed to insertions, reports the phase each call
-// stopped in, and its finish lands the whole plan's report and frees it.
+// stopped in, and its finish lands the whole plan's report and reopens the index. A finish refused
+// while another call holds the executor leaves the plan live, and one that ran leaves it finished.
 func TestRefinePlansResumeUntilFinished(t *testing.T) {
 	t.Parallel()
 	const dimensions = 8
 	const count = 32
 	index, _, slab := populated(t, angularBF16(dimensions), count)
-	on := index.On(pool(t))
+	executor := pool(t)
+	on := index.On(executor)
 
 	var plan DenseRefinePlan
 	stops := func(uint, uint) bool { return false }
@@ -1320,12 +1323,88 @@ func TestRefinePlansResumeUntilFinished(t *testing.T) {
 	if _, err := on.Refine(&DenseRefineConfig{Plan: &plan}); err != nil || plan.Progress.Phase != PhaseDone {
 		t.Fatalf("the resumed round ended in %+v: %v", plan.Progress, err)
 	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enter sync.Once
+	holding, err := index.Deferred(executor).Search(RowsOf(slab[:dimensions], dimensions), 2, newArena(t, executor),
+		&DenseSearchConfig{Predicate: Predicate(func(Key) bool { enter.Do(func() { close(entered) }); <-release; return true })})
+	if err != nil {
+		t.Fatalf("the holding search must submit: %v", err)
+	}
+	<-entered
+	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusContended) {
+		t.Errorf("a finish on a held executor reported %v", err)
+	}
+	close(release)
+	if _, err := holding.Wait(); err != nil {
+		t.Errorf("the holding search reported %v", err)
+	}
 	report, err := on.RefinePlanFinish(&plan)
 	if err != nil || report.Reachability.Audited != count {
 		t.Fatalf("the finished plan reported %+v: %v", report, err)
 	}
-	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusUninitialized) {
+	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusInvalidArgument) {
 		t.Errorf("a finished plan finished again with %v", err)
+	}
+	if err := on.Insert([]Key{KeyFromUint64(999)}, RowsOf(slab[:dimensions], dimensions), nil); err != nil {
+		t.Errorf("an insertion after the finish reported %v", err)
+	}
+}
+
+// collected reports whether holds comes true once the collector has dropped what nothing names.
+func collected(holds func() bool) bool {
+	for range 100 {
+		runtime.GC()
+		if holds() {
+			return true
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return false
+}
+
+// A copy of a plan keeps it open after the first one is dropped, and the collector frees a plan
+// with its last copy, one whose opening call was dropped with it included.
+func TestDroppedPlansAreCollected(t *testing.T) {
+	t.Parallel()
+	const dimensions = 8
+	index, _, slab := populated(t, angularBF16(dimensions), 32)
+	executor := pool(t)
+	next := uint64(1000)
+	admits := func() bool {
+		next++
+		return index.On(executor).Insert([]Key{KeyFromUint64(next)}, RowsOf(slab[:dimensions], dimensions), nil) == nil
+	}
+	stops := func(uint, uint) bool { return false }
+
+	copied := func() DenseRefinePlan {
+		first := new(DenseRefinePlan)
+		if _, err := index.On(executor).Refine(&DenseRefineConfig{Plan: first, Progress: stops}); err != nil && !errors.Is(err, StatusCancelled) {
+			t.Fatalf("the stopped round reported %v", err)
+		}
+		return *first
+	}()
+	if collected(admits) {
+		t.Errorf("dropping one copy of a plan freed the other's")
+	}
+	if _, err := index.On(executor).Refine(&DenseRefineConfig{Plan: &copied}); err != nil || copied.Progress.Phase != PhaseDone {
+		t.Fatalf("the copy resumed to %+v: %v", copied.Progress, err)
+	}
+	copied = DenseRefinePlan{}
+	if !collected(admits) {
+		t.Errorf("a dropped plan keeps its index closed")
+	}
+
+	func() {
+		opening, err := index.Deferred(executor).Refine(&DenseRefineConfig{Plan: new(DenseRefinePlan)})
+		if err != nil {
+			t.Fatalf("the dropped round must submit: %v", err)
+		}
+		for opening.Status() == StatusDeferred {
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	if !collected(admits) {
+		t.Errorf("a plan dropped with the call opening it keeps its index closed")
 	}
 }
 
@@ -1365,7 +1444,7 @@ func TestReshardPlansContinueUntilFinished(t *testing.T) {
 	if err != nil || report.Reachability.Audited != 2*count {
 		t.Fatalf("the finished plan reported %+v: %v", report, err)
 	}
-	if _, err := index.On(executor).ReshardPlanFinish(&plan); !errors.Is(err, StatusUninitialized) {
+	if _, err := index.On(executor).ReshardPlanFinish(&plan); !errors.Is(err, StatusInvalidArgument) {
 		t.Errorf("a finished plan finished again with %v", err)
 	}
 	if _, err := index.On(executor).ReshardPlanFinish(nil); !errors.Is(err, StatusUninitialized) {

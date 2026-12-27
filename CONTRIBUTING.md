@@ -361,13 +361,14 @@ A query type that owns packed storage exposes a view of it, and the kernel reads
 ### Planned Operations
 
 A long or multi-phase operation starts as a plan, like `plan_refine` or `plan_insert`, and its blocking verb is only a loop over a one-shot plan, on every residency.
-Each operation has one plan type and one finish, like `usearch_<family>_<op>_plan_t` and `usearch_<family>_<op>_plan_finish`, in every family that offers the operation, and no verb describes a plan.
+Each operation has one plan type, one finish and one free, like `usearch_<family>_<op>_plan_t`, `usearch_<family>_<op>_plan_finish` and `usearch_<family>_<op>_plan_free`, in every family that offers the operation, and no verb describes a plan.
 The plan is a lazy handle field on its verb: `NULL` runs the operation once, a `NULL` pointee opens a plan, and a live plan continues.
-The finish frees the plan whatever it answers, and finishing a finished plan answers `invalid_argument`.
+A finish never frees its plan: a refused one leaves it live, one that ran closes the round and reopens the index, and a second one answers `invalid_argument`.
+The free always does, finished or not, so a destructor or finalizer calls it and nothing else.
 Cursors are not plans, and keep their `init`, `next` and `free` verbs; `next` refuses a `NULL` cursor or a foreign handle, and `free(NULL)` does nothing.
 An engine plan owns its input and output lists, copying the `{count, handles}` pairs it was given, and the glue opens each operation through its own plan-open table entry, with no `std::variant` and no opener callable.
 A free waits for the calls naming its single handle, which the library counts on the handle, so a binding keeps no counts of its own.
-Every handle a list names, like a plan's sources and targets, must outlive the call and the plan's finish; the headers say so, and nothing counts the handles in a list.
+Every handle a list names, like a plan's sources and targets, must outlive the call and the plan's rounds; the headers say so, and nothing counts the handles in a list.
 
 Its parts are named by kind, and the kinds never mix.
 A phase is a different kind of work, ended by an `advance()` barrier.

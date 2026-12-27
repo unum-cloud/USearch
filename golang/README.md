@@ -372,6 +372,7 @@ report, err := index.On(executor).Reshard(self, self, recut)
 ```
 
 A `Plan` in a `DenseRefineConfig` or `DenseReshardConfig` keeps a stopped call live: the next call naming it continues where the stop came, its `Progress` says where each call stopped, and `RefinePlanFinish` or `ReshardPlanFinish` closes it and lands what the whole plan did.
+A finish refused while another call holds the executor leaves the plan live for another try, and the collector frees a dropped plan, finished or not.
 
 ```go
 var plan usearch.DenseRefinePlan

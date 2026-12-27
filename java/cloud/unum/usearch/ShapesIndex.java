@@ -285,7 +285,7 @@ public final class ShapesIndex implements AutoCloseable {
 
         private long expansionFactor;
         private long memoryLimit;
-        private @Nullable PlanCell<ShapesIndex> plan;
+        private @Nullable PlanCell plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -322,8 +322,8 @@ public final class ShapesIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds<ShapesIndex> rounds() {
-            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds rounds() {
+            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -337,7 +337,7 @@ public final class ShapesIndex implements AutoCloseable {
         private long expansionFactor;
         private long memoryLimit;
         private long seed;
-        private @Nullable PlanCell<ShapesIndex> plan;
+        private @Nullable PlanCell plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -380,8 +380,8 @@ public final class ShapesIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds<ShapesIndex> rounds() {
-            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds rounds() {
+            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -389,11 +389,12 @@ public final class ShapesIndex implements AutoCloseable {
      * A refinement in flight, which {@link #refine(ShapesRefineConfig)} opens on its first call and
      * continues on every later one. The index admits no insertion and no save while it is open, and
      * every call naming it names the index and executor it was opened with;
-     * {@link #refinePlanFinish} closes it.
+     * {@link #refinePlanFinish} closes it, and a plan dropped open reopens the index once the
+     * collector frees it.
      */
     public static final class ShapesRefinePlan {
 
-        final PlanCell<ShapesIndex> cell = new PlanCell<>();
+        final PlanCell cell = new PlanCell(FAMILY.refinePlanFree());
 
         /** A plan no call has opened yet. */
         public ShapesRefinePlan() {}
@@ -407,11 +408,12 @@ public final class ShapesIndex implements AutoCloseable {
     /**
      * A reshard in flight, which {@link #reshard(ShapesIndex[], ShapesIndex[], ShapesReshardConfig)}
      * opens on its first call and continues on every later one. Every index it names admits no
-     * insertion and no save while it is open; {@link #reshardPlanFinish} closes it.
+     * insertion and no save while it is open; {@link #reshardPlanFinish} closes it, and a plan dropped
+     * open reopens them once the collector frees it.
      */
     public static final class ShapesReshardPlan {
 
-        final PlanCell<ShapesIndex> cell = new PlanCell<>();
+        final PlanCell cell = new PlanCell(FAMILY.reshardPlanFree());
 
         /** A plan no call has opened yet. */
         public ShapesReshardPlan() {}
@@ -803,10 +805,11 @@ public final class ShapesIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the round a cancel left in hand and frees the plan whatever the call answers. Calls
-     * {@code usearch_shapes_refine_plan_finish}.
+     * Closes the round a cancel left in hand and reopens the index; a refused call leaves the plan
+     * live for another try. Calls {@code usearch_shapes_refine_plan_finish}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened, or one already finished.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one.
      */
     public RefineReport refinePlanFinish(ShapesRefinePlan plan) {
         return block(BasicCalls.refinePlanFinishing(FAMILY, plan.cell));
@@ -850,10 +853,11 @@ public final class ShapesIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the rounds a cancel stopped and frees the plan whatever the call answers. Calls
-     * {@code usearch_shapes_reshard_plan_finish}.
+     * Closes the rounds a cancel stopped and reopens every index the plan names; a refused call leaves
+     * the plan live for another try. Calls {@code usearch_shapes_reshard_plan_finish}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one.
      */
     public RefineReport reshardPlanFinish(ShapesReshardPlan plan) {
         return block(BasicCalls.reshardPlanFinishing(FAMILY, plan.cell));

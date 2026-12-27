@@ -16,6 +16,7 @@ import {
   CompiledMatches,
   CompiledMetadata,
   CompiledPhaseProgress,
+  CompiledPlan,
   CompiledProducts,
   CompiledRefineReport,
   CompiledSearchStream,
@@ -660,15 +661,12 @@ export class DenseSearchStream implements Disposable {
 export type DensePhaseProgress = CompiledPhaseProgress;
 
 /** One refine continued across calls: each `refine` naming it runs the next round from the root
- *  the first one drew, and a receiver's `refinePlanFinish` closes it. The index admits no insertion
- *  and no save while the plan lives, and every call names the index and executor that opened it;
- *  a plan dropped unfinished leaks and keeps the index closed. */
+ *  the first one drew, and a receiver's `refinePlanFinish` closes it. Until then the index admits
+ *  no insertion and no save, and every call names the index and executor that opened it; a plan
+ *  dropped unfinished reopens the index once it is collected. */
 export class DenseRefinePlan {
-  /** The memory the library writes the plan into. */
-  readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
-
-  /** The index it refines, held from the first call until the finish. */
-  index: DenseIndex | undefined;
+  /** What the library writes the plan into. */
+  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
 
   /** Where the last call stopped, "none" before the first and "done" once its round ended. */
   get phase(): string {
@@ -682,18 +680,12 @@ export class DenseRefinePlan {
 }
 
 /** One reshard continued across calls: each `reshard` naming it moves what is still pending and
- *  continues the rounds, and a receiver's `reshardPlanFinish` closes it. Every index it names
- *  admits no insertion and no save while the plan lives, and every call names the executor that
- *  opened it; a plan dropped unfinished leaks and keeps them closed. */
+ *  continues the rounds, and a receiver's `reshardPlanFinish` closes it. Until then every
+ *  index it names admits no insertion and no save, and every call names the executor that opened
+ *  it; a plan dropped unfinished reopens them once it is collected. */
 export class DenseReshardPlan {
-  /** The memory the library writes the plan into. */
-  readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
-
-  /** The indexes it moves entries out of, held from the first call until the finish. */
-  sources: readonly DenseIndex[] | undefined;
-
-  /** The indexes it moves entries into, held from the first call until the finish. */
-  targets: readonly DenseIndex[] | undefined;
+  /** What the library writes the plan into. */
+  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
 
   /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
   get phase(): string {
@@ -791,7 +783,6 @@ function denseRefine(
   executor: Executor | undefined,
   config: DenseRefineConfig,
 ): DenseCall<DenseRefineReport> {
-  if (config.plan?.phase === "none") config.plan.index = index;
   return denseCall(
     (completion) =>
       index.compiled.refine(
@@ -811,7 +802,6 @@ function denseRefinePlanFinish(
   executor: Executor | undefined,
   plan: DenseRefinePlan,
 ): DenseCall<DenseRefineReport> {
-  plan.index = undefined;
   return denseCall((completion) => index.compiled.refinePlanFinish(executor, completion, plan.state), answerReport);
 }
 
@@ -893,10 +883,6 @@ function denseReshard(
   targets: DenseIndex[],
   config: DenseReshardConfig,
 ): DenseCall<DenseRefineReport> {
-  if (config.plan?.phase === "none") {
-    config.plan.sources = [...sources];
-    config.plan.targets = [...targets];
-  }
   return denseCall(
     (completion) =>
       compiled.CompiledIndex.reshard(
@@ -919,10 +905,8 @@ function denseReshard(
 }
 
 function denseReshardPlanFinish(executor: Executor | undefined, plan: DenseReshardPlan): DenseCall<DenseRefineReport> {
-  const { sources, targets } = plan;
-  plan.sources = plan.targets = undefined;
   return denseCall(
-    (completion) => compiled.CompiledIndex.reshardPlanFinish(executor, completion, plan.state, sources, targets),
+    (completion) => compiled.CompiledIndex.reshardPlanFinish(executor, completion, plan.state),
     answerReport,
   );
 }
@@ -1306,7 +1290,8 @@ export class DenseIndex implements Disposable {
 
   /**
    *  Closes a refine plan on the index and executor it was opened with, those of this receiver,
-   *  and frees it whatever the call answers; a round a stop left open closes as a stop would.
+   *  and reopens the index; a round a stop left open closes as a stop would, and a refused call
+   *  leaves the plan live for another try.
    *  @param plan - The plan to close.
    *  @returns What the whole plan did to the graph.
    */
@@ -1407,8 +1392,8 @@ export class DenseIndex implements Disposable {
   }
 
   /**
-   *  Closes a reshard plan on the executor it was opened with, this receiver's, and frees it
-   *  whatever the call answers, reopening every index it names.
+   *  Closes a reshard plan on the executor it was opened with, this receiver's, and reopens every
+   *  index it names; a refused call leaves the plan live for another try.
    *  @param plan - The plan to close.
    *  @returns What the whole plan did to the graph.
    */

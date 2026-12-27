@@ -5,6 +5,8 @@
 //! Author: Ash Vardanian
 //! Date: November 18, 2026
 
+use core::borrow::BorrowMut;
+
 use crate::types::{Batch, Element, Result, usearch_completion_t, usearch_outcome_t};
 
 /// One verb over one `#[repr(C)]` argument struct: where the arguments point, which C entry
@@ -41,6 +43,8 @@ pub trait Submitting: Calling {
 pub trait Completion: Sized {
     /// The output itself when blocking, a `Deferred` holding the verb when deferring.
     type Deferrable<'index, Verb: Calling>;
+    /// How a verb takes a plan: by `&mut` when blocking, owned when deferring.
+    type Held<'plan, Plan: 'plan>: BorrowMut<Plan>;
 
     /// Runs `verb`, or holds it until it is first polled or waited on.
     fn answer<'index, Verb: Calling>(verb: Verb) -> Result<Self::Deferrable<'index, Verb>>;

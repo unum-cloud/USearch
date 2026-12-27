@@ -1069,6 +1069,7 @@ struct vram_apple_indexes {
     static status_t drive_shard_plans_(plans_type_& plans, traversals_t& traversals,
                                        progress_type_& on_visited) noexcept {
         status_t outcome = status_code_t::success_k;
+        bool cancelled = false;
         for (bool advancing = true; advancing;) {
             for (std::size_t shard = 0; shard != plans.size(); ++shard) {
                 if (status_t const queued = plans[shard].queue(traversals[shard]); failed(queued) && succeeded(outcome))
@@ -1083,9 +1084,9 @@ struct vram_apple_indexes {
             std::size_t advanced = 0;
             for (auto& plan : plans) advanced += plan.advance();
             advancing = advanced != 0;
-            if (succeeded(outcome) && units.total &&
-                on_visited(units.completed, units.total) == continuation_t::cancel_k)
-                return status_code_t::cancelled_k;
+            if (succeeded(outcome) && units.total && !cancelled)
+                cancelled = on_visited(units.completed, units.total) == continuation_t::cancel_k;
+            if (succeeded(outcome) && cancelled && !any_plan_moves(plans)) return status_code_t::cancelled_k;
         }
         return outcome;
     }

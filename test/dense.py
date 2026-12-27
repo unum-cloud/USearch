@@ -1670,8 +1670,39 @@ def test_refine_plan_resumes_and_finishes(executor, seed: int):
     index.on(executor).refine(plan=plan)
     assert plan.phase is Phase.DONE
     assert index.on(executor).refine_plan_finish(plan).reachability.audited == 64
-    with pytest.raises(UninitializedError):
+    with pytest.raises(InvalidArgumentError):
         index.on(executor).refine_plan_finish(plan)
+
+
+def test_refused_and_dropped_plans_reopen_their_index(executor, seed: int):
+    """A finish meeting a busy executor leaves its plan live for the next one, and a dropped plan reopens its index."""
+    index, vectors = build_index(16, 16, executor, seed=seed)
+    index.reserve(18)
+    plan = DenseRefinePlan()
+    index.on(executor).refine(plan=plan)
+    entered, released = Event(), Event()
+    held = Thread(
+        target=lambda: index.on(executor).refine(
+            plan=plan, progress=lambda completed, total: (entered.set(), released.wait(10))[1]
+        )
+    )
+    held.start()
+    assert entered.wait(10), "the round holds the executor once it reports progress"
+    with pytest.raises(ContendedError):
+        index.on(executor).refine_plan_finish(plan)
+    released.set()
+    held.join()
+    assert index.on(executor).refine_plan_finish(plan).reachability.audited == 16
+    index.on(executor).insert([998], vectors[:1])
+
+    dropped = DenseRefinePlan()
+    with contextlib.suppress(CancelledError):
+        index.on(executor).refine(plan=dropped, progress=lambda completed, total: False)
+    with pytest.raises(ContendedError):
+        index.on(executor).insert([999], vectors[:1])
+    del dropped
+    index.on(executor).insert([999], vectors[:1])
+    assert len(index) == 18
 
 
 def test_health_reaches_every_entry_after_a_refine(executor, seed: int):

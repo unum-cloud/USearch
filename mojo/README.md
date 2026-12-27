@@ -185,14 +185,15 @@ while index.on(executor).refine().verdict == RefineVerdict.IMPROVED:
     pass
 ```
 
-A `DenseRefinePlan` made from the index it refines, which it keeps alive until finished, makes the rounds resumable once passed through the config: the first refine opens it, a cancel from the progress handler leaves it live, the next refine continues where it stopped, and `refine_plan_finish` closes it and reports the whole plan.
+A `DenseRefinePlan` made of an index and an executor, which it keeps alive as long as it is, makes the rounds resumable once passed through the config: the first refine opens it, a cancel from the progress handler leaves it live, the next refine continues where it stopped, and `refine_plan_finish` closes it, reopens the index and reports the whole plan.
+Every call naming the plan names that index and executor too, a refused finish leaves it live for another try, and destroying an unfinished plan reopens its index.
 A `PhaseProgress` slot receives where each call stopped, its `Phase` spelled by `library.phase_name`.
 
 ```mojo
-var plan = DenseRefinePlan(index)
+var plan = DenseRefinePlan(index, executor)
 var progress = PhaseProgress()
 _ = index.on(executor).refine(DenseRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
-var whole = index.on(executor).refine_plan_finish(plan^)
+var whole = index.on(executor).refine_plan_finish(plan)
 ```
 
 ### Resharding
@@ -210,7 +211,7 @@ _ = dense_reshard(executor, parts, shards[0:1])  # gathers the shard into the in
 _ = dense_reshard(executor, shards[0:1], shards[0:1], DenseReshardConfig(ram=RamOptions(), shard_capacity=10_000_000))
 ```
 
-`dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` made from the same sources and targets resumes it as a refine plan does, keeping them alive until finished, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
+`dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` made from the same sources, targets and executor resumes it as a refine plan does, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
 
 ### Sparse Multiplication
 
@@ -397,7 +398,7 @@ from std.runtime._asyncrt import create_raising_task  # Mojo's runtime entry poi
 
 async def search_both(east: DenseIndex, west: DenseIndex, east_executor: Executor, west_executor: Executor,
                       queries: RowsView) raises -> Int:
-    var east_arena = Arena(east_executor, Residency.RAM)  # holds east_executor's origin until it is freed
+    var east_arena = Arena(east_executor, Residency.RAM)  # shares east_executor until it is freed
     var west_arena = Arena(west_executor, Residency.RAM)
     var east_call = east.deferred(east_executor).search(queries, 10, east_arena)  # running now
     var west_call = west.deferred(west_executor).search(queries, 10, west_arena)
@@ -435,8 +436,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
 An arena of an executor names its residency, and `Arena(library)` makes host pages for the calling thread.
 `Arena(executor, Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final.
-A result and every span of it name both the arena and the executor that made it, so Mojo frees the arena after the last read, a loop's included, and the executor after the arena.
-Assigning a new executor to the variable an arena was made from frees the old one at once, under the arena, so give each executor a variable of its own.
+A result and every span of it name the arena, so Mojo frees it after the last read, a loop's included, and every arena and plan shares the executor it was made with, which the last of them frees.
 `Residency.VRAM` leaves them on the device, and as every result is read in place as a host `Span`, reading one in CUDA or ROCm memory raises `Status.DEVICE`, while Apple's shared memory reads.
 
 ```mojo

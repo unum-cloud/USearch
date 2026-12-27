@@ -213,11 +213,13 @@ while ((try index.on(executor).refine(.{ .expansion_factor = 128 })).verdict == 
 On a loaded NVMe handle `memory_limit` bounds the bytes a round holds for the one part it rewrites: zero rounds the part in RAM, and a smaller budget streams its rounds from the drives.
 
 A cancel stops the round at a phase barrier and answers `Error.Cancelled`.
-A `DenseRefinePlan` in the config keeps it: an empty plan opens one a cancel leaves live, the next call naming it continues where it stopped, and `refinePlanFinish` closes it with the whole plan's report.
+A `DenseRefinePlan` in the config keeps it: an empty plan opens one a cancel leaves live, the next call naming it continues where it stopped, and `refinePlanFinish` closes it with the whole plan's report and reopens the index.
+A finish refused by a busy executor leaves the plan live for another try, and `deinit` frees it, finished or not.
 A `PhaseProgress` in the config reports where the call stopped, `.done` once its round ended.
 
 ```zig
 var plan: usearch.DenseRefinePlan = .{};
+defer plan.deinit();
 var phase: usearch.PhaseProgress = .{};
 while (true) {
     _ = index.on(executor).refine(.{ .plan = &plan, .phase = &phase, .progress = budget }) catch |failure| switch (failure) {
@@ -226,7 +228,7 @@ while (true) {
     };
     if (phase.phase == .done) break;
 }
-const whole = try index.on(executor).refinePlanFinish(&plan);
+const whole = try index.on(executor).refinePlanFinish(plan);
 ```
 
 ### Resharding

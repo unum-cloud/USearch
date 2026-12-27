@@ -13,7 +13,7 @@
 // The C mirror keeps the C spelling of every name.
 #![allow(non_camel_case_types)]
 
-use core::borrow::BorrowMut;
+use core::borrow::{Borrow, BorrowMut};
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt;
 use core::marker::PhantomData;
@@ -416,12 +416,14 @@ unsafe extern "C" {
     pub fn usearch_shapes_insert(arguments: *mut usearch_shapes_insert_t);
     pub fn usearch_shapes_refine(arguments: *mut usearch_shapes_refine_t);
     pub fn usearch_shapes_refine_plan_finish(arguments: *mut usearch_shapes_refine_plan_finish_t);
+    pub fn usearch_shapes_refine_plan_free(plan: usearch_shapes_refine_plan_t);
     pub fn usearch_shapes_health(arguments: *mut usearch_shapes_health_t);
     pub fn usearch_shapes_search(arguments: *mut usearch_shapes_search_t);
     pub fn usearch_shapes_count(arguments: *mut usearch_shapes_count_t);
     pub fn usearch_shapes_get(arguments: *mut usearch_shapes_get_t);
     pub fn usearch_shapes_reshard(arguments: *mut usearch_shapes_reshard_t);
     pub fn usearch_shapes_reshard_plan_finish(arguments: *mut usearch_shapes_reshard_plan_finish_t);
+    pub fn usearch_shapes_reshard_plan_free(plan: usearch_shapes_reshard_plan_t);
     pub fn usearch_shapes_sample(arguments: *mut usearch_shapes_sample_t);
 
     pub fn usearch_shapes_cursor_init(arguments: *mut usearch_shapes_cursor_init_t);
@@ -892,7 +894,7 @@ pub struct ShapesRefineConfig<'config, Plan = &'config mut ShapesRefinePlan<'con
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'index> Default for ShapesRefineConfig<'config, &'config mut ShapesRefinePlan<'index>> {
+impl<Plan> Default for ShapesRefineConfig<'_, Plan> {
     fn default() -> Self {
         ShapesRefineConfig::with_plan(None)
     }
@@ -944,7 +946,7 @@ pub struct ShapesReshardConfig<'config, Plan = &'config mut ShapesReshardPlan<'c
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'indexes> Default for ShapesReshardConfig<'config, &'config mut ShapesReshardPlan<'indexes>> {
+impl<Plan> Default for ShapesReshardConfig<'_, Plan> {
     fn default() -> Self {
         ShapesReshardConfig::with_plan(None)
     }
@@ -974,31 +976,34 @@ impl<Plan> ShapesReshardConfig<'_, Plan> {
     }
 }
 
-/// A refine in flight between calls, which [`ShapesVerbs::refine_plan_finish`] closes.
+/// A refine between calls, which [`ShapesVerbs::refine_plan_finish`] closes and its
+/// drop frees, finished or not.
 #[derive(Debug)]
 pub struct ShapesRefinePlan<'index> {
     handle: usearch_shapes_refine_plan_t,
-    index: PhantomData<&'index ShapesIndex>,
+    opened_over: PhantomData<(&'index ShapesIndex, &'index Executor)>,
 }
 
-/// A reshard in flight between calls, which [`ShapesVerbs::reshard_plan_finish`] closes.
+/// A reshard between calls, which [`ShapesVerbs::reshard_plan_finish`] closes and its
+/// drop frees, finished or not.
 #[derive(Debug)]
 pub struct ShapesReshardPlan<'indexes> {
     handle: usearch_shapes_reshard_plan_t,
     sources: Vec<usearch_shapes_index_t>,
     targets: Vec<usearch_shapes_index_t>,
-    indexes: PhantomData<&'indexes ShapesIndex>,
+    opened_over: PhantomData<(&'indexes ShapesIndex, &'indexes Executor)>,
 }
 
 impl<'indexes> ShapesReshardPlan<'indexes> {
     /// Makes a fresh plan moving the entries of `sources` into `targets`, which the first call
-    /// holding it opens; every call holding it moves these handles rather than its config's.
+    /// holding it opens on its executor; every call holding it moves these handles rather than its
+    /// config's.
     pub fn over(sources: &[&'indexes ShapesIndex], targets: &[&'indexes ShapesIndex]) -> Self {
         ShapesReshardPlan {
             handle: ptr::null_mut(),
             sources: sources.iter().map(|named| named.handle).collect(),
             targets: targets.iter().map(|named| named.handle).collect(),
-            indexes: PhantomData,
+            opened_over: PhantomData,
         }
     }
 }
@@ -1007,15 +1012,25 @@ impl<'indexes> ShapesReshardPlan<'indexes> {
 unsafe impl Send for ShapesRefinePlan<'_> {}
 unsafe impl Send for ShapesReshardPlan<'_> {}
 
+impl Drop for ShapesRefinePlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_shapes_refine_plan_free(self.handle) }
+    }
+}
+
+impl Drop for ShapesReshardPlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_shapes_reshard_plan_free(self.handle) }
+    }
+}
+
 impl<Value: Clone + 'static, Offset: Clone + 'static> Accepts<ShapesInsertConfig<'static, Value, Offset>>
     for Deferring
 {
 }
 impl Accepts<ShapesSearchConfig<'static>> for Deferring {}
 impl Accepts<ShapesRefineConfig<'static, ShapesRefinePlan<'_>>> for Deferring {}
-impl Accepts<ShapesRefineConfig<'static, &'static mut ShapesRefinePlan<'static>>> for Deferring {}
 impl Accepts<ShapesReshardConfig<'static, ShapesReshardPlan<'_>>> for Deferring {}
-impl Accepts<ShapesReshardConfig<'static, &'static mut ShapesReshardPlan<'static>>> for Deferring {}
 
 // endregion: Configs
 
@@ -1074,9 +1089,9 @@ impl ShapesIndex {
         On { index: self, executor, completion: PhantomData }
     }
 
-    /// Makes a fresh refine plan for this index, which the first call holding it opens.
+    /// Makes a fresh refine plan for this index, opened by the first call given it on its executor.
     pub fn refine_plan(&self) -> ShapesRefinePlan<'_> {
-        ShapesRefinePlan { handle: ptr::null_mut(), index: PhantomData }
+        ShapesRefinePlan { handle: ptr::null_mut(), opened_over: PhantomData }
     }
 
     /// Erases all entries on the calling thread, keeping the reserved capacity and frozen geometry.
@@ -1311,6 +1326,12 @@ impl ShapesIndex {
 type Deferrable<'index, Receiver, Verb> =
     <<Receiver as ShapesVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>;
 
+/// How a verb takes a plan through `Receiver`: by `&mut`, or owned until the call hands it back.
+type HeldRefinePlan<'index, 'plan, Receiver> =
+    <<Receiver as ShapesVerbs<'index>>::Completion as Completion>::Held<'plan, ShapesRefinePlan<'index>>;
+type HeldReshardPlan<'index, 'plan, Receiver> =
+    <<Receiver as ShapesVerbs<'index>>::Completion as Completion>::Held<'plan, ShapesReshardPlan<'index>>;
+
 /// Every shapes verb, written once for every receiver: `&ShapesIndex` blocks on the calling
 /// thread, and the [`On`] that [`ShapesIndex::on`] or [`ShapesIndex::deferred`] makes runs on
 /// an executor.
@@ -1397,12 +1418,13 @@ pub trait ShapesVerbs<'index>: Copy {
     }
 
     /// Runs one refine round over the whole graph, answering a [`RefineReport`].
-    fn refine<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>>(
+    fn refine<'config, 'plan>(
         self,
-        config: ShapesRefineConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, ShapesRefine<'config, Plan>>>
+        config: ShapesRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, ShapesRefine<'config, HeldRefinePlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<ShapesRefineConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<ShapesRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>>,
     {
         let (index, executor) = self.handles();
         Self::Completion::answer(ShapesRefine {
@@ -1412,11 +1434,15 @@ pub trait ShapesVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a refine plan, whatever the call answers, and answers what the whole plan did.
+    /// Closes a refine plan and answers what the whole plan did; a refused call leaves it live,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
     fn refine_plan_finish<'plan>(
         self,
-        plan: ShapesRefinePlan<'plan>,
-    ) -> Result<Deferrable<'index, Self, ShapesRefinePlanFinish<'plan>>> {
+        plan: HeldRefinePlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, ShapesRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (index, executor) = self.handles();
         Self::Completion::answer(ShapesRefinePlanFinish {
             handles: Handles::of(index, executor),
@@ -1460,12 +1486,13 @@ pub trait ShapesVerbs<'index>: Copy {
     /// Moves the entries of the sources into the targets, keeping their links, then runs a round
     /// on every target that took entries: several sources into one target gather, one source into
     /// several targets cuts, and one handle as its only source and target recuts in place.
-    fn reshard<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>>(
+    fn reshard<'config, 'plan>(
         self,
-        config: ShapesReshardConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, ShapesReshard<'config, Plan>>>
+        config: ShapesReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, ShapesReshard<'config, HeldReshardPlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<ShapesReshardConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<ShapesReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>>,
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&ShapesIndex]| named.iter().map(|named| named.handle).collect();
@@ -1485,11 +1512,15 @@ pub trait ShapesVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a reshard plan, whatever the call answers, and answers what the whole plan did.
-    fn reshard_plan_finish<'indexes>(
+    /// Closes a reshard plan and answers what the whole plan did; a refused call leaves it live,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
+    fn reshard_plan_finish<'plan>(
         self,
-        plan: ShapesReshardPlan<'indexes>,
-    ) -> Result<Deferrable<'index, Self, ShapesReshardPlanFinish<'indexes>>> {
+        plan: HeldReshardPlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, ShapesReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (_, executor) = self.handles();
         Self::Completion::answer(ShapesReshardPlanFinish {
             handles: Handles::of(ptr::null_mut(), executor),
@@ -1881,13 +1912,13 @@ impl<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Submitting for Sh
 }
 
 /// What [`ShapesVerbs::refine_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct ShapesRefinePlanFinish<'plan> {
+pub struct ShapesRefinePlanFinish<Plan> {
     handles: Handles,
-    plan: ShapesRefinePlan<'plan>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for ShapesRefinePlanFinish<'_> {
+impl<'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Calling for ShapesRefinePlanFinish<Plan> {
     type Arguments = usearch_shapes_refine_plan_finish_t;
     type Output = RefineReport;
 
@@ -1898,7 +1929,7 @@ impl Calling for ShapesRefinePlanFinish<'_> {
             executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -1909,6 +1940,14 @@ impl Calling for ShapesRefinePlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Submitting for ShapesRefinePlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2033,13 +2072,13 @@ impl<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Submitting
 }
 
 /// What [`ShapesVerbs::reshard_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct ShapesReshardPlanFinish<'indexes> {
+pub struct ShapesReshardPlanFinish<Plan> {
     handles: Handles,
-    plan: ShapesReshardPlan<'indexes>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for ShapesReshardPlanFinish<'_> {
+impl<'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Calling for ShapesReshardPlanFinish<Plan> {
     type Arguments = usearch_shapes_reshard_plan_finish_t;
     type Output = RefineReport;
 
@@ -2048,7 +2087,7 @@ impl Calling for ShapesReshardPlanFinish<'_> {
             executor: self.handles.executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -2059,6 +2098,14 @@ impl Calling for ShapesReshardPlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Submitting for ShapesReshardPlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2459,7 +2506,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(phase.phase, Phase::Done);
-        assert_eq!(index.on(&executor).refine_plan_finish(plan).unwrap().reachability.audited, 64);
+        assert_eq!(index.on(&executor).refine_plan_finish(&mut plan).unwrap().reachability.audited, 64);
     }
 
     /// A plan lives across calls on one executor, so a call on the calling thread cannot open one.

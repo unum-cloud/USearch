@@ -79,6 +79,9 @@ export interface CompiledRefineReport {
   reachability: CompiledReachability;
 }
 
+/** A plan's native storage, opaque to JavaScript and freed with the plan by the collector. */
+export type CompiledPlan = object;
+
 /** Where a plan's last call stopped, the phase by its canonical name. */
 export interface CompiledPhaseProgress {
   phase: string;
@@ -196,10 +199,10 @@ export interface CompiledIndex {
       expansion: number | undefined,
       memoryLimit: number | undefined,
       stats: CompiledStats | undefined,
-      plan: ArrayBuffer | undefined,
+      plan: CompiledPlan | undefined,
     ]
   ): CompiledRefineReport | CompiledDeferred;
-  refinePlanFinish(...arguments_: [...On, plan: ArrayBuffer]): CompiledRefineReport | CompiledDeferred;
+  refinePlanFinish(...arguments_: [...On, plan: CompiledPlan]): CompiledRefineReport | CompiledDeferred;
   search(
     ...arguments_: [
       ...On,
@@ -311,19 +314,12 @@ export interface CompiledIndexConstructor {
       expansion: number | undefined,
       memoryLimit: number | undefined,
       stats: CompiledStats | undefined,
-      plan: ArrayBuffer | undefined,
+      plan: CompiledPlan | undefined,
     ]
   ): CompiledRefineReport | CompiledDeferred;
-  reshardPlanFinish(
-    ...arguments_: [
-      ...On,
-      plan: ArrayBuffer,
-      sources: readonly object[] | undefined,
-      targets: readonly object[] | undefined,
-    ]
-  ): CompiledRefineReport | CompiledDeferred;
-  plan(): ArrayBuffer;
-  planProgress(plan: ArrayBuffer): CompiledPhaseProgress;
+  reshardPlanFinish(...arguments_: [...On, plan: CompiledPlan]): CompiledRefineReport | CompiledDeferred;
+  plan(): CompiledPlan;
+  planProgress(plan: CompiledPlan): CompiledPhaseProgress;
 }
 
 /** A ragged run of sequences or shapes a retrieval wrote, viewed inside its arena. */
@@ -349,10 +345,10 @@ interface CompiledBasicIndex<Description, KeyStats> {
       expansion: number | undefined,
       memoryLimit: number | undefined,
       stats: CompiledStats | undefined,
-      plan: ArrayBuffer | undefined,
+      plan: CompiledPlan | undefined,
     ]
   ): CompiledRefineReport | CompiledDeferred;
-  refinePlanFinish(...arguments_: [...On, plan: ArrayBuffer]): CompiledRefineReport | CompiledDeferred;
+  refinePlanFinish(...arguments_: [...On, plan: CompiledPlan]): CompiledRefineReport | CompiledDeferred;
   sample(
     ...arguments_: [
       ...On,
@@ -383,17 +379,10 @@ interface CompiledBasicIndexConstructor<Index, Metadata> {
       expansion: number | undefined,
       memoryLimit: number | undefined,
       stats: CompiledStats | undefined,
-      plan: ArrayBuffer | undefined,
+      plan: CompiledPlan | undefined,
     ]
   ): CompiledRefineReport | CompiledDeferred;
-  reshardPlanFinish(
-    ...arguments_: [
-      ...On,
-      plan: ArrayBuffer,
-      sources: readonly object[] | undefined,
-      targets: readonly object[] | undefined,
-    ]
-  ): CompiledRefineReport | CompiledDeferred;
+  reshardPlanFinish(...arguments_: [...On, plan: CompiledPlan]): CompiledRefineReport | CompiledDeferred;
 }
 
 /** The metric and geometry a sequence checkpoint froze. */

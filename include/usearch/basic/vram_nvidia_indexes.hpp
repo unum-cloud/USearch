@@ -1092,6 +1092,7 @@ struct vram_nvidia_indexes {
                                 growing_buffer<traversal_context_t, forkunion_allocator_t>& traversals,
                                 progress_type_& on_visited) noexcept {
         status_t outcome = status_code_t::success_k;
+        bool cancelled = false;
         std::size_t const first = shards_.retired_shards();
         for (bool advancing = true; advancing;) {
             for (std::size_t shard = 0; shard != plans.size(); ++shard) {
@@ -1107,9 +1108,9 @@ struct vram_nvidia_indexes {
             std::size_t advanced = 0;
             for (auto& plan : plans) advanced += plan.advance();
             advancing = advanced != 0;
-            if (succeeded(outcome) && units.total &&
-                on_visited(units.completed, units.total) == continuation_t::cancel_k)
-                return status_code_t::cancelled_k;
+            if (succeeded(outcome) && units.total && !cancelled)
+                cancelled = on_visited(units.completed, units.total) == continuation_t::cancel_k;
+            if (succeeded(outcome) && cancelled && !any_plan_moves(plans)) return status_code_t::cancelled_k;
         }
         return outcome;
     }

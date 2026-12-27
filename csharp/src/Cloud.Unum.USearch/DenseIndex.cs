@@ -1129,9 +1129,9 @@ public readonly unsafe struct DenseIndexOn
         Calls.Block(new DenseRefineCall(
             this.Handles, this.Index, expansionFactor, memoryLimit, stats, progress, plan)).Result;
 
-    /// <summary>Closes a refine plan and frees it whatever the call answers, reopening the index; a
-    /// round a stop left open closes as a stop at that barrier would. Calls
-    /// <c>usearch_dense_refine_plan_finish</c>.</summary>
+    /// <summary>Closes the round of a refine plan and reopens the index; a round a stop left open
+    /// closes as a stop at that barrier would, and a refused call leaves the plan live for another
+    /// try. Calls <c>usearch_dense_refine_plan_finish</c>.</summary>
     /// <param name="plan">The plan, opened on this index and executor.</param>
     /// <returns>What the whole plan did to the graph.</returns>
     public RefineReport RefinePlanFinish(DenseRefinePlan plan) =>
@@ -1271,9 +1271,9 @@ public readonly unsafe struct DenseIndexOn
             this.Handles, sources, targets, memoryDomains, devices, paths, shardCapacity, seed, expansionFactor,
             memoryLimit, stats, progress, plan)).Result;
 
-    /// <summary>Closes a reshard plan and frees it whatever the call answers, reopening every handle
-    /// it names; a plan whose entries have not all moved runs no round. Calls
-    /// <c>usearch_dense_reshard_plan_finish</c>.</summary>
+    /// <summary>Closes the rounds of a reshard plan and reopens every handle it names; a plan whose
+    /// entries have not all moved runs no round, and a refused call leaves the plan live for another
+    /// try. Calls <c>usearch_dense_reshard_plan_finish</c>.</summary>
     /// <param name="plan">The plan, opened with this executor.</param>
     /// <returns>What the whole plan did to the graph.</returns>
     public RefineReport ReshardPlanFinish(DenseReshardPlan plan) =>
@@ -1431,46 +1431,41 @@ public readonly struct DenseIndexDeferredOn
 /// <summary>
 /// One refine in flight between calls: the round in hand, and the root every round's health checks
 /// share. A fresh one opens on the first <see cref="DenseIndex.Refine"/> naming it, a stopped round
-/// continues on the next, and <see cref="DenseIndex.RefinePlanFinish"/> closes it. While it lives the
+/// continues on the next, and <see cref="DenseIndex.RefinePlanFinish"/> closes it. Until then the
 /// index admits no insertion and no save, and each call names the index and executor it was opened
 /// with.
 /// </summary>
-public sealed unsafe class DenseRefinePlan
+public sealed unsafe class DenseRefinePlan : IDisposable
 {
-    private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
-
-    /// <summary>The index the plan refines, held from its first call until its finish.</summary>
-    internal DenseIndex? Index;
+    internal readonly NativePlanHandle Handle = new(usearch_dense_refine_plan_free);
 
     /// <summary>Where the last call naming the plan stopped, <see cref="Phase.Done"/> once its round
     /// ended.</summary>
-    public PhaseProgress Phase => this.Cell->Phase.Lift();
+    public PhaseProgress Phase => this.Handle.Phase;
 
-    internal PlanCell* Cell => (PlanCell*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._cell));
+    /// <summary>Frees the plan, finished or not, reopening what an unfinished one held. Calls
+    /// <c>usearch_dense_refine_plan_free</c>.</summary>
+    public void Dispose() => this.Handle.Dispose();
 }
 
 /// <summary>
 /// One reshard in flight between calls: its own lists of sources and targets, the entries still to
 /// move, then the rounds of every target that took entries. A fresh one opens on the first
 /// <see cref="DenseIndex.Reshard"/> naming it, which then reads its own lists rather than the call's,
-/// and <see cref="DenseIndex.ReshardPlanFinish"/> closes it. While it lives every handle it names
+/// and <see cref="DenseIndex.ReshardPlanFinish"/> closes it. Until then every handle it names
 /// admits no insertion and no save, and each call names the executor it was opened with.
 /// </summary>
-public sealed unsafe class DenseReshardPlan
+public sealed unsafe class DenseReshardPlan : IDisposable
 {
-    private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
-
-    /// <summary>The indexes the plan moves entries out of, held from its first call until its finish.</summary>
-    internal DenseIndex[]? Sources;
-
-    /// <summary>The indexes the plan moves entries into, held from its first call until its finish.</summary>
-    internal DenseIndex[]? Targets;
+    internal readonly NativePlanHandle Handle = new(usearch_dense_reshard_plan_free);
 
     /// <summary>Where the last call naming the plan stopped, <see cref="Phase.Done"/> once its rounds
     /// ended.</summary>
-    public PhaseProgress Phase => this.Cell->Phase.Lift();
+    public PhaseProgress Phase => this.Handle.Phase;
 
-    internal PlanCell* Cell => (PlanCell*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._cell));
+    /// <summary>Frees the plan, finished or not, reopening what an unfinished one held. Calls
+    /// <c>usearch_dense_reshard_plan_free</c>.</summary>
+    public void Dispose() => this.Handle.Dispose();
 }
 
 #endregion Index
@@ -1661,11 +1656,13 @@ internal unsafe struct DenseRefineCall(
     Progress? progress, DenseRefinePlan? plan) : ICall<RefineReport>
 {
     private Registration _progress;
+    private PlanReference _plan;
 
     public RefineReport Result { get; private set; }
 
     public void Submit(CallOutputs* outputs, Completion completion)
     {
+        this._plan.Hold(plan?.Handle, owner.Handle, handles.Executor?.Handle);
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
         NativeDenseRefine arguments = new()
@@ -1674,17 +1671,16 @@ internal unsafe struct DenseRefineCall(
             Completion = completion, Report = RefineReport.In(outputs),
             Refine = new() { ExpansionFactor = (nuint)expansionFactor, MemoryLimit = (nuint)memoryLimit },
             Progress = this._progress.Progress(progress), Stats = (NativeDenseTraversalStats*)outputs->Report,
-            Plan = plan is null ? null : &plan.Cell->Handle, Phase = plan is null ? null : &plan.Cell->Phase,
+            Plan = this._plan.Slot, Phase = this._plan.Phase,
         };
-        if (plan is not null && plan.Cell->Handle == IntPtr.Zero)
-        {
-            plan.Index = owner;
-        }
-
         usearch_dense_refine(&arguments);
     }
 
-    public void Release(CallOutputs* outputs) => this._progress.Free();
+    public void Release(CallOutputs* outputs)
+    {
+        this._progress.Free();
+        this._plan.Free();
+    }
 
     public void Finish(CallOutputs* outputs)
     {
@@ -1866,23 +1862,24 @@ internal unsafe struct DenseMultiplyCall(
 /// <summary>A refine plan's close; see <see cref="DenseIndex.RefinePlanFinish"/>.</summary>
 internal unsafe struct DenseRefinePlanFinishCall(CallHandles handles, DenseRefinePlan plan) : ICall<RefineReport>
 {
+    private PlanReference _plan;
+
     public RefineReport Result { get; private set; }
 
-    public readonly void Submit(CallOutputs* outputs, Completion completion)
+    public void Submit(CallOutputs* outputs, Completion completion)
     {
+        this._plan.Hold(plan.Handle);
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
         NativeDenseRefinePlanFinish arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome,
-            Completion = completion, Plan = plan.Cell->Handle, Report = RefineReport.In(outputs),
+            Completion = completion, Plan = plan.Handle.Opened, Report = RefineReport.In(outputs),
         };
         usearch_dense_refine_plan_finish(&arguments);
-        plan.Cell->Handle = IntPtr.Zero;
-        plan.Index = null;
     }
 
-    public readonly void Release(CallOutputs* outputs) { }
+    public void Release(CallOutputs* outputs) => this._plan.Free();
 
     public void Finish(CallOutputs* outputs)
     {
@@ -1907,6 +1904,7 @@ internal unsafe struct DenseReshardCall(
     private NativeVramOptions* _vram;
     private NativeNvmeOptions* _nvme;
     private Registration _progress;
+    private PlanReference _plan;
 
     public RefineReport Result { get; private set; }
 
@@ -1924,12 +1922,12 @@ internal unsafe struct DenseReshardCall(
             this._slots[sources.Length + position] = this._targets[position].Pointer;
         }
 
-        if (plan is not null && plan.Cell->Handle == IntPtr.Zero)
-        {
-            plan.Sources = sources;
-            plan.Targets = targets;
-        }
-
+        this._plan.Hold(
+            plan?.Handle,
+            [
+                handles.Executor?.Handle, .. Array.ConvertAll(sources, index => index?.Handle),
+                .. Array.ConvertAll(targets, index => index?.Handle),
+            ]);
         this._pinnedSlots = this._slots.AsMemory().Pin();
         if (memoryDomains is not null)
         {
@@ -1969,7 +1967,7 @@ internal unsafe struct DenseReshardCall(
             Refine = new() { ExpansionFactor = (nuint)expansionFactor, MemoryLimit = (nuint)memoryLimit },
             Seed = seed, Progress = this._progress.Progress(progress),
             Stats = (NativeDenseTraversalStats*)outputs->Report,
-            Plan = plan is null ? null : &plan.Cell->Handle, Phase = plan is null ? null : &plan.Cell->Phase,
+            Plan = this._plan.Slot, Phase = this._plan.Phase,
         };
         usearch_dense_reshard(&arguments);
     }
@@ -2001,6 +1999,7 @@ internal unsafe struct DenseReshardCall(
         this._pinnedMemoryDomains.Dispose();
         this._pinnedDevices.Dispose();
         this._progress.Free();
+        this._plan.Free();
     }
 
     public void Finish(CallOutputs* outputs)
@@ -2014,23 +2013,23 @@ internal unsafe struct DenseReshardCall(
 /// <summary>A reshard plan's close; see <see cref="DenseIndex.ReshardPlanFinish"/>.</summary>
 internal unsafe struct DenseReshardPlanFinishCall(CallHandles handles, DenseReshardPlan plan) : ICall<RefineReport>
 {
+    private PlanReference _plan;
+
     public RefineReport Result { get; private set; }
 
-    public readonly void Submit(CallOutputs* outputs, Completion completion)
+    public void Submit(CallOutputs* outputs, Completion completion)
     {
+        this._plan.Hold(plan.Handle);
         using HandleReference executor = handles.ReferenceExecutor();
         NativeDenseReshardPlanFinish arguments = new()
         {
             Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
-            Plan = plan.Cell->Handle, Report = RefineReport.In(outputs),
+            Plan = plan.Handle.Opened, Report = RefineReport.In(outputs),
         };
         usearch_dense_reshard_plan_finish(&arguments);
-        plan.Cell->Handle = IntPtr.Zero;
-        plan.Sources = null;
-        plan.Targets = null;
     }
 
-    public readonly void Release(CallOutputs* outputs) { }
+    public void Release(CallOutputs* outputs) => this._plan.Free();
 
     public void Finish(CallOutputs* outputs)
     {
@@ -3366,11 +3365,19 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_dense_refine_plan_free(IntPtr plan);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_dense_reshard(NativeDenseReshard* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_dense_reshard_plan_finish(NativeDenseReshardPlanFinish* arguments);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_dense_reshard_plan_free(IntPtr plan);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

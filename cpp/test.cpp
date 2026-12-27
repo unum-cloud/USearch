@@ -818,11 +818,25 @@ static void test_plans_and_reshards(us::executor_t const& executor) {
                     "A stopped plan must sit before its end");
         expect_success(index.on(executor).refine({.plan = &plan}), "continuing the planned round");
         expect_true(plan.phase().phase == usearch_phase_done_k, "A continued round must run to its end");
-        auto [finished, finish_status] = index.on(executor).refine_plan_finish(std::move(plan));
+        auto [finished, finish_status] = index.on(executor).refine_plan_finish(plan);
         expect_success(finish_status, "finishing the refine plan");
         expect_true(finished.reachability.audited == 64, "A finish reports the whole plan");
-        expect_true(index.on(executor).refine_plan_finish(std::move(plan)).status == us::status_code_t::uninitialized_k,
+        expect_true(index.on(executor).refine_plan_finish(plan).status == us::status_code_t::invalid_argument_k,
                     "A finished plan must not finish again");
+        expect_success(index.on(executor).refine(), "refining an index whose finished plan still stands");
+    }
+
+    // A plan destroyed unfinished reopens its index.
+    {
+        index_t index = built<fixture_type_>(executor, 64);
+        {
+            typename fixture_type_::refine_plan_t plan;
+            cancel_at_first_t cancel;
+            [[maybe_unused]] auto const stopped = index.on(executor).refine({.progress = {cancel}, .plan = &plan});
+            expect_true(index.on(executor).refine().status == us::status_code_t::contended_k,
+                        "A live plan must hold its index closed");
+        }
+        expect_success(index.on(executor).refine(), "refining past a plan destroyed unfinished");
     }
 
     // A plan lives across calls on one executor, so the calling thread cannot open one.
@@ -876,8 +890,7 @@ static void test_plans_and_reshards(us::executor_t const& executor) {
         expect_true(size_of(first) + size_of(second) == 64, "A stopped cut keeps every entry it moved");
         expect_success(source.on(executor).reshard(from, into, {.plan = &plan}), "continuing the planned cut");
         expect_true(plan.phase().phase == usearch_phase_done_k, "A continued cut must run to its end");
-        us::deferred<usearch_refine_report_t> finishing = source.deferred(executor).reshard_plan_finish(
-            std::move(plan));
+        us::deferred<usearch_refine_report_t> finishing = source.deferred(executor).reshard_plan_finish(plan);
         expect_success(finishing.wait(), "finishing the reshard plan deferred");
     }
 
@@ -1437,7 +1450,7 @@ static void test_dense_round_trip() {
     expect_success(on.refine({.plan = &refine_plan}), "continuing the planned round");
     expect_true(refine_plan.phase().phase == usearch_phase_done_k, "A continued round must run to its end");
     {
-        auto [finished, status] = on.refine_plan_finish(std::move(refine_plan));
+        auto [finished, status] = on.refine_plan_finish(refine_plan);
         expect_success(status, "finishing the refine plan");
         expect_true(std::strlen(usearch_refine_verdict_name(finished.verdict)) != 0, "Every verdict has a name");
     }

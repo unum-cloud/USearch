@@ -180,16 +180,17 @@ Searches may run throughout.
 On a loaded NVMe handle `memoryLimit` bounds the bytes a round holds for the one part it rewrites: zero rounds the part in RAM, and a smaller budget streams its rounds from the drives.
 
 ```csharp
-DenseRefinePlan plan = new();
+using DenseRefinePlan plan = new();
 index.On(pool).Refine(progress: (completed, total) => !userStopped, plan: plan);    // A stop keeps the round
 PhaseProgress stopped = plan.Phase;                                                 // Phase.Gather, 3 of 5, say
 index.On(pool).Refine(plan: plan);                                                  // Continues where it stopped
-RefineReport whole = index.On(pool).RefinePlanFinish(plan);                         // Closes and frees the plan
+RefineReport whole = index.On(pool).RefinePlanFinish(plan);                         // Closes the plan and reopens the index
 ```
 
 A `progress` delegate hears every phase's units and may stop the round at that barrier by answering false, which raises `Status.Cancelled`.
 Without a plan a stop closes the round; with one, the plan stays live, its `Phase` says where the round stopped, and the next call naming it continues.
-While a plan lives the index admits no insertion and no save.
+Until the finish, or until the plan is disposed or collected, the index admits no insertion and no save.
+A finish refused by a busy executor leaves the plan live for another try.
 
 ### Resharding
 

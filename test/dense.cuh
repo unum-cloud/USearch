@@ -3788,6 +3788,7 @@ void test_dense_indexes_refine(u64_t seed, placement_types_&... placement) {
         expect_equal(plan.run(driver.executor, driver.traversals(), cancel), status_code_t::cancelled_k);
         expect_equal(insert_late(), status_code_t::contended_k);
         expect_equal(indexes.plan_refine({}, executor).status, status_code_t::contended_k);
+        expect_equal(indexes.storage_requirements({}).status, status_code_t::contended_k);
     }
     expect_equal(insert_late(), status_code_t::success_k);
     expect_equal(indexes.size(), rows + 1);
@@ -4168,10 +4169,8 @@ void test_dense_indexes_gather_many(u64_t seed, placement_types_&... placement) 
             status_code_t::contended_k);
         if constexpr (!a_ram_collection<indexes_type_>) {
             save_config_t const config = dense_indexes_save_config<indexes_type_>();
-            auto const [bytes, measure_status] = target.storage_requirements(config);
-            expect_true(succeeded(measure_status));
-            std::vector<std::byte> buffer(bytes);
-            expect_equal(target.save(bytes_span_t {buffer}, config, executor), status_code_t::contended_k);
+            expect_equal(target.storage_requirements(config).status, status_code_t::contended_k);
+            expect_equal(target.save(bytes_span_t {}, config, executor), status_code_t::contended_k);
         }
 
         expect_equal(plan.run(driver.executor, driver.traversals(), proceed), status_code_t::success_k);

@@ -4,7 +4,7 @@
  *  @date October 13, 2026
  *  @brief The sequence modality's C surface: every exported entry point as one forward apiece.
  */
-#include "sequence_index.cuh"
+#include "sequence_index.cuh" // `serve_basic_init_ram` - the bodies of the verbs
 
 extern "C" {
 
@@ -85,10 +85,14 @@ USEARCH_EXPORT void usearch_sequence_refine_plan_finish(usearch_sequence_refine_
     route<&serve_finish_planned<plan_operation_t::refine_k, usearch_sequence_refine_plan_handle_t,
                                 usearch_sequence_refine_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_sequence_refine_plan_free(usearch_sequence_refine_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t* arguments) {
     route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_sequence_reshard_plan_handle_t,
                                 usearch_sequence_reshard_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_sequence_reshard_plan_free(usearch_sequence_reshard_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_sequence_save(usearch_sequence_save_t* arguments) {
     route<&serve_basic_save<usearch_sequence_save_t>>(arguments);
 }

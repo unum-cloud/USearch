@@ -214,6 +214,7 @@ try index.on(executor).reshard(
 ```
 
 A `DenseRefinePlan` or `DenseReshardPlan` in the config keeps a stopped call live: the next call naming it continues where the stop came, its `phase` says where each call stopped, and `finish(_:)` closes it and reports what the whole plan did.
+A finish refused while another call holds the executor leaves the plan live for another try, and releasing the plan frees it, finished or not.
 
 ```swift
 let plan = DenseRefinePlan()

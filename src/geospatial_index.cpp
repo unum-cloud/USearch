@@ -4,7 +4,7 @@
  *  @date October 14, 2026
  *  @brief The geospatial modality's C surface: every exported entry point as one forward apiece.
  */
-#include "geospatial_index.cuh"
+#include "geospatial_index.cuh" // `serve_basic_init_ram` - the bodies of the verbs
 
 extern "C" {
 
@@ -87,10 +87,14 @@ USEARCH_EXPORT void usearch_geospatial_refine_plan_finish(usearch_geospatial_ref
     route<&serve_finish_planned<plan_operation_t::refine_k, usearch_geospatial_refine_plan_handle_t,
                                 usearch_geospatial_refine_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_geospatial_refine_plan_free(usearch_geospatial_refine_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_geospatial_reshard_plan_finish(usearch_geospatial_reshard_plan_finish_t* arguments) {
     route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_geospatial_reshard_plan_handle_t,
                                 usearch_geospatial_reshard_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_geospatial_reshard_plan_free(usearch_geospatial_reshard_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_geospatial_save(usearch_geospatial_save_t* arguments) {
     route<&serve_basic_save<usearch_geospatial_save_t>>(arguments);
 }

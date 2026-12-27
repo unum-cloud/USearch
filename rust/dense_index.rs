@@ -18,7 +18,7 @@
 // The C mirror keeps the C spelling of every name.
 #![allow(non_camel_case_types)]
 
-use core::borrow::BorrowMut;
+use core::borrow::{Borrow, BorrowMut};
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt;
 use core::marker::PhantomData;
@@ -514,12 +514,14 @@ unsafe extern "C" {
     pub fn usearch_dense_insert(arguments: *mut usearch_dense_insert_t);
     pub fn usearch_dense_refine(arguments: *mut usearch_dense_refine_t);
     pub fn usearch_dense_refine_plan_finish(arguments: *mut usearch_dense_refine_plan_finish_t);
+    pub fn usearch_dense_refine_plan_free(plan: usearch_dense_refine_plan_t);
     pub fn usearch_dense_health(arguments: *mut usearch_dense_health_t);
     pub fn usearch_dense_search(arguments: *mut usearch_dense_search_t);
     pub fn usearch_dense_count(arguments: *mut usearch_dense_count_t);
     pub fn usearch_dense_get(arguments: *mut usearch_dense_get_t);
     pub fn usearch_dense_reshard(arguments: *mut usearch_dense_reshard_t);
     pub fn usearch_dense_reshard_plan_finish(arguments: *mut usearch_dense_reshard_plan_finish_t);
+    pub fn usearch_dense_reshard_plan_free(plan: usearch_dense_reshard_plan_t);
     pub fn usearch_dense_sample(arguments: *mut usearch_dense_sample_t);
 
     pub fn usearch_dense_cursor_init(arguments: *mut usearch_dense_cursor_init_t);
@@ -1091,7 +1093,7 @@ pub struct DenseRefineConfig<'config, Plan = &'config mut DenseRefinePlan<'confi
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'index> Default for DenseRefineConfig<'config, &'config mut DenseRefinePlan<'index>> {
+impl<Plan> Default for DenseRefineConfig<'_, Plan> {
     fn default() -> Self {
         DenseRefineConfig::with_plan(None)
     }
@@ -1118,32 +1120,36 @@ impl<Plan> DenseRefineConfig<'_, Plan> {
     }
 }
 
-/// A refine in flight between calls, which [`DenseVerbs::refine_plan_finish`] closes.
+/// A refine between calls, which [`DenseVerbs::refine_plan_finish`] closes and its
+/// drop frees, finished or not.
 ///
-/// [`DenseIndex::refine_plan`] makes a fresh one. While it lives the index admits no insertion and
-/// no save, and every call naming it runs on the index and executor it was opened with. A plan
-/// never outlives its index:
+/// [`DenseIndex::refine_plan`] makes a fresh one. Until it is finished or dropped the index admits
+/// no insertion and no save, and every call naming it runs on the index and executor it was opened
+/// with. A plan never outlives either:
 ///
 /// ```compile_fail,E0505
 /// use usearch::*;
 ///
 /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
-/// let plan = index.refine_plan();
-/// drop(index);
+/// let executor = Executor::for_ram(&[], None, 0, 0)?;
+/// let mut plan = index.refine_plan();
+/// index.on(&executor).refine(DenseRefineConfig { plan: Some(&mut plan), ..DenseRefineConfig::default() })?;
+/// drop(executor);
 /// drop(plan);
 /// # Ok::<(), usearch::Error>(())
 /// ```
 #[derive(Debug)]
 pub struct DenseRefinePlan<'index> {
     handle: usearch_dense_refine_plan_t,
-    index: PhantomData<&'index DenseIndex>,
+    opened_over: PhantomData<(&'index DenseIndex, &'index Executor)>,
 }
 
-/// A reshard in flight between calls, which [`DenseVerbs::reshard_plan_finish`] closes.
+/// A reshard between calls, which [`DenseVerbs::reshard_plan_finish`] closes and its
+/// drop frees, finished or not.
 ///
-/// [`DenseReshardPlan::over`] makes a fresh one over its sources and targets. While it lives every
-/// handle it names admits no insertion and no save, and every call naming it runs on the executor
-/// it was opened with. A plan never outlives the handles it names:
+/// [`DenseReshardPlan::over`] makes a fresh one over its sources and targets. Until it is finished
+/// or dropped every handle it names admits no insertion and no save, and every call naming it runs
+/// on the executor it was opened with. A plan never outlives that executor or the handles it names:
 ///
 /// ```compile_fail,E0505
 /// use usearch::*;
@@ -1160,18 +1166,19 @@ pub struct DenseReshardPlan<'indexes> {
     handle: usearch_dense_reshard_plan_t,
     sources: Vec<usearch_dense_index_t>,
     targets: Vec<usearch_dense_index_t>,
-    indexes: PhantomData<&'indexes DenseIndex>,
+    opened_over: PhantomData<(&'indexes DenseIndex, &'indexes Executor)>,
 }
 
 impl<'indexes> DenseReshardPlan<'indexes> {
     /// Makes a fresh plan moving the entries of `sources` into `targets`, which the first call
-    /// holding it opens; every call holding it moves these handles rather than its config's.
+    /// holding it opens on its executor; every call holding it moves these handles rather than its
+    /// config's.
     pub fn over(sources: &[&'indexes DenseIndex], targets: &[&'indexes DenseIndex]) -> Self {
         DenseReshardPlan {
             handle: ptr::null_mut(),
             sources: sources.iter().map(|named| named.handle).collect(),
             targets: targets.iter().map(|named| named.handle).collect(),
-            indexes: PhantomData,
+            opened_over: PhantomData,
         }
     }
 }
@@ -1179,6 +1186,18 @@ impl<'indexes> DenseReshardPlan<'indexes> {
 // Safety: a plan is driven by one call at a time, which the `&mut` holding it enforces.
 unsafe impl Send for DenseRefinePlan<'_> {}
 unsafe impl Send for DenseReshardPlan<'_> {}
+
+impl Drop for DenseRefinePlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_dense_refine_plan_free(self.handle) }
+    }
+}
+
+impl Drop for DenseReshardPlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_dense_reshard_plan_free(self.handle) }
+    }
+}
 
 /// The matches a search keeps and the knobs of its walk; see [`DenseVerbs::search`].
 pub struct DenseSearchConfig<'config> {
@@ -1296,7 +1315,7 @@ pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan<'con
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'indexes> Default for DenseReshardConfig<'config, &'config mut DenseReshardPlan<'indexes>> {
+impl<Plan> Default for DenseReshardConfig<'_, Plan> {
     fn default() -> Self {
         DenseReshardConfig::with_plan(None)
     }
@@ -1400,12 +1419,10 @@ impl<Query: RowsView> From<Query> for DenseSearchStreamInitConfig<Query> {
 
 impl<Rows> Accepts<DenseInsertConfig<'static, Rows>> for Deferring where Deferring: Accepts<Rows> {}
 impl Accepts<DenseRefineConfig<'static, DenseRefinePlan<'_>>> for Deferring {}
-impl Accepts<DenseRefineConfig<'static, &'static mut DenseRefinePlan<'static>>> for Deferring {}
 impl Accepts<DenseSearchConfig<'static>> for Deferring {}
 impl Accepts<DenseMaxsimConfig<'static>> for Deferring {}
 impl Accepts<DenseMultiplyConfig<'static>> for Deferring {}
 impl Accepts<DenseReshardConfig<'static, DenseReshardPlan<'_>>> for Deferring {}
-impl Accepts<DenseReshardConfig<'static, &'static mut DenseReshardPlan<'static>>> for Deferring {}
 impl Accepts<DenseSampleConfig<'static>> for Deferring {}
 impl<Location> Accepts<DenseSaveConfig<'static, Location>> for Deferring where Deferring: Accepts<Location> {}
 impl Accepts<DenseSaveBufferConfig<'static, '_, '_>> for Deferring {}
@@ -1771,9 +1788,9 @@ impl DenseIndex {
         On { index: self, executor, completion: PhantomData }
     }
 
-    /// Makes a fresh refine plan for this index, which the first call holding it opens.
+    /// Makes a fresh refine plan for this index, opened by the first call given it on its executor.
     pub fn refine_plan(&self) -> DenseRefinePlan<'_> {
-        DenseRefinePlan { handle: ptr::null_mut(), index: PhantomData }
+        DenseRefinePlan { handle: ptr::null_mut(), opened_over: PhantomData }
     }
 
     /// Erases all entries on the calling thread, keeping the reserved capacity and frozen geometry;
@@ -2037,6 +2054,12 @@ impl DenseIndex {
 type Deferrable<'index, Receiver, Verb> =
     <<Receiver as DenseVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>;
 
+/// How a verb takes a plan through `Receiver`: by `&mut`, or owned until the call hands it back.
+type HeldRefinePlan<'index, 'plan, Receiver> =
+    <<Receiver as DenseVerbs<'index>>::Completion as Completion>::Held<'plan, DenseRefinePlan<'index>>;
+type HeldReshardPlan<'index, 'plan, Receiver> =
+    <<Receiver as DenseVerbs<'index>>::Completion as Completion>::Held<'plan, DenseReshardPlan<'index>>;
+
 /// Every dense verb, written once for every receiver: `&DenseIndex` blocks on the calling thread,
 /// and the [`On`] that [`DenseIndex::on`] or [`DenseIndex::deferred`] makes runs on an executor.
 ///
@@ -2136,12 +2159,13 @@ pub trait DenseVerbs<'index>: Copy {
     /// may run throughout, on a VRAM one they may not, and insertions never may. A stop answers
     /// [`Status::Cancelled`] at the next barrier; without a plan it closes the round there, leaving
     /// the graph correct, and with one it leaves the plan live for the next call.
-    fn refine<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>>(
+    fn refine<'config, 'plan>(
         self,
-        config: DenseRefineConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, DenseRefine<'config, Plan>>>
+        config: DenseRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, DenseRefine<'config, HeldRefinePlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<DenseRefineConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<DenseRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>>,
     {
         let (index, executor) = self.handles();
         Self::Completion::answer(DenseRefine {
@@ -2151,12 +2175,16 @@ pub trait DenseVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a refine plan, whatever the call answers, and answers what the whole plan did to the
-    /// graph; a round a stop left closes as a stop at that barrier would.
+    /// Closes a refine plan and answers what the whole plan did to the graph; a round a stop left
+    /// closes as a stop at that barrier would. A refused call leaves the plan live for another try,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
     fn refine_plan_finish<'plan>(
         self,
-        plan: DenseRefinePlan<'plan>,
-    ) -> Result<Deferrable<'index, Self, DenseRefinePlanFinish<'plan>>> {
+        plan: HeldRefinePlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, DenseRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (index, executor) = self.handles();
         Self::Completion::answer(DenseRefinePlanFinish {
             handles: Handles::of(index, executor),
@@ -2280,12 +2308,13 @@ pub trait DenseVerbs<'index>: Copy {
     /// the caller's: a source the targets do not name ends empty and live. Readers of a RAM target
     /// keep searching throughout, while a VRAM one admits no overlapping search. A stop cuts only
     /// the closing rounds, every entry moved, and answers [`Status::Cancelled`].
-    fn reshard<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>>(
+    fn reshard<'config, 'plan>(
         self,
-        config: DenseReshardConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, DenseReshard<'config, Plan>>>
+        config: DenseReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, DenseReshard<'config, HeldReshardPlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<DenseReshardConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<DenseReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>>,
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&DenseIndex]| named.iter().map(|named| named.handle).collect();
@@ -2313,12 +2342,17 @@ pub trait DenseVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a reshard plan, whatever the call answers, and answers what the whole plan did to
-    /// the graph; a plan whose entries have not all moved runs no round and reports zeros.
-    fn reshard_plan_finish<'indexes>(
+    /// Closes a reshard plan and answers what the whole plan did to the graph; a plan whose
+    /// entries have not all moved runs no round and reports zeros. A refused call leaves the plan
+    /// live for another try, and a deferred one hands it back through
+    /// [`Deferred::wait_with_inputs`].
+    fn reshard_plan_finish<'plan>(
         self,
-        plan: DenseReshardPlan<'indexes>,
-    ) -> Result<Deferrable<'index, Self, DenseReshardPlanFinish<'indexes>>> {
+        plan: HeldReshardPlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, DenseReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (_, executor) = self.handles();
         Self::Completion::answer(DenseReshardPlanFinish {
             handles: Handles::of(ptr::null_mut(), executor),
@@ -2622,13 +2656,13 @@ impl<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Submitting for Den
 }
 
 /// What [`DenseVerbs::refine_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct DenseRefinePlanFinish<'plan> {
+pub struct DenseRefinePlanFinish<Plan> {
     handles: Handles,
-    plan: DenseRefinePlan<'plan>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for DenseRefinePlanFinish<'_> {
+impl<'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Calling for DenseRefinePlanFinish<Plan> {
     type Arguments = usearch_dense_refine_plan_finish_t;
     type Output = RefineReport;
 
@@ -2639,7 +2673,7 @@ impl Calling for DenseRefinePlanFinish<'_> {
             executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -2650,6 +2684,14 @@ impl Calling for DenseRefinePlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Submitting for DenseRefinePlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2878,13 +2920,13 @@ impl<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Submitting 
 }
 
 /// What [`DenseVerbs::reshard_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct DenseReshardPlanFinish<'indexes> {
+pub struct DenseReshardPlanFinish<Plan> {
     handles: Handles,
-    plan: DenseReshardPlan<'indexes>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for DenseReshardPlanFinish<'_> {
+impl<'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Calling for DenseReshardPlanFinish<Plan> {
     type Arguments = usearch_dense_reshard_plan_finish_t;
     type Output = RefineReport;
 
@@ -2893,7 +2935,7 @@ impl Calling for DenseReshardPlanFinish<'_> {
             executor: self.handles.executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -2904,6 +2946,14 @@ impl Calling for DenseReshardPlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Submitting for DenseReshardPlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -4498,12 +4548,15 @@ mod tests {
         let (finished, config) = continued.wait_with_inputs();
         finished.unwrap();
         let plan = config.plan.expect("the call hands its plan back");
-        let report = index.deferred(&executor).reshard_plan_finish(plan).unwrap().wait().unwrap();
+        let (report, mut plan) = index.deferred(&executor).reshard_plan_finish(plan).unwrap().wait_with_inputs();
+        let report = report.unwrap();
         assert!(report.changed <= report.reselected);
+        let again = index.on(&executor).reshard_plan_finish(&mut plan);
+        assert_eq!(again.unwrap_err().status, Status::InvalidArgument, "a plan finishes once");
     }
 
-    /// A plan holds a refine across calls: a stop leaves it live, the next call ends the round,
-    /// and the finish reports the whole plan.
+    /// A plan holds a refine across calls: a stop leaves it live, the next call ends the round, and
+    /// the finish reports the whole plan and reopens the index, as dropping an unfinished one does.
     #[test]
     fn a_refine_plan_resumes_and_finishes() {
         const COUNT: usize = 32;
@@ -4530,8 +4583,15 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(phase.phase, Phase::Done);
-        let report = index.on(&executor).refine_plan_finish(plan).unwrap();
+        let report = index.on(&executor).refine_plan_finish(&mut plan).unwrap();
         assert_eq!(report.reachability.audited, COUNT);
+        let mut unfinished = index.refine_plan();
+        let opening = DenseRefineConfig { plan: Some(&mut unfinished), ..DenseRefineConfig::default() };
+        index.on(&executor).refine(opening).unwrap();
+        let refused = index.on(&executor).refine(DenseRefineConfig::default());
+        assert_eq!(refused.unwrap_err().status, Status::Contended, "a live plan holds its index");
+        drop(unfinished);
+        index.deferred(&executor).refine(DenseRefineConfig::default()).unwrap().wait().unwrap();
     }
 
     // endregion: Progress and Cancellation
@@ -4714,8 +4774,8 @@ mod tests {
         drop(arena);
     }
 
-    /// A call meeting a running one on its executor finishes contended without running, and the
-    /// executor serves the next call once the first is final.
+    /// A call meeting a running one on its executor finishes contended without running, a plan's
+    /// finish leaving its plan live, and the executor serves the next once the first is final.
     #[test]
     #[cfg(not(feature = "stub"))]
     fn a_running_call_holds_its_executor() {
@@ -4736,6 +4796,9 @@ mod tests {
         }));
 
         let executor = executor();
+        let mut plan = index.refine_plan();
+        let opening = DenseRefineConfig { plan: Some(&mut plan), ..DenseRefineConfig::default() };
+        index.on(&executor).refine(opening).unwrap();
         let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let config = DenseSearchConfig { progress: Some(Progress::new(gate)), ..DenseSearchConfig::from(3) };
         let mut held = core::pin::pin!(index.deferred(&executor).search(queries, config, &mut arena).unwrap());
@@ -4744,9 +4807,11 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(matches!(index.on(&executor).count(keys[0]), Err(Error { status: Status::Contended, .. })));
+        assert_eq!(index.on(&executor).refine_plan_finish(&mut plan).unwrap_err().status, Status::Contended);
         RELEASED.store(true, Ordering::Release);
         assert_eq!(block_on(held).unwrap().query(0).unwrap().keys.len(), 3);
         assert_eq!(index.on(&executor).count(keys[0]).unwrap(), 1);
+        assert_eq!(index.on(&executor).refine_plan_finish(&mut plan).unwrap().reachability.audited, 16);
     }
 
     /// A drain leaves idle threads in the mood it names, and the next call runs in either.

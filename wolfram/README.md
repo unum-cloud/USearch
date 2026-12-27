@@ -131,18 +131,19 @@ The last one recuts a RAM index's own shards into as few as fit `n` entries apie
 Every listed index must outlive the call and its plan, and an empty or repeated list fails as `invalid-argument`.
 
 A `Plan` keeps one refine or reshard live across calls.
-`PlanInit[index]` makes an empty one holding the index a refine runs on, and `PlanInit[sources, targets]` one holding a reshard's lists; the first `DenseRefine` or `DenseReshard` naming it as `"Plan"` opens it on that receiver's executor, and each later call naming it resumes it, a refine running the next round from the same root.
+`PlanInit[index, executor]` makes an empty one holding what a refine runs on, and `PlanInit[sources, targets, executor]` one holding a reshard's lists and executor; the first `DenseRefine` or `DenseReshard` naming it as `"Plan"` opens it on that receiver's executor, and each later call naming it resumes it, a refine running the next round from the same root.
 `PlanProgress[plan]` reports where the last call naming it stopped: the `"Phase"` as `usearch_phase_name` spells it, that phase's `"Ordinal"`, and its `"Completed"` and `"Total"` units.
-`DenseRefinePlanFinish[receiver, plan]` and `DenseReshardPlanFinish[receiver, plan]` close it on the executor that opened it, answering the report of every round it ran and leaving the `Plan` empty, so a second finish fails as `invalid-argument`:
+`DenseRefinePlanFinish[receiver, plan]` and `DenseReshardPlanFinish[receiver, plan]` close it on the executor that opened it, reopening its indexes and answering the report of every round it ran; a refused finish leaves the plan live for another try, and a second one fails as `invalid-argument`:
 
 ```wolfram
-plan = PlanInit[index];
+plan = PlanInit[index, executor];
 DenseRefine[DenseIndexOn[index, executor], "Plan"->plan];
 PlanProgress[plan]["Phase"]                                          (* "done" once its round ended *)
 report = DenseRefinePlanFinish[DenseIndexOn[index, executor], plan];
 ```
 
-A plan lives on an executor, so a bare index naming one fails as `invalid-argument`, and a `Plan` released while its plan lives leaks it, as an unfinished plan does in C.
+A plan lives on an executor and over the handles it was made with, so a bare index naming one fails as `invalid-argument`, and so does a call naming another index, list or executor.
+A `Plan` released unfinished frees its plan and reopens its indexes.
 
 ### Sparse Multiplication
 

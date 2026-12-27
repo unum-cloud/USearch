@@ -124,7 +124,7 @@ final class DenseCalls {
             call.progress(DenseIndex.REFINE_PROGRESS, config.progress);
             call.stats(DenseIndex.REFINE_STATS, config.stats);
             if (config.plan != null) {
-                config.plan.pass(call, index);
+                config.plan.cell.pass(call, DenseIndex.REFINE_PLAN, DenseIndex.REFINE_PHASE, index);
             }
             return () -> RefineReport.lift(report);
         });
@@ -132,7 +132,7 @@ final class DenseCalls {
 
     static Request<RefineReport> refinePlanFinishing(DenseRefinePlan plan) {
         return new Request<>(DenseIndex.REFINE_PLAN_FINISH, call -> {
-            call.pointer(DenseIndex.REFINE_PLAN_FINISH_PLAN, plan.take());
+            plan.cell.finish(call, DenseIndex.REFINE_PLAN_FINISH_PLAN);
             MemorySegment report = call.output(DenseIndex.REFINE_PLAN_FINISH_REPORT, DenseIndex.REPORT);
             return () -> RefineReport.lift(report);
         });
@@ -234,7 +234,13 @@ final class DenseCalls {
             call.progress(DenseIndex.RESHARD_PROGRESS, config.progress);
             call.stats(DenseIndex.RESHARD_STATS, config.stats);
             if (config.plan != null) {
-                config.plan.pass(call, sources, targets);
+                // Copies, as the caller may drop an index from its own arrays while the plan names it
+                config.plan.cell.pass(
+                        call,
+                        DenseIndex.RESHARD_PLAN,
+                        DenseIndex.RESHARD_PHASE,
+                        (Object) sources.clone(),
+                        targets.clone());
             }
             return () -> RefineReport.lift(report);
         });
@@ -242,7 +248,7 @@ final class DenseCalls {
 
     static Request<RefineReport> reshardPlanFinishing(DenseReshardPlan plan) {
         return new Request<>(DenseIndex.RESHARD_PLAN_FINISH, call -> {
-            call.pointer(DenseIndex.RESHARD_PLAN_FINISH_PLAN, plan.take());
+            plan.cell.finish(call, DenseIndex.RESHARD_PLAN_FINISH_PLAN);
             MemorySegment report = call.output(DenseIndex.RESHARD_PLAN_FINISH_REPORT, DenseIndex.REPORT);
             return () -> RefineReport.lift(report);
         });

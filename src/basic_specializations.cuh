@@ -377,6 +377,7 @@ util::status_t drive_refinement(plan_type_& plan, thread_scratch<shard_type_, me
     using count_ref_t = typename shard_type_::template atomic_ref<std::size_t>;
     // Every task bumps it, so it takes its own line, away from the locals every thread reads.
     alignas(util::default_alignment_k) std::size_t taken = plan.taken;
+    bool cancelled = false;
     while (true) {
         auto const tasks = plan.tasks();
         util::status_t refusal = util::status_code_t::success_k;
@@ -394,8 +395,8 @@ util::status_t drive_refinement(plan_type_& plan, thread_scratch<shard_type_, me
         bool const following = plan.advance();
         bool moving = false;
         if constexpr (requires { plan.moving(); }) moving = plan.moving();
-        if (total && ticks(completed, total) == util::continuation_t::cancel_k && !moving)
-            return util::status_code_t::cancelled_k;
+        if (total && !cancelled) cancelled = ticks(completed, total) == util::continuation_t::cancel_k;
+        if (cancelled && !moving) return util::status_code_t::cancelled_k;
         if (!following) return util::status_code_t::success_k;
     }
 }
@@ -1870,13 +1871,17 @@ struct specialized_variant {
         else return held.driven->drive(held.plan, executor, ticks);
     }
 
+    /** Counts nothing, as a refine moves no entry between variants. */
+    template <typename plan_type_>
+    static void count_moved(basic_refine_plan<variant_t, plan_type_>&) noexcept {}
+
     /** Hands each variant a reshard moved in or out what its entries count: the driven index folds
-     *  every emptied source's, and every target of a split counts its part. */
+     *  every emptied source's, and every target of a split counts its part once all moved. */
     template <typename plan_type_>
     static void count_moved(basic_reshard_plan<variant_t, plan_type_>& held) noexcept {
         for (variant_t* const moved : held.moved_variants) {
             if (emptied_by_(held.plan, *moved)) fold_packed_(*held.driven, *moved);
-            else if (held.shape == reshard_shape_t::split_k) count_split_(*held.driven, *moved);
+            else if (held.shape == reshard_shape_t::split_k && !held.plan.moving()) count_split_(*held.driven, *moved);
         }
     }
 
@@ -1909,14 +1914,13 @@ struct specialized_variant {
     }
 
     /** Stops the round at the barrier it stands at, runs the closing health check, or a round after
-     *  moves to its end, counts what a reshard moved, and reports; a reshard whose entries have not
-     *  all moved reports zero in every count. */
+     *  moves to its end, and reports; a reshard whose entries have not all moved reports zeros in
+     *  each of its counts. */
     template <typename held_type_>
     static util::expected<util::refine_report_t> finish_plan(void* opened, executor_t& executor) noexcept {
         held_type_& held = *static_cast<held_type_*>(opened);
         if constexpr (requires { held.plan.moving(); })
             if (held.plan.moving()) return {{}, util::status_code_t::success_k};
-        if constexpr (requires { held.moved_variants; }) count_moved(held);
         if constexpr (is_vram_index<variant_t>) return held.plan.finish(executor);
         else {
             held.plan.stop();
@@ -1939,9 +1943,13 @@ struct specialized_variant {
         if constexpr (is_vram_index<variant_t>) return held.plan.running();
         else return held.plan.finish().value;
     }
+
+    /** Counts what a reshard moved, whether it was finished or not, then frees the plan. */
     template <typename held_type_>
     static void free_plan(void* opened) noexcept {
-        util::allocated_pointer<held_type_, st::default_allocator_t> {static_cast<held_type_*>(opened)}.reset();
+        held_type_& held = *static_cast<held_type_*>(opened);
+        count_moved(held);
+        util::allocated_pointer<held_type_, st::default_allocator_t> {&held}.reset();
     }
 
     /** The entries every plan of @p operation_ runs through; none on a view, whose openings refuse

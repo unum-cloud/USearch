@@ -29,7 +29,8 @@ pointer fields hold that origin too, so the compiler tracks the pointer itself, 
 erases it inside the verb, while the descriptor is still alive, to reach the one instantiation the
 ABI signatures name. A `Deferred` holds the union of every origin its call
 views the same way, which keeps the index, the executor, the arena and the inputs alive until it
-is gone, and an `Arena` holds its executor's origin, so the executor outlives it.
+is gone. No origin outlasts an assignment to the variable it names, so an `Arena` and a plan share
+their executor's handle instead, which the last holder frees.
 
 A struct whose address crosses to C is materialized into a `stack_allocation` slot rather than held
 in a local whose address is taken. An `alloca` is not a value Mojo owns, so nothing destroys it and
@@ -45,7 +46,7 @@ Date: September 7, 2026
 from std.bit import byte_swap
 from std.ffi import c_int, c_size_t
 from std.builtin._coroutine import AnyCoroutine, _suspend_async
-from std.memory import stack_allocation
+from std.memory import ArcPointer, stack_allocation
 from std.os import abort
 from std.runtime._asyncrt import _async_execute
 from std.sys.info import size_of
@@ -1133,7 +1134,7 @@ struct Matches[origin: ImmOrigin](Movable, Sized):
     count is the number of matches written for its query, never more than `wanted`.
 
     Parameters:
-        origin: The arena the run lives in and the executor that made it, both held by this result.
+        origin: The arena the run lives in, held by this result.
     """
 
     var view: MatchesViewArguments
@@ -1494,8 +1495,33 @@ struct ExecutorDrainArguments(ImplicitlyCopyable):
     var mood: Mood
 
 
+struct _Spawned:
+    """An executor's handle and the engine that frees it, kept together so neither outlives the other."""
+
+    var library: Library
+    """The loaded engine, held so its symbol table outlives every call made through the handle."""
+    var address: Address
+    """The opaque `usearch_executor_t` every verb hands back to the engine; `NULL_ADDRESS` runs inline."""
+
+    def __init__(out self, library: Library, address: Address):
+        """Adopts a spawned handle, or `NULL_ADDRESS`."""
+        self.library = library
+        self.address = address
+
+    def __deinit__(deinit self):
+        """Drains every thread or stream, releases the scratch, and frees the executor.
+        Calls `usearch_executor_free`.
+
+        The loader reference is surrendered only after the call: reading the entry point is the
+        last use of `library`, so without the trailing move Mojo drops the last reference - and
+        `dlclose`s the engine - between the load and the branch to it.
+        """
+        self.library.symbols().executor_free(self.address)
+        _ = self.library^
+
+
 struct Executor:
-    """The threads or streams a verb runs on, freed when it goes out of scope, after every arena it made.
+    """The threads or streams a verb runs on, freed once it, every arena and every plan made with it are gone.
 
     `Executor(library)` owns nothing: every verb handed it runs on the calling thread -
     single-threaded on RAM, on the handle's device and default stream on VRAM. The spawning
@@ -1508,10 +1534,8 @@ struct Executor:
     says its stream finishes it.
     """
 
-    var library: Library
-    """The loaded engine, held so its symbol table outlives every call made through the handle."""
-    var address: Address
-    """The opaque `usearch_executor_t` every verb hands back to the engine; `NULL_ADDRESS` runs inline."""
+    var shared: ArcPointer[_Spawned]
+    """The handle and its engine, refcounted so the last holder frees the executor."""
     var _residency: Residency
     """The residency of the handles it drives, `UNKNOWN` inline; the arenas of a VRAM one serve its calls alone."""
 
@@ -1531,21 +1555,8 @@ struct Executor:
             address: A `usearch_executor_t` whose lifetime this executor takes over.
             residency: The residency of the handles that executor drives.
         """
-        self.library = library
-        self.address = address
+        self.shared = ArcPointer(_Spawned(library, address))
         self._residency = residency
-
-    def __deinit__(deinit self):
-        """Drains every thread or stream, releases the scratch, and frees the executor.
-        Calls `usearch_executor_free`.
-
-        The loader reference is surrendered only after the call: reading the entry point is the
-        last use of `library`, so without the trailing move Mojo drops the last reference - and
-        `dlclose`s the engine - between the load and the branch to it. Every arena's origin holds the
-        executor, so none lives here.
-        """
-        self.library.symbols().executor_free(self.address)
-        _ = self.library^
 
     @staticmethod
     def for_ram[
@@ -1737,10 +1748,10 @@ struct Executor:
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            ExecutorDrainArguments(self.address, outcome.unsafe_origin_cast[MutUntrackedOrigin](), mood),
-            self.library.symbols().executor_drain,
+            ExecutorDrainArguments(self.shared[].address, outcome.unsafe_origin_cast[MutUntrackedOrigin](), mood),
+            self.shared[].library.symbols().executor_drain,
         )
-        self.library._check(written_in(outcome), "usearch_executor_drain")
+        self.shared[].library._check(written_in(outcome), "usearch_executor_drain")
 
 
 # endregion Executors
@@ -1872,7 +1883,47 @@ struct ArenaHandle(Defaultable, ImplicitlyCopyable):
         return self.vram_executor == NULL_ADDRESS or self.vram_executor == executor
 
 
-struct Arena[origin: ImmOrigin]:
+struct PlanHandle(Movable):
+    """What a refine or reshard plan of any modality boxes, freed when it goes out of scope. Binding-only."""
+
+    var address: Address
+    """The opaque handle, `NULL_ADDRESS` until a call opens it."""
+    var made_over: List[Address]
+    """The index and executor of a refine plan, or a reshard's sources, its executor and its targets."""
+    var executor: ArcPointer[_Spawned]
+    """The executor it was made with, which its last holder frees after the plan."""
+    var release: Release
+    """The free of the plan's kind."""
+
+    def __init__(out self, executor: Executor, release: Release, var made_over: List[Address]):
+        """A plan no call opened yet."""
+        self.address = NULL_ADDRESS
+        self.made_over = made_over^
+        self.executor = executor.shared
+        self.release = release
+
+    def __deinit__(deinit self):
+        """Frees the plan, finished or not, letting go of its executor only after it."""
+        self.release(self.address)
+        _ = self.executor^
+
+
+def _made_over(sources: List[Address], executor: Address, targets: List[Address]) -> List[Address]:
+    """What a reshard plan is made over, its executor parting the sources from the targets."""
+    var handles = sources.copy()
+    handles.append(executor)
+    handles.extend(targets.copy())
+    return handles^
+
+
+def _opened(plan: Optional[Pointer[PlanHandle, MutUntrackedOrigin]]) -> Optional[Pointer[Address, MutUntrackedOrigin]]:
+    """Where the engine opens or finds the plan a call names, or `None` for a call naming none."""
+    if plan:
+        return Pointer(to=plan.value()[].address)
+    return None
+
+
+struct Arena:
     """The memory every output whose length scales with a call lands in - `usearch_arena_t`, freed
     when it goes out of scope.
 
@@ -1888,19 +1939,16 @@ struct Arena[origin: ImmOrigin]:
     A result reads the arena in place until its next call rewinds it, and every result here is a
     host view, so reading one in memory the host may not read raises `Status.DEVICE`, while
     `Residency.RAM` of a GPU executor and Apple's shared memory read. An arena of a GPU executor serves
-    only that executor's calls. An arena never outlives that executor: its origin holds it, so Mojo
-    frees the arena first.
-
-    Parameters:
-        origin: The executor that made it, untracked for `Arena(library)`, which no executor made.
+    only that executor's calls. An arena shares the executor that made it, so a variable given another
+    executor frees the old one only with its last arena.
     """
 
-    var _library: Library
-    """The loaded engine, held so the release can still reach `usearch_arena_free`."""
+    var _executor: ArcPointer[_Spawned]
+    """The executor that made it, which its last holder frees after the arena."""
     var _handle: ArenaHandle
     """The `usearch_arena_t`, never null, and the GPU executor it serves."""
 
-    def __init__(out self: Arena[ImmUntrackedOrigin], library: Library) raises Error:
+    def __init__(out self, library: Library) raises Error:
         """Host pages for calls on the calling thread. Calls `usearch_arena_init`.
 
         Args:
@@ -1909,11 +1957,9 @@ struct Arena[origin: ImmOrigin]:
         Raises:
             `Error` if the engine cannot allocate the handle.
         """
-        var address = _arena_init(library, NULL_ADDRESS, Residency.UNKNOWN)
-        self._library = library
-        self._handle = ArenaHandle(address, NULL_ADDRESS)
+        self = Self(Executor(library), Residency.RAM)
 
-    def __init__(out self, ref[Self.origin] executor: Executor, residency: Residency) raises Error:
+    def __init__(out self, executor: Executor, residency: Residency) raises Error:
         """Memory for the calls of `executor` in the `residency` named. Calls `usearch_arena_init`.
 
         Args:
@@ -1925,22 +1971,22 @@ struct Arena[origin: ImmOrigin]:
             `Error` if the engine cannot allocate the handle, with `Status.DEVICE` for `VRAM` without a GPU
             executor, and with `Status.INVALID_ARGUMENT` for a `residency` that is neither.
         """
-        var address = _arena_init(executor.library, executor.address, residency)
-        self._library = executor.library
-        self._handle = ArenaHandle(address, executor.address if executor._residency == Residency.VRAM else NULL_ADDRESS)
+        ref spawned = executor.shared[]
+        var address = _arena_init(spawned.library, spawned.address, residency)
+        self._executor = executor.shared
+        self._handle = ArenaHandle(address, spawned.address if executor._residency == Residency.VRAM else NULL_ADDRESS)
 
     def __deinit__(deinit self):
-        """Frees the arena and every output in it. Calls `usearch_arena_free`.
+        """Frees the arena and every output in it, then lets go of its executor. Calls `usearch_arena_free`.
 
-        The loader reference is surrendered only after the call, for the reason `Executor` records.
         No Mojo view opens an Arrow export of the outputs, so none outlives the arena.
         """
-        self._library.symbols().arena_free(self._handle.address)
-        _ = self._library^
+        self._executor[].library.symbols().arena_free(self._handle.address)
+        _ = self._executor^
 
     def residency(self) -> Residency:
         """The residency it was made with, `RAM` or `VRAM`. Calls `usearch_arena_residency`."""
-        return Residency(self._library.symbols().arena_residency(self._handle.address))
+        return Residency(self._executor[].library.symbols().arena_residency(self._handle.address))
 
 
 def _in_arena[T: Copyable, origin: Origin](address: Address, length: Int) -> Span[T, origin]:
@@ -1955,7 +2001,7 @@ struct Monolith[origin: ImmOrigin](Movable):
     """The serialized index `save_buffer` lands in its arena, read in place.
 
     Parameters:
-        origin: The arena the bytes live in and the executor that made it, both held by this result.
+        origin: The arena the bytes live in, held by this result.
     """
 
     var data: Address
@@ -2084,6 +2130,11 @@ trait Call(Deinitable, Movable):
         the call as `SHAPE_MISMATCH` otherwise, as only it sees both lengths."""
         return True
 
+    def continues(self, head: CallHead) -> Bool:
+        """Whether the call names what its plan was made over; the binding refuses the call as
+        `INVALID_ARGUMENT` otherwise, as the plan keeps no other index or executor alive."""
+        return True
+
     def arena_handle(self) -> ArenaHandle:
         """The arena the call writes into, which stamps its result; an empty handle for a call with none."""
         return ArenaHandle()
@@ -2104,6 +2155,9 @@ def _submit[C: Call, //](library: Library, call: C, head: CallHead, outputs: Poi
     """Crosses into the engine, or finishes a call the binding refuses without crossing."""
     if not call.lengths_agree():
         head.outcome[] = Outcome(c_int(Status.SHAPE_MISMATCH.code), None)
+        return
+    if not call.continues(head):
+        head.outcome[] = Outcome(c_int(Status.INVALID_ARGUMENT.code), None)
         return
     if not call.arena_handle().serves(head.executor):
         head.outcome[] = Outcome(c_int(Status.DEVICE.code), None)

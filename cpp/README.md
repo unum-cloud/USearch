@@ -264,13 +264,14 @@ for (;;) {
 On a loaded NVMe handle `memory_limit` bounds the bytes a round holds for the one part it rewrites: zero rounds the part in RAM, and a smaller budget streams its rounds from the drives.
 
 A `dense_refine_plan_t` carries a round across calls: a stop leaves it live, the next call holding it continues where it stopped, `phase` reports the phase the call stopped in, and `refine_plan_finish` closes it.
+Its destructor frees it, finished or not, so it goes before its index.
 
 ```cpp
 us::dense_refine_plan_t plan;
 while (receiver.refine({.progress = {before_the_deadline}, .plan = &plan}) == us::status_code_t::cancelled_k)
     std::printf("stopped in %s at %zu of %zu\n", usearch_phase_name(plan.phase().phase), plan.phase().completed,
                 plan.phase().total);
-auto [report, status] = receiver.refine_plan_finish(std::move(plan));
+auto [report, status] = receiver.refine_plan_finish(plan);
 ```
 
 A deferred call reads and writes the plan it carries, which stays where it is until the call is final.

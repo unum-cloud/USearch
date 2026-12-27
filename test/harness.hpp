@@ -1935,9 +1935,9 @@ void expect_reshard_cut(handle<verbs_type_>& index, usearch_status_t on_device) 
     verbs_type_::reshard_plan_finish(index.executor(), plan, &report, &outcome);
     expect_success(outcome);
     expect_true(report.reachability.audited == before.size);
-    // The finish freed the plan, so finishing again can only name none.
-    verbs_type_::reshard_plan_finish(index.executor(), nullptr, nullptr, &outcome);
-    expect_status(outcome, usearch_status_uninitialized_k);
+    verbs_type_::reshard_plan_finish(index.executor(), plan, nullptr, &outcome);
+    expect_status(outcome, usearch_status_invalid_argument_k);
+    verbs_type_::reshard_plan_free(plan);
     expect_true(describe(index).size == 0 && describe(targets[0]).size + describe(targets[1]).size == before.size);
     auto const miscounted = [&](handle<verbs_type_>& first, handle<verbs_type_>& second) {
         std::size_t wrong = 0;
@@ -2285,6 +2285,7 @@ void expect_refine_plan(handle<verbs_type_>& index, typename verbs_type_::values
     verbs_type_::insert(index.get(), index.executor(), 1, keys_view({&fresh, 1}), inputs, 0, nullptr, &outcome);
     expect_status(outcome, usearch_status_contended_k);
     verbs_type_::refine_plan_finish(index.get(), index.executor(), plan, &report, &outcome);
+    verbs_type_::refine_plan_free(plan);
     expect_success(outcome);
     expect_true(report.reachability.audited == count);
     expect_true(describe(index).size == count);
@@ -2321,6 +2322,7 @@ void expect_reshard_gather(handle<verbs_type_>& index, typename verbs_type_::val
     verbs_type_::insert(index.get(), index.executor(), 1, keys_view({&fresh, 1}), inputs, 0, nullptr, &outcome);
     expect_status(outcome, usearch_status_contended_k);
     verbs_type_::reshard_plan_finish(index.executor(), plan, &report, &outcome);
+    verbs_type_::reshard_plan_free(plan);
     expect_success(outcome);
     expect_true(report.reachability.audited == first_offset + count);
     expect_true(describe(index).size == first_offset + count);

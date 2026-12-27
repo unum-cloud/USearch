@@ -32,25 +32,25 @@ typedef struct ShapesIndexDescription {
     usearch_shapes_index_description_t description;
 } ShapesIndexDescription;
 
-/** A refine in flight, continued by every call naming it until its finish verb. */
+/** A refine in flight, continued by every call naming it until its finish. */
 typedef struct ShapesRefinePlan {
     usearch_py_plan_t head;
 
-    /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
+    /** The engine plan, NULL until a call opens it. */
     usearch_shapes_refine_plan_t handle;
 
-    /** The index the plan was opened on, held until its finish. */
+    /** The index the plan was opened on, held until the plan is freed. */
     ShapesIndex* index;
 } ShapesRefinePlan;
 
-/** A reshard in flight, continued by every call naming it until its finish verb. */
+/** A reshard in flight, continued by every call naming it until its finish. */
 typedef struct ShapesReshardPlan {
     usearch_py_plan_t head;
 
-    /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
+    /** The engine plan, NULL until a call opens it. */
     usearch_shapes_reshard_plan_t handle;
 
-    /** The sources and targets the plan was opened over, index tuples kept until its finish. */
+    /** The index tuples the plan was opened over, held until the plan is freed. */
     PyObject* sources;
     PyObject* targets;
 } ShapesReshardPlan;
@@ -98,8 +98,7 @@ static int plan_parse(usearch_py_call_t* call, PyObject* plan, PyTypeObject* typ
         PyErr_Format(PyExc_TypeError, "the 'plan' option must be a %s or None, got %S", type->tp_name, Py_TYPE(plan));
         return -1;
     }
-    call->holds.plan = Py_NewRef(plan);
-    return 0;
+    return usearch_py_plan_hold(call, (usearch_py_plan_t*)plan);
 }
 
 /** Views the points of one shape, a matrix of x, y and z columns, into @p points. */
@@ -859,8 +858,8 @@ static PyObject* ShapesIndex_refine(PyObject* self, PyObject* const* args, Py_ss
 
     ShapesRefinePlan* const plan = (ShapesRefinePlan*)call->holds.plan;
     if (plan && !plan->handle) {
+        usearch_py_plan_open(call, &receiver);
         Py_XSETREF(plan->index, (ShapesIndex*)Py_NewRef(receiver.index));
-        usearch_py_plan_open(&plan->head, &receiver);
     }
     usearch_shapes_refine_t* const refine = (usearch_shapes_refine_t*)call->arguments;
     *refine = (usearch_shapes_refine_t) {
@@ -1146,7 +1145,7 @@ static char const doc_ShapesIndex_reshard[] =                                   
     "with every entry moved, or, with a `plan`, leaves it live for the next call naming it to\n" //
     "continue, until `reshard_plan_finish(plan)` closes it. Calls `usearch_shapes_reshard`.\n"   //
     "\n"                                                                                         //
-    "A live plan holds no index, so each index it names must outlive its finish.\n"              //
+    "A plan keeps the indexes it was opened over, and dropping it frees it.\n"                   //
     "\n"                                                                                         //
     "Args:\n"                                                                                    //
     "  sources (Sequence[ShapesIndex]): The indexes whose entries move, each named once.\n"      //
@@ -1232,13 +1231,13 @@ static PyObject* ShapesIndex_reshard(PyObject* self, PyObject* const* args, Py_s
 
     ShapesReshardPlan* const plan = (ShapesReshardPlan*)call->holds.plan;
     if (plan && !plan->handle) {
+        usearch_py_plan_open(call, &receiver);
         // Tuples of their own, so a caller's list changing later moves nothing the plan holds
         PyObject* const sources = PySequence_Tuple(call->holds.sources);
         PyObject* const targets = sources ? PySequence_Tuple(call->holds.targets) : NULL;
         if (!targets) return Py_XDECREF(sources), usearch_py_call_discard(&receiver, call);
         Py_XSETREF(plan->sources, sources);
         Py_XSETREF(plan->targets, targets);
-        usearch_py_plan_open(&plan->head, &receiver);
     }
     usearch_shapes_reshard_t* const reshard = (usearch_shapes_reshard_t*)call->arguments;
     *reshard = (usearch_shapes_reshard_t) {
@@ -1275,8 +1274,8 @@ static char const doc_ShapesRefinePlan[] =                                      
     "Passed as `plan=` to `refine`, the first call opens it and a stop leaves it live, so the\n"   //
     "next call naming it continues the round where it stopped, or starts the next, and\n"          //
     "`refine_plan_finish` closes it. Until then the index admits no insertion and no save, and\n"  //
-    "every call names the index and executor it was opened through. A plan dropped unfinished\n"   //
-    "leaks and keeps the index closed to insertion.\n"                                             //
+    "every call names the index and executor it was opened through. Dropping a plan frees it,\n"   //
+    "finished or not, and reopens the index.\n"                                                    //
     "\n"                                                                                           //
     "Attributes:\n"                                                                                //
     "  phase (Phase): Where the last call naming it stopped, `Phase.DONE` once its round ended.\n" //
@@ -1294,8 +1293,8 @@ static char const doc_ShapesReshardPlan[] =                                     
     "next call naming it moves what is still pending and continues the rounds, reading its own\n"   //
     "sources and targets rather than the call's, and `reshard_plan_finish` closes it. Until\n"      //
     "then every index it names admits no insertion and no save, and every call names the\n"         //
-    "executor it was opened with. A plan dropped unfinished leaks and keeps its indexes closed\n"   //
-    "to insertion.\n"                                                                               //
+    "executor it was opened with. Dropping a plan frees it, finished or not, and reopens its\n"     //
+    "indexes.\n"                                                                                    //
     "\n"                                                                                            //
     "Attributes:\n"                                                                                 //
     "  phase (Phase): Where the last call naming it stopped, `Phase.DONE` once its rounds ended.\n" //
@@ -1311,38 +1310,21 @@ static PyObject* ShapesPlan_tp_new(PyTypeObject* type, PyObject* args, PyObject*
     return type->tp_alloc(type, 0);
 }
 
-/** Finishes a refine plan dropped unfinished on the executor it was opened with, so the index it
- *  holds takes writes again, then lets go of both. */
+/** Frees a refine plan, finished or not, then lets go of the index and executor it reads. */
 static void ShapesRefinePlan_dealloc(ShapesRefinePlan* self) {
-    if (self->handle && self->index && self->head.executor) {
-        usearch_outcome_t outcome = {0};
-        usearch_shapes_refine_plan_finish_t finish = {.index = self->index->handle,
-                                                      .executor = self->head.executor->owned,
-                                                      .outcome = &outcome,
-                                                      .completion = usearch_completion_blocking_k,
-                                                      .plan = self->handle};
-        Py_BEGIN_ALLOW_THREADS;
-        usearch_shapes_refine_plan_finish(&finish);
-        Py_END_ALLOW_THREADS;
-    }
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_shapes_refine_plan_free(self->handle);
+    Py_END_ALLOW_THREADS;
     Py_XDECREF(self->index);
     Py_XDECREF(self->head.executor);
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
-/** Finishes a reshard plan dropped unfinished on the executor it was opened with, so the indexes
- *  it holds take writes again, then lets go of them. */
+/** Frees a reshard plan, finished or not, then lets go of the indexes and executor it reads. */
 static void ShapesReshardPlan_dealloc(ShapesReshardPlan* self) {
-    if (self->handle && self->head.executor) {
-        usearch_outcome_t outcome = {0};
-        usearch_shapes_reshard_plan_finish_t finish = {.executor = self->head.executor->owned,
-                                                       .outcome = &outcome,
-                                                       .completion = usearch_completion_blocking_k,
-                                                       .plan = self->handle};
-        Py_BEGIN_ALLOW_THREADS;
-        usearch_shapes_reshard_plan_finish(&finish);
-        Py_END_ALLOW_THREADS;
-    }
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_shapes_reshard_plan_free(self->handle);
+    Py_END_ALLOW_THREADS;
     Py_XDECREF(self->sources);
     Py_XDECREF(self->targets);
     Py_XDECREF(self->head.executor);
@@ -1390,8 +1372,8 @@ static char const doc_ShapesIndex_refine_plan_finish[] =                        
     "refine_plan_finish(plan) -> RefineReport\n"                                                //
     "\n"                                                                                        //
     "Closes a `ShapesRefinePlan` on this index and the receiver's executor, the ones it was\n"  //
-    "opened with, and frees it whatever the call answers; a round a stop left open closes as\n" //
-    "a stop at that barrier would. Calls `usearch_shapes_refine_plan_finish`.\n"                //
+    "opened with; a round a stop left open closes as a stop at that barrier would. A refused\n" //
+    "call leaves the plan live for another try. Calls `usearch_shapes_refine_plan_finish`.\n"   //
     "\n"                                                                                        //
     "Returns:\n"                                                                                //
     "  RefineReport: What the whole plan did to the graph.";
@@ -1400,15 +1382,15 @@ static char const doc_ShapesIndex_reshard_plan_finish[] =                       
     "reshard_plan_finish(plan) -> RefineReport\n"                                                //
     "\n"                                                                                         //
     "Closes a `ShapesReshardPlan` on the receiver's executor, the one it was opened with, and\n" //
-    "frees it whatever the call answers, reopening every index it names; a plan whose entries\n" //
-    "have not all moved runs no round and reports zeros. Calls\n"                                //
+    "reopens every index it names; a plan whose entries have not all moved runs no round and\n"  //
+    "reports zeros. A refused call leaves the plan live for another try. Calls\n"                //
     "`usearch_shapes_reshard_plan_finish`.\n"                                                    //
     "\n"                                                                                         //
     "Returns:\n"                                                                                 //
     "  RefineReport: What the whole plan did to the graph.";
 
-/** Opens a finish of the plan @p plan_object of @p type through @p self: the report it writes into,
- *  the plan held, and its handle taken, since the library frees it whatever the call answers. */
+/** Opens a finish of the plan @p plan_object of @p type through @p self: the report it writes into
+ *  and the plan held. */
 static usearch_py_call_t* plan_finish_open(PyObject* self, PyObject* plan_object, PyTypeObject* type,
                                            usearch_py_receiver_t* receiver, usearch_shapes_index_t* handle,
                                            usearch_py_call_t* stack, RefineReport** report_call) {
@@ -1443,9 +1425,6 @@ static PyObject* ShapesIndex_refine_plan_finish(PyObject* self, PyObject* plan_o
                                                      .completion = receiver.completion,
                                                      .plan = plan->handle,
                                                      .report = &report_call->report};
-    plan->handle = NULL;
-    Py_CLEAR(plan->index);
-    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_refine_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1467,10 +1446,6 @@ static PyObject* ShapesIndex_reshard_plan_finish(PyObject* self, PyObject* plan_
                                                       .completion = receiver.completion,
                                                       .plan = plan->handle,
                                                       .report = &report_call->report};
-    plan->handle = NULL;
-    Py_CLEAR(plan->sources);
-    Py_CLEAR(plan->targets);
-    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_reshard_plan_finish(finish);
     Py_END_ALLOW_THREADS;

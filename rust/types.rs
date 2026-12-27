@@ -2603,6 +2603,7 @@ pub struct Blocking;
 
 impl Completion for Blocking {
     type Deferrable<'index, Verb: Calling> = Verb::Output;
+    type Held<'plan, Plan: 'plan> = &'plan mut Plan;
 
     fn answer<'index, Verb: Calling>(mut verb: Verb) -> Result<Self::Deferrable<'index, Verb>> {
         let mut outcome = usearch_outcome_t::default();
@@ -2625,6 +2626,7 @@ pub struct Deferring;
 
 impl Completion for Deferring {
     type Deferrable<'index, Verb: Calling> = Deferred<'index, Verb>;
+    type Held<'plan, Plan: 'plan> = Plan;
 
     fn answer<'index, Verb: Calling>(verb: Verb) -> Result<Self::Deferrable<'index, Verb>> {
         Ok(Deferred::new(verb))

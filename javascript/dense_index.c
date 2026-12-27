@@ -17,16 +17,6 @@
 
 #pragma region Calls
 
-/** Reads the @c ArrayBuffer a plan lives in; an absent one reads as @c NULL. */
-bool usearch_js_plan_from_value(napi_env env, napi_value value, usearch_js_plan_t** plan) {
-    size_t bytes = 0;
-    *plan = NULL;
-    if (usearch_js_value_absent(env, value)) return true;
-    if (napi_get_arraybuffer_info(env, value, (void**)plan, &bytes) != napi_ok || bytes < sizeof(usearch_js_plan_t))
-        return usearch_js_throw_field(env, "plan", "must be a plan");
-    return true;
-}
-
 /** Wraps the geometry and metric a checkpoint froze; placement is never recorded. */
 static napi_value usearch_js_metadata_object(napi_env env, usearch_dense_metadata_t const* metadata) {
     napi_value object = NULL;
@@ -659,6 +649,10 @@ static napi_value usearch_js_index_insert(napi_env env, napi_callback_info info)
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
+static void usearch_js_index_refine_plan_release(usearch_js_plan_t* plan) {
+    usearch_dense_refine_plan_free(plan->refine.dense);
+}
+
 /** <tt>refine(executor, completion, expansion, memoryLimit, stats, plan)</tt> → what the round did
  *  to the graph; a @p plan continues across calls until it is finished. */
 static napi_value usearch_js_index_refine(napi_env env, napi_callback_info info) {
@@ -670,10 +664,12 @@ static napi_value usearch_js_index_refine(napi_env env, napi_callback_info info)
         index ? usearch_js_index_open(env, arguments, &local, &refine.executor, &refine.completion) : NULL;
     if (!call) return NULL;
     usearch_js_plan_t* plan = NULL;
+    usearch_js_slots_t const opened = {.receiver = self, .executor = arguments[0]};
     if (!usearch_js_size_from_value(env, arguments[2], "expansionFactor", &refine.refine.expansion_factor) ||
         !usearch_js_size_from_value(env, arguments[3], "memoryLimit", &refine.refine.memory_limit) ||
         !usearch_js_stats_from_value(env, arguments[4], &call->header, &refine.stats) ||
-        !usearch_js_plan_from_value(env, arguments[5], &plan)) {
+        !usearch_js_plan_from_value(env, arguments[5], usearch_js_index_refine_plan_release, &plan) ||
+        (plan && !plan->refine.dense && !usearch_js_plan_open(env, plan, &opened, &call->header))) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -1036,6 +1032,10 @@ bool usearch_js_handles_count(napi_env env, napi_value value, char const* field,
     return true;
 }
 
+static void usearch_js_index_reshard_plan_release(usearch_js_plan_t* plan) {
+    usearch_dense_reshard_plan_free(plan->reshard.dense);
+}
+
 /**
  *  @brief <tt>reshard(executor, completion, sources, targets, memoryDomains, devices, paths,
  *      shardCapacity, seed, expansion, memoryLimit, stats, plan)</tt> → what the closing rounds did
@@ -1058,6 +1058,7 @@ static napi_value usearch_js_index_reshard(napi_env env, napi_callback_info info
     size_t memory_domains_count = 0, devices_count = 0, seed = 0;
     usearch_js_paths_arena_t paths = {NULL, 0};
     usearch_js_plan_t* plan = NULL;
+    usearch_js_slots_t const opened = {.executor = arguments[0], .sources = arguments[2], .targets = arguments[3]};
     bool const counted = usearch_js_handles_count(env, arguments[2], "sources", &sources_count) &&
                          usearch_js_handles_count(env, arguments[3], "targets", &targets_count);
     usearch_js_addon_t* addon = NULL;
@@ -1085,7 +1086,8 @@ static napi_value usearch_js_index_reshard(napi_env env, napi_callback_info info
         !usearch_js_size_from_value(env, arguments[9], "expansionFactor", &reshard.refine.expansion_factor) ||
         !usearch_js_size_from_value(env, arguments[10], "memoryLimit", &reshard.refine.memory_limit) ||
         !usearch_js_stats_from_value(env, arguments[11], &call->header, &reshard.stats) ||
-        !usearch_js_plan_from_value(env, arguments[12], &plan)) {
+        !usearch_js_plan_from_value(env, arguments[12], usearch_js_index_reshard_plan_release, &plan) ||
+        (plan && !plan->reshard.dense && !usearch_js_plan_open(env, plan, &opened, &call->header))) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -1115,36 +1117,8 @@ static napi_value usearch_js_index_reshard(napi_env env, napi_callback_info info
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>plan()</tt> → the zeroed @c ArrayBuffer a refine or a reshard plan lives in. */
-static napi_value usearch_js_index_plan(napi_env env, napi_callback_info info) {
-    void* data = NULL;
-    (void)info;
-    napi_value const buffer = usearch_js_buffer(env, sizeof(usearch_js_plan_t), &data);
-    if (buffer) memset(data, 0, sizeof(usearch_js_plan_t));
-    return buffer;
-}
-
-/** <tt>planProgress(plan)</tt> → @c {phase, ordinal, completed, total}, where the plan's last call
- *  stopped, the phase by its canonical name. */
-static napi_value usearch_js_index_plan_progress(napi_env env, napi_callback_info info) {
-    napi_value argument = NULL;
-    usearch_js_plan_t* plan = NULL;
-    if (!usearch_js_static_arguments(env, info, 1, &argument) || !usearch_js_plan_from_value(env, argument, &plan))
-        return NULL;
-    if (!plan) {
-        usearch_js_throw_field(env, "plan", "must be a plan");
-        return NULL;
-    }
-    usearch_phase_progress_t const* const progress = &plan->progress;
-    static char const* const names[] = {"phase", "ordinal", "completed", "total"};
-    napi_value const values[] = {usearch_js_static_string(env, usearch_phase_name(progress->phase)),
-                                 usearch_js_number(env, progress->ordinal), usearch_js_number(env, progress->completed),
-                                 usearch_js_number(env, progress->total)};
-    return usearch_js_object(env, usearch_js_table_size_(names), names, values);
-}
-
-/** <tt>refinePlanFinish(executor, completion, plan)</tt> → what the whole plan did to the graph,
- *  closing and freeing it whatever the call answers. */
+/** <tt>refinePlanFinish(executor, completion, plan)</tt> → what the whole plan did to the graph;
+ *  a refused call leaves the plan live for another try. */
 static napi_value usearch_js_index_refine_plan_finish(napi_env env, napi_callback_info info) {
     napi_value arguments[3], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 3, arguments, &self);
@@ -1154,44 +1128,41 @@ static napi_value usearch_js_index_refine_plan_finish(napi_env env, napi_callbac
         index ? usearch_js_index_open(env, arguments, &local, &finish.executor, &finish.completion) : NULL;
     if (!call) return NULL;
     usearch_js_plan_t* plan = NULL;
-    if (!usearch_js_plan_from_value(env, arguments[2], &plan)) {
+    if (!usearch_js_plan_from_value(env, arguments[2], usearch_js_index_refine_plan_release, &plan)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0], .plan = arguments[2]};
     call->header.finish = usearch_js_finish_report;
     finish.outcome = &call->header.outcome;
     finish.report = &call->report;
     if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
-    // The library frees the plan whatever the call answers.
     finish.plan = plan ? plan->refine.dense : NULL;
-    if (plan) plan->refine.dense = NULL;
     usearch_dense_refine_plan_finish(&finish);
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>reshardPlanFinish(executor, completion, plan, sources, targets)</tt> → what the plan did.
- *  It closes and frees the plan whatever the call answers and keeps the indexes it names alive. */
+/** <tt>reshardPlanFinish(executor, completion, plan)</tt> → what the plan did; a refused call leaves
+ *  the plan live for another try. */
 static napi_value usearch_js_index_reshard_plan_finish(napi_env env, napi_callback_info info) {
-    napi_value arguments[5], deferred = NULL;
+    napi_value arguments[3], deferred = NULL;
     usearch_js_index_call_t local;
     usearch_dense_reshard_plan_finish_t finish = {0};
-    if (!usearch_js_static_arguments(env, info, 5, arguments)) return NULL;
+    if (!usearch_js_static_arguments(env, info, 3, arguments)) return NULL;
     usearch_js_index_call_t* const call = usearch_js_index_open(env, arguments, &local, &finish.executor,
                                                                 &finish.completion);
     if (!call) return NULL;
     usearch_js_plan_t* plan = NULL;
-    if (!usearch_js_plan_from_value(env, arguments[2], &plan)) {
+    if (!usearch_js_plan_from_value(env, arguments[2], usearch_js_index_reshard_plan_release, &plan)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    usearch_js_slots_t const slots = {.executor = arguments[0], .sources = arguments[3], .targets = arguments[4]};
+    usearch_js_slots_t const slots = {.executor = arguments[0], .plan = arguments[2]};
     call->header.finish = usearch_js_finish_report;
     finish.outcome = &call->header.outcome;
     finish.report = &call->report;
     if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     finish.plan = plan ? plan->reshard.dense : NULL;
-    if (plan) plan->reshard.dense = NULL;
     usearch_dense_reshard_plan_finish(&finish);
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }

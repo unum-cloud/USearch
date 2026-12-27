@@ -194,12 +194,27 @@ pub const SequenceKeyStats = extern struct {
 /// `refinePlanFinish` closes. Mirrors `usearch_sequence_refine_plan_t`; the default holds none.
 pub const SequenceRefinePlan = extern struct {
     handle: ?*anyopaque = null,
+
+    /// Frees the plan, finished or not, reopening the index if no finish did; an empty one is
+    /// safe. It must run before the executor's. Calls `usearch_sequence_refine_plan_free`.
+    pub fn deinit(self: *SequenceRefinePlan) void {
+        usearch_sequence_refine_plan_free(self.handle);
+        self.* = .{};
+    }
 };
 
 /// A reshard a cancel left live, which the next `reshard` naming it continues and
 /// `reshardPlanFinish` closes. Mirrors `usearch_sequence_reshard_plan_t`; the default holds none.
 pub const SequenceReshardPlan = extern struct {
     handle: ?*anyopaque = null,
+
+    /// Frees the plan, finished or not, reopening every index it names if no finish did; an empty
+    /// one is safe. It must run before the executor's.
+    /// Calls `usearch_sequence_reshard_plan_free`.
+    pub fn deinit(self: *SequenceReshardPlan) void {
+        usearch_sequence_reshard_plan_free(self.handle);
+        self.* = .{};
+    }
 };
 
 /// Optional settings of `SequenceIndex.loadRam`.
@@ -714,12 +729,14 @@ extern fn usearch_sequence_clear(arguments: *usearch_sequence_clear_t) void;
 extern fn usearch_sequence_insert(arguments: *usearch_sequence_insert_t) void;
 extern fn usearch_sequence_refine(arguments: *usearch_sequence_refine_t) void;
 extern fn usearch_sequence_refine_plan_finish(arguments: *usearch_sequence_refine_plan_finish_t) void;
+extern fn usearch_sequence_refine_plan_free(plan: ?*anyopaque) void;
 extern fn usearch_sequence_health(arguments: *usearch_sequence_health_t) void;
 extern fn usearch_sequence_search(arguments: *usearch_sequence_search_t) void;
 extern fn usearch_sequence_count(arguments: *usearch_sequence_count_t) void;
 extern fn usearch_sequence_get(arguments: *usearch_sequence_get_t) void;
 extern fn usearch_sequence_reshard(arguments: *usearch_sequence_reshard_t) void;
 extern fn usearch_sequence_reshard_plan_finish(arguments: *usearch_sequence_reshard_plan_finish_t) void;
+extern fn usearch_sequence_reshard_plan_free(plan: ?*anyopaque) void;
 extern fn usearch_sequence_sample(arguments: *usearch_sequence_sample_t) void;
 extern fn usearch_sequence_cursor_init(arguments: *usearch_sequence_cursor_init_t) void;
 extern fn usearch_sequence_cursor_next(arguments: *usearch_sequence_cursor_next_t) void;
@@ -988,8 +1005,8 @@ pub const SequenceIndex = extern struct {
     }
 
     /// Frees the resources associated with the index, waiting for every deferred call naming it;
-    /// the handle is invalid afterwards. Every cursor made from it must be deinitialized and every
-    /// plan naming it finished first. Calls `usearch_sequence_free`.
+    /// the handle is invalid afterwards. Every cursor made from it and every plan naming it must
+    /// be deinitialized first. Calls `usearch_sequence_free`.
     pub fn deinit(self: *SequenceIndex) void {
         usearch_sequence_free(self.handle);
         self.* = undefined;
@@ -1048,9 +1065,10 @@ pub const SequenceIndex = extern struct {
         return self.here().refine(config);
     }
 
-    /// Closes a live refine plan, reporting what the whole plan did; the plan is freed and emptied
-    /// whatever the call answers. Calls `usearch_sequence_refine_plan_finish`.
-    pub fn refinePlanFinish(self: SequenceIndex, plan: *SequenceRefinePlan) Error!DenseRefineReport {
+    /// Closes a live refine plan and reopens the index, reporting what the whole plan did; a
+    /// refused call leaves the plan live for another try.
+    /// Calls `usearch_sequence_refine_plan_finish`.
+    pub fn refinePlanFinish(self: SequenceIndex, plan: SequenceRefinePlan) Error!DenseRefineReport {
         return self.here().refinePlanFinish(plan);
     }
 
@@ -1110,10 +1128,10 @@ pub const SequenceIndex = extern struct {
         return (SequenceIndex{ .handle = null }).here().reshard(sources, targets, config);
     }
 
-    /// Closes a live reshard plan on the calling thread, reporting what the whole plan did; the
-    /// plan is freed and emptied whatever the call answers.
+    /// Closes a live reshard plan and reopens every index it names, reporting what the whole plan
+    /// did; a refused call leaves the plan live for another try.
     /// Calls `usearch_sequence_reshard_plan_finish`.
-    pub fn reshardPlanFinish(plan: *SequenceReshardPlan) Error!DenseRefineReport {
+    pub fn reshardPlanFinish(plan: SequenceReshardPlan) Error!DenseRefineReport {
         return (SequenceIndex{ .handle = null }).here().reshardPlanFinish(plan);
     }
 };
@@ -1284,7 +1302,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         }
 
         /// See `SequenceIndex.refinePlanFinish`. Calls `usearch_sequence_refine_plan_finish`.
-        pub fn refinePlanFinish(self: Self, plan: *SequenceRefinePlan) Answer(DenseRefineReport) {
+        pub fn refinePlanFinish(self: Self, plan: SequenceRefinePlan) Answer(DenseRefineReport) {
             var local: Deferred(DenseRefineReport) = undefined;
             const held = self.hold(&local, .{});
             var arguments: usearch_sequence_refine_plan_finish_t = .{
@@ -1295,7 +1313,6 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .plan = plan.handle,
                 .report = &held.result,
             };
-            plan.* = .{};
             usearch_sequence_refine_plan_finish(&arguments);
             return self.end(held);
         }
@@ -1361,7 +1378,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         }
 
         /// See `SequenceIndex.reshardPlanFinish`. Calls `usearch_sequence_reshard_plan_finish`.
-        pub fn reshardPlanFinish(self: Self, plan: *SequenceReshardPlan) Answer(DenseRefineReport) {
+        pub fn reshardPlanFinish(self: Self, plan: SequenceReshardPlan) Answer(DenseRefineReport) {
             var local: Deferred(DenseRefineReport) = undefined;
             const held = self.hold(&local, .{});
             var arguments: usearch_sequence_reshard_plan_finish_t = .{
@@ -1371,7 +1388,6 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .plan = plan.handle,
                 .report = &held.result,
             };
-            plan.* = .{};
             usearch_sequence_reshard_plan_finish(&arguments);
             return self.end(held);
         }
@@ -1709,15 +1725,14 @@ test "a sequence refine keeps a stopped round in a plan, and a reshard refuses w
         }
     };
     var plan: SequenceRefinePlan = .{};
+    defer plan.deinit();
     var phase: PhaseProgress = .{};
     try std.testing.expectError(Error.Cancelled, first.on(executor).refine(.{ .progress = .of({}, Stop.always), .plan = &plan, .phase = &phase }));
     try std.testing.expect(plan.handle != null and phase.phase != .done);
     _ = try first.on(executor).refine(.{ .plan = &plan, .phase = &phase });
     try std.testing.expectEqual(types.Phase.done, phase.phase);
-    try std.testing.expectEqual(@as(usize, 6), (try first.on(executor).refinePlanFinish(&plan)).reachability.audited);
-    try std.testing.expectEqual(SequenceRefinePlan{}, plan);
-    // A finished plan holds nothing left to close.
-    try std.testing.expectError(Error.Uninitialized, first.on(executor).refinePlanFinish(&plan));
+    try std.testing.expectEqual(@as(usize, 6), (try first.on(executor).refinePlanFinish(plan)).reachability.audited);
+    try std.testing.expectError(Error.InvalidArgument, first.on(executor).refinePlanFinish(plan));
 
     // Malformed lists are invalid, foreign entries in a target mismatch, and a lone handle has no
     // shards to recut; none of them moves an entry.
@@ -1735,14 +1750,14 @@ test "a sequence refine keeps a stopped round in a plan, and a reshard refuses w
     var targets = [_]SequenceIndex{ try SequenceIndex.initRam(.{}, &.{}), try SequenceIndex.initRam(.{}, &.{}) };
     defer for (&targets) |*target| target.deinit();
     var cutting: SequenceReshardPlan = .{};
+    defer cutting.deinit();
     try std.testing.expectError(Error.Cancelled, first.on(executor).reshard(&.{first}, &targets, .{ .seed = 7, .progress = .of({}, Stop.always), .plan = &cutting }));
     try std.testing.expectEqual(@as(usize, 0), (try first.describe()).size);
     try std.testing.expectEqual(@as(usize, 6), (try targets[0].describe()).size + (try targets[1].describe()).size);
     var closing: Deferred(DenseRefineReport) = undefined;
-    try first.deferred(executor, &closing).reshardPlanFinish(&cutting);
+    try first.deferred(executor, &closing).reshardPlanFinish(cutting);
     defer closing.deinit();
     _ = try closing.wait();
-    try std.testing.expectEqual(SequenceReshardPlan{}, cutting);
 
     // Several sources into one target gather every entry there.
     _ = try targets[0].on(executor).reshard(&.{ targets[0], targets[1] }, &.{targets[0]}, .{});

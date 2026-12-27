@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -671,7 +672,7 @@ public sealed class DenseIndexTests : IDisposable
     {
         using DenseIndex index = SmallIndex();
         index.On(this._pool).Insert(KeysOf(1, 2, 3), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
-        DenseRefinePlan plan = new();
+        using DenseRefinePlan plan = new();
 
         Assert.Equal(Phase.None, plan.Phase.Phase);
         Assert.Equal(
@@ -684,8 +685,71 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Phase.Done, plan.Phase.Phase);
         Assert.Equal(RefineVerdict.Converged, index.On(this._pool).RefinePlanFinish(plan).Verdict);
         Assert.Equal(
-            Status.Uninitialized,
+            Status.InvalidArgument,
             Assert.Throws<USearchException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
+    }
+
+    [Fact]
+    public void RefusedDisposedAndDroppedPlansReopenTheirIndex()
+    {
+        using DenseIndex index = SmallIndex();
+        index.On(this._pool).Reserve(8);
+        index.On(this._pool).Insert(KeysOf(1, 2, 3), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
+
+        // A finish another call's executor refuses leaves the plan live for the next one
+        using DenseRefinePlan plan = new();
+        index.On(this._pool).Refine(plan: plan);
+        using ManualResetEventSlim entered = new(), released = new();
+        Thread holding = new(() => index.On(this._pool).Refine(
+            progress: (_, _) =>
+            {
+                entered.Set();
+                return released.Wait(TimeSpan.FromSeconds(10));
+            },
+            plan: plan));
+        holding.Start();
+        entered.Wait();
+        Assert.Equal(
+            Status.Contended,
+            Assert.Throws<USearchException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
+        released.Set();
+        holding.Join();
+        index.On(this._pool).RefinePlanFinish(plan);
+        index.On(this._pool).Insert(KeysOf(4), Rows(RowOf(4f)));
+
+        // A plan disposed while its deferred call runs is freed once the call is final
+        DenseRefinePlan disposed = new();
+        using (Deferred<RefineReport> running = index.Deferred(this._pool).Refine(plan: disposed))
+        {
+            disposed.Dispose();
+            running.Wait();
+        }
+
+        index.On(this._pool).Insert(KeysOf(5), Rows(RowOf(5f)));
+        Assert.Equal(
+            Status.Uninitialized,
+            Assert.Throws<USearchException>(() => index.On(this._pool).Refine(plan: disposed)).Status);
+
+        this.StopDropped(index);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        index.On(this._pool).Insert(KeysOf(6), Rows(RowOf(6f)));
+        Assert.Equal(6UL, index.Describe().Size);
+    }
+
+    /// <summary>Stops a plan nothing references once this frame returns.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [SuppressMessage("Reliability", "CA2000", Justification = "The finalizer is what frees this plan.")]
+    private void StopDropped(DenseIndex index) => this.Stop(index, new DenseRefinePlan());
+
+    private void Stop(DenseIndex index, DenseRefinePlan plan)
+    {
+        Assert.Throws<USearchException>(
+            () => index.On(this._pool).Refine(progress: (_, _) => false, plan: plan));
+        Assert.Equal(
+            Status.Contended,
+            Assert.Throws<USearchException>(
+                () => index.On(this._pool).Insert(KeysOf(6), Rows(RowOf(6f)))).Status);
     }
 
     [Fact]

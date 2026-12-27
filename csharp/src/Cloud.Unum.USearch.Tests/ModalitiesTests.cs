@@ -13,8 +13,8 @@ namespace Cloud.Unum.USearch.Tests;
 /// <typeparam name="TReshardPlan">The plan its reshard takes.</typeparam>
 public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDisposable
     where TIndex : class, IDisposable
-    where TRefinePlan : class, new()
-    where TReshardPlan : class, new()
+    where TRefinePlan : class, IDisposable, new()
+    where TReshardPlan : class, IDisposable, new()
 {
     protected readonly Executor Pool = Executor.ForRam(threads: 1);
     protected readonly Arena Arena = new();
@@ -208,7 +208,7 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
     public void RefinePlanResumesAndFinishes()
     {
         using TIndex index = this.Build(64);
-        TRefinePlan plan = new();
+        using TRefinePlan plan = new();
 
         Stopped(() => this.Refine(index, this.Pool, plan, (_, _) => false));
         Assert.NotEqual(Phase.Done, this.RefinePhase(plan).Phase);
@@ -218,7 +218,7 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
         Assert.Equal(Phase.Done, this.RefinePhase(plan).Phase);
         Assert.Equal(64UL, this.RefinePlanFinish(index, plan).Reachability.Audited);
         Assert.Equal(
-            Status.Uninitialized,
+            Status.InvalidArgument,
             Assert.Throws<USearchException>(() => this.RefinePlanFinish(index, plan)).Status);
     }
 
@@ -272,7 +272,7 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
         using TIndex source = this.Build(64);
         using TIndex left = this.InitRam();
         using TIndex right = this.InitRam();
-        TReshardPlan plan = new();
+        using TReshardPlan plan = new();
 
         Stopped(() => this.Reshard(source, [source], [left, right], 0, (_, _) => false, plan));
         Assert.Equal(64UL, this.Size(left) + this.Size(right));

@@ -248,9 +248,10 @@ Without a plan the index keeps nothing of a stopped round.
 Each long verb has a plan type of its own, `usearch_dense_refine_plan_t` here and `usearch_dense_reshard_plan_t` for [resharding](#resharding), and takes it with an optional `phase` output: a null `plan` runs to the end, a `NULL` pointee opens a plan that a cancel leaves live, and a live plan continues where the cancel came, or starts the next round from the same root once the last one ended.
 `phase` is a `usearch_phase_progress_t`: the `usearch_phase_t` the call stopped in, or `usearch_phase_done_k` once its round ended, with that phase's ordinal and the units it completed of its total.
 `usearch_phase_name` spells a phase as the list above does, and `usearch_phase_from_name` reads the spelling back.
-`usearch_dense_refine_plan_finish` closes the round in hand, reports it and frees the plan, whatever it answers.
-The index refuses insertions and saves while a plan lives, on every residency, and each call and the finish name the index and executor the plan was opened with, both of which must outlive the finish.
-A `plan` without an executor, a live plan given another index or executor, and a finish of a `NULL` plan answer `usearch_status_invalid_argument_k`.
+`usearch_dense_refine_plan_finish` closes the round in hand, reports it and reopens the index, and `usearch_dense_refine_plan_free` frees the plan, whether a finish ran or not.
+A refused finish, as while another call holds the executor, leaves the plan live for another try.
+The index refuses insertions and saves until the plan is finished or freed, on every residency, and each call and the finish name the index and executor the plan was opened with, both of which must outlive the plan's free.
+A `plan` without an executor, a finished plan, and one given another index or executor answer `usearch_status_invalid_argument_k`.
 Here a handler stops each call at a deadline, and the loop resumes the round until one answers other than improved:
 
 ```c
@@ -267,9 +268,10 @@ do {
          (outcome.status == usearch_status_success_k && report.verdict == usearch_refine_improved_k));
 usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {
     .index = index, .executor = executor, .outcome = &outcome, .plan = plan, .report = &report});
+usearch_dense_refine_plan_free(plan);
 ```
 
-Sequences, shapes and geospatial indexes resume the same way through `usearch_<modality>_refine_plan_t` and `usearch_<modality>_reshard_plan_t`, each closed by its own `_plan_finish`.
+Sequences, shapes and geospatial indexes resume the same way through `usearch_<modality>_refine_plan_t` and `usearch_<modality>_reshard_plan_t`, each closed by its own `_plan_finish` and freed by its own `_plan_free`.
 There is no verb that describes a plan, and `usearch_dense_insert` takes none, since its plan cannot be abandoned once rows are placed.
 
 ### Resharding
@@ -304,13 +306,13 @@ Each part that took entries runs one streamed round, and only then is every mani
 The stand-in partitions by brute force.
 
 The handler reports and cancels the closing rounds alone, never a move, and a cancel answers `usearch_status_cancelled_k` with every entry moved.
-With a `usearch_dense_reshard_plan_t` in `plan`, a cancel leaves the plan live, the next call moves what is still pending and continues the rounds, `phase` names where each call stopped, and `usearch_dense_reshard_plan_finish` closes it.
+With a `usearch_dense_reshard_plan_t` in `plan`, a cancel leaves the plan live, the next call moves what is still pending and continues the rounds, `phase` names where each call stopped, `usearch_dense_reshard_plan_finish` closes the rounds, and `usearch_dense_reshard_plan_free` frees the plan.
 The plan owns its lists and placement, so a live one never reads the call's, and its finish names only the executor it was opened with.
-Every handle the lists name must outlive the call and, with a plan, the plan's finish.
+Every handle the lists name must outlive the call and, with a plan, that plan's free.
 
 A reshard refuses before anything moves, in every family:
 
-- `usearch_status_invalid_argument_k`: no sources or no targets, a `NULL` list or slot, a handle named twice within one list, a `plan` without an executor, a live plan opened with another executor, or a finish of a `NULL` plan.
+- `usearch_status_invalid_argument_k`: no sources or no targets, a `NULL` list or slot, a handle named twice within one list, a `plan` without an executor, a finished plan, or one opened with another executor.
 - `usearch_status_read_only_k`: an NVMe view.
 - `usearch_status_config_mismatch_k`: a handle unlike the first source in residency, scalar, class, metric or geometry, a target that is neither a source nor empty, a source cut into targets that include it, a placement of another residency than the handles', or a class ceiling resolving to another variant than the handles'.
 - `usearch_status_unsupported_k`: named memory domains, devices or paths, which would place shards anew; on RAM a shard past `shard_capacity`, which would have to be cut first; on VRAM any `shard_capacity`, which its moves cannot honour.
@@ -464,8 +466,8 @@ usearch_shapes_search(&(usearch_shapes_search_t) {
 
 Insert cheaply and spend the wide `expansion_factor` on `usearch_shapes_refine`, which pays most here, where one comparison scores a whole shape against another.
 A cancelled `usearch_shapes_refine` leaves the graph correct and the next call starts over.
-To run under a time budget and continue where a cancel stopped, pass `usearch_shapes_refine` a `usearch_shapes_refine_plan_t` in `plan`, read where it stopped from `phase`, and close it with `usearch_shapes_refine_plan_finish`.
-Searches continue throughout, while insertions and saves wait until the plan finishes.
+To run under a time budget and continue where a cancel stopped, pass `usearch_shapes_refine` a `usearch_shapes_refine_plan_t` in `plan`, read where it stopped from `phase`, close it with `usearch_shapes_refine_plan_finish`, and free it with `usearch_shapes_refine_plan_free`.
+Searches continue throughout, while insertions and saves are refused until the plan finishes.
 
 Chamfer and Hausdorff pair every point with its nearest partner after aligning the principal axes under all eight sign flips, keeping the best.
 Wasserstein-Procrustes pairs points by an exact transport plan, alternated with the best rotation or reflection.
@@ -684,10 +686,10 @@ A call submitted while another holds the executor finishes at once with `usearch
 Every `*_free` waits until each executor call naming its handle has ended, so a handle may be dropped at any moment, though never from a callback of a call naming it.
 Frees return nothing and cannot fail, so free children before their parents: cursors, streams and plans before their index, and arenas before their executor.
 `usearch_dense_close` and its sequence, shapes and geospatial twins return nothing: they wait out the calls running on the index, then release everything it holds at once, leaving a small shell that answers every later call on the index, and on its cursors, plans and streams, with `usearch_status_uninitialized_k`.
-While a plan opened on the index is open, the release waits for that plan's finish, which frees it.
+While a plan opened on the index is open, the release waits until that plan is finished or freed.
 Never close or free an index from a callback of a call naming it, as either would wait on that call.
 Close exists for languages that share references, where the last owner is unknown; C, C++ and Rust may call the free alone, which closes first when no close ran.
-The handles a reshard's lists name are the exception: each must outlive the call and, with a plan, the plan's finish.
+The handles a reshard's lists name are the exception: each must outlive the call and, with a plan, that plan's free.
 Waits, drains and frees only wait: none of them runs another thread's call.
 No call holds an ordering field, so calls depending on each other are ordered by waiting on the first before submitting the second.
 

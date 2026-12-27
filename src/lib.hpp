@@ -1396,8 +1396,8 @@ concept a_call_naming_cursor = requires(arguments_type_ const& arguments) { argu
 template <typename arguments_type_>
 concept a_call_naming_arena = requires(arguments_type_ const& arguments) { arguments.arena->lifetime; };
 
-/** Calls naming a plan slot, which a live plan continues, and calls finishing a plan, which they
- *  free past the call, refusing a closed parent themselves. */
+/** Calls naming a plan slot, which a live plan continues, and calls finishing a plan, which
+ *  refuse a closed parent themselves. */
 template <typename arguments_type_>
 concept a_call_continuing_plans = requires(arguments_type_ const& arguments) { (*arguments.plan)->held.lifetime; };
 template <typename arguments_type_>
@@ -1460,7 +1460,7 @@ inline named_calls_t raise_named_calls(arguments_type_& arguments) noexcept {
         if (entered) *next++ = &handle->lifetime;
         return entered;
     };
-    // A finish frees its plan past the call, and the plan keeps its index until then
+    // A plan being finished keeps its index, which the finish may release, so no call holds it
     if constexpr (a_call_naming_index<arguments_type_> && !a_call_finishing_a_plan<arguments_type_>)
         if (!enter(arguments.index)) arguments.index = nullptr;
     if constexpr (a_call_naming_target<arguments_type_>)
@@ -1470,6 +1470,8 @@ inline named_calls_t raise_named_calls(arguments_type_& arguments) noexcept {
     if constexpr (a_call_continuing_plans<arguments_type_>) continues_plan = arguments.plan && *arguments.plan;
     if constexpr (a_call_continuing_plans<arguments_type_>)
         if (continues_plan) enter(&(*arguments.plan)->held);
+    if constexpr (a_call_finishing_a_plan<arguments_type_>)
+        if (arguments.plan) enter(&arguments.plan->held);
     if constexpr (a_call_naming_arena<arguments_type_>)
         if (!enter(arguments.arena)) arguments.arena = nullptr;
     // A live plan is a child of every handle its lists named, so a call continuing it reads none.
@@ -1502,8 +1504,8 @@ using lead_stream_t = std::variant<std::monostate, util::cuda_executor_t::stream
 /** The GPU executor's own claim a call its stream finishes keeps until that finish. */
 using device_claim_t = std::variant<std::monostate, util::cuda_executor_t::claim_t, util::hip_executor_t::claim_t>;
 
-/** A plan a body let go of, freed once its call left the handles the plan is a child of, as the
- *  last child of a closed parent releases it only outside the calls on it. */
+/** A plan its opening call half made, freed once that call left the handles the plan is a child
+ *  of, as the last child of a closed parent releases it only outside the calls on it. */
 struct orphaned_plan_t {
     void* plan = nullptr;
     void (*free)(void*) noexcept = nullptr;
@@ -1514,13 +1516,11 @@ struct orphaned_plan_t {
     }
 };
 
-/** What a body answers: the outcome it recorded, the stream that finishes the call, which the
- *  router arms once the body unwound, or none for a call whose outcome the router publishes, and
- *  the plan it let go of. */
+/** What a body answers: the outcome it recorded, and the stream that finishes the call, which the
+ *  router arms once the body unwound, or none for a call whose outcome the router publishes. */
 struct prepared_call_t {
     usearch_outcome_t outcome = unreported_k;
     lead_stream_t lead;
-    orphaned_plan_t orphan;
 };
 
 /** The one call that holds a USearch executor, from its claim to its end. */
@@ -1546,7 +1546,7 @@ struct holding_call_t {
     /** The lifetimes the router entered, which @c end_call leaves. */
     named_calls_t named_calls {};
 
-    /** A plan the body let go of, which @c end_call frees once the call left its parents. */
+    /** A plan the body half made, which @c end_call frees once the call left its parents. */
     orphaned_plan_t orphan;
 
     /** The GPU executor's claim a call its stream finishes keeps, which @c end_call releases. */
@@ -2386,7 +2386,7 @@ inline void release_index(index_handle_type_& index) noexcept {
 
 /** Closes @p index: refuses every later call on it and on what was made from it, waits out the
  *  calls inside, and releases everything it holds, or, while a plan opened on it is open, leaves
- *  the release to that plan's finish; @c NULL and repeats do nothing. */
+ *  the release to that plan's finish or free; @c NULL and repeats do nothing. */
 template <typename index_handle_type_>
 inline void close_index(index_handle_type_* index) noexcept {
     if (index && host_outcome_verbs().close(&index->lifetime)) release_index(*index);
@@ -2411,7 +2411,7 @@ inline void free_after_calls(handle_type_* handle) noexcept {
 }
 
 /** Finishes the call holding @p executor: lets go of its arena and the lifetimes it entered, frees
- *  the plan it let go of, then the executor claims, and publishes its status. A call handed to the
+ *  the plan it half made, then the executor claims, and publishes its status. A call handed to the
  *  pool finishes inside its first worker's slice, so the next call awaits that dispatch first. */
 inline void end_call(usearch_executor_handle_t& executor) noexcept {
     holding_call_t& call = executor.holding_call;
@@ -2542,7 +2542,6 @@ void run_alone(call_type_* call) noexcept {
     usearch_outcome_t const served = prepared.outcome;
     release_arena(arena_of(*call), outcome);
     lower_named_calls(named);
-    prepared.orphan();
     propagate_error(served.status, outcome, served.message);
 }
 
@@ -2556,7 +2555,6 @@ void serve_delegated(fu_lambda_context_t context, std::size_t thread, std::size_
     mark_body_thread(held);
     prepared_call_t const prepared = serve_(delegated);
     held.holding_call.recorded = prepared.outcome;
-    if (prepared.orphan.plan) held.holding_call.orphan = prepared.orphan;
     end_call(held);
 }
 
@@ -2619,7 +2617,6 @@ void route(call_type_* call) noexcept {
     if (!delegates(*executor) || blocking) {
         mark_body_thread(*executor);
         prepared_call_t const prepared = serve_(admitted);
-        if (prepared.orphan.plan) holding.orphan = prepared.orphan;
         // Armed once every local of the body unwound; the arming is the last touch of the executor
         usearch_outcome_t const served = hand_to_stream(prepared, *executor);
         if (served.status != usearch_status_deferred_k) return holding.recorded = served, end_call(*executor);
@@ -2756,14 +2753,14 @@ plan_verbs<typename verbs_type_::executor_t> const& plan_verbs_of(verbs_type_ co
  *  @brief What a C plan handle of @p operation_ holds: the table of the variant it was opened on,
  *      its engine plan, and the index and executor it was opened with.
  *
- *  The engine plan keeps its handles closed until it is freed, which waits out the executor calls
- *  naming the handle first.
+ *  The engine plan keeps its handles closed until the finish closes its round, or the free does,
+ *  which waits out the calls naming the plan first. A finished one is a shell only its free takes.
  */
 template <plan_operation_t operation_, typename index_handle_type_, typename tables_type_>
 struct held_plan {
     tables_type_ tables;
 
-    /** The variant's engine plan, opened by the call that made the handle and freed with it. */
+    /** The variant's engine plan, opened by the call that made the handle; null once finished. */
     void* engine_plan = nullptr;
 
     /** The handle a refine plan was opened on and the executor any plan was opened with, only ever
@@ -2773,7 +2770,7 @@ struct held_plan {
 
     /** The handles the plan was made from, a refine's index or a reshard's sources and targets,
      *  each counting the plan as its child: a closed one refuses the plan's later calls, and keeps
-     *  its contents until the plan is freed. */
+     *  its contents until the round is closed. */
     util::growing_buffer<index_handle_type_*> parents {util::global_allocator};
 
     /** The executor calls naming the plan, which its free waits out. */
@@ -2783,15 +2780,23 @@ struct held_plan {
     held_plan(held_plan const&) = delete;
     held_plan& operator=(held_plan const&) = delete;
 
-    /** Freed outside every call on its parents, as @c end_call frees an orphaned plan, so the last
-     *  child of a closed parent may release it here. */
     ~held_plan() noexcept {
         if (host_outcome_verbs().close(&lifetime)) host_outcome_verbs().settle(&lifetime);
+        close_round();
+    }
+
+    /** Frees the engine plan and leaves the parents, reopening them; repeats do nothing. Runs
+     *  outside every call on the parents, so the last child of a closed one may release it here. */
+    void close_round() noexcept {
         if (engine_plan)
-            visit_tables([&](auto const* verbs) noexcept { plan_verbs_of<operation_>(*verbs).free(engine_plan); },
-                         tables);
+            visit_tables(
+                [&](auto const* verbs) noexcept {
+                    plan_verbs_of<operation_>(*verbs).free(std::exchange(engine_plan, nullptr));
+                },
+                tables);
         for (index_handle_type_* const parent : parents)
             if (host_outcome_verbs().leave_child(&parent->lifetime)) release_index(*parent);
+        parents.clear();
     }
 
     /** Counts the plan as a child of @p parent; @c uninitialized_k once it was closed,
@@ -2816,14 +2821,10 @@ bool closed(held_plan<operation_, index_handle_type_, tables_type_> const& held)
     return false;
 }
 
-/** @p plan as one its call lets go of, freed once the call left the handles it is a child of. */
+/** Frees @p plan, finished or not, once the calls naming it ran out; @c NULL is safe. */
 template <typename plan_handle_type_>
-inline orphaned_plan_t orphan_of(plan_handle_type_* plan) noexcept {
-    return {plan, [](void* orphan) noexcept {
-                util::allocated_pointer<plan_handle_type_, st::default_allocator_t> {
-                    static_cast<plan_handle_type_*>(orphan)}
-                    .reset();
-            }};
+inline void free_plan(plan_handle_type_* plan) noexcept {
+    util::allocated_pointer<plan_handle_type_, st::default_allocator_t> {plan}.reset();
 }
 
 /** Records in @p held every handle @p arguments made it from: a refine's index, also as the one it
@@ -2846,23 +2847,30 @@ util::status_t adopt_parents(held_plan<operation_, index_handle_type_, tables_ty
     }
 }
 
-/** Whether the call @p arguments describe may take the plan it names: none, a null one with an
- *  executor to outlive it, or a live one opened with the same executor and, for a refine, on the
- *  same index; false once @p outcome records why not. */
+/** Whether the call @p arguments describe may continue or finish the live plan @p held: one opened
+ *  with the same executor and, for a refine, on the same index, which no finish closed; false once
+ *  @p outcome records why not. */
+template <typename arguments_type_, typename held_type_>
+bool accepts_live_plan(arguments_type_ const& arguments, held_type_ const& held, usearch_outcome_t* outcome) noexcept {
+    // First, as only the calls on this executor take turns with the finish that empties the plan
+    if (arguments.executor != held.opened_with)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened with another executor");
+    if (!held.engine_plan) return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan is finished");
+    if (closed(held)) return propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed");
+    if constexpr (a_call_naming_index<arguments_type_>)
+        if (arguments.index != held.opened_on)
+            return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened on another index");
+    return true;
+}
+
+/** Whether the call @p arguments describe may take the plan slot it names: none, a null one with an
+ *  executor to outlive it, or a live plan it may continue; false once @p outcome says why not. */
 template <typename arguments_type_>
 bool accepts_plan(arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
     if (!arguments.plan) return true;
     if (!arguments.executor)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "A plan needs an executor that outlives it");
-    if (!*arguments.plan) return true;
-    if (closed((*arguments.plan)->held))
-        return propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed");
-    if (arguments.executor != (*arguments.plan)->held.opened_with)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened with another executor");
-    if constexpr (requires { arguments.index; })
-        if (arguments.index != (*arguments.plan)->held.opened_on)
-            return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened on another index");
-    return true;
+    return !*arguments.plan || accepts_live_plan(arguments, (*arguments.plan)->held, outcome);
 }
 
 /**
@@ -2872,7 +2880,7 @@ bool accepts_plan(arguments_type_ const& arguments, usearch_outcome_t* outcome) 
  *  A live plan in the slot continues; otherwise @p open_plan opens one, which a null slot adopts
  *  and a call naming no slot drives as a one-shot plan. A failed @p open_plan answers its status,
  *  leaving the slot null. A plan in a slot stays live whatever the call answers, until its
- *  operation's finish frees it.
+ *  operation's finish closes it.
  */
 template <typename arguments_type_, typename handle_type_, typename executor_type_, typename tables_type_,
           typename open_plan_type_>
@@ -2890,12 +2898,15 @@ util::expected<util::refine_report_t> drive_planned(arguments_type_ const& argum
     if (!adopted)
         return verbs.free(opened), util::expected<util::refine_report_t> {{}, util::status_code_t::out_of_memory_k};
     adopted->held.tables = tables;
-    adopted->held.engine_plan = opened;
     adopted->held.opened_with = arguments.executor;
-    if (util::status_t const adopted_parents = adopt_parents(adopted->held, arguments); util::failed(adopted_parents))
-        // A plan runs on an executor, whose holding call frees the half-made one past its parents
-        return arguments.executor->holding_call.orphan = orphan_of(adopted.release()),
-               util::expected<util::refine_report_t> {{}, adopted_parents};
+    if (util::status_t const adopted_parents = adopt_parents(adopted->held, arguments); util::failed(adopted_parents)) {
+        // The engine's plan reopens its indexes, which a close may release once this call left them
+        verbs.free(opened);
+        arguments.executor->holding_call.orphan = {
+            adopted.release(), [](void* half_made) noexcept { free_plan(static_cast<handle_type_*>(half_made)); }};
+        return {{}, adopted_parents};
+    }
+    adopted->held.engine_plan = opened;
     *planned = adopted.release();
     return drive_plan(verbs, opened, executor, ticks, phase);
 }
@@ -2957,26 +2968,16 @@ bool accepts_reshard_lists(arguments_type_ const& arguments, usearch_outcome_t* 
     return true;
 }
 
-/** Closes the plan @p arguments name and frees it, whatever the call answers, reporting what the
- *  whole plan did; one finish per long verb, each over its own plan handle. */
+/** Closes the round of the plan @p arguments name, reporting what the whole plan did, and leaves a
+ *  shell only its free takes; a refused finish leaves the plan live. One finish per long verb. */
 template <plan_operation_t operation_, typename plan_handle_type_, typename arguments_type_>
 prepared_call_t serve_finish_planned(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    plan_handle_type_* const plan = arguments.plan;
-    if (!plan) return propagate_error(usearch_status_uninitialized_k, outcome, "The plan must not be null"), prepared;
-    // Freed after the call left its parents, whatever the call answers, reopening its handles
-    prepared.orphan = orphan_of(plan);
-    // A plan made from a closed index is still freed, though the call refuses
-    if (closed(plan->held))
-        return propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed"), prepared;
-    if (arguments.executor != plan->held.opened_with)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened with another executor"),
-               prepared;
-    if constexpr (operation_ == plan_operation_t::refine_k)
-        if (arguments.index != plan->held.opened_on)
-            return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened on another index"),
-                   prepared;
+    if (!arguments.plan)
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The plan must not be null"), prepared;
+    auto& held = arguments.plan->held;
+    if (!accepts_live_plan(arguments, held, outcome)) return prepared;
     visit_tables(
         [&]<typename verbs_type_>(verbs_type_ const* verbs) noexcept {
             using executor_t = typename verbs_type_::executor_t;
@@ -2985,12 +2986,13 @@ prepared_call_t serve_finish_planned(arguments_type_& arguments) noexcept {
                 return propagate_error(usearch_status_device_k, outcome,
                                        "The executor's kind must match the handle's residency"),
                        void();
-            auto const [refined, status] = plan_verbs_of<operation_>(*verbs).finish(plan->held.engine_plan, *executor);
+            auto const [refined, status] = plan_verbs_of<operation_>(*verbs).finish(held.engine_plan, *executor);
+            held.close_round();
             if (util::failed(status)) return propagate_error(status, outcome), void();
             write_refine_report(arguments.report, refined);
             propagate_error(usearch_status_success_k, outcome, nullptr);
         },
-        plan->held.tables);
+        held.tables);
     return prepared;
 }
 

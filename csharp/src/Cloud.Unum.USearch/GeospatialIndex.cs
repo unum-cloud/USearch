@@ -831,7 +831,8 @@ public readonly unsafe struct GeospatialIndexOn
         Calls.Block(new GeospatialRefineCall(
             this.Handles, this.Index, expansionFactor, memoryLimit, stats, progress, plan)).Result;
 
-    /// <summary>Closes a refine plan and frees it whatever the call answers. Calls
+    /// <summary>Closes the round of a refine plan and reopens the index; a refused call
+    /// leaves the plan live for another try. Calls
     /// <c>usearch_geospatial_refine_plan_finish</c>.</summary>
     /// <param name="plan">The plan, opened on this index and executor.</param>
     /// <returns>What the whole plan did to the graph.</returns>
@@ -903,7 +904,8 @@ public readonly unsafe struct GeospatialIndexOn
         Calls.Block(new GeospatialReshardCall(
             this.Handles, sources, targets, seed, expansionFactor, memoryLimit, stats, progress, plan)).Result;
 
-    /// <summary>Closes a reshard plan and frees it whatever the call answers. Calls
+    /// <summary>Closes the rounds of a reshard plan and reopens every handle it names; a refused call
+    /// leaves the plan live for another try. Calls
     /// <c>usearch_geospatial_reshard_plan_finish</c>.</summary>
     /// <param name="plan">The plan, opened with this executor.</param>
     /// <returns>What the whole plan did to the graph.</returns>
@@ -1037,38 +1039,33 @@ public readonly struct GeospatialIndexDeferredOn
 /// <summary>One geospatial refine in flight between calls. A fresh one opens on the first
 /// <see cref="GeospatialIndex.Refine"/> naming it, a stopped round continues on the next, and
 /// <see cref="GeospatialIndex.RefinePlanFinish"/> closes it.</summary>
-public sealed unsafe class GeospatialRefinePlan
+public sealed unsafe class GeospatialRefinePlan : IDisposable
 {
-    private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
-
-    /// <summary>The index the plan refines, held from its first call until its finish.</summary>
-    internal GeospatialIndex? Index;
+    internal readonly NativePlanHandle Handle = new(usearch_geospatial_refine_plan_free);
 
     /// <summary>Where the last call naming the plan stopped, <see cref="Phase.Done"/> once its round
     /// ended.</summary>
-    public PhaseProgress Phase => this.Cell->Phase.Lift();
+    public PhaseProgress Phase => this.Handle.Phase;
 
-    internal PlanCell* Cell => (PlanCell*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._cell));
+    /// <summary>Frees the plan, finished or not, reopening what an unfinished one held. Calls
+    /// <c>usearch_geospatial_refine_plan_free</c>.</summary>
+    public void Dispose() => this.Handle.Dispose();
 }
 
 /// <summary>One geospatial reshard in flight between calls. A fresh one opens on the first
 /// <see cref="GeospatialIndex.Reshard"/> naming it, which then reads its own lists rather than the call's,
 /// and <see cref="GeospatialIndex.ReshardPlanFinish"/> closes it.</summary>
-public sealed unsafe class GeospatialReshardPlan
+public sealed unsafe class GeospatialReshardPlan : IDisposable
 {
-    private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
-
-    /// <summary>The indexes the plan moves entries out of, held from its first call until its finish.</summary>
-    internal GeospatialIndex[]? Sources;
-
-    /// <summary>The indexes the plan moves entries into, held from its first call until its finish.</summary>
-    internal GeospatialIndex[]? Targets;
+    internal readonly NativePlanHandle Handle = new(usearch_geospatial_reshard_plan_free);
 
     /// <summary>Where the last call naming the plan stopped, <see cref="Phase.Done"/> once its rounds
     /// ended.</summary>
-    public PhaseProgress Phase => this.Cell->Phase.Lift();
+    public PhaseProgress Phase => this.Handle.Phase;
 
-    internal PlanCell* Cell => (PlanCell*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._cell));
+    /// <summary>Frees the plan, finished or not, reopening what an unfinished one held. Calls
+    /// <c>usearch_geospatial_reshard_plan_free</c>.</summary>
+    public void Dispose() => this.Handle.Dispose();
 }
 
 /// <summary>A snapshot cursor over a geospatial index, yielding each entry's key with the keys it links
@@ -1441,11 +1438,13 @@ internal unsafe struct GeospatialRefineCall(
     Progress? progress, GeospatialRefinePlan? plan) : ICall<RefineReport>
 {
     private Registration _progress;
+    private PlanReference _plan;
 
     public RefineReport Result { get; private set; }
 
     public void Submit(CallOutputs* outputs, Completion completion)
     {
+        this._plan.Hold(plan?.Handle, owner.Handle, handles.Executor?.Handle);
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
         NativeGeospatialRefine arguments = new()
@@ -1454,17 +1453,16 @@ internal unsafe struct GeospatialRefineCall(
             Report = RefineReport.In(outputs),
             Refine = new() { ExpansionFactor = (nuint)expansionFactor, MemoryLimit = (nuint)memoryLimit },
             Progress = this._progress.Progress(progress), Stats = (NativeDenseTraversalStats*)outputs->Report,
-            Plan = plan is null ? null : &plan.Cell->Handle, Phase = plan is null ? null : &plan.Cell->Phase,
+            Plan = this._plan.Slot, Phase = this._plan.Phase,
         };
-        if (plan is not null && plan.Cell->Handle == IntPtr.Zero)
-        {
-            plan.Index = owner;
-        }
-
         usearch_geospatial_refine(&arguments);
     }
 
-    public void Release(CallOutputs* outputs) => this._progress.Free();
+    public void Release(CallOutputs* outputs)
+    {
+        this._progress.Free();
+        this._plan.Free();
+    }
 
     public void Finish(CallOutputs* outputs)
     {
@@ -1478,23 +1476,24 @@ internal unsafe struct GeospatialRefineCall(
 internal unsafe struct GeospatialRefinePlanFinishCall(CallHandles handles, GeospatialRefinePlan plan)
     : ICall<RefineReport>
 {
+    private PlanReference _plan;
+
     public RefineReport Result { get; private set; }
 
-    public readonly void Submit(CallOutputs* outputs, Completion completion)
+    public void Submit(CallOutputs* outputs, Completion completion)
     {
+        this._plan.Hold(plan.Handle);
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
         NativeGeospatialRefinePlanFinish arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
-            Plan = plan.Cell->Handle, Report = RefineReport.In(outputs),
+            Plan = plan.Handle.Opened, Report = RefineReport.In(outputs),
         };
         usearch_geospatial_refine_plan_finish(&arguments);
-        plan.Cell->Handle = IntPtr.Zero;
-        plan.Index = null;
     }
 
-    public readonly void Release(CallOutputs* outputs) { }
+    public void Release(CallOutputs* outputs) => this._plan.Free();
 
     public void Finish(CallOutputs* outputs)
     {
@@ -1540,6 +1539,7 @@ internal unsafe struct GeospatialReshardCall(
     private readonly IntPtr[] _slots = new IntPtr[sources.Length + targets.Length];
     private MemoryHandle _pinnedSlots;
     private Registration _progress;
+    private PlanReference _plan;
 
     public RefineReport Result { get; private set; }
 
@@ -1557,12 +1557,12 @@ internal unsafe struct GeospatialReshardCall(
             this._slots[sources.Length + position] = this._targets[position].Pointer;
         }
 
-        if (plan is not null && plan.Cell->Handle == IntPtr.Zero)
-        {
-            plan.Sources = sources;
-            plan.Targets = targets;
-        }
-
+        this._plan.Hold(
+            plan?.Handle,
+            [
+                handles.Executor?.Handle, .. Array.ConvertAll(sources, index => index?.Handle),
+                .. Array.ConvertAll(targets, index => index?.Handle),
+            ]);
         this._pinnedSlots = this._slots.AsMemory().Pin();
         IntPtr* slots = (IntPtr*)this._pinnedSlots.Pointer;
         using HandleReference executor = handles.ReferenceExecutor();
@@ -1574,7 +1574,7 @@ internal unsafe struct GeospatialReshardCall(
             Refine = new() { ExpansionFactor = (nuint)expansionFactor, MemoryLimit = (nuint)memoryLimit },
             Seed = seed, Progress = this._progress.Progress(progress),
             Stats = (NativeDenseTraversalStats*)outputs->Report,
-            Plan = plan is null ? null : &plan.Cell->Handle, Phase = plan is null ? null : &plan.Cell->Phase,
+            Plan = this._plan.Slot, Phase = this._plan.Phase,
         };
         usearch_geospatial_reshard(&arguments);
     }
@@ -1593,6 +1593,7 @@ internal unsafe struct GeospatialReshardCall(
 
         this._pinnedSlots.Dispose();
         this._progress.Free();
+        this._plan.Free();
     }
 
     public void Finish(CallOutputs* outputs)
@@ -1607,23 +1608,23 @@ internal unsafe struct GeospatialReshardCall(
 internal unsafe struct GeospatialReshardPlanFinishCall(CallHandles handles, GeospatialReshardPlan plan)
     : ICall<RefineReport>
 {
+    private PlanReference _plan;
+
     public RefineReport Result { get; private set; }
 
-    public readonly void Submit(CallOutputs* outputs, Completion completion)
+    public void Submit(CallOutputs* outputs, Completion completion)
     {
+        this._plan.Hold(plan.Handle);
         using HandleReference executor = handles.ReferenceExecutor();
         NativeGeospatialReshardPlanFinish arguments = new()
         {
             Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
-            Plan = plan.Cell->Handle, Report = RefineReport.In(outputs),
+            Plan = plan.Handle.Opened, Report = RefineReport.In(outputs),
         };
         usearch_geospatial_reshard_plan_finish(&arguments);
-        plan.Cell->Handle = IntPtr.Zero;
-        plan.Sources = null;
-        plan.Targets = null;
     }
 
-    public readonly void Release(CallOutputs* outputs) { }
+    public void Release(CallOutputs* outputs) => this._plan.Free();
 
     public void Finish(CallOutputs* outputs)
     {
@@ -2264,6 +2265,10 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_geospatial_refine_plan_free(IntPtr plan);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_geospatial_health(NativeGeospatialHealth* arguments);
 
     [LibraryImport(LibraryName)]
@@ -2289,6 +2294,10 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_geospatial_reshard_plan_finish(NativeGeospatialReshardPlanFinish* arguments);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_geospatial_reshard_plan_free(IntPtr plan);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

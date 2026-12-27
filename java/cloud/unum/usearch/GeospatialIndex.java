@@ -470,7 +470,7 @@ public final class GeospatialIndex implements AutoCloseable {
 
         private long expansionFactor;
         private long memoryLimit;
-        private @Nullable PlanCell<GeospatialIndex> plan;
+        private @Nullable PlanCell plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -507,8 +507,8 @@ public final class GeospatialIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds<GeospatialIndex> rounds() {
-            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds rounds() {
+            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -522,7 +522,7 @@ public final class GeospatialIndex implements AutoCloseable {
         private long expansionFactor;
         private long memoryLimit;
         private long seed;
-        private @Nullable PlanCell<GeospatialIndex> plan;
+        private @Nullable PlanCell plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -565,8 +565,8 @@ public final class GeospatialIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds<GeospatialIndex> rounds() {
-            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds rounds() {
+            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -574,11 +574,12 @@ public final class GeospatialIndex implements AutoCloseable {
      * A refinement in flight, which {@link #refine(GeospatialRefineConfig)} opens on its first call and
      * continues on every later one. The index admits no insertion and no save while it is open, and
      * every call naming it names the index and executor it was opened with;
-     * {@link #refinePlanFinish} closes it.
+     * {@link #refinePlanFinish} closes it, and a plan dropped open reopens the index once the
+     * collector frees it.
      */
     public static final class GeospatialRefinePlan {
 
-        final PlanCell<GeospatialIndex> cell = new PlanCell<>();
+        final PlanCell cell = new PlanCell(FAMILY.refinePlanFree());
 
         /** A plan no call has opened yet. */
         public GeospatialRefinePlan() {}
@@ -592,11 +593,12 @@ public final class GeospatialIndex implements AutoCloseable {
     /**
      * A reshard in flight, which {@link #reshard(GeospatialIndex[], GeospatialIndex[], GeospatialReshardConfig)}
      * opens on its first call and continues on every later one. Every index it names admits no
-     * insertion and no save while it is open; {@link #reshardPlanFinish} closes it.
+     * insertion and no save while it is open; {@link #reshardPlanFinish} closes it, and a plan dropped
+     * open reopens them once the collector frees it.
      */
     public static final class GeospatialReshardPlan {
 
-        final PlanCell<GeospatialIndex> cell = new PlanCell<>();
+        final PlanCell cell = new PlanCell(FAMILY.reshardPlanFree());
 
         /** A plan no call has opened yet. */
         public GeospatialReshardPlan() {}
@@ -1026,10 +1028,11 @@ public final class GeospatialIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the round a cancel left in hand and frees the plan whatever the call answers. Calls
-     * {@code usearch_geospatial_refine_plan_finish}.
+     * Closes the round a cancel left in hand and reopens the index; a refused call leaves the plan
+     * live for another try. Calls {@code usearch_geospatial_refine_plan_finish}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened, or one already finished.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one.
      */
     public RefineReport refinePlanFinish(GeospatialRefinePlan plan) {
         return block(BasicCalls.refinePlanFinishing(FAMILY, plan.cell));
@@ -1109,10 +1112,11 @@ public final class GeospatialIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the rounds a cancel stopped and frees the plan whatever the call answers. Calls
-     * {@code usearch_geospatial_reshard_plan_finish}.
+     * Closes the rounds a cancel stopped and reopens every index the plan names; a refused call leaves
+     * the plan live for another try. Calls {@code usearch_geospatial_reshard_plan_finish}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one.
      */
     public RefineReport reshardPlanFinish(GeospatialReshardPlan plan) {
         return block(BasicCalls.reshardPlanFinishing(FAMILY, plan.cell));

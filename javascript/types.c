@@ -1204,14 +1204,33 @@ static napi_value usearch_js_held_value(napi_env env, napi_ref held) {
     return value;
 }
 
-/** Drops what a final call holds and owns, keeping its outcome readable; safe to repeat. */
-static void usearch_js_call_release(napi_env env, usearch_js_call_t* call) {
-    usearch_js_held_t* const held = &call->held;
+/** Drops every strong reference @p held keeps; safe to repeat. */
+static void usearch_js_held_release(napi_env env, usearch_js_held_t* held) {
     usearch_js_held_close(env, &held->receiver), usearch_js_held_close(env, &held->executor);
     usearch_js_held_close(env, &held->arena), usearch_js_held_close(env, &held->stats);
     usearch_js_held_close(env, &held->plan), usearch_js_held_close(env, &held->rows);
     usearch_js_held_close(env, &held->keys), usearch_js_held_close(env, &held->focus);
     usearch_js_held_close(env, &held->sources), usearch_js_held_close(env, &held->targets);
+}
+
+/** Takes a strong reference to every value in @p slots; false if the engine refused one. */
+static bool usearch_js_held_take(napi_env env, usearch_js_slots_t const* slots, usearch_js_held_t* held) {
+    return usearch_js_held_open(env, slots->receiver, &held->receiver) &&
+           usearch_js_held_open(env, slots->executor, &held->executor) &&
+           usearch_js_held_open(env, slots->arena, &held->arena) &&
+           usearch_js_held_open(env, slots->stats, &held->stats) &&
+           usearch_js_held_open(env, slots->plan, &held->plan) && usearch_js_held_open(env, slots->rows, &held->rows) &&
+           usearch_js_held_open(env, slots->keys, &held->keys) &&
+           usearch_js_held_open(env, slots->focus, &held->focus) &&
+           usearch_js_held_open(env, slots->sources, &held->sources) &&
+           usearch_js_held_open(env, slots->targets, &held->targets);
+}
+
+/** Drops what a final call holds and owns, keeping its outcome readable; safe to repeat. */
+static void usearch_js_call_release(napi_env env, usearch_js_call_t* call) {
+    if (call->opens && call->opens->opener == call) call->opens->opener = NULL;
+    call->opens = NULL;
+    usearch_js_held_release(env, &call->held);
     for (size_t block = 0; block != usearch_js_owned_k; ++block) {
         free(call->owned[block]);
         call->owned[block] = NULL;
@@ -1346,19 +1365,9 @@ bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call
     if (call == local) return true;
     usearch_js_addon_t* const addon = usearch_js_addon(env);
     napi_value const instance = addon ? usearch_js_instantiate(env, addon->deferred_class) : NULL;
-    usearch_js_held_t* const held = &call->held;
-    bool const holds = instance != NULL && usearch_js_held_open(env, slots->receiver, &held->receiver) &&
-                       usearch_js_held_open(env, slots->executor, &held->executor) &&
-                       usearch_js_held_open(env, slots->arena, &held->arena) &&
-                       usearch_js_held_open(env, slots->stats, &held->stats) &&
-                       usearch_js_held_open(env, slots->plan, &held->plan) &&
-                       usearch_js_held_open(env, slots->rows, &held->rows) &&
-                       usearch_js_held_open(env, slots->keys, &held->keys) &&
-                       usearch_js_held_open(env, slots->focus, &held->focus) &&
-                       usearch_js_held_open(env, slots->sources, &held->sources) &&
-                       usearch_js_held_open(env, slots->targets, &held->targets);
+    bool const holds = instance != NULL && usearch_js_held_take(env, slots, &call->held);
     // The call brings its arena to the next generation, so a blocking one needs none
-    if (holds && held->arena)
+    if (holds && call->held.arena)
         call->generation = usearch_arena_generation(usearch_js_arena_unwrap(env, slots->arena)->handle) + 1;
     if (holds && napi_wrap(env, instance, call, usearch_js_deferred_finalize, NULL, NULL) == napi_ok) {
         *deferred = instance;
@@ -1382,6 +1391,88 @@ void usearch_js_call_abandon(usearch_js_call_t* call, usearch_js_call_t const* l
     if (!call) return;
     for (size_t block = 0; block != usearch_js_owned_k; ++block) free(call->owned[block]);
     if (call != local) free(call);
+}
+
+/** Frees the engine's plan once the call opening it is final; safe to repeat. An exiting process
+ *  finalizes a plan's indexes, executor and calls in an order no reference decides, so this runs
+ *  before it finalizes any. */
+static void usearch_js_plan_release(void* data) {
+    usearch_js_plan_t* const plan = data;
+    if (plan->opener) {
+        usearch_outcome_wait(&plan->opener->outcome);
+        plan->opener->opens = NULL;
+        plan->opener = NULL;
+    }
+    if (plan->release) plan->release(plan);
+    plan->release = NULL;
+}
+
+static void usearch_js_plan_finalize(napi_env env, void* data, void* hint) {
+    usearch_js_plan_t* const plan = data;
+    (void)hint;
+    napi_remove_env_cleanup_hook(env, usearch_js_plan_release, plan);
+    usearch_js_plan_release(plan);
+    usearch_js_held_release(env, &plan->held);
+    free(plan);
+}
+
+napi_value usearch_js_index_plan(napi_env env, napi_callback_info info) {
+    napi_value value = NULL;
+    usearch_js_plan_t* const plan = calloc(1, sizeof(usearch_js_plan_t));
+    (void)info;
+    if (plan && napi_create_external(env, plan, usearch_js_plan_finalize, NULL, &value) == napi_ok) {
+        napi_add_env_cleanup_hook(env, usearch_js_plan_release, plan);
+        return value;
+    }
+    free(plan);
+    usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the plan");
+    return NULL;
+}
+
+bool usearch_js_plan_from_value(napi_env env, napi_value value, void (*release)(usearch_js_plan_t*),
+                                usearch_js_plan_t** plan) {
+    void* data = NULL;
+    *plan = NULL;
+    if (usearch_js_value_absent(env, value)) return true;
+    if (napi_get_value_external(env, value, &data) != napi_ok || !data)
+        return usearch_js_throw_field(env, "plan", "must be a plan");
+    usearch_js_plan_t* const named = data;
+    if (named->release && named->release != release)
+        return usearch_js_throw_field(env, "plan", "must be a plan of this verb and modality");
+    if (named->opener && usearch_outcome_status(&named->opener->outcome) == usearch_status_deferred_k)
+        return usearch_js_throw(env, usearch_status_contended_k, "Another call is opening the plan");
+    named->release = release;
+    *plan = named;
+    return true;
+}
+
+bool usearch_js_plan_open(napi_env env, usearch_js_plan_t* plan, usearch_js_slots_t const* slots,
+                          usearch_js_call_t* call) {
+    // What an earlier call that opened nothing held
+    usearch_js_held_release(env, &plan->held);
+    if (!usearch_js_held_take(env, slots, &plan->held))
+        return usearch_js_throw(env, usearch_status_internal_k, "Could not hold the plan's executor and indexes");
+    if (plan->opener) plan->opener->opens = NULL;
+    plan->opener = call;
+    call->opens = plan;
+    return true;
+}
+
+napi_value usearch_js_index_plan_progress(napi_env env, napi_callback_info info) {
+    napi_value argument = NULL;
+    void* data = NULL;
+    if (!usearch_js_static_arguments(env, info, 1, &argument)) return NULL;
+    if (napi_get_value_external(env, argument, &data) != napi_ok || !data) {
+        usearch_js_throw_field(env, "plan", "must be a plan");
+        return NULL;
+    }
+    usearch_js_plan_t const* const plan = data;
+    static char const* const names[] = {"phase", "ordinal", "completed", "total"};
+    napi_value const values[] = {usearch_js_static_string(env, usearch_phase_name(plan->progress.phase)),
+                                 usearch_js_number(env, plan->progress.ordinal),
+                                 usearch_js_number(env, plan->progress.completed),
+                                 usearch_js_number(env, plan->progress.total)};
+    return usearch_js_object(env, usearch_js_table_size_(names), names, values);
 }
 
 napi_value usearch_js_version(napi_env env, napi_callback_info info) {

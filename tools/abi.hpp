@@ -977,6 +977,7 @@ struct dense_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_dense_refine_plan_finish(&arguments);
     }
+    static void refine_plan_free(refine_plan_t plan) noexcept { usearch_dense_refine_plan_free(plan); }
     static void health(index_t index, usearch_executor_t executor, usearch_reachability_t* reachability,
                        usearch_outcome_t* outcome) noexcept {
         usearch_dense_health_t arguments {};
@@ -1006,6 +1007,7 @@ struct dense_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_dense_reshard_plan_finish(&arguments);
     }
+    static void reshard_plan_free(reshard_plan_t plan) noexcept { usearch_dense_reshard_plan_free(plan); }
     using cursor_t = usearch_dense_cursor_t;
     static void cursor_init(index_t index, usearch_executor_t executor, std::span<usearch_key_t const> starts,
                             cursor_t* cursor, usearch_outcome_t* outcome) noexcept {
@@ -1238,6 +1240,7 @@ struct sequence_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_sequence_refine_plan_finish(&arguments);
     }
+    static void refine_plan_free(refine_plan_t plan) noexcept { usearch_sequence_refine_plan_free(plan); }
     static void health(index_t index, usearch_executor_t executor, usearch_reachability_t* reachability,
                        usearch_outcome_t* outcome) noexcept {
         usearch_sequence_health_t arguments {};
@@ -1265,6 +1268,7 @@ struct sequence_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_sequence_reshard_plan_finish(&arguments);
     }
+    static void reshard_plan_free(reshard_plan_t plan) noexcept { usearch_sequence_reshard_plan_free(plan); }
     using cursor_t = usearch_sequence_cursor_t;
     static void cursor_init(index_t index, usearch_executor_t executor, std::span<usearch_key_t const> starts,
                             cursor_t* cursor, usearch_outcome_t* outcome) noexcept {
@@ -1458,6 +1462,7 @@ struct shapes_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_shapes_refine_plan_finish(&arguments);
     }
+    static void refine_plan_free(refine_plan_t plan) noexcept { usearch_shapes_refine_plan_free(plan); }
     static void health(index_t index, usearch_executor_t executor, usearch_reachability_t* reachability,
                        usearch_outcome_t* outcome) noexcept {
         usearch_shapes_health_t arguments {};
@@ -1485,6 +1490,7 @@ struct shapes_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_shapes_reshard_plan_finish(&arguments);
     }
+    static void reshard_plan_free(reshard_plan_t plan) noexcept { usearch_shapes_reshard_plan_free(plan); }
     using cursor_t = usearch_shapes_cursor_t;
     static void cursor_init(index_t index, usearch_executor_t executor, std::span<usearch_key_t const> starts,
                             cursor_t* cursor, usearch_outcome_t* outcome) noexcept {
@@ -1697,6 +1703,7 @@ struct geospatial_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_geospatial_refine_plan_finish(&arguments);
     }
+    static void refine_plan_free(refine_plan_t plan) noexcept { usearch_geospatial_refine_plan_free(plan); }
     static void health(index_t index, usearch_executor_t executor, usearch_reachability_t* reachability,
                        usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_health_t arguments {};
@@ -1724,6 +1731,7 @@ struct geospatial_verbs_t {
         arguments.plan = plan, arguments.report = report;
         usearch_geospatial_reshard_plan_finish(&arguments);
     }
+    static void reshard_plan_free(reshard_plan_t plan) noexcept { usearch_geospatial_reshard_plan_free(plan); }
     using cursor_t = usearch_geospatial_cursor_t;
     static void cursor_init(index_t index, usearch_executor_t executor, std::span<usearch_key_t const> starts,
                             cursor_t* cursor, usearch_outcome_t* outcome) noexcept {

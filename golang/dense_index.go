@@ -11,7 +11,10 @@
 
 package usearch
 
-import "unsafe"
+import (
+	"slices"
+	"unsafe"
+)
 
 /*
 // noescape and nocallback follow the rule in types.go.
@@ -55,12 +58,16 @@ import "unsafe"
 #cgo noescape usearch_dense_refine
 #cgo noescape usearch_dense_refine_plan_finish
 #cgo nocallback usearch_dense_refine_plan_finish
+#cgo noescape usearch_dense_refine_plan_free
+#cgo nocallback usearch_dense_refine_plan_free
 #cgo noescape usearch_dense_search
 #cgo noescape usearch_dense_maxsim
 #cgo noescape usearch_dense_multiply
 #cgo noescape usearch_dense_reshard
 #cgo noescape usearch_dense_reshard_plan_finish
 #cgo nocallback usearch_dense_reshard_plan_finish
+#cgo noescape usearch_dense_reshard_plan_free
+#cgo nocallback usearch_dense_reshard_plan_free
 #cgo noescape usearch_dense_sample
 #cgo noescape usearch_dense_save
 #cgo noescape usearch_dense_save_buffer
@@ -496,16 +503,17 @@ type DenseSearchStreamInitConfig struct {
 }
 
 // DenseRefinePlan is one refine kept live across calls: the round in hand, and the root every
-// round's health checks share. The zero value opens on the first Refine naming it, and
-// RefinePlanFinish closes it; while it lives the index admits no insertion and no save, and each
-// call names the index and executor it was opened with.
-type DenseRefinePlan = refinePlan[C.usearch_dense_refine_plan_t, C.usearch_dense_index_t]
+// round's health checks share. The zero value opens on the first Refine naming it. Until
+// RefinePlanFinish closes it, the index admits no insertion and no save, and each call names the
+// index and executor it was opened with. The collector frees a dropped plan, finished or not.
+type DenseRefinePlan = livePlan[C.usearch_dense_refine_plan_t]
 
 // DenseReshardPlan is one reshard kept live across calls: its own sources and targets, the entries
 // still to move, then the rounds of every target that took entries. The zero value opens on the
-// first Reshard naming it, and ReshardPlanFinish closes it; while it lives every handle it names
-// admits no insertion and no save, and each call names the executor it was opened with.
-type DenseReshardPlan = reshardPlan[C.usearch_dense_reshard_plan_t, DenseIndex]
+// first Reshard naming it. Until ReshardPlanFinish closes it, every handle it names admits no
+// insertion and no save, and each call names the executor it was opened with. The collector frees a
+// dropped plan, finished or not.
+type DenseReshardPlan = livePlan[C.usearch_dense_reshard_plan_t]
 
 // endregion: Configs
 
@@ -1194,31 +1202,33 @@ func (on DenseIndexDeferredOn) Reshard(sources, targets []*DenseIndex,
 	return submitted(deferred, on.held(nil), on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
 }
 
-// RefinePlanFinish closes a live refine plan and frees it whatever the call answers, reporting what
-// the whole plan did to the graph; a round a stop left in hand closes as that stop would have.
+// RefinePlanFinish closes a live refine plan and reports what the whole plan did to the graph; a
+// round a stop left in hand closes as that stop would have.
+// A refused call leaves the plan live for another try, and one that ran leaves it finished, which
+// every later call refuses.
 func (on DenseIndexOn) RefinePlanFinish(plan *DenseRefinePlan) (RefineReport, error) {
 	var call callWithResult[RefineReport]
-	return block(&call, on.refinePlanFinish(&call, C.usearch_completion_blocking_k, plan.take()))
+	return block(&call, on.refinePlanFinish(&call, C.usearch_completion_blocking_k, plan))
 }
 
 // RefinePlanFinish submits DenseIndexOn.RefinePlanFinish.
 func (on DenseIndexDeferredOn) RefinePlanFinish(plan *DenseRefinePlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.held(nil), on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan.take()))
+	return submitted(deferred, on.held(nil), on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
 }
 
-// ReshardPlanFinish closes a live reshard plan on this receiver's executor and frees it
-// whatever the call answers, reporting what the whole plan did; a plan whose entries have not
-// all moved runs no round and reports zeros.
+// ReshardPlanFinish closes a live reshard plan on this receiver's executor and reports what the
+// whole plan did; a plan whose entries have not all moved runs no round and reports zeros. A
+// refused call leaves the plan live for another try, as RefinePlanFinish does.
 func (on DenseIndexOn) ReshardPlanFinish(plan *DenseReshardPlan) (RefineReport, error) {
 	var call callWithResult[RefineReport]
-	return block(&call, on.reshardPlanFinish(&call, C.usearch_completion_blocking_k, plan.take()))
+	return block(&call, on.reshardPlanFinish(&call, C.usearch_completion_blocking_k, plan))
 }
 
 // ReshardPlanFinish submits DenseIndexOn.ReshardPlanFinish.
 func (on DenseIndexDeferredOn) ReshardPlanFinish(plan *DenseReshardPlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.held(nil), on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan.take()))
+	return submitted(deferred, on.held(nil), on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
 }
 
 // Sample draws up to wanted keys around the config's Focus, or across the whole index, each
@@ -1395,12 +1405,12 @@ func (receiver denseReceiver) refine(call *callWithResult[RefineReport], complet
 	if err != nil {
 		return err
 	}
+	plan, err := options.Plan.lower(func(handle C.usearch_dense_refine_plan_t) { C.usearch_dense_refine_plan_free(handle) },
+		receiver.handle, receiver.executor)
+	if err != nil {
+		return err
+	}
 	arguments := open[C.usearch_dense_refine_t](call)
-	// A plan dropped unfinished is finished by its cleanup on the executor it was opened with
-	plan, phase := options.Plan.lower(&call.pinner, receiver.handle, func(handle C.usearch_dense_refine_plan_t) {
-		var dropped callWithResult[RefineReport]
-		_, _ = block(&dropped, receiver.refinePlanFinish(&dropped, C.usearch_completion_blocking_k, handle))
-	})
 	*arguments = C.usearch_dense_refine_t{
 		index:      index,
 		executor:   executor,
@@ -1413,16 +1423,20 @@ func (receiver denseReceiver) refine(call *callWithResult[RefineReport], complet
 		},
 		progress: call.progress(options.Progress, options.ProgressSteps),
 		stats:    call.stats(options.Stats),
-		plan:     plan,
-		phase:    phase,
+		plan:     plan.slot(call),
+		phase:    options.Plan.phase(call),
 	}
 	C.usearch_dense_refine(arguments)
 	return nil
 }
 
 func (receiver denseReceiver) refinePlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
-	handle C.usearch_dense_refine_plan_t) error {
+	plan *DenseRefinePlan) error {
 	index, executor, err := receiver.lower()
+	if err != nil {
+		return err
+	}
+	opened, err := plan.settled()
 	if err != nil {
 		return err
 	}
@@ -1432,7 +1446,7 @@ func (receiver denseReceiver) refinePlanFinish(call *callWithResult[RefineReport
 		executor:   executor,
 		outcome:    call.outcome(),
 		completion: completion,
-		plan:       handle,
+		plan:       opened.finishing(call),
 		report:     (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 	}
 	C.usearch_dense_refine_plan_finish(arguments)
@@ -1557,13 +1571,13 @@ func (receiver denseReceiver) reshard(call *callWithResult[RefineReport], comple
 	if err != nil {
 		return err
 	}
+	plan, err := options.Plan.lower(func(handle C.usearch_dense_reshard_plan_t) { C.usearch_dense_reshard_plan_free(handle) },
+		slices.Clone(sources), slices.Clone(targets), receiver.executor)
+	if err != nil {
+		return err
+	}
 	arguments := open[C.usearch_dense_reshard_t](call)
 	sourceHandles, targetHandles := denseHandles(sources), denseHandles(targets)
-	// A plan dropped unfinished is finished by its cleanup on the executor it was opened with
-	plan, phase := options.Plan.lower(&call.pinner, sources, targets, func(handle C.usearch_dense_reshard_plan_t) {
-		var dropped callWithResult[RefineReport]
-		_, _ = block(&dropped, receiver.reshardPlanFinish(&dropped, C.usearch_completion_blocking_k, handle))
-	})
 	*arguments = C.usearch_dense_reshard_t{
 		sources_count:  C.size_t(len(sourceHandles)),
 		sources:        (*C.usearch_dense_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(sourceHandles)), len(sourceHandles))),
@@ -1584,8 +1598,8 @@ func (receiver denseReceiver) reshard(call *callWithResult[RefineReport], comple
 		seed:     C.uint64_t(options.Seed),
 		progress: call.progress(options.Progress, options.ProgressSteps),
 		stats:    call.stats(options.Stats),
-		plan:     plan,
-		phase:    phase,
+		plan:     plan.slot(call),
+		phase:    options.Plan.phase(call),
 	}
 	C.usearch_dense_reshard(arguments)
 	return nil
@@ -1601,9 +1615,13 @@ func denseHandles(indexes []*DenseIndex) []C.usearch_dense_index_t {
 }
 
 func (receiver denseReceiver) reshardPlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
-	handle C.usearch_dense_reshard_plan_t) error {
+	plan *DenseReshardPlan) error {
 	// A reshard names its handles in its lists, so the receiver passes only its executor.
 	executor, err := receiver.executor.lower()
+	if err != nil {
+		return err
+	}
+	opened, err := plan.settled()
 	if err != nil {
 		return err
 	}
@@ -1612,7 +1630,7 @@ func (receiver denseReceiver) reshardPlanFinish(call *callWithResult[RefineRepor
 		executor:   executor,
 		outcome:    call.outcome(),
 		completion: completion,
-		plan:       handle,
+		plan:       opened.finishing(call),
 		report:     (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 	}
 	C.usearch_dense_reshard_plan_finish(arguments)

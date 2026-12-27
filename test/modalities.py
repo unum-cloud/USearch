@@ -314,7 +314,7 @@ def test_modality_refine_plan_resumes_and_finishes(modality: type, executor, see
     index.on(executor).refine(plan=plan)
     assert plan.phase is Phase.DONE
     assert index.on(executor).refine_plan_finish(plan).reachability.audited == 64
-    with pytest.raises(UninitializedError):
+    with pytest.raises(InvalidArgumentError):
         index.on(executor).refine_plan_finish(plan)
 
 

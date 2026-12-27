@@ -331,7 +331,7 @@ public final class SequenceIndex implements AutoCloseable {
 
         private long expansionFactor;
         private long memoryLimit;
-        private @Nullable PlanCell<SequenceIndex> plan;
+        private @Nullable PlanCell plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -368,8 +368,8 @@ public final class SequenceIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds<SequenceIndex> rounds() {
-            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds rounds() {
+            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -383,7 +383,7 @@ public final class SequenceIndex implements AutoCloseable {
         private long expansionFactor;
         private long memoryLimit;
         private long seed;
-        private @Nullable PlanCell<SequenceIndex> plan;
+        private @Nullable PlanCell plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -426,8 +426,8 @@ public final class SequenceIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds<SequenceIndex> rounds() {
-            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds rounds() {
+            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -435,11 +435,12 @@ public final class SequenceIndex implements AutoCloseable {
      * A refinement in flight, which {@link #refine(SequenceRefineConfig)} opens on its first call and
      * continues on every later one. The index admits no insertion and no save while it is open, and
      * every call naming it names the index and executor it was opened with;
-     * {@link #refinePlanFinish} closes it.
+     * {@link #refinePlanFinish} closes it, and a plan dropped open reopens the index once the
+     * collector frees it.
      */
     public static final class SequenceRefinePlan {
 
-        final PlanCell<SequenceIndex> cell = new PlanCell<>();
+        final PlanCell cell = new PlanCell(FAMILY.refinePlanFree());
 
         /** A plan no call has opened yet. */
         public SequenceRefinePlan() {}
@@ -453,11 +454,12 @@ public final class SequenceIndex implements AutoCloseable {
     /**
      * A reshard in flight, which {@link #reshard(SequenceIndex[], SequenceIndex[], SequenceReshardConfig)}
      * opens on its first call and continues on every later one. Every index it names admits no
-     * insertion and no save while it is open; {@link #reshardPlanFinish} closes it.
+     * insertion and no save while it is open; {@link #reshardPlanFinish} closes it, and a plan dropped
+     * open reopens them once the collector frees it.
      */
     public static final class SequenceReshardPlan {
 
-        final PlanCell<SequenceIndex> cell = new PlanCell<>();
+        final PlanCell cell = new PlanCell(FAMILY.reshardPlanFree());
 
         /** A plan no call has opened yet. */
         public SequenceReshardPlan() {}
@@ -849,10 +851,11 @@ public final class SequenceIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the round a cancel left in hand and frees the plan whatever the call answers. Calls
-     * {@code usearch_sequence_refine_plan_finish}.
+     * Closes the round a cancel left in hand and reopens the index; a refused call leaves the plan
+     * live for another try. Calls {@code usearch_sequence_refine_plan_finish}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened, or one already finished.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one.
      */
     public RefineReport refinePlanFinish(SequenceRefinePlan plan) {
         return block(BasicCalls.refinePlanFinishing(FAMILY, plan.cell));
@@ -896,10 +899,11 @@ public final class SequenceIndex implements AutoCloseable {
     }
 
     /**
-     * Closes the rounds a cancel stopped and frees the plan whatever the call answers. Calls
-     * {@code usearch_sequence_reshard_plan_finish}.
+     * Closes the rounds a cancel stopped and reopens every index the plan names; a refused call leaves
+     * the plan live for another try. Calls {@code usearch_sequence_reshard_plan_finish}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a plan no call opened.
+     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     *     finished one.
      */
     public RefineReport reshardPlanFinish(SequenceReshardPlan plan) {
         return block(BasicCalls.reshardPlanFinishing(FAMILY, plan.cell));

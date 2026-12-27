@@ -38,18 +38,18 @@
 #include <bit>         // `std::has_single_bit` - a part's connectivity
 #include <span>        // `std::span` - the custom fields & the part offsets
 #include <string_view> // `std::string_view` - the checkpoint paths
-#include <utility>     // `std::move`, `std::exchange`, `std::to_underlying`
+#include <utility>     // `std::move`, `std::exchange`, `std::to_underlying` - moved owners
 
 #include <forkunion/topology.hpp> // `fu::ram_page_size` - the alignment of a direct read
 
 #include <numkong/capabilities.h> // `nk_kernel_name` - the metric every checkpoint names
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected`, `bytes_view_t` - what every step answers
 #include "usearch/utilities/blocking_files.hpp"    // `mapped_file_t`, `column_source_t` - the checkpoints' bytes
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the plans' catalogs
 #include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator` - the plans' placement
-#include "usearch/utilities/safegraphs_format.hpp" // SafeGraphs monoliths, manifests & catalogs
-#include "usearch/dense/types.hpp"
+#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_header_t`, `save_config_t` - the files
+#include "usearch/dense/types.hpp"                 // `reserve_capacity_t` - how much a load reserves
 
 namespace unum::usearch::dense {
 
@@ -210,10 +210,12 @@ expected<safegraphs_header_t> shard_monolith_header(shards_type_ const& shards, 
  *  @par Statuses:
  *  - @c uninitialized_k No shard is placed.
  *  - @c config_mismatch_k @p config does not validate.
+ *  - @c contended_k A plan holds the shards sealed.
  */
 template <typename shards_type_>
 expected<std::size_t> shard_storage_requirements(shards_type_ const& shards, save_config_t const& config) noexcept {
     if (shards.empty() || !shards[0].index->dimensions()) return {0, status_code_t::uninitialized_k};
+    if (shards.sealed()) return {0, status_code_t::contended_k};
     if (status_t const valid = config.validate(); failed(valid)) return {0, valid};
     growing_buffer<safegraphs_custom_field_t, forkunion_allocator_t> fields {shards.allocator()};
     if (status_t const named = shard_custom_fields(shards, config, fields); failed(named)) return {0, named};

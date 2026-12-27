@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/cgo"
-	"slices"
 	"strings"
 	"unsafe"
 )
@@ -2039,105 +2038,85 @@ func (call *call) stats(stats *TraversalStats) *C.usearch_traversal_stats_t {
 
 // region: Plans
 
-// planOpening is the part of a plan its cleanup reaches once the plan is dropped: the engine plan
-// the library writes, and the finish that closes it on the executor it was opened with.
-type planOpening[Handle comparable] struct {
-	handle Handle
-	finish func(Handle)
-}
-
-// finishDropped closes a plan its caller dropped unfinished, on a goroutine of its own, as the
-// cleanup goroutine must not block.
-func finishDropped[Handle comparable](opening *planOpening[Handle]) {
-	var none Handle
-	if opening.handle != none {
-		go opening.finish(opening.handle)
-	}
-}
-
-// refinePlan is one refine kept live across calls: the handle the library opens on the first call
-// naming it, where the last such call stopped, and the index it was opened on.
-type refinePlan[Handle, Index comparable] struct {
+// livePlan is one refine or reshard kept live across calls: where the last call naming it stopped,
+// and the engine plan the first such call opens, which every copy of it shares.
+type livePlan[Handle comparable] struct {
 	// Progress is where the last call naming the plan stopped, PhaseDone once its rounds ended.
 	Progress PhaseProgress
-	opening  *planOpening[Handle]
-	cleanup  runtime.Cleanup
-	// index is the handle of the index the plan was opened on, kept reachable until its finish.
-	index *Index
+	life     *planLife[Handle]
 }
 
-// reshardPlan is one reshard kept live across calls, holding its own copies of the lists it was
-// opened over.
-type reshardPlan[Handle comparable, Index any] struct {
-	// Progress is where the last call naming the plan stopped, PhaseDone once its rounds ended.
-	Progress PhaseProgress
-	opening  *planOpening[Handle]
-	cleanup  runtime.Cleanup
-	sources  []*Index
-	targets  []*Index
+// planLife owns the engine plan and holds the indexes and the executor it is opened over, so its
+// finalizer runs before theirs.
+type planLife[Handle comparable] struct {
+	life[Handle]
+	openedOver []any
+	// opener is the outcome of the call opening the plan, which writes the handle until it is final.
+	opener *C.usearch_outcome_t
 }
 
-// lower passes the plan's handle and phase to a call, both nil for no plan, pinned by the call's
-// pinner, holding index once the call opens the plan.
-func (plan *refinePlan[Handle, Index]) lower(pinner *runtime.Pinner, index *Index,
-	finish func(Handle)) (*Handle, *C.usearch_phase_progress_t) {
+// lower readies the plan for a call, which opens it over what is listed unless one has already; a
+// nil plan is none, and one another call is still opening is refused.
+func (plan *livePlan[Handle]) lower(free func(Handle), over ...any) (*planLife[Handle], error) {
 	if plan == nil {
 		return nil, nil
 	}
-	if plan.opening == nil {
-		plan.opening = &planOpening[Handle]{finish: finish}
-		plan.index = index
-		plan.cleanup = runtime.AddCleanup(plan, finishDropped[Handle], plan.opening)
+	if plan.life == nil {
+		plan.life = &planLife[Handle]{life: life[Handle]{free: free}}
+		runtime.SetFinalizer(plan.life, func(owned *planLife[Handle]) { owned.release() })
 	}
-	pinner.Pin(plan)
-	pinner.Pin(plan.opening)
-	return &plan.opening.handle, (*C.usearch_phase_progress_t)(unsafe.Pointer(&plan.Progress))
+	owned, err := plan.settled()
+	var unopened Handle
+	if err == nil && owned.handle == unopened {
+		owned.openedOver = over
+	}
+	return owned, err
 }
 
-// take hands the plan's handle to its finish, leaving the plan fresh; a nil plan hands none, which
-// the library refuses.
-func (plan *refinePlan[Handle, Index]) take() Handle {
-	var none Handle
-	if plan == nil || plan.opening == nil {
-		return none
-	}
-	plan.cleanup.Stop()
-	handle := plan.opening.handle
-	plan.opening = nil
-	plan.index = nil
-	return handle
-}
-
-// lower passes the plan's handle and phase to a call, holding copies of sources and targets once
-// the call opens the plan.
-func (plan *reshardPlan[Handle, Index]) lower(pinner *runtime.Pinner, sources, targets []*Index,
-	finish func(Handle)) (*Handle, *C.usearch_phase_progress_t) {
-	if plan == nil {
+// settled reports the plan's life, nil for a plan no call named, once no call is opening it.
+func (plan *livePlan[Handle]) settled() (*planLife[Handle], error) {
+	if plan == nil || plan.life == nil {
 		return nil, nil
 	}
-	if plan.opening == nil {
-		plan.opening = &planOpening[Handle]{finish: finish}
-		plan.sources = slices.Clone(sources)
-		plan.targets = slices.Clone(targets)
-		plan.cleanup = runtime.AddCleanup(plan, finishDropped[Handle], plan.opening)
+	if opener := plan.life.opener; opener != nil {
+		if Status(C.usearch_outcome_status(opener)) == StatusDeferred {
+			return nil, fail(StatusContended, "another call is opening the plan")
+		}
+		plan.life.opener = nil
 	}
-	pinner.Pin(plan)
-	pinner.Pin(plan.opening)
-	return &plan.opening.handle, (*C.usearch_phase_progress_t)(unsafe.Pointer(&plan.Progress))
+	return plan.life, nil
 }
 
-// take hands the plan's handle to its finish, leaving the plan fresh.
-func (plan *reshardPlan[Handle, Index]) take() Handle {
-	var none Handle
-	if plan == nil || plan.opening == nil {
-		return none
+// phase passes the plan's progress as the pointer the C interface fills, nil for no plan.
+func (plan *livePlan[Handle]) phase(call *callWithResult[RefineReport]) *C.usearch_phase_progress_t {
+	if plan == nil {
+		return nil
 	}
-	plan.cleanup.Stop()
-	handle := plan.opening.handle
-	plan.opening = nil
-	plan.sources = nil
-	plan.targets = nil
-	return handle
+	return (*C.usearch_phase_progress_t)(call.pin(unsafe.Pointer(&plan.Progress)))
+}
+
+// slot passes the plan's handle to a call that runs its rounds, nil for no plan, and remembers the
+// call as the plan's opener where no call opened it yet.
+func (owned *planLife[Handle]) slot(call *callWithResult[RefineReport]) *Handle {
+	if owned == nil {
+		return nil
+	}
+	var unopened Handle
+	if owned.handle == unopened {
+		owned.opener = call.outcome()
+	}
+	return (*Handle)(call.pin(unsafe.Pointer(&owned.handle)))
+}
+
+// finishing passes the plan's handle to its finish, null for a plan no call named, which the
+// library refuses.
+func (owned *planLife[Handle]) finishing(call *callWithResult[RefineReport]) Handle {
+	if owned == nil {
+		var unopened Handle
+		return unopened
+	}
+	call.pin(unsafe.Pointer(owned))
+	return owned.handle
 }
 
 // endregion: Plans

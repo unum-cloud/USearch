@@ -4,7 +4,7 @@
  *  @date August 14, 2026
  *  @brief The dense modality's C surface: every exported entry point as one forward apiece.
  */
-#include "dense_index.cuh"
+#include "dense_index.cuh" // `serve_dense_init_ram` - the bodies of the verbs
 
 extern "C" {
 
@@ -62,10 +62,14 @@ USEARCH_EXPORT void usearch_dense_refine_plan_finish(usearch_dense_refine_plan_f
                                 usearch_dense_refine_plan_finish_t>>(arguments);
 }
 
+USEARCH_EXPORT void usearch_dense_refine_plan_free(usearch_dense_refine_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_dense_reshard_plan_finish(usearch_dense_reshard_plan_finish_t* arguments) {
     route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_dense_reshard_plan_handle_t,
                                 usearch_dense_reshard_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_dense_reshard_plan_free(usearch_dense_reshard_plan_t plan) { free_plan(plan); }
 
 USEARCH_EXPORT void usearch_dense_health(usearch_dense_health_t* arguments) { route<&serve_dense_health>(arguments); }
 

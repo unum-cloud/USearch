@@ -1841,8 +1841,7 @@ public final class Types {
         final MemorySegment outcome;
         private final Verb verb;
 
-        /** Caller slabs the call reads or writes in place, and the slots of the plan it continues,
-         *  kept until final. */
+        /** Caller slabs the call reads or writes in place, kept until final. */
         private final List<MemorySegment> inputs = new ArrayList<>();
 
         /** Copies of fixed-size reports into the caller's objects, run once the call succeeded. */
@@ -1859,6 +1858,10 @@ public final class Types {
         /** A reshard's sources and targets. */
         Handle @Nullable [] sources;
         Handle @Nullable [] targets;
+
+        /** The plan the call names, and whether no other call may open it until this one is final. */
+        BasicCalls.@Nullable PlanCell plan;
+        boolean opensPlan;
 
         /** The terrain a geospatial index is made over, whose heights the call reads. */
         GeospatialIndex.@Nullable GeospatialTerrain terrain;
@@ -1892,13 +1895,15 @@ public final class Types {
                 @Nullable Handle index,
                 @Nullable Executor executor,
                 Function<Call, Supplier<Result>> request) {
-            try (java.lang.foreign.Arena memory = java.lang.foreign.Arena.ofConfined()) {
-                Call call = new Call(verb, memory);
+            Call call = new Call(verb, java.lang.foreign.Arena.ofConfined());
+            try {
                 Supplier<Result> finish = call.open(index, executor, request);
                 call.invoke();
                 Library.check(call.outcome);
                 call.reportCopies.forEach(Runnable::run);
                 return finish.get();
+            } finally {
+                call.release();
             }
         }
 
@@ -1973,6 +1978,11 @@ public final class Types {
             sources = null;
             targets = null;
             terrain = null;
+            if (opensPlan) {
+                plan.letOpen();
+            }
+            opensPlan = false;
+            plan = null;
             memory.close();
         }
 

@@ -34,7 +34,7 @@
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
 #include <iterator>         // `std::back_inserter` - a manifest's entries
 #include <limits>           // `std::numeric_limits` - sentinels & the widest values
-#include <memory>           // `std::unique_ptr` - a finished plan
+#include <memory>           // `std::unique_ptr` - a freed plan
 #include <mutex>            // `std::unique_lock` - one thread at a time
 #include <new>              // `std::bad_alloc` - a failed allocation
 #include <numbers>          // `std::numbers::pi` - the sample projection's angles
@@ -421,6 +421,14 @@ void run_holding(call_t call, usearch_outcome_t* outcome);
 /** Returns once no running call uses @p handle - what every wait and every free does first. */
 void wait_for_calls_using(void const* handle);
 
+/** Calls naming an index, a slot a live plan continues, and a plan to finish. */
+template <typename arguments_>
+concept a_call_naming_index = requires(arguments_ const& arguments) { *arguments.index; };
+template <typename arguments_>
+concept a_call_continuing_plans = requires(arguments_ const& arguments) { **arguments.plan; };
+template <typename arguments_>
+concept a_call_finishing_a_plan = requires(arguments_ const& arguments) { arguments.plan->opened_with; };
+
 /** Collects @c call_t::handles from a verb's @p arguments. An output slot - a pointer to a handle
  *  the call creates - holds nothing yet, so it is skipped. */
 template <typename arguments_>
@@ -431,7 +439,9 @@ std::vector<void const*> handles_used_by(arguments_ const& arguments) {
     };
     if constexpr (requires { arguments.index; }) add(arguments.index);
     if constexpr (requires { arguments.cursor; }) add(arguments.cursor);
-    if constexpr (requires { arguments.plan; }) add(arguments.plan);
+    if constexpr (a_call_continuing_plans<arguments_>)
+        if (arguments.plan) add(*arguments.plan);
+    if constexpr (a_call_finishing_a_plan<arguments_>) add(arguments.plan);
     if constexpr (requires { arguments.stream; }) add(arguments.stream);
     if constexpr (requires { arguments.arena; }) add(arguments.arena);
     return handles;
@@ -1907,19 +1917,31 @@ long_verb_plan<handle_>* plan_of_call(plan_handle_** plan, long_verb_plan<handle
     return *plan = opened;
 }
 
-/** Refuses a @c plan that the executor of @p arguments cannot drive: any plan without an
- *  executor, a live one opened with another, or one made from a closed index. */
+/** Refuses to continue or finish @p plan through @p arguments naming another executor or index than
+ *  it was opened with, once a finish closed it, or once an index it was made from was closed. */
+template <typename arguments_, typename handle_>
+bool reject_live_plan(arguments_ const& arguments, long_verb_plan<handle_> const& plan, usearch_outcome_t* outcome) {
+    if (reject_if(plan.opened_with != arguments.executor, usearch_status_invalid_argument_k,
+                  "The plan was opened with another executor", outcome) ||
+        reject_if(plan.closed.empty(), usearch_status_invalid_argument_k, "The plan is finished", outcome))
+        return true;
+    for (handle_ const* const parent : plan.closed)
+        if (reject_if(closed(*parent), usearch_status_uninitialized_k, "The index is null or closed", outcome))
+            return true;
+    if constexpr (a_call_naming_index<arguments_>)
+        return reject_if(arguments.index != plan.opened_on, usearch_status_invalid_argument_k,
+                         "The plan was opened on another index", outcome);
+    else return false;
+}
+
+/** Refuses a @c plan slot that @p arguments cannot fill or continue: any without an executor, or a
+ *  live plan @ref reject_live_plan refuses. */
 template <typename arguments_>
-bool reject_plan_executor(arguments_ const& arguments, usearch_outcome_t* outcome) {
+bool reject_plan(arguments_ const& arguments, usearch_outcome_t* outcome) {
     if (!arguments.plan) return false;
-    if (*arguments.plan)
-        for (auto const* const parent : (*arguments.plan)->closed)
-            if (reject_if(closed(*parent), usearch_status_uninitialized_k, "The index is null or closed", outcome))
-                return true;
     return reject_if(!arguments.executor, usearch_status_invalid_argument_k,
                      "A plan needs an executor that outlives it", outcome) ||
-           reject_if(*arguments.plan && (*arguments.plan)->opened_with != arguments.executor,
-                     usearch_status_invalid_argument_k, "The plan was opened with another executor", outcome);
+           (*arguments.plan && reject_live_plan(arguments, **arguments.plan, outcome));
 }
 
 /** Sweeps the round of @p plan on from where its last call stopped, then reports it and writes
@@ -1952,11 +1974,7 @@ void sweep_round(arguments_ const& arguments, long_verb_plan<handle_>& plan, use
 template <typename plan_handle_, typename arguments_, typename handle_>
 void refine_and_report(arguments_ const& arguments, handle_& index, usearch_outcome_t* outcome) {
     if (arguments.phase) *arguments.phase = {};
-    if (reject_plan_executor(arguments, outcome) || reject_read_only(index, outcome)) return;
-    if (arguments.plan && *arguments.plan &&
-        reject_if((*arguments.plan)->opened_on != &index, usearch_status_invalid_argument_k,
-                  "The plan was opened on another index", outcome))
-        return;
+    if (reject_plan(arguments, outcome) || reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
     long_verb_plan<handle_> one_shot {.opened_on = &index, .opened_with = arguments.executor, .closed = {&index}};
     long_verb_plan<handle_>* const refining = plan_of_call(arguments.plan, one_shot, outcome);
@@ -2072,7 +2090,7 @@ void reshard_and_report(arguments_ const& arguments, score_ const& score, same_k
                         recut_ const& recut, usearch_outcome_t* outcome) {
     using handle_t = typename plan_handle_::handle_t;
     if (arguments.phase) *arguments.phase = {};
-    if (reject_plan_executor(arguments, outcome)) return;
+    if (reject_plan(arguments, outcome)) return;
     if (arguments.plan && *arguments.plan) return sweep_round(arguments, **arguments.plan, outcome);
     std::span<handle_t* const> const sources {arguments.sources, arguments.sources ? arguments.sources_count : 0};
     std::span<handle_t* const> const targets {arguments.targets, arguments.targets ? arguments.targets_count : 0};
@@ -2143,29 +2161,38 @@ void reshard_and_report(arguments_ const& arguments, score_ const& score, same_k
     sweep_round(arguments, *resharding, outcome);
 }
 
-/** The body of every @c <operation>_plan_finish: reopens every handle the plan holds closed and
- *  reports its round as it stands; the plan is freed whatever the call answers. */
-template <typename plan_handle_, typename arguments_>
-void finish_plan(arguments_* arguments) {
-    deferred_outcome_t outcome(arguments->outcome);
-    std::unique_ptr<plan_handle_> const plan {arguments->plan};
-    if (reject_if(!plan, usearch_status_uninitialized_k, "The plan must not be null", outcome)) return;
-    for (typename plan_handle_::handle_t* held : plan->closed) {
+/** Reopens every handle @p plan holds closed, releasing the ones closed meanwhile, and leaves a
+ *  plan that holds none, as a finished one does. */
+template <typename plan_handle_>
+void close_round(plan_handle_& plan) {
+    for (typename plan_handle_::handle_t* const held : std::exchange(plan.closed, {})) {
         std::unique_lock writers(held->mutex);
-        if (held->plan != plan.get()) continue;
+        if (held->plan != &plan) continue;
         held->plan = nullptr;
         if (closed(*held)) release_unless_planned(*held, writers);
     }
-    for (typename plan_handle_::handle_t const* const parent : plan->closed)
-        if (reject_if(closed(*parent), usearch_status_uninitialized_k, "The index is null or closed", outcome)) return;
-    if (reject_if(arguments->executor != plan->opened_with, usearch_status_invalid_argument_k,
-                  "The plan was opened with another executor", outcome))
+}
+
+/** The body of every @c <operation>_plan_finish: reopens every handle the plan holds closed and
+ *  reports its round as it stands; a refused one leaves the plan live. */
+template <typename plan_handle_, typename arguments_>
+void finish_plan(arguments_* arguments) {
+    deferred_outcome_t outcome(arguments->outcome);
+    plan_handle_* const plan = arguments->plan;
+    if (reject_if(!plan, usearch_status_uninitialized_k, "The plan must not be null", outcome) ||
+        reject_live_plan(*arguments, *plan, outcome))
         return;
-    if constexpr (requires { arguments->index; })
-        if (reject_if(arguments->index != plan->opened_on, usearch_status_invalid_argument_k,
-                      "The plan was opened on another index", outcome))
-            return;
+    close_round(*plan);
     report_round(arguments->report, plan->entries, plan->swept, util::min_of(plan->moved, plan->swept));
+}
+
+/** Frees @p handle, finished or not, once no call uses it; @c NULL is safe. */
+template <typename plan_handle_>
+void free_plan(plan_handle_* handle) {
+    std::unique_ptr<plan_handle_> const plan {handle};
+    if (!plan) return;
+    wait_for_calls_using(handle);
+    close_round(*plan);
 }
 
 #pragma endregion Plans

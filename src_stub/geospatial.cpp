@@ -27,22 +27,22 @@
  *  over them, each target keeping the source's storage order, and a sample walks them as the
  *  library's plan walks its graph, placing its draws as the library does.
  */
-#include <cmath> // `std::sqrt`, `std::sin`, `std::cos`, `std::isnan`
+#include <cmath> // `std::sqrt`, `std::sin`, `std::cos` - rounding & distances
 
-#include <array>    // `std::array`
+#include <array>    // `std::array` - small fixed lists
 #include <iterator> // `std::size` - the relation spellings
-#include <limits>   // `std::numeric_limits`
-#include <numbers>  // `std::numbers::pi`
-#include <optional> // `std::optional`
-#include <span>     // `std::span`
-#include <vector>   // `std::vector`
+#include <limits>   // `std::numeric_limits` - sentinels & the widest values
+#include <numbers>  // `std::numbers::pi` - degrees to radians
+#include <optional> // `std::optional` - values a caller may leave out
+#include <span>     // `std::span` - runs of values a caller lends
+#include <vector>   // `std::vector` - lists a case grows
 
 #include <usearch_features.h> // `geospatial_relations_compiled_k` - generated from `cmake/usearch_features.cmake`
 
-#include "usearch/types.h"
-#include "usearch/geospatial_index.h"
+#include "usearch/types.h"            // `usearch_outcome_t` - what a call answers
+#include "usearch/geospatial_index.h" // `usearch_geospatial_index_t` - the verbs defined here
 
-#include "lib.hpp"
+#include "lib.hpp" // `deferred_outcome_t`, `reject_if` - the stub's calls & refusals
 
 using namespace unum::usearch;
 using namespace unum::usearch::stub;
@@ -671,6 +671,8 @@ void usearch_geospatial_refine_plan_finish(usearch_geospatial_refine_plan_finish
         finish_plan<usearch_geospatial_refine_plan_handle_t, usearch_geospatial_refine_plan_finish_t>>(arguments);
 }
 
+void usearch_geospatial_refine_plan_free(usearch_geospatial_refine_plan_t plan) { free_plan(plan); }
+
 void usearch_geospatial_health(usearch_geospatial_health_t* arguments) {
     if (through_executor<usearch_geospatial_health>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
@@ -812,6 +814,8 @@ void usearch_geospatial_reshard_plan_finish(usearch_geospatial_reshard_plan_fini
     through_plan_executor<
         finish_plan<usearch_geospatial_reshard_plan_handle_t, usearch_geospatial_reshard_plan_finish_t>>(arguments);
 }
+
+void usearch_geospatial_reshard_plan_free(usearch_geospatial_reshard_plan_t plan) { free_plan(plan); }
 
 void usearch_geospatial_cursor_init(usearch_geospatial_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);

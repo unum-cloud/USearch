@@ -8,6 +8,7 @@
 import {
   Completion,
   CompiledPhaseProgress,
+  CompiledPlan,
   CompiledShapesDescription,
   CompiledShapesIndex,
   CompiledShapesKeyStats,
@@ -147,14 +148,11 @@ export type ShapesKeyStats = CompiledShapesKeyStats;
 /** Where a plan's last call stopped. */
 export type ShapesPhaseProgress = CompiledPhaseProgress;
 
-/** One refine continued across calls; a receiver's `refinePlanFinish` closes it. While it lives the
- *  index admits no insertion and no save. */
+/** One refine continued across calls; a receiver's `refinePlanFinish` closes it. Until then, or
+ *  until a dropped plan is collected, the index admits no insertion and no save. */
 export class ShapesRefinePlan {
-  /** The memory the library writes the plan into. */
-  readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
-
-  /** The index it refines, held from the first call until the finish. */
-  index: ShapesIndex | undefined;
+  /** What the library writes the plan into. */
+  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
 
   /** Where the last call stopped, "none" before the first and "done" once its round ended. */
   get phase(): string {
@@ -167,17 +165,11 @@ export class ShapesRefinePlan {
   }
 }
 
-/** One reshard continued across calls; a receiver's `reshardPlanFinish` closes it. Every index it
- *  names admits no insertion and no save while it lives. */
+/** One reshard continued across calls; a receiver's `reshardPlanFinish` closes it. Until then,
+ *  or until a dropped plan is collected, every index it names admits no insertion and no save. */
 export class ShapesReshardPlan {
-  /** The memory the library writes the plan into. */
-  readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
-
-  /** The indexes it moves entries out of, held from the first call until the finish. */
-  sources: readonly ShapesIndex[] | undefined;
-
-  /** The indexes it moves entries into, held from the first call until the finish. */
-  targets: readonly ShapesIndex[] | undefined;
+  /** What the library writes the plan into. */
+  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
 
   /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
   get phase(): string {
@@ -284,7 +276,6 @@ function shapesRefine(
   executor: Executor | undefined,
   config: ShapesRefineConfig,
 ): DenseCall<DenseRefineReport> {
-  if (config.plan?.phase === "none") config.plan.index = index;
   return denseCall(
     (completion: Completion) =>
       index.compiled.refine(
@@ -304,7 +295,6 @@ function shapesRefinePlanFinish(
   executor: Executor | undefined,
   plan: ShapesRefinePlan,
 ): DenseCall<DenseRefineReport> {
-  plan.index = undefined;
   return denseCall(
     (completion: Completion) => index.compiled.refinePlanFinish(executor, completion, plan.state),
     answerReport,
@@ -377,10 +367,6 @@ function shapesReshard(
   targets: ShapesIndex[],
   config: ShapesReshardConfig,
 ): DenseCall<DenseRefineReport> {
-  if (config.plan?.phase === "none") {
-    config.plan.sources = [...sources];
-    config.plan.targets = [...targets];
-  }
   return denseCall(
     (completion: Completion) =>
       compiled.CompiledShapesIndex.reshard(
@@ -402,11 +388,8 @@ function shapesReshardPlanFinish(
   executor: Executor | undefined,
   plan: ShapesReshardPlan,
 ): DenseCall<DenseRefineReport> {
-  const { sources, targets } = plan;
-  plan.sources = plan.targets = undefined;
   return denseCall(
-    (completion: Completion) =>
-      compiled.CompiledShapesIndex.reshardPlanFinish(executor, completion, plan.state, sources, targets),
+    (completion: Completion) => compiled.CompiledShapesIndex.reshardPlanFinish(executor, completion, plan.state),
     answerReport,
   );
 }
@@ -695,7 +678,8 @@ export class ShapesIndex implements Disposable {
     return block(shapesRefine(this, undefined, config));
   }
 
-  /** Closes a refine plan and frees it whatever the call answers, reporting the whole plan. */
+  /** Closes a refine plan and reopens the index, reporting the whole plan; a refused call leaves
+   *  the plan live for another try. */
   refinePlanFinish(plan: ShapesRefinePlan): DenseRefineReport {
     return block(shapesRefinePlanFinish(this, undefined, plan));
   }
@@ -734,7 +718,8 @@ export class ShapesIndex implements Disposable {
     return block(shapesReshard(undefined, sources, targets, config));
   }
 
-  /** Closes a reshard plan and frees it whatever the call answers, reporting the whole plan. */
+  /** Closes a reshard plan and reopens every index it names, reporting the whole plan; a refused
+   *  call leaves the plan live for another try. */
   reshardPlanFinish(plan: ShapesReshardPlan): DenseRefineReport {
     return block(shapesReshardPlanFinish(undefined, plan));
   }

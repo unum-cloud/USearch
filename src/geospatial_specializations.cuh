@@ -1558,7 +1558,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::se
         if (search.traversal != util::traversal_t::scan_k || filled == count || candidates_count >= published) break;
         take_candidates(util::min_of(candidates_count * 2, published));
     }
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
+    if (ticks(count, count) == util::continuation_t::cancel_k) return {stats, util::status_code_t::cancelled_k};
     return {stats, util::status_code_t::success_k};
 }
 
@@ -1725,7 +1725,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
             }
         }
     outputs = {{keys, scores, offsets}, total};
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
+    if (ticks(count, count) == util::continuation_t::cancel_k) return {stats, util::status_code_t::cancelled_k};
     return {stats, util::status_code_t::success_k};
 }
 
@@ -2103,7 +2103,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::searc
         if (search.traversal != util::traversal_t::scan_k || filled == count || candidates_count >= published) break;
         take_candidates(util::min_of(candidates_count * 2, published));
     }
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
+    if (ticks(count, count) == util::continuation_t::cancel_k) return {stats, util::status_code_t::cancelled_k};
     return {stats, util::status_code_t::success_k};
 }
 
@@ -2271,7 +2271,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
             }
         }
     outputs = {{keys, scores, offsets}, total};
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
+    if (ticks(count, count) == util::continuation_t::cancel_k) return {stats, util::status_code_t::cancelled_k};
     return {stats, util::status_code_t::success_k};
 }
 

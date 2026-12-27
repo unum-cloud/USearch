@@ -14,7 +14,7 @@
 // The C mirror keeps the C spelling of every name.
 #![allow(non_camel_case_types)]
 
-use core::borrow::BorrowMut;
+use core::borrow::{Borrow, BorrowMut};
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt;
 use core::marker::PhantomData;
@@ -423,12 +423,14 @@ unsafe extern "C" {
     pub fn usearch_sequence_insert(arguments: *mut usearch_sequence_insert_t);
     pub fn usearch_sequence_refine(arguments: *mut usearch_sequence_refine_t);
     pub fn usearch_sequence_refine_plan_finish(arguments: *mut usearch_sequence_refine_plan_finish_t);
+    pub fn usearch_sequence_refine_plan_free(plan: usearch_sequence_refine_plan_t);
     pub fn usearch_sequence_health(arguments: *mut usearch_sequence_health_t);
     pub fn usearch_sequence_search(arguments: *mut usearch_sequence_search_t);
     pub fn usearch_sequence_count(arguments: *mut usearch_sequence_count_t);
     pub fn usearch_sequence_get(arguments: *mut usearch_sequence_get_t);
     pub fn usearch_sequence_reshard(arguments: *mut usearch_sequence_reshard_t);
     pub fn usearch_sequence_reshard_plan_finish(arguments: *mut usearch_sequence_reshard_plan_finish_t);
+    pub fn usearch_sequence_reshard_plan_free(plan: usearch_sequence_reshard_plan_t);
     pub fn usearch_sequence_sample(arguments: *mut usearch_sequence_sample_t);
 
     pub fn usearch_sequence_cursor_init(arguments: *mut usearch_sequence_cursor_init_t);
@@ -922,7 +924,7 @@ pub struct SequenceRefineConfig<'config, Plan = &'config mut SequenceRefinePlan<
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'index> Default for SequenceRefineConfig<'config, &'config mut SequenceRefinePlan<'index>> {
+impl<Plan> Default for SequenceRefineConfig<'_, Plan> {
     fn default() -> Self {
         SequenceRefineConfig::with_plan(None)
     }
@@ -974,7 +976,7 @@ pub struct SequenceReshardConfig<'config, Plan = &'config mut SequenceReshardPla
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'indexes> Default for SequenceReshardConfig<'config, &'config mut SequenceReshardPlan<'indexes>> {
+impl<Plan> Default for SequenceReshardConfig<'_, Plan> {
     fn default() -> Self {
         SequenceReshardConfig::with_plan(None)
     }
@@ -1004,31 +1006,34 @@ impl<Plan> SequenceReshardConfig<'_, Plan> {
     }
 }
 
-/// A refine in flight between calls, which [`SequenceVerbs::refine_plan_finish`] closes.
+/// A refine between calls, which [`SequenceVerbs::refine_plan_finish`] closes and its
+/// drop frees, finished or not.
 #[derive(Debug)]
 pub struct SequenceRefinePlan<'index> {
     handle: usearch_sequence_refine_plan_t,
-    index: PhantomData<&'index SequenceIndex>,
+    opened_over: PhantomData<(&'index SequenceIndex, &'index Executor)>,
 }
 
-/// A reshard in flight between calls, which [`SequenceVerbs::reshard_plan_finish`] closes.
+/// A reshard between calls, which [`SequenceVerbs::reshard_plan_finish`] closes and its
+/// drop frees, finished or not.
 #[derive(Debug)]
 pub struct SequenceReshardPlan<'indexes> {
     handle: usearch_sequence_reshard_plan_t,
     sources: Vec<usearch_sequence_index_t>,
     targets: Vec<usearch_sequence_index_t>,
-    indexes: PhantomData<&'indexes SequenceIndex>,
+    opened_over: PhantomData<(&'indexes SequenceIndex, &'indexes Executor)>,
 }
 
 impl<'indexes> SequenceReshardPlan<'indexes> {
     /// Makes a fresh plan moving the entries of `sources` into `targets`, which the first call
-    /// holding it opens; every call holding it moves these handles rather than its config's.
+    /// holding it opens on its executor; every call holding it moves these handles rather than its
+    /// config's.
     pub fn over(sources: &[&'indexes SequenceIndex], targets: &[&'indexes SequenceIndex]) -> Self {
         SequenceReshardPlan {
             handle: ptr::null_mut(),
             sources: sources.iter().map(|named| named.handle).collect(),
             targets: targets.iter().map(|named| named.handle).collect(),
-            indexes: PhantomData,
+            opened_over: PhantomData,
         }
     }
 }
@@ -1037,12 +1042,22 @@ impl<'indexes> SequenceReshardPlan<'indexes> {
 unsafe impl Send for SequenceRefinePlan<'_> {}
 unsafe impl Send for SequenceReshardPlan<'_> {}
 
+impl Drop for SequenceRefinePlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_sequence_refine_plan_free(self.handle) }
+    }
+}
+
+impl Drop for SequenceReshardPlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_sequence_reshard_plan_free(self.handle) }
+    }
+}
+
 impl<Offset: Clone + 'static> Accepts<SequenceInsertConfig<'static, Offset>> for Deferring {}
 impl Accepts<SequenceSearchConfig<'static>> for Deferring {}
 impl Accepts<SequenceRefineConfig<'static, SequenceRefinePlan<'_>>> for Deferring {}
-impl Accepts<SequenceRefineConfig<'static, &'static mut SequenceRefinePlan<'static>>> for Deferring {}
 impl Accepts<SequenceReshardConfig<'static, SequenceReshardPlan<'_>>> for Deferring {}
-impl Accepts<SequenceReshardConfig<'static, &'static mut SequenceReshardPlan<'static>>> for Deferring {}
 
 // endregion: Configs
 
@@ -1099,9 +1114,9 @@ impl SequenceIndex {
         On { index: self, executor, completion: PhantomData }
     }
 
-    /// Makes a fresh refine plan for this index, which the first call holding it opens.
+    /// Makes a fresh refine plan for this index, opened by the first call given it on its executor.
     pub fn refine_plan(&self) -> SequenceRefinePlan<'_> {
-        SequenceRefinePlan { handle: ptr::null_mut(), index: PhantomData }
+        SequenceRefinePlan { handle: ptr::null_mut(), opened_over: PhantomData }
     }
 
     /// Erases all entries on the calling thread, keeping the reserved capacity and frozen kind.
@@ -1341,6 +1356,12 @@ impl SequenceIndex {
 type Deferrable<'index, Receiver, Verb> =
     <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>;
 
+/// How a verb takes a plan through `Receiver`: by `&mut`, or owned until the call hands it back.
+type HeldRefinePlan<'index, 'plan, Receiver> =
+    <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Held<'plan, SequenceRefinePlan<'index>>;
+type HeldReshardPlan<'index, 'plan, Receiver> =
+    <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Held<'plan, SequenceReshardPlan<'index>>;
+
 /// Every sequence verb, written once for every receiver: `&SequenceIndex` blocks on the calling
 /// thread, and the [`On`] that [`SequenceIndex::on`] or [`SequenceIndex::deferred`] makes runs on
 /// an executor.
@@ -1426,12 +1447,13 @@ pub trait SequenceVerbs<'index>: Copy {
     }
 
     /// Runs one refine round over the whole graph, answering a [`RefineReport`].
-    fn refine<'config, 'plan, Plan: BorrowMut<SequenceRefinePlan<'plan>>>(
+    fn refine<'config, 'plan>(
         self,
-        config: SequenceRefineConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, SequenceRefine<'config, Plan>>>
+        config: SequenceRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, SequenceRefine<'config, HeldRefinePlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<SequenceRefineConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<SequenceRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>>,
     {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceRefine {
@@ -1441,11 +1463,15 @@ pub trait SequenceVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a refine plan, whatever the call answers, and answers what the whole plan did.
+    /// Closes a refine plan and answers what the whole plan did; a refused call leaves it live,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
     fn refine_plan_finish<'plan>(
         self,
-        plan: SequenceRefinePlan<'plan>,
-    ) -> Result<Deferrable<'index, Self, SequenceRefinePlanFinish<'plan>>> {
+        plan: HeldRefinePlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, SequenceRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceRefinePlanFinish {
             handles: Handles::of(index, executor),
@@ -1489,12 +1515,13 @@ pub trait SequenceVerbs<'index>: Copy {
     /// Moves the entries of the sources into the targets, keeping their links, then runs a round
     /// on every target that took entries: several sources into one target gather, one source into
     /// several targets cuts, and one handle as its only source and target recuts in place.
-    fn reshard<'config, 'indexes, Plan: BorrowMut<SequenceReshardPlan<'indexes>>>(
+    fn reshard<'config, 'plan>(
         self,
-        config: SequenceReshardConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, SequenceReshard<'config, Plan>>>
+        config: SequenceReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, SequenceReshard<'config, HeldReshardPlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<SequenceReshardConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<SequenceReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>>,
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&SequenceIndex]| named.iter().map(|named| named.handle).collect();
@@ -1514,11 +1541,15 @@ pub trait SequenceVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a reshard plan, whatever the call answers, and answers what the whole plan did.
-    fn reshard_plan_finish<'indexes>(
+    /// Closes a reshard plan and answers what the whole plan did; a refused call leaves it live,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
+    fn reshard_plan_finish<'plan>(
         self,
-        plan: SequenceReshardPlan<'indexes>,
-    ) -> Result<Deferrable<'index, Self, SequenceReshardPlanFinish<'indexes>>> {
+        plan: HeldReshardPlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, SequenceReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (_, executor) = self.handles();
         Self::Completion::answer(SequenceReshardPlanFinish {
             handles: Handles::of(ptr::null_mut(), executor),
@@ -1916,13 +1947,13 @@ impl<'config, 'plan, Plan: BorrowMut<SequenceRefinePlan<'plan>>> Submitting for 
 }
 
 /// What [`SequenceVerbs::refine_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct SequenceRefinePlanFinish<'plan> {
+pub struct SequenceRefinePlanFinish<Plan> {
     handles: Handles,
-    plan: SequenceRefinePlan<'plan>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for SequenceRefinePlanFinish<'_> {
+impl<'plan, Plan: BorrowMut<SequenceRefinePlan<'plan>>> Calling for SequenceRefinePlanFinish<Plan> {
     type Arguments = usearch_sequence_refine_plan_finish_t;
     type Output = RefineReport;
 
@@ -1933,7 +1964,7 @@ impl Calling for SequenceRefinePlanFinish<'_> {
             executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -1944,6 +1975,14 @@ impl Calling for SequenceRefinePlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'plan, Plan: BorrowMut<SequenceRefinePlan<'plan>>> Submitting for SequenceRefinePlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2068,13 +2107,13 @@ impl<'config, 'indexes, Plan: BorrowMut<SequenceReshardPlan<'indexes>>> Submitti
 }
 
 /// What [`SequenceVerbs::reshard_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct SequenceReshardPlanFinish<'indexes> {
+pub struct SequenceReshardPlanFinish<Plan> {
     handles: Handles,
-    plan: SequenceReshardPlan<'indexes>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for SequenceReshardPlanFinish<'_> {
+impl<'indexes, Plan: BorrowMut<SequenceReshardPlan<'indexes>>> Calling for SequenceReshardPlanFinish<Plan> {
     type Arguments = usearch_sequence_reshard_plan_finish_t;
     type Output = RefineReport;
 
@@ -2083,7 +2122,7 @@ impl Calling for SequenceReshardPlanFinish<'_> {
             executor: self.handles.executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -2094,6 +2133,14 @@ impl Calling for SequenceReshardPlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'indexes, Plan: BorrowMut<SequenceReshardPlan<'indexes>>> Submitting for SequenceReshardPlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2547,7 +2594,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(phase.phase, Phase::Done);
-        assert_eq!(index.on(&executor).refine_plan_finish(plan).unwrap().reachability.audited, 64);
+        assert_eq!(index.on(&executor).refine_plan_finish(&mut plan).unwrap().reachability.audited, 64);
     }
 
     /// A plan lives across calls on one executor, so a call on the calling thread cannot open one.

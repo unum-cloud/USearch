@@ -37,8 +37,8 @@ drive.
 
 Every output whose length scales with the call lands in an `Arena` the verb takes as its last
 required argument, and is read in place. `Arena(library)` holds host pages for calls on the calling
-thread, and `Arena(executor, Residency.RAM)` for the calls of an executor, holding its origin until it is
-freed, while `Residency.VRAM` leaves a GPU executor's outputs on the device. Every receiver takes it
+thread, and `Arena(executor, Residency.RAM)` for the calls of an executor, sharing it until the arena
+is freed, while `Residency.VRAM` leaves a GPU executor's outputs on the device. Every receiver takes it
 the same way, deferred ones too, and the result views it in turn; each call rewinds and refills
 it, so a steady loop allocates once. A result reads its arena in place until the arena's next call,
 and reading one in CUDA or ROCm memory, which the host cannot read, raises `Status.DEVICE`.

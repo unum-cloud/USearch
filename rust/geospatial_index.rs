@@ -14,7 +14,7 @@
 // The C mirror keeps the C spelling of every name.
 #![allow(non_camel_case_types)]
 
-use core::borrow::BorrowMut;
+use core::borrow::{Borrow, BorrowMut};
 use core::ffi::{c_int, c_void};
 use core::marker::PhantomData;
 use core::ops::Deref;
@@ -465,6 +465,7 @@ unsafe extern "C" {
     pub fn usearch_geospatial_insert(arguments: *mut usearch_geospatial_insert_t);
     pub fn usearch_geospatial_refine(arguments: *mut usearch_geospatial_refine_t);
     pub fn usearch_geospatial_refine_plan_finish(arguments: *mut usearch_geospatial_refine_plan_finish_t);
+    pub fn usearch_geospatial_refine_plan_free(plan: usearch_geospatial_refine_plan_t);
     pub fn usearch_geospatial_health(arguments: *mut usearch_geospatial_health_t);
     pub fn usearch_geospatial_search(arguments: *mut usearch_geospatial_search_t);
     pub fn usearch_geospatial_within(arguments: *mut usearch_geospatial_within_t);
@@ -472,6 +473,7 @@ unsafe extern "C" {
     pub fn usearch_geospatial_get(arguments: *mut usearch_geospatial_get_t);
     pub fn usearch_geospatial_reshard(arguments: *mut usearch_geospatial_reshard_t);
     pub fn usearch_geospatial_reshard_plan_finish(arguments: *mut usearch_geospatial_reshard_plan_finish_t);
+    pub fn usearch_geospatial_reshard_plan_free(plan: usearch_geospatial_reshard_plan_t);
     pub fn usearch_geospatial_sample(arguments: *mut usearch_geospatial_sample_t);
 
     pub fn usearch_geospatial_cursor_init(arguments: *mut usearch_geospatial_cursor_init_t);
@@ -1093,7 +1095,7 @@ pub struct GeospatialRefineConfig<'config, Plan = &'config mut GeospatialRefineP
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'index> Default for GeospatialRefineConfig<'config, &'config mut GeospatialRefinePlan<'index>> {
+impl<Plan> Default for GeospatialRefineConfig<'_, Plan> {
     fn default() -> Self {
         GeospatialRefineConfig::with_plan(None)
     }
@@ -1145,7 +1147,7 @@ pub struct GeospatialReshardConfig<'config, Plan = &'config mut GeospatialReshar
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl<'config, 'indexes> Default for GeospatialReshardConfig<'config, &'config mut GeospatialReshardPlan<'indexes>> {
+impl<Plan> Default for GeospatialReshardConfig<'_, Plan> {
     fn default() -> Self {
         GeospatialReshardConfig::with_plan(None)
     }
@@ -1175,31 +1177,34 @@ impl<Plan> GeospatialReshardConfig<'_, Plan> {
     }
 }
 
-/// A refine in flight between calls, which [`GeospatialVerbs::refine_plan_finish`] closes.
+/// A refine between calls, which [`GeospatialVerbs::refine_plan_finish`] closes and its
+/// drop frees, finished or not.
 #[derive(Debug)]
 pub struct GeospatialRefinePlan<'index> {
     handle: usearch_geospatial_refine_plan_t,
-    index: PhantomData<&'index GeospatialIndex>,
+    opened_over: PhantomData<(&'index GeospatialIndex, &'index Executor)>,
 }
 
-/// A reshard in flight between calls, which [`GeospatialVerbs::reshard_plan_finish`] closes.
+/// A reshard between calls, which [`GeospatialVerbs::reshard_plan_finish`] closes and its
+/// drop frees, finished or not.
 #[derive(Debug)]
 pub struct GeospatialReshardPlan<'indexes> {
     handle: usearch_geospatial_reshard_plan_t,
     sources: Vec<usearch_geospatial_index_t>,
     targets: Vec<usearch_geospatial_index_t>,
-    indexes: PhantomData<&'indexes GeospatialIndex>,
+    opened_over: PhantomData<(&'indexes GeospatialIndex, &'indexes Executor)>,
 }
 
 impl<'indexes> GeospatialReshardPlan<'indexes> {
     /// Makes a fresh plan moving the entries of `sources` into `targets`, which the first call
-    /// holding it opens; every call holding it moves these handles rather than its config's.
+    /// holding it opens on its executor; every call holding it moves these handles rather than its
+    /// config's.
     pub fn over(sources: &[&'indexes GeospatialIndex], targets: &[&'indexes GeospatialIndex]) -> Self {
         GeospatialReshardPlan {
             handle: ptr::null_mut(),
             sources: sources.iter().map(|named| named.handle).collect(),
             targets: targets.iter().map(|named| named.handle).collect(),
-            indexes: PhantomData,
+            opened_over: PhantomData,
         }
     }
 }
@@ -1207,6 +1212,18 @@ impl<'indexes> GeospatialReshardPlan<'indexes> {
 // Safety: a plan is driven by one call at a time, which the `&mut` holding it enforces.
 unsafe impl Send for GeospatialRefinePlan<'_> {}
 unsafe impl Send for GeospatialReshardPlan<'_> {}
+
+impl Drop for GeospatialRefinePlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_geospatial_refine_plan_free(self.handle) }
+    }
+}
+
+impl Drop for GeospatialReshardPlan<'_> {
+    fn drop(&mut self) {
+        unsafe { usearch_geospatial_reshard_plan_free(self.handle) }
+    }
+}
 
 impl<Observations> Accepts<GeospatialInsertConfig<'static, Observations>> for Deferring where
     Deferring: Accepts<Observations>
@@ -1217,9 +1234,7 @@ impl<const COUNT: usize> Accepts<[GeospatialObservation; COUNT]> for Deferring {
 impl Accepts<GeospatialWithinConfig<'static>> for Deferring {}
 impl Accepts<GeospatialSearchConfig<'static>> for Deferring {}
 impl Accepts<GeospatialRefineConfig<'static, GeospatialRefinePlan<'_>>> for Deferring {}
-impl Accepts<GeospatialRefineConfig<'static, &'static mut GeospatialRefinePlan<'static>>> for Deferring {}
 impl Accepts<GeospatialReshardConfig<'static, GeospatialReshardPlan<'_>>> for Deferring {}
-impl Accepts<GeospatialReshardConfig<'static, &'static mut GeospatialReshardPlan<'static>>> for Deferring {}
 
 // endregion: Configs
 
@@ -1280,9 +1295,9 @@ impl GeospatialIndex {
         On { index: self, executor, completion: PhantomData }
     }
 
-    /// Makes a fresh refine plan for this index, which the first call holding it opens.
+    /// Makes a fresh refine plan for this index, opened by the first call given it on its executor.
     pub fn refine_plan(&self) -> GeospatialRefinePlan<'_> {
-        GeospatialRefinePlan { handle: ptr::null_mut(), index: PhantomData }
+        GeospatialRefinePlan { handle: ptr::null_mut(), opened_over: PhantomData }
     }
 
     /// Erases all entries on the calling thread, keeping the reserved capacity and frozen geometry.
@@ -1519,6 +1534,12 @@ impl GeospatialIndex {
 type Deferrable<'index, Receiver, Verb> =
     <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>;
 
+/// How a verb takes a plan through `Receiver`: by `&mut`, or owned until the call hands it back.
+type HeldRefinePlan<'index, 'plan, Receiver> =
+    <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Held<'plan, GeospatialRefinePlan<'index>>;
+type HeldReshardPlan<'index, 'plan, Receiver> =
+    <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Held<'plan, GeospatialReshardPlan<'index>>;
+
 /// Every geospatial verb, written once for every receiver: `&GeospatialIndex` blocks on the calling
 /// thread, and the [`On`] that [`GeospatialIndex::on`] or [`GeospatialIndex::deferred`] makes runs
 /// on an executor.
@@ -1603,12 +1624,13 @@ pub trait GeospatialVerbs<'index>: Copy {
     }
 
     /// Runs one refine round over the whole graph, answering a [`RefineReport`].
-    fn refine<'config, 'plan, Plan: BorrowMut<GeospatialRefinePlan<'plan>>>(
+    fn refine<'config, 'plan>(
         self,
-        config: GeospatialRefineConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, GeospatialRefine<'config, Plan>>>
+        config: GeospatialRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, GeospatialRefine<'config, HeldRefinePlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<GeospatialRefineConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<GeospatialRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>>,
     {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialRefine {
@@ -1618,11 +1640,15 @@ pub trait GeospatialVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a refine plan, whatever the call answers, and answers what the whole plan did.
+    /// Closes a refine plan and answers what the whole plan did; a refused call leaves it live,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
     fn refine_plan_finish<'plan>(
         self,
-        plan: GeospatialRefinePlan<'plan>,
-    ) -> Result<Deferrable<'index, Self, GeospatialRefinePlanFinish<'plan>>> {
+        plan: HeldRefinePlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, GeospatialRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialRefinePlanFinish {
             handles: Handles::of(index, executor),
@@ -1694,12 +1720,13 @@ pub trait GeospatialVerbs<'index>: Copy {
     /// Moves the entries of the sources into the targets, keeping their links, then runs a round
     /// on every target that took entries: several sources into one target gather, one source into
     /// several targets cuts, and one handle as its only source and target recuts in place.
-    fn reshard<'config, 'indexes, Plan: BorrowMut<GeospatialReshardPlan<'indexes>>>(
+    fn reshard<'config, 'plan>(
         self,
-        config: GeospatialReshardConfig<'config, Plan>,
-    ) -> Result<Deferrable<'index, Self, GeospatialReshard<'config, Plan>>>
+        config: GeospatialReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>,
+    ) -> Result<Deferrable<'index, Self, GeospatialReshard<'config, HeldReshardPlan<'index, 'plan, Self>>>>
     where
-        Self::Completion: Accepts<GeospatialReshardConfig<'config, Plan>>,
+        'index: 'plan,
+        Self::Completion: Accepts<GeospatialReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>>,
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&GeospatialIndex]| named.iter().map(|named| named.handle).collect();
@@ -1719,11 +1746,15 @@ pub trait GeospatialVerbs<'index>: Copy {
         })
     }
 
-    /// Closes a reshard plan, whatever the call answers, and answers what the whole plan did.
-    fn reshard_plan_finish<'indexes>(
+    /// Closes a reshard plan and answers what the whole plan did; a refused call leaves it live,
+    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
+    fn reshard_plan_finish<'plan>(
         self,
-        plan: GeospatialReshardPlan<'indexes>,
-    ) -> Result<Deferrable<'index, Self, GeospatialReshardPlanFinish<'indexes>>> {
+        plan: HeldReshardPlan<'index, 'plan, Self>,
+    ) -> Result<Deferrable<'index, Self, GeospatialReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>>
+    where
+        'index: 'plan,
+    {
         let (_, executor) = self.handles();
         Self::Completion::answer(GeospatialReshardPlanFinish {
             handles: Handles::of(ptr::null_mut(), executor),
@@ -2180,13 +2211,13 @@ impl<'config, 'plan, Plan: BorrowMut<GeospatialRefinePlan<'plan>>> Submitting fo
 }
 
 /// What [`GeospatialVerbs::refine_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct GeospatialRefinePlanFinish<'plan> {
+pub struct GeospatialRefinePlanFinish<Plan> {
     handles: Handles,
-    plan: GeospatialRefinePlan<'plan>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for GeospatialRefinePlanFinish<'_> {
+impl<'plan, Plan: BorrowMut<GeospatialRefinePlan<'plan>>> Calling for GeospatialRefinePlanFinish<Plan> {
     type Arguments = usearch_geospatial_refine_plan_finish_t;
     type Output = RefineReport;
 
@@ -2197,7 +2228,7 @@ impl Calling for GeospatialRefinePlanFinish<'_> {
             executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -2208,6 +2239,14 @@ impl Calling for GeospatialRefinePlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'plan, Plan: BorrowMut<GeospatialRefinePlan<'plan>>> Submitting for GeospatialRefinePlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2379,13 +2418,13 @@ impl<'config, 'indexes, Plan: BorrowMut<GeospatialReshardPlan<'indexes>>> Submit
 }
 
 /// What [`GeospatialVerbs::reshard_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct GeospatialReshardPlanFinish<'indexes> {
+pub struct GeospatialReshardPlanFinish<Plan> {
     handles: Handles,
-    plan: GeospatialReshardPlan<'indexes>,
+    plan: Plan,
     report: RefineReport,
 }
 
-impl Calling for GeospatialReshardPlanFinish<'_> {
+impl<'indexes, Plan: BorrowMut<GeospatialReshardPlan<'indexes>>> Calling for GeospatialReshardPlanFinish<Plan> {
     type Arguments = usearch_geospatial_reshard_plan_finish_t;
     type Output = RefineReport;
 
@@ -2394,7 +2433,7 @@ impl Calling for GeospatialReshardPlanFinish<'_> {
             executor: self.handles.executor,
             outcome,
             completion,
-            plan: self.plan.handle,
+            plan: self.plan.borrow_mut().handle,
             report: &mut self.report,
         }
     }
@@ -2405,6 +2444,14 @@ impl Calling for GeospatialReshardPlanFinish<'_> {
 
     fn finish(self, status: Result<()>) -> Result<RefineReport> {
         status.map(|()| self.report)
+    }
+}
+
+impl<'indexes, Plan: BorrowMut<GeospatialReshardPlan<'indexes>>> Submitting for GeospatialReshardPlanFinish<Plan> {
+    type Inputs = Plan;
+
+    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+        (status.map(|()| self.report), self.plan)
     }
 }
 
@@ -2826,7 +2873,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(phase.phase, Phase::Done);
-        assert_eq!(index.on(&executor).refine_plan_finish(plan).unwrap().reachability.audited, 64);
+        assert_eq!(index.on(&executor).refine_plan_finish(&mut plan).unwrap().reachability.audited, 64);
     }
 
     /// A plan lives across calls on one executor, so a call on the calling thread cannot open one.

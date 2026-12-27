@@ -778,7 +778,8 @@ struct LinearAlgebraTests {
     }
 
     /// A plan keeps a stopped round live and the index closed to insertions, holds the phase each
-    /// call stopped in, and its finish lands the whole plan's report and frees it.
+    /// call stopped in, and its finish lands the whole plan's report. A refused finish leaves the
+    /// plan live, and one dropped unfinished reopens its index.
     @Test func refinePlansResumeUntilFinished() throws {
         let index = try triangle()
         let on = index.on(try executor())
@@ -790,8 +791,15 @@ struct LinearAlgebraTests {
 
         try on.refine(config: DenseRefineConfig(plan: plan))
         #expect(plan.phase.phase == .done)
+        #expect(failureStatus(of: try index.on(try executor()).finish(plan)) == .invalidArgument)
         #expect(try on.finish(plan).reachability.audited == 3)
-        #expect(failureStatus(of: try on.finish(plan)) == .uninitialized)
+        #expect(failureStatus(of: try on.finish(plan)) == .invalidArgument)
+
+        var dropped: DenseRefinePlan? = DenseRefinePlan()
+        _ = try? on.refine(config: DenseRefineConfig(progress: { _, _ in .cancel }, plan: dropped))
+        #expect(failureStatus(of: try on.insert(keys: [4], vectors: vector)) == .contended)
+        dropped = nil
+        try on.insert(keys: [4], vectors: vector)
     }
 
     /// A reshard plan moves every entry before its first barrier, so a stop leaves only the
@@ -814,7 +822,7 @@ struct LinearAlgebraTests {
         _ = try index.deferred(executor).reshard(sources: [], targets: [], config: continued).wait()
         #expect(plan.phase.phase == .done)
         #expect(try index.deferred(executor).finish(plan).wait().reachability.audited == 4)
-        #expect(failureStatus(of: try index.on(executor).finish(plan)) == .uninitialized)
+        #expect(failureStatus(of: try index.on(executor).finish(plan)) == .invalidArgument)
     }
 
     /// One source cut into several targets hands every entry over and leaves the source empty

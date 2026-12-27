@@ -2211,6 +2211,8 @@ static void call_release(usearch_py_call_t* call) {
     usearch_py_holds_t* const holds = &call->holds;
     Py_CLEAR(holds->progress);
     Py_CLEAR(holds->stats);
+    usearch_py_plan_t* const plan = (usearch_py_plan_t*)holds->plan;
+    if (plan && plan->opener == call) plan->opener = NULL;
     Py_CLEAR(holds->plan);
     Py_CLEAR(holds->predicate);
     Py_CLEAR(holds->path);
@@ -2523,7 +2525,19 @@ int usearch_py_receiver_from_object(PyObject* self, usearch_py_receiver_t* recei
     return usearch_py_executor_from_object((PyObject*)((On*)self)->executor, &receiver->executor);
 }
 
-void usearch_py_plan_open(usearch_py_plan_t* plan, usearch_py_receiver_t const* receiver) {
+int usearch_py_plan_hold(usearch_py_call_t* call, usearch_py_plan_t* plan) {
+    if (plan->opener && usearch_outcome_status(&plan->opener->outcome) == usearch_status_deferred_k)
+        return usearch_py_raise(usearch_status_contended_k, "another call is opening the plan");
+    plan->opener = NULL;
+    call->holds.plan = Py_NewRef((PyObject*)plan);
+    return 0;
+}
+
+void usearch_py_plan_open(usearch_py_call_t* call, usearch_py_receiver_t const* receiver) {
+    usearch_py_plan_t* const plan = (usearch_py_plan_t*)call->holds.plan;
+    // The library marks only a deferred call, while a blocking one opens the plan without the GIL
+    call->outcome.status = usearch_status_deferred_k;
+    plan->opener = call;
     Py_XINCREF((PyObject*)receiver->executor_object);
     Py_XSETREF(plan->executor, receiver->executor_object);
 }

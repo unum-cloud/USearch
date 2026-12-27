@@ -4,7 +4,7 @@
  *  @date October 13, 2026
  *  @brief The shapes modality's C surface: every exported entry point as one forward apiece.
  */
-#include "shapes_index.cuh"
+#include "shapes_index.cuh" // `serve_basic_init_ram` - the bodies of the verbs
 
 extern "C" {
 
@@ -85,10 +85,14 @@ USEARCH_EXPORT void usearch_shapes_refine_plan_finish(usearch_shapes_refine_plan
     route<&serve_finish_planned<plan_operation_t::refine_k, usearch_shapes_refine_plan_handle_t,
                                 usearch_shapes_refine_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_shapes_refine_plan_free(usearch_shapes_refine_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_shapes_reshard_plan_finish(usearch_shapes_reshard_plan_finish_t* arguments) {
     route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_shapes_reshard_plan_handle_t,
                                 usearch_shapes_reshard_plan_finish_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_shapes_reshard_plan_free(usearch_shapes_reshard_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_shapes_save(usearch_shapes_save_t* arguments) {
     route<&serve_basic_save<usearch_shapes_save_t>>(arguments);
 }

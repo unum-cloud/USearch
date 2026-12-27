@@ -25,8 +25,8 @@ GeospatialIndexDeferred::usage = "GeospatialIndexDeferred[index, executor] is a 
 DeferredCall::usage = "DeferredCall[call, named] is a submitted call, which DeferredStatus polls and DeferredWait finishes, holding every handle it names; releasing it unwaited waits for its outcome first."
 DeferredStatus::usage = "DeferredStatus[call] reads the status of a DeferredCall without waiting: \"deferred\" until the call is final, then its outcome's status, and \"uninitialized\" once it was waited on."
 DeferredWait::usage = "DeferredWait[call] waits until a DeferredCall is final and answers what its verb would have answered on a blocking receiver, once."
-Plan::usage = "Plan[plan, index] or Plan[plan, sources, targets] boxes one refine or reshard plan that calls naming it resume, holding the indexes it is made over; a box released while its plan lives leaks the plan."
-PlanInit::usage = "PlanInit[index] makes an empty Plan for a refine of index, and PlanInit[sources, targets] one for a reshard between those lists, which the first call naming it as \"Plan\" opens."
+Plan::usage = "Plan[plan, index, executor] or Plan[plan, sources, targets, executor] boxes one refine or reshard plan that calls naming it resume, holding the indexes and the executor it is made over; releasing it frees the plan, finished or not, and reopens the indexes."
+PlanInit::usage = "PlanInit[index, executor] makes an empty Plan for a refine of index on executor, and PlanInit[sources, targets, executor] one for a reshard between those lists, which the first call naming it as \"Plan\" opens."
 PlanProgress::usage = "PlanProgress[plan] reports where the last call naming plan stopped: its \"Phase\", that phase's \"Ordinal\", and its \"Completed\" and \"Total\" units."
 Executor::usage = "Executor[id] owns the threads, streams or submission rings verbs run on, freed once nothing references it."
 Arena::usage = "Arena[id] holds the outputs a verb writes, rewound by every call writing into it and freed once nothing references it."
@@ -57,9 +57,9 @@ DenseClear::usage = "DenseClear[receiver] erases every entry, keeping the reserv
 DenseClose::usage = "DenseClose[index] waits out the calls running on index, then releases its memory and files at once, so every later call on it and on its cursors, plans and streams refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
 DenseInsert::usage = "DenseInsert[receiver, keys, vectors] adds vectors, one row per key, under keys, each an integer below 2^128. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it."
 DenseRefine::usage = "DenseRefine[receiver] runs one round over the whole graph: it heals every island a search cannot reach, gathers every entry into a neighborhood of near entries and re-stitches each one. \"ExpansionFactor\" sets the breadth of any walk beside the round, 0 deriving it; \"MemoryLimit\" the bytes a loaded NVMe index holds for the one part it rewrites, 0 deriving it and less streaming the part from the drives; and \"Plan\" names a Plan the call opens or resumes, None running one round on its own. It answers the \"Reselected\", \"Changed\", \"IslandsFound\", \"IslandsReconnected\", \"Neighborhoods\", \"WidestNeighborhood\", \"AddedLinks\" and \"DroppedLinks\" counts, the \"Verdict\" of \"none\", \"improved\", \"converged\", \"stalled\" or \"stopped\", and the \"Opening\" and \"Reachability\" audits, each as DenseHealth answers it."
-DenseRefinePlanFinish::usage = "DenseRefinePlanFinish[receiver, plan] closes a refine plan, leaving its Plan empty whatever it answers, and answers the report of every round the plan ran, as DenseRefine does."
+DenseRefinePlanFinish::usage = "DenseRefinePlanFinish[receiver, plan] closes a refine plan and answers the report of every round it ran, as DenseRefine does; a refused call leaves the plan live for another try, and a second finish fails as \"invalid-argument\"."
 DenseReshard::usage = "DenseReshard[receiver, sources, targets] moves the entries of the sources into the targets, keeping their links, then runs a round on every target that took entries and answers its report as DenseRefine does; the receiver chooses where the call runs, and its index only names the family. Several sources into one target among them gather into it, one source into several empty targets cuts it into one graph-local part apiece, and one index as its only source and target recuts its own shards; a source the targets do not name ends empty and live, and every listed index must outlive the call and its plan. \"MemoryDomains\", \"Devices\" and \"Paths\" name a RAM, VRAM or NVMe placement for a recut, None keeping the index's own; \"ShardCapacity\" bounds the entries per RAM or VRAM shard, 0 keeping the index's bound; \"ExpansionFactor\" sets the breadth of any walk beside the rounds, 0 deriving it; \"MemoryLimit\" bounds a loaded NVMe target as in DenseRefine; \"Seed\" picks the part roots of a cut; and \"Plan\" names a Plan as in DenseRefine."
-DenseReshardPlanFinish::usage = "DenseReshardPlanFinish[receiver, plan] closes a reshard plan, leaving its Plan empty whatever it answers, and answers the report of every round the plan ran, as DenseRefine does."
+DenseReshardPlanFinish::usage = "DenseReshardPlanFinish[receiver, plan] closes a reshard plan and answers the report of every round it ran, as DenseRefine does; a refused call leaves the plan live for another try, and a second finish fails as \"invalid-argument\"."
 DenseHealth::usage = "DenseHealth[receiver] audits how much of the graph a search can reach, leaving the index unchanged: the \"Audited\" entries, the \"Reachable\" ones, the \"DepthFromRoot\" and \"DepthToRoot\" of its two sweeps, the \"Unlinked\", \"Underlinked\" and \"BeyondMostPopulatedDepth\" entries, the \"UnreachedIslands\" and \"StrandedIslands\", and the undirected \"Components\"."
 DenseSearch::usage = "DenseSearch[receiver, queries, wanted, arena] finds up to wanted nearest entries for each query row, answering their \"Keys\" and \"Scores\" per query. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it, and \"Traversal\" is \"walk\", the default, or \"scan\", an exact pass over every entry."
 DenseMaxsim::usage = "DenseMaxsim[receiver, queries, rowsPerQuery, wanted, arena] scores queries of rowsPerQuery rows against multi-row entries: every query row takes its best match within a key, and those maxima sum to the key's score, keeping up to wanted keys per query. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it."
@@ -426,15 +426,20 @@ submit[(DenseIndexDeferred | SequenceIndexDeferred | ShapesIndexDeferred | Geosp
             Null -> DeferredCall[deferred, Cases[Join[{index, executor}, arguments],
                 _?indexQ | _Executor | _Arena | _Plan | {__?indexQ}]]]]
 
+(* A plan holds the handles it was made over, so only a call naming the same ones may open or resume it. *)
+submitPlanned[_, _, named_List, _, Plan[_, held__]] /; {held} =!= named :=
+    Failure["invalid-argument", <|"MessageTemplate" -> "the plan was made over another index or executor"|>]
+submitPlanned[receiver_, function_, _, arguments_List, plan_] := submit[receiver, function, Append[arguments, plan]]
+
 submitRows[receiver_, functions_Association, before_List, vectors_, after_List] :=
     submit[receiver, functions[Head[vectors]], Join[before, {rows[vectors], Head[vectors] === NumericArray}, after]]
 
 DeferredStatus[DeferredCall[DeferredCall[id_Integer], _]] := deferredStatus[id]
 DeferredWait[deferred_DeferredCall] := call[deferredWait, {deferred}]
-(* A plan's expression holds the indexes it is made over, so the kernel keeps them while it lives. *)
-PlanInit[index_?indexQ] := Plan[CreateManagedLibraryExpression["Plan", Plan], index]
-PlanInit[sources : {__?indexQ}, targets : {__?indexQ}] :=
-    Plan[CreateManagedLibraryExpression["Plan", Plan], sources, targets]
+(* A plan's expression holds the indexes and the executor it is made over, so the kernel keeps them while it lives. *)
+PlanInit[index_?indexQ, executor_Executor] := Plan[CreateManagedLibraryExpression["Plan", Plan], index, executor]
+PlanInit[sources : {__?indexQ}, targets : {__?indexQ}, executor_Executor] :=
+    Plan[CreateManagedLibraryExpression["Plan", Plan], sources, targets, executor]
 PlanProgress[plan_Plan] := call[planProgress, {plan}]
 
 Options[ExecutorForRam] = {"MemoryDomains" -> {}, "Threads" -> 0, "ScratchLimit" -> 0};
@@ -509,19 +514,20 @@ DenseInsert[receiver : dense, {}, {}, OptionsPattern[]] := Null
 DenseInsert[receiver : dense, keys : {__?keyQ}, vectors : (_List | _NumericArray), OptionsPattern[]] :=
     submitRows[receiver, denseInsert, {keyBytes[keys]}, vectors, {OptionValue["ExpansionFactor"]}]
 Options[DenseRefine] = {"ExpansionFactor" -> 0, "MemoryLimit" -> 0, "Plan" -> None};
-DenseRefine[receiver : dense, OptionsPattern[]] := submit[receiver, denseRefine,
-    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Plan"]}]
+DenseRefine[receiver : dense, OptionsPattern[]] := submitPlanned[receiver, denseRefine, List @@ receiver,
+    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"]}, OptionValue["Plan"]]
 DenseRefinePlanFinish[receiver : dense, plan_Plan] := submit[receiver, denseRefinePlanFinish, {plan}]
 Options[DenseReshard] = {"MemoryDomains" -> None, "Devices" -> None, "Paths" -> None, "ShardCapacity" -> 0,
     "ExpansionFactor" -> 0, "MemoryLimit" -> 0, "Seed" -> 0, "Plan" -> None};
 (* An empty list crosses as an empty store, so the C library answers it as it answers any malformed list. *)
 DenseReshard[receiver : dense, sources : {___DenseIndex}, targets : {___DenseIndex}, OptionsPattern[]] :=
-    submit[receiver, denseReshard, {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
-        ListQ[OptionValue["MemoryDomains"]], store[Replace[OptionValue["MemoryDomains"], None -> {}]],
-        ListQ[OptionValue["Devices"]], store[Replace[OptionValue["Devices"], None -> {}]],
-        ListQ[OptionValue["Paths"]], store[Replace[OptionValue["Paths"], None -> {}]],
-        OptionValue["ShardCapacity"], OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"],
-        OptionValue["Seed"], OptionValue["Plan"]}]
+    submitPlanned[receiver, denseReshard, {sources, targets, Last[receiver]},
+        {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
+            ListQ[OptionValue["MemoryDomains"]], store[Replace[OptionValue["MemoryDomains"], None -> {}]],
+            ListQ[OptionValue["Devices"]], store[Replace[OptionValue["Devices"], None -> {}]],
+            ListQ[OptionValue["Paths"]], store[Replace[OptionValue["Paths"], None -> {}]],
+            OptionValue["ShardCapacity"], OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"],
+            OptionValue["Seed"]}, OptionValue["Plan"]]
 DenseReshardPlanFinish[receiver : dense, plan_Plan] := submit[receiver, denseReshardPlanFinish, {plan}]
 DenseHealth[receiver : dense] := submit[receiver, denseHealth, {}]
 Options[DenseSearch] = {"ExpansionFactor" -> 0, "Traversal" -> "walk"};
@@ -612,13 +618,14 @@ SequenceInsert[receiver : sequence, {}, {}, OptionsPattern[]] := Null
 SequenceInsert[receiver : sequence, keys : {__?keyQ}, sequences_List, OptionsPattern[]] :=
     submit[receiver, sequenceInsert, Join[{keyBytes[keys]}, sequencesTape[sequences], {OptionValue["ExpansionFactor"]}]]
 Options[SequenceRefine] = Options[DenseRefine];
-SequenceRefine[receiver : sequence, OptionsPattern[]] := submit[receiver, sequenceRefine,
-    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Plan"]}]
+SequenceRefine[receiver : sequence, OptionsPattern[]] := submitPlanned[receiver, sequenceRefine, List @@ receiver,
+    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"]}, OptionValue["Plan"]]
 SequenceRefinePlanFinish[receiver : sequence, plan_Plan] := submit[receiver, sequenceRefinePlanFinish, {plan}]
 Options[SequenceReshard] = {"ExpansionFactor" -> 0, "MemoryLimit" -> 0, "Seed" -> 0, "Plan" -> None};
 SequenceReshard[receiver : sequence, sources : {___SequenceIndex}, targets : {___SequenceIndex}, OptionsPattern[]] :=
-    submit[receiver, sequenceReshard, {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
-        OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Seed"], OptionValue["Plan"]}]
+    submitPlanned[receiver, sequenceReshard, {sources, targets, Last[receiver]},
+        {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
+            OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Seed"]}, OptionValue["Plan"]]
 SequenceReshardPlanFinish[receiver : sequence, plan_Plan] := submit[receiver, sequenceReshardPlanFinish, {plan}]
 SequenceHealth[receiver : sequence] := submit[receiver, sequenceHealth, {}]
 Options[SequenceSearch] = Options[DenseSearch];
@@ -679,13 +686,14 @@ ShapesInsert[receiver : shapes, {}, {}, OptionsPattern[]] := Null
 ShapesInsert[receiver : shapes, keys : {__?keyQ}, entries_List, OptionsPattern[]] :=
     submit[receiver, shapesInsert, Join[{keyBytes[keys]}, shapesTape[entries], {OptionValue["ExpansionFactor"]}]]
 Options[ShapesRefine] = Options[DenseRefine];
-ShapesRefine[receiver : shapes, OptionsPattern[]] := submit[receiver, shapesRefine,
-    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Plan"]}]
+ShapesRefine[receiver : shapes, OptionsPattern[]] := submitPlanned[receiver, shapesRefine, List @@ receiver,
+    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"]}, OptionValue["Plan"]]
 ShapesRefinePlanFinish[receiver : shapes, plan_Plan] := submit[receiver, shapesRefinePlanFinish, {plan}]
 Options[ShapesReshard] = Options[SequenceReshard];
 ShapesReshard[receiver : shapes, sources : {___ShapesIndex}, targets : {___ShapesIndex}, OptionsPattern[]] :=
-    submit[receiver, shapesReshard, {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
-        OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Seed"], OptionValue["Plan"]}]
+    submitPlanned[receiver, shapesReshard, {sources, targets, Last[receiver]},
+        {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
+            OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Seed"]}, OptionValue["Plan"]]
 ShapesReshardPlanFinish[receiver : shapes, plan_Plan] := submit[receiver, shapesReshardPlanFinish, {plan}]
 ShapesHealth[receiver : shapes] := submit[receiver, shapesHealth, {}]
 Options[ShapesSearch] = Options[DenseSearch];
@@ -743,14 +751,15 @@ GeospatialInsert[receiver : geospatial, {}, {}, OptionsPattern[]] := Null
 GeospatialInsert[receiver : geospatial, keys : {__?keyQ}, entries : {__List}, OptionsPattern[]] :=
     submit[receiver, geospatialInsert, Join[{keyBytes[keys]}, observations[entries], {OptionValue["ExpansionFactor"]}]]
 Options[GeospatialRefine] = Options[DenseRefine];
-GeospatialRefine[receiver : geospatial, OptionsPattern[]] := submit[receiver, geospatialRefine,
-    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Plan"]}]
+GeospatialRefine[receiver : geospatial, OptionsPattern[]] := submitPlanned[receiver, geospatialRefine, List @@ receiver,
+    {OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"]}, OptionValue["Plan"]]
 GeospatialRefinePlanFinish[receiver : geospatial, plan_Plan] := submit[receiver, geospatialRefinePlanFinish, {plan}]
 Options[GeospatialReshard] = Options[SequenceReshard];
 GeospatialReshard[receiver : geospatial, sources : {___GeospatialIndex}, targets : {___GeospatialIndex},
     OptionsPattern[]] :=
-    submit[receiver, geospatialReshard, {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
-        OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Seed"], OptionValue["Plan"]}]
+    submitPlanned[receiver, geospatialReshard, {sources, targets, Last[receiver]},
+        {Replace[sources, {} -> store[{}]], Replace[targets, {} -> store[{}]],
+            OptionValue["ExpansionFactor"], OptionValue["MemoryLimit"], OptionValue["Seed"]}, OptionValue["Plan"]]
 GeospatialReshardPlanFinish[receiver : geospatial, plan_Plan] := submit[receiver, geospatialReshardPlanFinish, {plan}]
 GeospatialHealth[receiver : geospatial] := submit[receiver, geospatialHealth, {}]
 Options[GeospatialSearch] = {"Relation" -> 1, "Metres" -> 0., "Seconds" -> 0., "ExpansionFactor" -> 0,

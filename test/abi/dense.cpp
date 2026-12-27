@@ -30,9 +30,9 @@
 #include <string_view> // `std::string_view` - the foreign magic
 #include <vector>      // `std::vector` - the keys
 
-#include "usearch/dense_index.h"
+#include "usearch/dense_index.h" // `usearch_dense_index_t` - the verbs under test
 
-#include "harness.hpp"
+#include "harness.hpp" // `run_test_case`, `expect_success` - the cases & their checks
 
 namespace unum::usearch::test::abi {
 
@@ -183,6 +183,7 @@ static void expect_reshard_in_place(handle<dense_verbs_t>& index, std::size_t co
     finish.executor = index.executor(), finish.outcome = &outcome;
     finish.plan = plan, finish.report = &report;
     usearch_dense_reshard_plan_finish(&finish);
+    usearch_dense_reshard_plan_free(plan);
     expect_success(outcome);
     expect_true(report.reachability.audited == count);
     expect_true(describe(index).size == count);

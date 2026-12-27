@@ -675,6 +675,13 @@ final class CallState {
         return values
     }
 
+    /// Refuses a plan until the call opening it is final, as that call writes the plan's handle.
+    static func requireFinal(_ opener: CallState?) throws(USearchError) {
+        if let opener, usearch_outcome_status(opener.outcome) == usearch_status_deferred_k {
+            throw USearchError(status: .contended, message: "another call is opening the plan")
+        }
+    }
+
     /// Keeps the storage of `rows` alive until the call is final.
     func hold(_ rows: RowsView) {
         if let owner = rows.owner { owners.append(owner) }

@@ -131,10 +131,10 @@ typedef struct usearch_shapes_cursor_handle_t* usearch_shapes_cursor_t;
  *  @brief One refine in flight: the round in hand, and the root every round's health checks share.
  *
  *  A @c usearch_shapes_refine holding it continues the round a cancel stopped, or starts the next
- *  round from the same root once the last one ended; @c usearch_shapes_refine_plan_finish closes
- *  the round in hand and frees it. The index admits no insertion and no save while the plan lives,
- *  and each call names the index and executor the plan was opened with; both must outlive the call
- *  and the plan's finish.
+ *  round from the same root once the last one ended. @c usearch_shapes_refine_plan_finish closes
+ *  the round in hand, and @c usearch_shapes_refine_plan_free frees the plan, finished or not. The
+ *  index admits no insertion and no save until either, and each call names the index and the
+ *  executor the plan was opened with, both of which must outlive the plan's free.
  */
 typedef struct usearch_shapes_refine_plan_handle_t* usearch_shapes_refine_plan_t;
 
@@ -143,10 +143,10 @@ typedef struct usearch_shapes_refine_plan_handle_t* usearch_shapes_refine_plan_t
  *      then the rounds of every target that took entries.
  *
  *  A @c usearch_shapes_reshard holding it moves what is still pending and continues the rounds
- *  where a cancel stopped them; @c usearch_shapes_reshard_plan_finish closes them and frees it.
- *  Every handle it names admits no insertion and no save while the plan lives, and each call names
- *  the executor the plan was opened with. Every handle a call or the plan names, and that executor,
- *  must outlive the call and the plan's finish.
+ *  where a cancel stopped them. @c usearch_shapes_reshard_plan_finish closes them, and
+ *  @c usearch_shapes_reshard_plan_free frees the plan, finished or not. No handle it names admits
+ *  an insertion or a save until either, and each call names the executor the plan was opened with.
+ *  That executor and every handle a call or the plan names must outlive the plan's free.
  */
 typedef struct usearch_shapes_reshard_plan_handle_t* usearch_shapes_reshard_plan_t;
 
@@ -786,8 +786,8 @@ USEARCH_EXPORT void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* argumen
  *
  *  Waits out the calls running on the handle, then releases its vectors, graph, keys, mapped or
  *  viewed files, device memory, the NVMe queues it owns and its scratch at once, or, while a plan
- *  opened on the index is open, once that plan's finish frees it. Never call it from a callback of
- *  a call naming the index, which it would wait on. Close exists for languages that share
+ *  opened on the index is open, once that plan is finished or freed. Never call it from a callback
+ *  of a call naming the index, which it would wait on. Close exists for languages that share
  *  references, where the last owner is unknown; C, C++ and Rust may call @ref usearch_shapes_free
  *  alone, which closes first when no close ran.
  */
@@ -980,8 +980,8 @@ typedef struct usearch_shapes_refine_t {
  *  is refused the same way, as is a save.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c plan without an executor, or a live @c plan opened
- *    on another index or executor.
+ *  - @c usearch_status_invalid_argument_k A @c plan without an executor, a finished one, or one
+ *    opened on another index or executor.
  *  - @c usearch_status_read_only_k The handle is an NVMe view.
  *  - @c usearch_status_contended_k An insertion or another refinement holds the handle.
  *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
@@ -1003,7 +1003,7 @@ typedef struct usearch_shapes_refine_plan_finish_t {
     /** Blocking, the default, or deferred. */
     usearch_completion_t completion;
 
-    /** The plan to close; freed by the call, whatever it answers. */
+    /** The plan to close, which only @c usearch_shapes_refine_plan_free frees. */
     usearch_shapes_refine_plan_t plan;
 
     /** The @b optional output for what the whole plan did to the graph. */
@@ -1011,16 +1011,27 @@ typedef struct usearch_shapes_refine_plan_finish_t {
 } usearch_shapes_refine_plan_finish_t;
 
 /**
- *  @brief Closes and frees @c plan whatever the call answers, reopening the index.
+ *  @brief Closes the round of @c plan, reports what the whole plan did and reopens the index.
+ *
+ *  A refused call leaves the plan live for another try, as while another call holds the executor.
+ *  One that ran, whatever it answers, leaves a shell that refuses every later call and that
+ *  @c usearch_shapes_refine_plan_free frees.
  *
  *  A round a cancel stopped closes as a stop at that barrier would, as @c usearch_shapes_refine
  *  describes, its verdict reading stopped; a round that ended reports again.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A plan opened on another index or executor; the plan
- *    is still freed.
+ *  - @c usearch_status_invalid_argument_k A finished plan, or one opened on another index or
+ *    executor.
+ *  - @c usearch_status_uninitialized_k A @c NULL plan, or one with a closed index.
+ *  - @c usearch_status_contended_k Another call holds the executor.
  */
 USEARCH_EXPORT void usearch_shapes_refine_plan_finish(usearch_shapes_refine_plan_finish_t* arguments);
+
+/** Frees @c plan, finished or not, and reopens the index if no finish did: what is left of the
+ *  round never runs, and what it wrote stands. @c NULL is safe. Waits out the calls naming the
+ *  plan, so never call it from a callback of one. */
+USEARCH_EXPORT void usearch_shapes_refine_plan_free(usearch_shapes_refine_plan_t plan);
 
 /** The arguments of @c usearch_shapes_health. */
 typedef struct usearch_shapes_health_t {
@@ -1241,7 +1252,7 @@ typedef struct usearch_shapes_get_t {
 USEARCH_EXPORT void usearch_shapes_get(usearch_shapes_get_t* arguments);
 
 /** The arguments of @c usearch_shapes_reshard. Every handle @c sources and @c targets name must
- *  outlive the call and, with a @c plan, the plan's finish. */
+ *  outlive the call and, with a @c plan, that plan's free. */
 typedef struct usearch_shapes_reshard_t {
 
     /** Source handles whose entries move, each named once. */
@@ -1326,8 +1337,8 @@ typedef struct usearch_shapes_reshard_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k No sources or no targets, a @c NULL list or slot, a
- *    handle named twice among the sources or among the targets, a @c plan without an executor, or a
- *    live @c plan opened with another executor.
+ *    handle named twice among the sources or among the targets, a @c plan without an executor, a
+ *    finished one, or one opened with another executor.
  *  - @c usearch_status_read_only_k A handle is an NVMe view.
  *  - @c usearch_status_config_mismatch_k A handle of another residency, class, scalar, kind or
  *    geometry than the first source, a target neither a source nor empty, or a source cut into
@@ -1352,7 +1363,7 @@ typedef struct usearch_shapes_reshard_plan_finish_t {
     /** Blocking, the default, or deferred. */
     usearch_completion_t completion;
 
-    /** The plan to close; freed by the call, whatever it answers. */
+    /** The plan to close, which only @c usearch_shapes_reshard_plan_free frees. */
     usearch_shapes_reshard_plan_t plan;
 
     /** The @b optional output for what the whole plan did to the graph. */
@@ -1360,17 +1371,27 @@ typedef struct usearch_shapes_reshard_plan_finish_t {
 } usearch_shapes_reshard_plan_finish_t;
 
 /**
- *  @brief Closes and frees @c plan whatever the call answers, reopening every handle it names.
+ *  @brief Closes the rounds of @c plan, reports what the whole plan did and reopens its indexes.
+ *
+ *  A refused call leaves the plan live for another try, as while another call holds the executor.
+ *  One that ran, whatever it answers, leaves a shell that refuses every later call and that
+ *  @c usearch_shapes_reshard_plan_free frees.
  *
  *  The rounds a cancel stopped close as a stop at that barrier would, their verdict reading
  *  stopped; a plan whose entries have not all moved runs no round and reports zeros, every handle
  *  holding what it held when the plan stopped.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A plan opened with another executor; the plan
- *    is still freed.
+ *  - @c usearch_status_invalid_argument_k A finished plan, or one opened with another executor.
+ *  - @c usearch_status_uninitialized_k A @c NULL plan, or one with a closed source or target.
+ *  - @c usearch_status_contended_k Another call holds the executor.
  */
 USEARCH_EXPORT void usearch_shapes_reshard_plan_finish(usearch_shapes_reshard_plan_finish_t* arguments);
+
+/** Frees @c plan, finished or not, and reopens every handle it names if no finish did: what is left
+ *  of its moves and rounds never runs, and what it wrote stands. @c NULL is safe. Waits out the
+ *  calls naming the plan, so never call it from a callback of one. */
+USEARCH_EXPORT void usearch_shapes_reshard_plan_free(usearch_shapes_reshard_plan_t plan);
 
 /** The arguments of @c usearch_shapes_cursor_init. */
 typedef struct usearch_shapes_cursor_init_t {

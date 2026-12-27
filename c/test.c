@@ -741,6 +741,12 @@ static usearch_continuation_t cancel_progress(size_t completed, size_t total, vo
     return usearch_cancel_k;
 }
 
+/** Records its reports and stops the call at the first one alone. */
+static usearch_continuation_t cancel_once(size_t completed, size_t total, void* state) {
+    record_progress(completed, total, state);
+    return ((progress_reports_t const*)state)->calls == 1 ? usearch_cancel_k : usearch_continue_k;
+}
+
 /** Records the first report past the last one recorded, then stops the call there; a report
  *  repeating it runs on. */
 static usearch_continuation_t record_and_cancel(size_t completed, size_t total, void* state) {
@@ -784,8 +790,8 @@ static usearch_continuation_t cancel_on_repeat(size_t completed, size_t total, v
     return usearch_cancel_k;
 }
 
-/** A batch the handler hears about in several steps still lands whole: every step is reported in
- *  order up to the whole batch, and every entry is published. */
+/** A batch the handler hears about in several steps still lands whole, though it asks to stop at
+ *  each: every step is reported in order up to the whole batch, and every entry is published. */
 void test_add_progress(void) {
 
     // A handler asking for four reports hears four, the batch split into nearly equal slices.
@@ -810,7 +816,7 @@ void test_add_progress(void) {
                                    .count = rows_count,
                                    .keys = {keys, sizeof(usearch_key_t)},
                                    .vectors = {data, dimensions * sizeof(float), dimensions, usearch_scalar_f32_k},
-                                   .progress = {record_progress, &reports, steps}});
+                                   .progress = {record_and_cancel, &reports, steps}});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(reports.ascending && reports.calls == steps, __FILE__, __LINE__,
               "Every step must be reported once, in order");
@@ -930,6 +936,7 @@ void test_reshard(size_t const dimensions) {
                                                                               .outcome = &outcome,
                                                                               .plan = plan,
                                                                               .report = &report});
+    usearch_dense_reshard_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(report.reachability.reachable == report.reachability.audited, __FILE__, __LINE__,
               "Every entry must stay reachable after resharding");
@@ -1098,6 +1105,7 @@ void test_reshard_gather(size_t const dimensions) {
                                                                               .outcome = &outcome,
                                                                               .plan = plan,
                                                                               .report = &finished});
+    usearch_dense_reshard_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(finished.changed >= running.changed && finished.changed > 0, __FILE__, __LINE__,
               "The plan must report at least what its calls reported");
@@ -1220,6 +1228,7 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
                                                                             .executor = executor,
                                                                             .outcome = &outcome,
                                                                             .plan = plan});
+    usearch_dense_refine_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_dense_free(planned);
 
@@ -1271,6 +1280,7 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
                                                                             .executor = executor,
                                                                             .outcome = &outcome,
                                                                             .plan = plan});
+    usearch_dense_refine_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_dense_free(resumed_index);
 
@@ -1304,6 +1314,7 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
                                                                             .executor = executor,
                                                                             .outcome = &outcome,
                                                                             .plan = plan});
+    usearch_dense_refine_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_dense_free(first_barrier);
 
@@ -1327,6 +1338,7 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
                                                                             .outcome = &outcome,
                                                                             .plan = plan,
                                                                             .report = &closing});
+    usearch_dense_refine_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(closing.verdict == usearch_refine_stopped_k, __FILE__, __LINE__,
               "A plan finished mid-round must report it stopped");
@@ -1415,6 +1427,7 @@ void test_reshard_cut_plan(size_t const dimensions) {
                                                                               .outcome = &outcome,
                                                                               .plan = plan,
                                                                               .report = &report});
+    usearch_dense_reshard_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(report.reachability.audited == rows_count, __FILE__, __LINE__,
               "The closing health checks must judge every row");
@@ -1573,6 +1586,7 @@ void test_sequence_reshard(void) {
                                                                                     .outcome = &outcome,
                                                                                     .plan = plan,
                                                                                     .report = &finished});
+    usearch_sequence_reshard_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(finished.changed >= running.changed && finished.changed > 0, __FILE__, __LINE__,
               "The plan must report what its calls changed");
@@ -4044,6 +4058,84 @@ void test_geospatial_saves_and_loads_a_file(void) {
     usearch_executor_free(executor);
 }
 
+/** A reshard stopped once, at its first report, has moved every entry and reports no more, though
+ *  the shard holding a chain of observations is still moving after the shards of five are done. */
+char const* test_geospatial_reshard_moves_every_shard(usearch_residency_t const residency) {
+    enum { chained_k = 4000, scattered_k = 15 };
+    bool const hosted = residency == usearch_residency_ram_k;
+    usearch_outcome_t outcome = {0};
+    size_t devices_count = 0;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices_count = &devices_count});
+    if (!hosted && !devices_count) return no_gpu_device_k;
+    int32_t const devices[3] = {0, 0, 0};
+    static usearch_geospatial_observation_t observations[chained_k];
+    static usearch_key_t keys[chained_k + scattered_k];
+    for (size_t entry = 0; entry != chained_k; ++entry) observations[entry] = observed_at(0.0005 * entry, 0, NAN);
+    for (size_t entry = 0; entry != chained_k + scattered_k; ++entry) keys[entry] = key_of(entry);
+
+    // Three shards of five entries, a lone long one, then the targets: one on RAM, two on GPUs.
+    usearch_geospatial_index_t indexes[4] = {0};
+    for (size_t which = 0; which != 4; ++which) {
+        usearch_vram_options_t const vram = {.devices = devices, .devices_count = which == 1 ? 1 : 3};
+        if (hosted)
+            usearch_geospatial_init_ram(&(usearch_geospatial_init_ram_t) {.index = &indexes[which],
+                                                                          .outcome = &outcome,
+                                                                          .shard_capacity = which ? chained_k : 5});
+        else
+            usearch_geospatial_init_vram(
+                &(usearch_geospatial_init_vram_t) {.index = &indexes[which], .outcome = &outcome, .vram = vram});
+        if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+        if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    }
+    usearch_executor_t executor = NULL;
+    if (hosted) executor = create_executor(ram_test_threads_k);
+    else
+        usearch_executor_for_vram(&(usearch_executor_for_vram_t) {.executor = &executor,
+                                                                  .outcome = &outcome,
+                                                                  .vram = {.devices = devices, .devices_count = 1}});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    for (size_t which = 0; which != 2; ++which) {
+        usearch_geospatial_insert(
+            &(usearch_geospatial_insert_t) {.index = indexes[which],
+                                            .executor = executor,
+                                            .outcome = &outcome,
+                                            .count = which ? chained_k : scattered_k,
+                                            .keys = {which ? keys : keys + chained_k, sizeof(usearch_key_t)},
+                                            .observations = observations});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    }
+
+    progress_reports_t reports = {0, 0, 0, true};
+    usearch_geospatial_reshard_plan_t plan = NULL;
+    usearch_geospatial_reshard(&(usearch_geospatial_reshard_t) {.sources = indexes,
+                                                                .sources_count = 2,
+                                                                .targets = indexes + 2,
+                                                                .targets_count = hosted ? 1 : 2,
+                                                                .executor = executor,
+                                                                .outcome = &outcome,
+                                                                .plan = &plan,
+                                                                .progress = {cancel_once, &reports}});
+    expect_at(outcome.status == usearch_status_cancelled_k, __FILE__, __LINE__, "The closing round hears a cancel");
+    expect_at(reports.calls == 1, __FILE__, __LINE__, "A handler hears no report past its cancel");
+    usearch_geospatial_reshard_plan_free(plan);
+    size_t sizes[4] = {0};
+    for (size_t which = 0; which != 4; ++which) {
+        usearch_geospatial_index_description_t description = {0};
+        usearch_geospatial_describe(&(usearch_geospatial_describe_t) {.index = indexes[which],
+                                                                      .executor = executor,
+                                                                      .outcome = &outcome,
+                                                                      .description = &description});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        sizes[which] = description.size;
+        usearch_geospatial_free(indexes[which]);
+    }
+    expect_at(!sizes[0] && !sizes[1] && sizes[2] + sizes[3] == chained_k + scattered_k, __FILE__, __LINE__,
+              "A cancelled reshard leaves no entry in its sources");
+    usearch_executor_free(executor);
+    return NULL;
+}
+
 /** Shapes and geospatial reshard and refine alike: one index gathers another of its geometry, which
  *  ends empty and live, and refuses one of another, and a one-shot refine after it leaves every
  *  entry of the gathered index reachable. */
@@ -4117,6 +4209,27 @@ void test_shapes_and_geospatial_reshard(void) {
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(shapes_description.size == 0 && shapes_description.total_points == 0, __FILE__, __LINE__,
               "The other source must end empty, its points counted where they landed");
+    usearch_shapes_reshard_plan_t plan = NULL;
+    usearch_shapes_reshard(&(usearch_shapes_reshard_t) {.sources_count = 1,
+                                                        .sources = &shapes[0],
+                                                        .targets_count = 1,
+                                                        .targets = &shapes[1],
+                                                        .executor = executor,
+                                                        .outcome = &outcome,
+                                                        .plan = &plan});
+    usearch_shapes_reshard_plan_free(plan);
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    size_t total_points[2] = {0};
+    for (size_t which = 0; which != 2; ++which) {
+        usearch_shapes_describe(&(usearch_shapes_describe_t) {.index = shapes[which],
+                                                              .executor = executor,
+                                                              .outcome = &outcome,
+                                                              .description = &shapes_description});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        total_points[which] = shapes_description.total_points;
+    }
+    expect_at(total_points[0] == 0 && total_points[1] == 2 * entries_per_index * points_per_shape, __FILE__, __LINE__,
+              "A plan freed unfinished must count the points it moved where they landed");
     for (size_t which = 0; which != 3; ++which) usearch_shapes_free(shapes[which]);
 
     // Observations scattered over a city, a few hundred metres apart.
@@ -4184,6 +4297,13 @@ void test_shapes_and_geospatial_reshard(void) {
         usearch_##family##_index_t also_empty, usearch_executor_t executor, usearch_executor_t other_executor) {    \
         typedef usearch_##family##_index_t index_t;                                                                 \
         usearch_outcome_t outcome = {0};                                                                            \
+        usearch_arena_t const arena = create_arena(executor);                                                       \
+        usearch_bytes_view_t monolith = {0};                                                                        \
+        usearch_##family##_save_buffer_t save = {.index = full,                                                     \
+                                                 .executor = executor,                                              \
+                                                 .outcome = &outcome,                                               \
+                                                 .monolith = &monolith,                                             \
+                                                 .arena = arena};                                                   \
         size_t const full_size = family##_size_of(full, executor),                                                  \
                      also_full_size = family##_size_of(also_full, executor);                                        \
         index_t const fulls[2] = {full, also_full}, empties[2] = {empty, also_empty};                               \
@@ -4240,25 +4360,43 @@ void test_shapes_and_geospatial_reshard(void) {
         usearch_##family##_reshard(&call);                                                                          \
         expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,                          \
                   "A live plan refuses another executor");                                                          \
+        usearch_##family##_save_buffer(&save);                                                                      \
+        expect_at(outcome.status == usearch_status_contended_k, __FILE__, __LINE__,                                 \
+                  "A live reshard plan refuses a save of its target");                                              \
+        char const path[] = "usearch-test-c-refused.safegraphs";                                                    \
+        usearch_##family##_save(&(usearch_##family##_save_t) {.index = full,                                        \
+                                                              .executor = executor,                                 \
+                                                              .outcome = &outcome,                                  \
+                                                              .path = {(uint8_t const*)path, sizeof(path) - 1}});   \
+        expect_at(outcome.status == usearch_status_contended_k && !file_exists(path), __FILE__, __LINE__,           \
+                  "A live reshard plan refuses a file of its target, and writes none");                             \
         usearch_##family##_reshard_plan_finish(                                                                     \
             &(usearch_##family##_reshard_plan_finish_t) {.executor = other_executor,                                \
                                                          .outcome = &outcome,                                       \
                                                          .plan = plan});                                            \
         expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,                          \
                   "A finish refuses another executor");                                                             \
+        usearch_##family##_reshard_plan_finish_t finish = {.outcome = &outcome, .plan = plan};                      \
+        finish.executor = call.executor = executor;                                                                 \
+        usearch_##family##_reshard_plan_finish(&finish);                                                            \
+        expect_at(!outcome.message, __FILE__, __LINE__, "A refused finish leaves its plan live");                   \
+        usearch_##family##_reshard_plan_finish(&finish);                                                            \
+        expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,                          \
+                  "A finished plan refuses a second finish");                                                       \
+        usearch_##family##_reshard(&call);                                                                          \
+        expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,                          \
+                  "A finished plan refuses to continue");                                                           \
+        usearch_##family##_reshard_plan_free(plan);                                                                 \
         plan = NULL;                                                                                                \
         usearch_##family##_reshard_plan_finish(                                                                     \
             &(usearch_##family##_reshard_plan_finish_t) {.executor = executor, .outcome = &outcome, .plan = plan}); \
         expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,                             \
                   "A finish refuses a NULL plan");                                                                  \
-        call.executor = executor;                                                                                   \
         usearch_##family##_reshard(&call);                                                                          \
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;                              \
         if (!expect_at(plan != NULL, __FILE__, __LINE__, "A finished plan must reopen its handles for the next"))   \
             return;                                                                                                 \
-        usearch_##family##_reshard_plan_finish(                                                                     \
-            &(usearch_##family##_reshard_plan_finish_t) {.executor = executor, .outcome = &outcome, .plan = plan}); \
-        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;                              \
+        usearch_##family##_reshard_plan_free(plan);                                                                 \
                                                                                                                     \
         usearch_##family##_refine_plan_t refine_plan = NULL;                                                        \
         usearch_##family##_refine(                                                                                  \
@@ -4289,6 +4427,10 @@ void test_shapes_and_geospatial_reshard(void) {
                                                                                           .plan = refine_plan});    \
         expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,                          \
                   "A refine finish refuses another index");                                                         \
+        usearch_##family##_refine_plan_free(refine_plan);                                                           \
+        usearch_##family##_save_buffer(&save);                                                                      \
+        expect_at(!outcome.message, __FILE__, __LINE__, "A freed refine plan reopens its index");                   \
+        usearch_arena_free(arena);                                                                                  \
                                                                                                                     \
         expect_at(family##_size_of(full, executor) == full_size &&                                                  \
                       family##_size_of(also_full, executor) == also_full_size &&                                    \
@@ -4356,6 +4498,7 @@ void test_shapes_and_geospatial_reshard(void) {
                                                                                             .outcome = &outcome,   \
                                                                                             .plan = plan,          \
                                                                                             .report = &report});   \
+        usearch_##family##_reshard_plan_free(plan);                                                                \
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;                             \
         expect_at(report.reachability.audited == entries, __FILE__, __LINE__,                                      \
                   "The closing health checks must judge every entry");                                             \
@@ -4553,6 +4696,16 @@ char const* test_geospatial_vram(void) {
                       matches.scores[row * 2] < 1e-3 && matches.scores[row * 2 + 1] > 60,
                   __FILE__, __LINE__, "An observation finds itself first, at zero metres");
     }
+    progress_reports_t reports = {0, 0, 0, true};
+    search.progress = (usearch_progress_t) {record_progress, &reports, 1};
+    usearch_geospatial_search(&search);
+    expect_at(outcome.status == usearch_status_success_k && reports.calls == 1 && reports.completed == 4, __FILE__,
+              __LINE__, "A GPU search reports its whole batch");
+    search.progress.callback = cancel_progress;
+    usearch_geospatial_search(&search);
+    expect_at(outcome.status == usearch_status_cancelled_k && !matches.keys, __FILE__, __LINE__,
+              "A GPU search stopped by its handler hands out no matches");
+    search.progress = (usearch_progress_t) {0};
     search.relation = usearch_geospatial_relation_visible_k;
     usearch_geospatial_search(&search);
     expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
@@ -4587,19 +4740,28 @@ char const* test_geospatial_vram(void) {
         search.arena = arena;
 
         usearch_matches_tape_view_t report = {0};
-        usearch_geospatial_within(&(usearch_geospatial_within_t) {.index = index,
-                                                                  .executor = executor,
-                                                                  .outcome = &outcome,
-                                                                  .count = 4,
-                                                                  .queries = observations,
-                                                                  .relation = usearch_geospatial_relation_near_k,
-                                                                  .tolerance = {.metres = 5},
-                                                                  .matches = &report,
-                                                                  .written = &written,
-                                                                  .arena = placed});
+        reports = (progress_reports_t) {0, 0, 0, true};
+        usearch_geospatial_within_t within = {.index = index,
+                                              .executor = executor,
+                                              .outcome = &outcome,
+                                              .count = 4,
+                                              .queries = observations,
+                                              .relation = usearch_geospatial_relation_near_k,
+                                              .tolerance = {.metres = 5},
+                                              .matches = &report,
+                                              .written = &written,
+                                              .arena = placed,
+                                              .progress = {record_progress, &reports, 1}};
+        usearch_geospatial_within(&within);
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(reports.calls == 1 && reports.completed == 4, __FILE__, __LINE__,
+                  "A GPU containment walk reports its whole batch");
         expect_at(written == 4 && report.keys && (!hosted || value_of(report.keys[report.offsets[3]]) == 3), __FILE__,
                   __LINE__, "A containment walk lands its report in the arena");
+        within.progress.callback = cancel_progress;
+        usearch_geospatial_within(&within);
+        expect_at(outcome.status == usearch_status_cancelled_k && !report.keys && !written, __FILE__, __LINE__,
+                  "A GPU containment walk stopped by its handler hands out no matches");
         usearch_arena_free(placed);
     }
 
@@ -5256,6 +5418,7 @@ char const* test_nvme_load(size_t const dimensions) {
         return NULL;
     usearch_dense_reshard_plan_finish(
         &(usearch_dense_reshard_plan_finish_t) {.executor = storage, .outcome = &outcome, .plan = recut});
+    usearch_dense_reshard_plan_free(recut);
     if (!expect_at(outcome.status == usearch_status_cancelled_k || !outcome.message, __FILE__, __LINE__,
                    outcome.message))
         return NULL;
@@ -5304,6 +5467,7 @@ char const* test_nvme_load(size_t const dimensions) {
     expect_at(outcome.status == usearch_status_cancelled_k, __FILE__, __LINE__, "A cancelled refine must say so");
     usearch_dense_refine_plan_finish(&(
         usearch_dense_refine_plan_finish_t) {.index = loaded, .executor = storage, .outcome = &outcome, .plan = plan});
+    usearch_dense_refine_plan_free(plan);
     expect_at(outcome.status == usearch_status_cancelled_k, __FILE__, __LINE__,
               "A pass finished before its end must say so");
     expect_at(file_exists(new_parts[0]) && !file_exists(new_parts[1]), __FILE__, __LINE__,
@@ -5371,8 +5535,9 @@ char const* test_nvme_load(size_t const dimensions) {
                                                                             .executor = storage,
                                                                             .outcome = &outcome,
                                                                             .plan = open_plan});
+    usearch_dense_refine_plan_free(open_plan);
     expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
-              "Finishing a plan of a closed writer refuses, freeing the plan");
+              "A plan of a closed writer refuses to finish");
     usearch_dense_load_nvme(&(
         usearch_dense_load_nvme_t) {.index = &second, .executor = storage, .outcome = &outcome, .path = manifest_view});
     expect_at(!outcome.message, __FILE__, __LINE__, "The plan's end releases the closed writer's manifest");
@@ -6451,8 +6616,9 @@ void test_close_under_open_plans(void) {
                                                                             .executor = executor,
                                                                             .outcome = &outcome,
                                                                             .plan = refine_plan});
+    usearch_dense_refine_plan_free(refine_plan);
     expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
-              "Finishing a plan of a closed index refuses, freeing the plan");
+              "A plan of a closed index refuses to finish");
     usearch_dense_free(refined);
 
     usearch_dense_index_t const source = create_filled_index(rows, executor);
@@ -6471,8 +6637,9 @@ void test_close_under_open_plans(void) {
     usearch_dense_close(target);
     usearch_dense_reshard_plan_finish(
         &(usearch_dense_reshard_plan_finish_t) {.executor = executor, .outcome = &outcome, .plan = reshard_plan});
+    usearch_dense_reshard_plan_free(reshard_plan);
     expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
-              "Finishing a reshard holding a closed index refuses, freeing the plan");
+              "A reshard holding a closed index refuses to finish");
     size_t entries = 0;
     usearch_key_t const first = key_of(0);
     usearch_dense_count(&(usearch_dense_count_t) {.index = source,
@@ -6485,6 +6652,94 @@ void test_close_under_open_plans(void) {
     usearch_dense_free(source);
 
     usearch_arena_free(outputs.arena);
+    usearch_executor_free(executor);
+    free(rows);
+}
+
+/** Opens a refine plan of @p index cancelled at its first barrier, or continues the one in @p plan
+ *  past @p gate, deferred. */
+static void refine_through_plan(usearch_dense_index_t index, usearch_executor_t executor,
+                                usearch_dense_refine_plan_t* plan, gate_t* gate, usearch_outcome_t* outcome) {
+    usearch_dense_refine(
+        &(usearch_dense_refine_t) {.index = index,
+                                   .executor = executor,
+                                   .outcome = outcome,
+                                   .completion = gate ? usearch_completion_deferred_k : usearch_completion_blocking_k,
+                                   .progress = {gate ? hold_until_released : cancel_progress, gate},
+                                   .plan = plan});
+}
+
+/** Inserts the first of @p rows into @p index under @p key, answering whether the index took it. */
+static bool takes_insertion(usearch_dense_index_t index, usearch_executor_t executor, float const* rows, size_t key) {
+    usearch_outcome_t outcome = {0};
+    usearch_key_t const late_key = key_of(key);
+    usearch_dense_reserve(
+        &(usearch_dense_reserve_t) {.index = index, .executor = executor, .outcome = &outcome, .capacity = key + 1});
+    if (outcome.status == usearch_status_success_k)
+        usearch_dense_insert(&(usearch_dense_insert_t) {
+            .index = index,
+            .executor = executor,
+            .outcome = &outcome,
+            .count = 1,
+            .keys = {&late_key, sizeof(usearch_key_t)},
+            .vectors = {rows, deferred_dimensions * sizeof(float), deferred_dimensions, usearch_scalar_f32_k}});
+    return outcome.status == usearch_status_success_k;
+}
+
+/** A finish on an executor another call holds is refused and leaves its plan live; one that runs
+ *  reopens the index and leaves a plan that refuses every call but its free. A free drops a
+ *  half-finished plan, waiting out a deferred call that continues it. */
+void test_refused_finish_and_plan_free(void) {
+    float* const rows = create_vectors(deferred_rows, deferred_dimensions);
+    usearch_executor_t const executor = create_executor(1);
+    usearch_dense_index_t const index = create_filled_index(rows, executor);
+    usearch_outcome_t outcome = {0}, continued = {0};
+    usearch_dense_refine_plan_t plan = NULL;
+    refine_through_plan(index, executor, &plan, NULL, &outcome);
+    if (!expect_at(plan != NULL, __FILE__, __LINE__, "A cancelled refine keeps its plan open")) return;
+    expect_at(!takes_insertion(index, executor, rows, deferred_rows), __FILE__, __LINE__,
+              "A live plan holds its index closed");
+
+    usearch_dense_refine_plan_finish_t finish = {.index = index,
+                                                 .executor = executor,
+                                                 .outcome = &outcome,
+                                                 .plan = plan};
+    gate_t gate = {0, 0};
+    refine_through_plan(index, executor, &plan, &gate, &continued);
+    // The stand-in runs the call inline, so nothing holds its executor here
+    if (usearch_outcome_status(&continued) == usearch_status_deferred_k) {
+        expect_at(entered_soon(&gate), __FILE__, __LINE__, "A deferred refine reaches its handler");
+        usearch_dense_refine_plan_finish(&finish);
+        expect_at(outcome.status == usearch_status_contended_k, __FILE__, __LINE__,
+                  "A finish is refused while another call holds the executor");
+        raise_test_flag(&gate.released);
+    }
+    expect_at(usearch_outcome_wait(&continued) == usearch_status_success_k, __FILE__, __LINE__,
+              "A refused finish leaves the call continuing the plan alone");
+    finish.completion = usearch_completion_deferred_k;
+    usearch_dense_refine_plan_finish(&finish);
+    expect_at(usearch_outcome_wait(&outcome) == usearch_status_success_k, __FILE__, __LINE__,
+              "The same finish then takes the plan the refused one left live");
+    expect_at(takes_insertion(index, executor, rows, deferred_rows), __FILE__, __LINE__,
+              "A finished plan reopens its index before its free");
+    usearch_dense_refine_plan_finish(&finish);
+    expect_at(usearch_outcome_wait(&outcome) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+              "A second finish is refused");
+    usearch_dense_refine_plan_free(plan);
+
+    plan = NULL;
+    refine_through_plan(index, executor, &plan, NULL, &outcome);
+    gate_t last_gate = {0, 0};
+    refine_through_plan(index, executor, &plan, &last_gate, &continued);
+    raise_test_flag(&last_gate.released);
+    usearch_dense_refine_plan_free(plan);
+    expect_at(usearch_outcome_wait(&continued) == usearch_status_success_k, __FILE__, __LINE__,
+              "A free waits out the deferred call continuing its plan");
+    expect_at(takes_insertion(index, executor, rows, deferred_rows + 1), __FILE__, __LINE__,
+              "A free of an unfinished plan reopens its index");
+    usearch_dense_refine_plan_free(NULL);
+
+    usearch_dense_free(index);
     usearch_executor_free(executor);
     free(rows);
 }
@@ -7737,6 +7992,10 @@ int main(int argc, char* argv[]) {
     finish_test_case(needs_basic);
     start_test_case("test_geospatial_vram");
     finish_test_case(needs_near ? needs_near : test_geospatial_vram());
+    start_test_case("test_geospatial_ram_gather_moves_every_shard");
+    finish_test_case(needs_near ? needs_near : test_geospatial_reshard_moves_every_shard(usearch_residency_ram_k));
+    start_test_case("test_geospatial_vram_cut_moves_every_shard");
+    finish_test_case(needs_near ? needs_near : test_geospatial_reshard_moves_every_shard(usearch_residency_vram_k));
     start_test_case("test_multiply_packed");
     if (!needs_u1x8) test_multiply_packed();
     finish_test_case(needs_u1x8);
@@ -7782,6 +8041,9 @@ int main(int argc, char* argv[]) {
     finish_test_case(needs_workers);
     start_test_case("test_close_under_open_plans");
     if (!needs_bf16) test_close_under_open_plans();
+    finish_test_case(needs_bf16);
+    start_test_case("test_refused_finish_and_plan_free");
+    if (!needs_bf16) test_refused_finish_and_plan_free();
     finish_test_case(needs_bf16);
     start_test_case("test_free_waits_for_call_without_executor");
     if (!needs_workers) test_free_waits_for_call_without_executor();

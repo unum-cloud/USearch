@@ -16,6 +16,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.AfterAll;
@@ -676,12 +678,67 @@ public class DenseIndexTest {
             index.on(POOL).refine(new DenseRefineConfig().plan(plan));
             assertEquals(Phase.DONE, plan.phase().phase());
             assertEquals(2, index.on(POOL).refinePlanFinish(plan).reachability().audited());
-            // The finish freed the plan, so a second one names none.
             assertEquals(
-                    Status.UNINITIALIZED,
+                    Status.INVALID_ARGUMENT,
                     assertThrows(USearchException.class, () -> index.on(POOL).refinePlanFinish(plan))
                             .status());
         }
+    }
+
+    @Test
+    public void refusedAndDroppedPlansReopenTheirIndex() throws InterruptedException {
+        try (DenseIndex index = populated()) {
+            index.on(POOL).reserve(8);
+            DenseRefinePlan plan = new DenseRefinePlan();
+            index.on(POOL).refine(new DenseRefineConfig().plan(plan));
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch released = new CountDownLatch(1);
+            Thread holding = new Thread(() -> index.on(POOL)
+                    .refine(new DenseRefineConfig().plan(plan).progress((completed, total) -> {
+                        entered.countDown();
+                        try {
+                            return released.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException stopped) {
+                            return false;
+                        }
+                    })));
+            holding.start();
+            entered.await();
+            assertEquals(
+                    Status.CONTENDED,
+                    assertThrows(USearchException.class, () -> index.on(POOL).refinePlanFinish(plan))
+                            .status());
+            released.countDown();
+            holding.join();
+            index.on(POOL).refinePlanFinish(plan);
+            Key[] keys = {Key.of(30)};
+            RowsView vectors = RowsView.of(new float[] {1, 1}, 2);
+            index.on(POOL).insert(keys, vectors);
+
+            stopDropped(index);
+            Status reopened = Status.CONTENDED;
+            for (int attempt = 0; attempt != 100 && reopened == Status.CONTENDED; ++attempt) {
+                System.gc();
+                Thread.sleep(10);
+                try {
+                    index.on(POOL).insert(keys, vectors);
+                    reopened = Status.SUCCESS;
+                } catch (USearchException refused) {
+                    reopened = refused.status();
+                }
+            }
+            assertEquals(Status.SUCCESS, reopened);
+        }
+    }
+
+    /** Stops a plan nothing references once this frame returns. */
+    private static void stopDropped(DenseIndex index) {
+        DenseRefineConfig config =
+                new DenseRefineConfig().plan(new DenseRefinePlan()).progress((completed, total) -> false);
+        assertEquals(
+                Status.CANCELLED,
+                assertThrows(USearchException.class, () -> index.on(POOL).refine(config))
+                        .status());
     }
 
     @Test

@@ -223,7 +223,8 @@ Each call answers a `DenseRefineReport`: the entries re-selected and changed, th
 A caller loops until the `verdict` is no longer "improved".
 
 A `DenseRefinePlan` keeps one root across rounds: each `refine` naming it runs the next round, its `phase` names where the last call stopped, and a receiver's `refinePlanFinish(plan)` closes it with the whole plan's report, as `reshardPlanFinish(plan)` closes a `DenseReshardPlan`.
-The index admits no insertion and no save while a plan lives, and nothing finishes a plan for you: one dropped unfinished leaks and keeps its indexes closed.
+The index admits no insertion and no save until that finish, or until the collector frees a plan dropped unfinished.
+A finish refused by a busy executor leaves the plan live for another try.
 
 ```js
 const plan = new usearch.DenseRefinePlan();

@@ -362,17 +362,14 @@ typedef struct On {
     Executor* executor;
 } On;
 
-/** What every refine and reshard plan starts with: where the last call naming it stopped, and the
- *  executor it was opened with, held until its finish and finishing a plan dropped unfinished. */
+/** What every refine and reshard plan starts with: where the last call naming it stopped, the
+ *  executor it was opened with, held until the plan is freed, and the call opening it, if any. */
 typedef struct usearch_py_plan_t {
     PyObject ob_base;
     usearch_phase_progress_t progress;
     Executor* executor;
+    struct usearch_py_call_t* opener;
 } usearch_py_plan_t;
-
-/** Records the executor of @p receiver as the one @p plan was opened with, as its first call opens
- *  it. */
-void usearch_py_plan_open(usearch_py_plan_t* plan, usearch_py_receiver_t const* receiver);
 
 /** The verbs the receivers over one index type offer, which @c On and @c DeferredOn look up by the
  *  type of the index they hold, so one receiver type serves every modality. */
@@ -459,6 +456,13 @@ typedef struct usearch_py_call_t {
     /** The verb's C arguments, followed by any outputs @c answer converts. */
     uint64_t arguments[usearch_py_arguments_words_k];
 } usearch_py_call_t;
+
+/** Holds @p plan in @p call once no call is opening it; 0, or -1 with an exception set until then,
+ *  as the call opening a plan writes its handle until it is final. */
+int usearch_py_plan_hold(usearch_py_call_t* call, usearch_py_plan_t* plan);
+
+/** Lets @p call open the plan it holds on the executor of @p receiver. */
+void usearch_py_plan_open(usearch_py_call_t* call, usearch_py_receiver_t const* receiver);
 
 /** A call a @c DeferredOn submitted, the object its allocation, so nothing it passes ever moves. */
 typedef struct Deferred {

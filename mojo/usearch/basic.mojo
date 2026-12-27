@@ -178,7 +178,7 @@ struct TapeEntries[dtype: DType, origin: ImmOrigin, width: Int = 1](Movable, Siz
 
     Parameters:
         dtype: The element type each entry is read as.
-        origin: The arena the entries live in and the executor that made it, both held by this result.
+        origin: The arena the entries live in, held by this result.
         width: Scalars per element: one for a sequence's bytes, three for a shape's points.
     """
 

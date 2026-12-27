@@ -283,7 +283,8 @@ while receiver.refine(DenseRefineConfig { expansion_factor: 128, ..DenseRefineCo
 
 On a loaded NVMe handle `memory_limit` bounds the bytes a round holds for the one part it rewrites: zero rounds the part in RAM, and a smaller budget streams its rounds from the drives.
 
-A `DenseRefinePlan` from `index.refine_plan()` holds a round across calls and never outlives the index: a stop leaves it live, the next call holding it continues where it stopped, `phase` reports the `Phase` the call stopped in, and `refine_plan_finish` closes it.
+A `DenseRefinePlan` from `index.refine_plan()` holds a round across calls and never outlives the index or an executor a call ran it on: a stop leaves it live, the next call holding it continues where it stopped, `phase` reports the `Phase` the call stopped in, and `refine_plan_finish` closes it.
+A finish refused while another call holds the executor leaves the plan live, and its drop frees it, finished or not.
 
 ```rust
 let (mut plan, mut phase) = (index.refine_plan(), PhaseProgress::default());
@@ -296,7 +297,7 @@ while let Err(failure) = receiver.refine(DenseRefineConfig {
     assert_eq!(failure.status, Status::Cancelled);
     println!("stopped in {} at {} of {}", phase.phase, phase.completed, phase.total);
 }
-let report = receiver.refine_plan_finish(plan)?;
+let report = receiver.refine_plan_finish(&mut plan)?;
 ```
 
 A deferred call owns the plan it holds rather than referencing it, and `wait_with_inputs` hands the plan back beside the answer.

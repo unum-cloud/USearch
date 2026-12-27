@@ -225,6 +225,9 @@ typedef struct usearch_js_call_t {
      *  call without one, and for a blocking one, which answers before any later call. */
     uint64_t generation;
 
+    /** The plan no other call may name until this one opened it or is final; @c NULL for none. */
+    struct usearch_js_plan_t* opens;
+
     /** Heap blocks the call reads or writes, freed once it is final. */
     void* owned[usearch_js_owned_k];
 
@@ -312,10 +315,11 @@ typedef struct usearch_js_index_call_t {
     usearch_nvme_options_t nvme;
 } usearch_js_index_call_t;
 
-/** A plan's storage, which the library writes in place: its handle, and where it stopped. */
+/** A plan's storage, which the library writes in place, and what an open plan reads until the
+ *  collector frees it, finished or not. */
 typedef struct usearch_js_plan_t {
 
-    /** The refine plan a refine opened; @c NULL before the first call and once finished. */
+    /** The refine plan a refine opened; @c NULL before. */
     union {
         usearch_dense_refine_plan_t dense;
         usearch_sequence_refine_plan_t sequence;
@@ -323,7 +327,7 @@ typedef struct usearch_js_plan_t {
         usearch_geospatial_refine_plan_t geospatial;
     } refine;
 
-    /** The reshard plan a reshard opened; @c NULL before the first call and once finished. */
+    /** The reshard plan a reshard opened; @c NULL before. */
     union {
         usearch_dense_reshard_plan_t dense;
         usearch_sequence_reshard_plan_t sequence;
@@ -333,6 +337,15 @@ typedef struct usearch_js_plan_t {
 
     /** Where the last call stopped. */
     usearch_phase_progress_t progress;
+
+    /** Frees whichever handle the first call named; @c NULL before it and once freed. */
+    void (*release)(struct usearch_js_plan_t* plan);
+
+    /** Strong references to the executor and the indexes the plan is opened over. */
+    usearch_js_held_t held;
+
+    /** The call opening the plan, until that call is released. */
+    usearch_js_call_t* opener;
 } usearch_js_plan_t;
 
 /** Where a load reads its checkpoint from. */
@@ -655,8 +668,21 @@ usearch_js_index_call_t* usearch_js_index_open(napi_env env, napi_value const* a
                                                usearch_js_index_call_t* local, usearch_executor_t* executor,
                                                usearch_completion_t* completion);
 
-/** Reads the @c ArrayBuffer a plan lives in; an absent one reads as @c NULL. */
-bool usearch_js_plan_from_value(napi_env env, napi_value value, usearch_js_plan_t** plan);
+/** Reads the plan a call names, whose handle @p release frees; an absent one reads as @c NULL, and
+ *  one another call is still opening is refused as contended. */
+bool usearch_js_plan_from_value(napi_env env, napi_value value, void (*release)(usearch_js_plan_t*),
+                                usearch_js_plan_t** plan);
+
+/** Holds the executor and the indexes in @p slots, which @p call opens a fresh @p plan over. */
+bool usearch_js_plan_open(napi_env env, usearch_js_plan_t* plan, usearch_js_slots_t const* slots,
+                          usearch_js_call_t* call);
+
+/** <tt>plan()</tt> → the opaque storage of a refine or a reshard plan. */
+napi_value usearch_js_index_plan(napi_env env, napi_callback_info info);
+
+/** <tt>planProgress(plan)</tt> → @c {phase, ordinal, completed, total}, where the plan's last call
+ *  stopped, the phase by its canonical name. */
+napi_value usearch_js_index_plan_progress(napi_env env, napi_callback_info info);
 
 /** Reads the length of an array of indexes, or throws naming @p field. */
 bool usearch_js_handles_count(napi_env env, napi_value value, char const* field, uint32_t* count);

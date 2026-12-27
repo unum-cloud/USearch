@@ -359,6 +359,10 @@ struct Symbols:
     """`usearch_dense_cursor_next`."""
     var dense_cursor_free: Release
     """`usearch_dense_cursor_free`."""
+    var dense_refine_plan_free: Release
+    """`usearch_dense_refine_plan_free`."""
+    var dense_reshard_plan_free: Release
+    """`usearch_dense_reshard_plan_free`."""
     var dense_search_stream_init: DenseSearchStreamInit
     """`usearch_dense_search_stream_init`."""
     var dense_search_stream_next: DenseSearchStreamNext
@@ -434,6 +438,10 @@ struct Symbols:
     """`usearch_sequence_cursor_next`."""
     var sequence_cursor_free: Release
     """`usearch_sequence_cursor_free`."""
+    var sequence_refine_plan_free: Release
+    """`usearch_sequence_refine_plan_free`."""
+    var sequence_reshard_plan_free: Release
+    """`usearch_sequence_reshard_plan_free`."""
     var sequence_save: SequenceSave
     """`usearch_sequence_save`."""
     var sequence_save_buffer: SequenceSaveBuffer
@@ -497,6 +505,10 @@ struct Symbols:
     """`usearch_shapes_cursor_next`."""
     var shapes_cursor_free: Release
     """`usearch_shapes_cursor_free`."""
+    var shapes_refine_plan_free: Release
+    """`usearch_shapes_refine_plan_free`."""
+    var shapes_reshard_plan_free: Release
+    """`usearch_shapes_reshard_plan_free`."""
     var shapes_save: ShapesSave
     """`usearch_shapes_save`."""
     var shapes_save_buffer: ShapesSaveBuffer
@@ -558,6 +570,10 @@ struct Symbols:
     """`usearch_geospatial_cursor_next`."""
     var geospatial_cursor_free: Release
     """`usearch_geospatial_cursor_free`."""
+    var geospatial_refine_plan_free: Release
+    """`usearch_geospatial_refine_plan_free`."""
+    var geospatial_reshard_plan_free: Release
+    """`usearch_geospatial_reshard_plan_free`."""
     var geospatial_save: GeospatialSave
     """`usearch_geospatial_save`."""
     var geospatial_save_buffer: GeospatialSaveBuffer
@@ -648,6 +664,8 @@ struct Symbols:
         self.dense_cursor_init = _resolve[DenseCursorInit](handle, "usearch_dense_cursor_init")
         self.dense_cursor_next = _resolve[DenseCursorNext](handle, "usearch_dense_cursor_next")
         self.dense_cursor_free = _resolve[Release](handle, "usearch_dense_cursor_free")
+        self.dense_refine_plan_free = _resolve[Release](handle, "usearch_dense_refine_plan_free")
+        self.dense_reshard_plan_free = _resolve[Release](handle, "usearch_dense_reshard_plan_free")
         self.dense_search_stream_init = _resolve[DenseSearchStreamInit](handle, "usearch_dense_search_stream_init")
         self.dense_search_stream_next = _resolve[DenseSearchStreamNext](handle, "usearch_dense_search_stream_next")
         self.dense_search_stream_free = _resolve[Release](handle, "usearch_dense_search_stream_free")
@@ -693,6 +711,8 @@ struct Symbols:
         self.sequence_cursor_init = _resolve[SequenceCursorInit](handle, "usearch_sequence_cursor_init")
         self.sequence_cursor_next = _resolve[SequenceCursorNext](handle, "usearch_sequence_cursor_next")
         self.sequence_cursor_free = _resolve[Release](handle, "usearch_sequence_cursor_free")
+        self.sequence_refine_plan_free = _resolve[Release](handle, "usearch_sequence_refine_plan_free")
+        self.sequence_reshard_plan_free = _resolve[Release](handle, "usearch_sequence_reshard_plan_free")
         self.sequence_save = _resolve[SequenceSave](handle, "usearch_sequence_save")
         self.sequence_save_buffer = _resolve[SequenceSaveBuffer](handle, "usearch_sequence_save_buffer")
         self.sequence_metadata_read = _resolve[SequenceMetadataRead](handle, "usearch_sequence_metadata_read")
@@ -729,6 +749,8 @@ struct Symbols:
         self.shapes_cursor_init = _resolve[ShapesCursorInit](handle, "usearch_shapes_cursor_init")
         self.shapes_cursor_next = _resolve[ShapesCursorNext](handle, "usearch_shapes_cursor_next")
         self.shapes_cursor_free = _resolve[Release](handle, "usearch_shapes_cursor_free")
+        self.shapes_refine_plan_free = _resolve[Release](handle, "usearch_shapes_refine_plan_free")
+        self.shapes_reshard_plan_free = _resolve[Release](handle, "usearch_shapes_reshard_plan_free")
         self.shapes_save = _resolve[ShapesSave](handle, "usearch_shapes_save")
         self.shapes_save_buffer = _resolve[ShapesSaveBuffer](handle, "usearch_shapes_save_buffer")
         self.shapes_metadata_read = _resolve[ShapesMetadataRead](handle, "usearch_shapes_metadata_read")
@@ -764,6 +786,8 @@ struct Symbols:
         self.geospatial_cursor_init = _resolve[GeospatialCursorInit](handle, "usearch_geospatial_cursor_init")
         self.geospatial_cursor_next = _resolve[GeospatialCursorNext](handle, "usearch_geospatial_cursor_next")
         self.geospatial_cursor_free = _resolve[Release](handle, "usearch_geospatial_cursor_free")
+        self.geospatial_refine_plan_free = _resolve[Release](handle, "usearch_geospatial_refine_plan_free")
+        self.geospatial_reshard_plan_free = _resolve[Release](handle, "usearch_geospatial_reshard_plan_free")
         self.geospatial_save = _resolve[GeospatialSave](handle, "usearch_geospatial_save")
         self.geospatial_save_buffer = _resolve[GeospatialSaveBuffer](handle, "usearch_geospatial_save_buffer")
         self.geospatial_metadata_read = _resolve[GeospatialMetadataRead](handle, "usearch_geospatial_metadata_read")

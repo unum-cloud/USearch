@@ -811,49 +811,39 @@ class walk {
 
 /**
  *  @brief A long operation in flight behind @p handle_type_, which its verb opens on the first call
- *      naming it and continues on every later one, until the operation's finish consumes it.
+ *      naming it and continues on every later one, until the operation's finish closes its round.
  *
- *  Nothing finishes it on destruction: a dropped live plan leaks and keeps every handle it names
- *  closed to insertion and saving, as an unfinished plan does in C.
+ *  Destruction frees it through @p free_, finished or not, which reopens every handle it names, so
+ *  it goes before them.
  */
-template <typename handle_type_>
+template <typename handle_type_, void (*free_)(handle_type_)>
 class plan {
   public:
-    plan() noexcept = default;
-    plan(plan&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)), phase_(other.phase_) {}
-    plan& operator=(plan&& other) noexcept {
-        std::swap(handle_, other.handle_);
-        std::swap(phase_, other.phase_);
-        return *this;
-    }
-    plan(plan const&) = delete;
-    plan& operator=(plan const&) = delete;
-
     /** Where the last call naming the plan stopped; @c usearch_phase_name spells its phase. */
     usearch_phase_progress_t phase() const noexcept { return phase_; }
 
-    handle_type_ handle() const noexcept { return handle_; }
+    handle_type_ handle() const noexcept { return owner_.handle(); }
 
     /** The lazy handle field a verb naming the plan opens, continues and leaves. */
-    handle_type_* handle_field() noexcept { return &handle_; }
+    handle_type_* handle_field() noexcept { return owner_.handle_field(); }
 
     /** The progress field a verb naming the plan writes where it stops. */
     usearch_phase_progress_t* phase_field() noexcept { return &phase_; }
 
   private:
-    handle_type_ handle_ = nullptr;
+    owner<handle_type_, free_> owner_;
     usearch_phase_progress_t phase_ {};
 };
 
 /** The handle field of @p live, or @c nullptr when a call names no plan. */
-template <typename handle_type_>
-handle_type_* handle_field_of(plan<handle_type_>* live) noexcept {
+template <typename handle_type_, void (*free_)(handle_type_)>
+handle_type_* handle_field_of(plan<handle_type_, free_>* live) noexcept {
     return live ? live->handle_field() : nullptr;
 }
 
 /** The progress field of @p live, or @c nullptr when a call names no plan. */
-template <typename handle_type_>
-usearch_phase_progress_t* phase_field_of(plan<handle_type_>* live) noexcept {
+template <typename handle_type_, void (*free_)(handle_type_)>
+usearch_phase_progress_t* phase_field_of(plan<handle_type_, free_>* live) noexcept {
     return live ? live->phase_field() : nullptr;
 }
 

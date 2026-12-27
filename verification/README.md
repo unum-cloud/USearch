@@ -29,6 +29,7 @@ One line per model, and a folder holds the variants of one protocol.
 - `dense_vram_index_merge.pml`: the Apple refine merging a re-selected row into the live one.
 - `dense_vram_indexes/`: the sharded CUDA index's batches, load and save, and the await of a search across its shards' streams.
 - `arena_lifetime.pml`: an arena's calls, generation and exports, its free and its executor's free, the same file in every engine.
+- `plan_lifetime.pml`: a refine or reshard plan's deferred call, opening or continuing it, its finishes, its free, and its index's close.
 - `nvme_ring.pml`: the io_uring words of `linux_uring_ring_t` behind the ring engines.
 - `ram_tables.pml`, `ram_tables_growth.pml`: `chunked_multimap`'s probes and its chunk growth.
 
@@ -90,6 +91,11 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - A call advances its arena's generation once, after the export count and the executor's claim admitted it and never on its body's re-hold, and a binding copies an output only under an export, re-reading the generation inside it, or a copy reads the next call's outputs as current: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call takes the arena and an export raises the count each with a sequentially consistent read-modify-write before reading the other's word, or both read the other's from before and the call rewinds outputs the export holds: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call the pool refuses after its claims has advanced the generation without rewinding, which reads earlier results as stale and never as current: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A finish closes its plan's round and frees no plan, and the free closes a round no finish did, so every plan is freed once and every round closed once: [`plan_lifetime.pml`](plan_lifetime.pml).
+- A plan's free waits out the calls naming it before it leaves its index, so a closed index is released once, after its last plan: [`plan_lifetime.pml`](plan_lifetime.pml).
+- A call whose index closes before it counts the new plan frees that plan while still inside the index, which the close releases once the call left: [`plan_lifetime.pml`](plan_lifetime.pml).
+- A call on another executor takes no turns with a plan's finishes, so it compares the executor and never reads the engine's plan: [`plan_lifetime.pml`](plan_lifetime.pml).
+- An owner reads its plan's slot only once the call opening the plan is final, or it leaks the plan: [`plan_lifetime.pml`](plan_lifetime.pml).
 
 ## What Is Not Covered
 

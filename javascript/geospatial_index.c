@@ -543,6 +543,10 @@ static napi_value usearch_js_geospatial_insert(napi_env env, napi_callback_info 
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
+static void usearch_js_geospatial_refine_plan_release(usearch_js_plan_t* plan) {
+    usearch_geospatial_refine_plan_free(plan->refine.geospatial);
+}
+
 /** <tt>refine(executor, completion, expansion, memoryLimit, stats, plan)</tt> → what the round did
  *  to the graph; a @p plan continues across calls until it is finished. */
 static napi_value usearch_js_geospatial_refine(napi_env env, napi_callback_info info) {
@@ -554,10 +558,12 @@ static napi_value usearch_js_geospatial_refine(napi_env env, napi_callback_info 
         index ? usearch_js_index_open(env, arguments, &local, &refine.executor, &refine.completion) : NULL;
     if (!call) return NULL;
     usearch_js_plan_t* plan = NULL;
+    usearch_js_slots_t const opened = {.receiver = self, .executor = arguments[0]};
     if (!usearch_js_size_from_value(env, arguments[2], "expansionFactor", &refine.refine.expansion_factor) ||
         !usearch_js_size_from_value(env, arguments[3], "memoryLimit", &refine.refine.memory_limit) ||
         !usearch_js_stats_from_value(env, arguments[4], &call->header, &refine.stats) ||
-        !usearch_js_plan_from_value(env, arguments[5], &plan)) {
+        !usearch_js_plan_from_value(env, arguments[5], usearch_js_geospatial_refine_plan_release, &plan) ||
+        (plan && !plan->refine.geospatial && !usearch_js_plan_open(env, plan, &opened, &call->header))) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -575,8 +581,8 @@ static napi_value usearch_js_geospatial_refine(napi_env env, napi_callback_info 
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>refinePlanFinish(executor, completion, plan)</tt> → what the whole plan did to the graph,
- *  closing and freeing it whatever the call answers. */
+/** <tt>refinePlanFinish(executor, completion, plan)</tt> → what the whole plan did to the graph;
+ *  a refused call leaves the plan live for another try. */
 static napi_value usearch_js_geospatial_refine_plan_finish(napi_env env, napi_callback_info info) {
     napi_value arguments[3], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 3, arguments, &self);
@@ -586,18 +592,16 @@ static napi_value usearch_js_geospatial_refine_plan_finish(napi_env env, napi_ca
         index ? usearch_js_index_open(env, arguments, &local, &finish.executor, &finish.completion) : NULL;
     if (!call) return NULL;
     usearch_js_plan_t* plan = NULL;
-    if (!usearch_js_plan_from_value(env, arguments[2], &plan)) {
+    if (!usearch_js_plan_from_value(env, arguments[2], usearch_js_geospatial_refine_plan_release, &plan)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0], .plan = arguments[2]};
     call->header.finish = usearch_js_finish_report;
     finish.outcome = &call->header.outcome;
     finish.report = &call->report;
     if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
-    // The library frees the plan whatever the call answers.
     finish.plan = plan ? plan->refine.geospatial : NULL;
-    if (plan) plan->refine.geospatial = NULL;
     usearch_geospatial_refine_plan_finish(&finish);
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
@@ -744,6 +748,10 @@ static napi_value usearch_js_geospatial_sample(napi_env env, napi_callback_info 
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
+static void usearch_js_geospatial_reshard_plan_release(usearch_js_plan_t* plan) {
+    usearch_geospatial_reshard_plan_free(plan->reshard.geospatial);
+}
+
 /** <tt>reshard(executor, completion, sources, targets, seed, expansion, memoryLimit, stats, plan)</tt>
  *  → what the closing rounds did to the graph; the call copies the handles before it starts. */
 static napi_value usearch_js_geospatial_reshard(napi_env env, napi_callback_info info) {
@@ -757,6 +765,7 @@ static napi_value usearch_js_geospatial_reshard(napi_env env, napi_callback_info
     uint32_t sources_count = 0, targets_count = 0;
     size_t seed = 0;
     usearch_js_plan_t* plan = NULL;
+    usearch_js_slots_t const opened = {.executor = arguments[0], .sources = arguments[2], .targets = arguments[3]};
     usearch_js_addon_t* addon = NULL;
     napi_get_instance_data(env, (void**)&addon);
     bool const counted = addon && usearch_js_handles_count(env, arguments[2], "sources", &sources_count) &&
@@ -774,7 +783,8 @@ static napi_value usearch_js_geospatial_reshard(napi_env env, napi_callback_info
         !usearch_js_size_from_value(env, arguments[5], "expansionFactor", &reshard.refine.expansion_factor) ||
         !usearch_js_size_from_value(env, arguments[6], "memoryLimit", &reshard.refine.memory_limit) ||
         !usearch_js_stats_from_value(env, arguments[7], &call->header, &reshard.stats) ||
-        !usearch_js_plan_from_value(env, arguments[8], &plan)) {
+        !usearch_js_plan_from_value(env, arguments[8], usearch_js_geospatial_reshard_plan_release, &plan) ||
+        (plan && !plan->reshard.geospatial && !usearch_js_plan_open(env, plan, &opened, &call->header))) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -798,28 +808,27 @@ static napi_value usearch_js_geospatial_reshard(napi_env env, napi_callback_info
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>reshardPlanFinish(executor, completion, plan, sources, targets)</tt> → what the plan did.
- *  It closes and frees the plan whatever the call answers and keeps the indexes it names alive. */
+/** <tt>reshardPlanFinish(executor, completion, plan)</tt> → what the plan did; a refused call leaves
+ *  the plan live for another try. */
 static napi_value usearch_js_geospatial_reshard_plan_finish(napi_env env, napi_callback_info info) {
-    napi_value arguments[5], deferred = NULL;
+    napi_value arguments[3], deferred = NULL;
     usearch_js_index_call_t local;
     usearch_geospatial_reshard_plan_finish_t finish = {0};
-    if (!usearch_js_static_arguments(env, info, 5, arguments)) return NULL;
+    if (!usearch_js_static_arguments(env, info, 3, arguments)) return NULL;
     usearch_js_index_call_t* const call = usearch_js_index_open(env, arguments, &local, &finish.executor,
                                                                 &finish.completion);
     if (!call) return NULL;
     usearch_js_plan_t* plan = NULL;
-    if (!usearch_js_plan_from_value(env, arguments[2], &plan)) {
+    if (!usearch_js_plan_from_value(env, arguments[2], usearch_js_geospatial_reshard_plan_release, &plan)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    usearch_js_slots_t const slots = {.executor = arguments[0], .sources = arguments[3], .targets = arguments[4]};
+    usearch_js_slots_t const slots = {.executor = arguments[0], .plan = arguments[2]};
     call->header.finish = usearch_js_finish_report;
     finish.outcome = &call->header.outcome;
     finish.report = &call->report;
     if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     finish.plan = plan ? plan->reshard.geospatial : NULL;
-    if (plan) plan->reshard.geospatial = NULL;
     usearch_geospatial_reshard_plan_finish(&finish);
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }

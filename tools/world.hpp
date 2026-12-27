@@ -16,31 +16,31 @@
 #pragma once
 
 #include <csignal> // `std::sig_atomic_t` - the stop a signal asks for
-#include <cstddef> // `std::size_t`
-#include <cstdint> // `std::uint64_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
+#include <cstdint> // `std::uint64_t` - fixed-width values
 #include <cstdio>  // `std::FILE`, `stdout`, `stderr` - where a step prints
-#include <cstdlib> // `EXIT_SUCCESS`, `EXIT_FAILURE`
+#include <cstdlib> // `EXIT_SUCCESS`, `EXIT_FAILURE` - exits & settings
 #include <cstring> // `std::memcpy` - a `.u128bin` header
 
 #include <sys/stat.h> // `stat`, `S_ISREG` - a saved part's bytes
 
-#include <algorithm>        // `std::min`
+#include <algorithm>        // `std::min` - searches & sorts of short lists
 #include <bit>              // `std::bit_cast` - entry numbers into keys
 #include <array>            // `std::array` - the flag tables
-#include <chrono>           // `std::chrono::steady_clock`
+#include <chrono>           // `std::chrono::steady_clock` - deadlines
 #include <initializer_list> // `std::initializer_list` - a verb's own flags
 #include <limits>           // `std::numeric_limits` - the digits of a rank
-#include <optional>         // `std::optional`
-#include <span>             // `std::span`
-#include <string_view>      // `std::string_view`
+#include <optional>         // `std::optional` - values a caller may leave out
+#include <span>             // `std::span` - runs of values a caller lends
+#include <string_view>      // `std::string_view` - names & paths
 #include <type_traits>      // `std::is_same_v` - the dense-only writable NVMe load
-#include <utility>          // `std::move`
+#include <utility>          // `std::move` - moved owners
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println` - printed reports
 
-#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_part_path`, `safegraphs_write_manifest`
+#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_part_path` - a checkpoint's files
 
-#include "abi.hpp"               // `flag_t`
+#include "abi.hpp"               // `flag_t`, `session_t` - the command line & its calls
 #include "arrow_checkpoints.hpp" // `arrow_matches_write` - what `--output` writes
 #include "slots.hpp"             // `checkpoints_admit_save`, `slot_copy` - saves onto a drive's slots
 
@@ -445,9 +445,8 @@ bool checkpoint_refine_rounds(world_t const& world, handle<verbs_type_> const& i
     typename verbs_type_::refine_plan_t plan = nullptr;
     auto finish_plan = [&](usearch_refine_report_t* report) noexcept {
         usearch_outcome_t outcome {};
-        if (plan)
-            verbs_type_::refine_plan_finish(index.get(), index.executor(), std::exchange(plan, nullptr), report,
-                                            &outcome);
+        if (plan) verbs_type_::refine_plan_finish(index.get(), index.executor(), plan, report, &outcome);
+        verbs_type_::refine_plan_free(std::exchange(plan, nullptr));
         return !report_failure(outcome, "{}finishing the refine plan", rank_label(world));
     };
     for (std::size_t round = 0; round != rounds && !stop_requested; ++round) {
@@ -726,9 +725,8 @@ int checkpoint_reshard(world_t& world, int argc, char const* const* argv, std::s
     typename verbs_type_::reshard_plan_t plan = nullptr;
     auto finish_plan = [&](usearch_refine_report_t* finished_report) noexcept {
         usearch_outcome_t finished {};
-        if (plan)
-            verbs_type_::reshard_plan_finish(sources[0].executor(), std::exchange(plan, nullptr), finished_report,
-                                             &finished);
+        if (plan) verbs_type_::reshard_plan_finish(sources[0].executor(), plan, finished_report, &finished);
+        verbs_type_::reshard_plan_free(std::exchange(plan, nullptr));
         return !report_failure(finished, "finishing the reshard plan");
     };
     usearch_phase_progress_t stopped_in {};

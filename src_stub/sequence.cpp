@@ -34,22 +34,22 @@
  *  library's plan walks its graph, placing its draws as the library does.
  */
 
-#include <cmath> // `std::floor`, `std::ceil`
+#include <cmath> // `std::floor`, `std::ceil` - rounding & distances
 
-#include <algorithm> // `std::stable_sort`
-#include <array>     // `std::array`
-#include <limits>    // `std::numeric_limits`
-#include <optional>  // `std::optional`
-#include <span>      // `std::span`
-#include <vector>    // `std::vector`
+#include <algorithm> // `std::stable_sort` - searches & sorts of short lists
+#include <array>     // `std::array` - small fixed lists
+#include <limits>    // `std::numeric_limits` - sentinels & the widest values
+#include <optional>  // `std::optional` - values a caller may leave out
+#include <span>      // `std::span` - runs of values a caller lends
+#include <vector>    // `std::vector` - lists a case grows
 
 #include <usearch_features.h> // `member_compiled` - generated from `cmake/usearch_features.cmake`
 
-#include "usearch/types.h"
-#include "usearch/sequence_index.h"
-#include "usearch/sequence/alphabet.hpp" // `protein_similarities`, `dna_similarities`, `dna_complement`
+#include "usearch/types.h"               // `usearch_outcome_t` - what a call answers
+#include "usearch/sequence_index.h"      // `usearch_sequence_index_t` - the verbs defined here
+#include "usearch/sequence/alphabet.hpp" // `protein_similarities`, `dna_similarities` - the scoring tables
 
-#include "lib.hpp"
+#include "lib.hpp" // `deferred_outcome_t`, `reject_if` - the stub's calls & refusals
 
 namespace util = unum::usearch::utilities;
 
@@ -921,6 +921,8 @@ void usearch_sequence_refine_plan_finish(usearch_sequence_refine_plan_finish_t* 
         arguments);
 }
 
+void usearch_sequence_refine_plan_free(usearch_sequence_refine_plan_t plan) { free_plan(plan); }
+
 void usearch_sequence_health(usearch_sequence_health_t* arguments) {
     if (through_executor<usearch_sequence_health>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
@@ -1009,6 +1011,8 @@ void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t
     through_plan_executor<finish_plan<usearch_sequence_reshard_plan_handle_t, usearch_sequence_reshard_plan_finish_t>>(
         arguments);
 }
+
+void usearch_sequence_reshard_plan_free(usearch_sequence_reshard_plan_t plan) { free_plan(plan); }
 
 void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);

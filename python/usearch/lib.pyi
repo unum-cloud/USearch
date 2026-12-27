@@ -1373,7 +1373,7 @@ class On[TargetT]:
         with every entry moved, or, with a `plan`, leaves it live for the next call naming it to
         continue, until `reshard_plan_finish(plan)` closes it.
 
-        A live plan holds no index, so each index it names must outlive its finish.
+        A plan keeps the indexes it was opened over, and dropping it frees it.
 
         Args:
           sources (Sequence[DenseIndex]): The indexes whose entries move, each named once.
@@ -1449,8 +1449,8 @@ class On[TargetT]:
     @overload
     def refine_plan_finish(self: On[DenseIndex], plan: DenseRefinePlan, /) -> RefineReport:
         """Closes a refine plan on this index and the receiver's executor, the ones it was opened
-        with, and frees it whatever the call answers; a round a stop left open closes as a stop at
-        that barrier would.
+        with; a round a stop left open closes as a stop at that barrier would. A refused call
+        leaves the plan live for another try.
 
         Returns:
           RefineReport: What the whole plan did to the graph.
@@ -1465,9 +1465,9 @@ class On[TargetT]:
     def refine_plan_finish(self: On[GeospatialIndex], plan: GeospatialRefinePlan, /) -> RefineReport: ...
     @overload
     def reshard_plan_finish(self: On[DenseIndex], plan: DenseReshardPlan, /) -> RefineReport:
-        """Closes a reshard plan on the receiver's executor, the one it was opened with, and frees
-        it whatever the call answers, reopening every index it names; a plan whose entries have
-        not all moved runs no round and reports zeros.
+        """Closes a reshard plan on the receiver's executor, the one it was opened with, and
+        reopens every index it names; a plan whose entries have not all moved runs no round and
+        reports zeros. A refused call leaves the plan live for another try.
 
         Returns:
           RefineReport: What the whole plan did to the graph.
@@ -2194,7 +2194,7 @@ class DeferredOn[TargetT]:
         with every entry moved, or, with a `plan`, leaves it live for the next call naming it to
         continue, until `reshard_plan_finish(plan)` closes it.
 
-        A live plan holds no index, so each index it names must outlive its finish.
+        A plan keeps the indexes it was opened over, and dropping it frees it.
 
         Args:
           sources (Sequence[DenseIndex]): The indexes whose entries move, each named once.
@@ -2270,8 +2270,8 @@ class DeferredOn[TargetT]:
     @overload
     def refine_plan_finish(self: DeferredOn[DenseIndex], plan: DenseRefinePlan, /) -> Deferred[RefineReport]:
         """Closes a refine plan on this index and the receiver's executor, the ones it was opened
-        with, and frees it whatever the call answers; a round a stop left open closes as a stop at
-        that barrier would.
+        with; a round a stop left open closes as a stop at that barrier would. A refused call
+        leaves the plan live for another try.
 
         Returns:
           RefineReport: What the whole plan did to the graph.
@@ -2288,9 +2288,9 @@ class DeferredOn[TargetT]:
     ) -> Deferred[RefineReport]: ...
     @overload
     def reshard_plan_finish(self: DeferredOn[DenseIndex], plan: DenseReshardPlan, /) -> Deferred[RefineReport]:
-        """Closes a reshard plan on the receiver's executor, the one it was opened with, and frees
-        it whatever the call answers, reopening every index it names; a plan whose entries have
-        not all moved runs no round and reports zeros.
+        """Closes a reshard plan on the receiver's executor, the one it was opened with, and
+        reopens every index it names; a plan whose entries have not all moved runs no round and
+        reports zeros. A refused call leaves the plan live for another try.
 
         Returns:
           RefineReport: What the whole plan did to the graph.
@@ -2727,7 +2727,8 @@ class DenseTraversalStats:
 # The base of both plan types, which the module does not export by name.
 @type_check_only
 class _Plan:
-    """A long call in flight, which every call naming it continues until a receiver's finish verb closes it."""
+    """A long call in flight, which every call naming it continues until a receiver's finish verb closes it, and which
+    dropping it frees, finished or not."""
 
     def __init__(self) -> None: ...
     @property
@@ -3114,16 +3115,16 @@ class DenseIndex:
     ) -> RefineReport:
         """Moves the entries of `sources` into `targets` with their links, then runs a round on each target.
 
-        A live plan holds no index, so each index it names must outlive its finish.
+        A plan keeps the indexes it was opened over, and dropping it frees it.
         """
         ...
 
     def refine_plan_finish(self, plan: DenseRefinePlan, /) -> RefineReport:
-        """Closes a refine plan on this index and frees it, reporting what the whole plan did."""
+        """Closes a refine plan on this index and reports what the whole plan did."""
         ...
 
     def reshard_plan_finish(self, plan: DenseReshardPlan, /) -> RefineReport:
-        """Closes a reshard plan and frees it, reporting what the whole plan did."""
+        """Closes a reshard plan and reports what the whole plan did."""
         ...
 
     def sample(
@@ -3580,7 +3581,7 @@ class SequenceIndex:
     ) -> RefineReport:
         """Moves the entries of `sources` into `targets`, then runs a round on every target that took entries.
 
-        A live plan holds no index, so each index it names must outlive its finish.
+        A plan keeps the indexes it was opened over, and dropping it frees it.
         """
         ...
 
@@ -3973,7 +3974,7 @@ class ShapesIndex:
     ) -> RefineReport:
         """Moves the entries of `sources` into `targets`, then runs a round on every target that took entries.
 
-        A live plan holds no index, so each index it names must outlive its finish.
+        A plan keeps the indexes it was opened over, and dropping it frees it.
         """
         ...
 
@@ -4401,7 +4402,7 @@ class GeospatialIndex:
     ) -> RefineReport:
         """Moves the entries of `sources` into `targets`, then runs a round on every target that took entries.
 
-        A live plan holds no index, so each index it names must outlive its finish.
+        A plan keeps the indexes it was opened over, and dropping it frees it.
         """
         ...
 

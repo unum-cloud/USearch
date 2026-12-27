@@ -239,12 +239,27 @@ pub const DenseRefineVerdict = enum(c_int) {
 /// `refinePlanFinish` closes. Mirrors `usearch_dense_refine_plan_t`; the default holds none.
 pub const DenseRefinePlan = extern struct {
     handle: ?*anyopaque = null,
+
+    /// Frees the plan, finished or not, reopening the index if no finish did; an empty one is
+    /// safe. It must run before the executor's. Calls `usearch_dense_refine_plan_free`.
+    pub fn deinit(self: *DenseRefinePlan) void {
+        usearch_dense_refine_plan_free(self.handle);
+        self.* = .{};
+    }
 };
 
 /// A reshard a cancel left live, which the next `reshard` naming it continues and
 /// `reshardPlanFinish` closes. Mirrors `usearch_dense_reshard_plan_t`; the default holds none.
 pub const DenseReshardPlan = extern struct {
     handle: ?*anyopaque = null,
+
+    /// Frees the plan, finished or not, reopening every index it names if no finish did; an empty
+    /// one is safe. It must run before the executor's.
+    /// Calls `usearch_dense_reshard_plan_free`.
+    pub fn deinit(self: *DenseReshardPlan) void {
+        usearch_dense_reshard_plan_free(self.handle);
+        self.* = .{};
+    }
 };
 
 /// What one `refine` or `reshard` did to the graph. Mirrors `usearch_refine_report_t`.
@@ -937,8 +952,10 @@ extern fn usearch_dense_search(arguments: *usearch_dense_search_t) void;
 extern fn usearch_dense_count(arguments: *usearch_dense_count_t) void;
 extern fn usearch_dense_get(arguments: *usearch_dense_get_t) void;
 extern fn usearch_dense_refine_plan_finish(arguments: *usearch_dense_refine_plan_finish_t) void;
+extern fn usearch_dense_refine_plan_free(plan: ?*anyopaque) void;
 extern fn usearch_dense_reshard(arguments: *usearch_dense_reshard_t) void;
 extern fn usearch_dense_reshard_plan_finish(arguments: *usearch_dense_reshard_plan_finish_t) void;
+extern fn usearch_dense_reshard_plan_free(plan: ?*anyopaque) void;
 extern fn usearch_dense_sample(arguments: *usearch_dense_sample_t) void;
 extern fn usearch_dense_cursor_init(arguments: *usearch_dense_cursor_init_t) void;
 extern fn usearch_dense_cursor_next(arguments: *usearch_dense_cursor_next_t) void;
@@ -1227,8 +1244,8 @@ pub const DenseIndex = extern struct {
     }
 
     /// Frees the resources associated with the index, waiting for every deferred call naming it;
-    /// the handle is invalid afterwards. Every cursor made from it must be deinitialized and every
-    /// plan naming it finished first. Calls `usearch_dense_free`.
+    /// the handle is invalid afterwards. Every cursor made from it and every plan naming it must
+    /// be deinitialized first. Calls `usearch_dense_free`.
     pub fn deinit(self: *DenseIndex) void {
         usearch_dense_free(self.handle);
         self.* = undefined;
@@ -1288,9 +1305,10 @@ pub const DenseIndex = extern struct {
         return self.here().refine(config);
     }
 
-    /// Closes a live refine plan, reporting what the whole plan did; the plan is freed and emptied
-    /// whatever the call answers. Calls `usearch_dense_refine_plan_finish`.
-    pub fn refinePlanFinish(self: DenseIndex, plan: *DenseRefinePlan) Error!DenseRefineReport {
+    /// Closes a live refine plan and reopens the index, reporting what the whole plan did; a
+    /// refused call leaves the plan live for another try.
+    /// Calls `usearch_dense_refine_plan_finish`.
+    pub fn refinePlanFinish(self: DenseIndex, plan: DenseRefinePlan) Error!DenseRefineReport {
         return self.here().refinePlanFinish(plan);
     }
 
@@ -1384,10 +1402,10 @@ pub const DenseIndex = extern struct {
         return (DenseIndex{ .handle = null }).here().reshard(sources, targets, config);
     }
 
-    /// Closes a live reshard plan on the calling thread, reporting what the whole plan did; the
-    /// plan is freed and emptied whatever the call answers.
+    /// Closes a live reshard plan and reopens every index it names, reporting what the whole plan
+    /// did; a refused call leaves the plan live for another try.
     /// Calls `usearch_dense_reshard_plan_finish`.
-    pub fn reshardPlanFinish(plan: *DenseReshardPlan) Error!DenseRefineReport {
+    pub fn reshardPlanFinish(plan: DenseReshardPlan) Error!DenseRefineReport {
         return (DenseIndex{ .handle = null }).here().reshardPlanFinish(plan);
     }
 };
@@ -1550,7 +1568,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         }
 
         /// See `DenseIndex.refinePlanFinish`. Calls `usearch_dense_refine_plan_finish`.
-        pub fn refinePlanFinish(self: Self, plan: *DenseRefinePlan) Answer(DenseRefineReport) {
+        pub fn refinePlanFinish(self: Self, plan: DenseRefinePlan) Answer(DenseRefineReport) {
             var local: Deferred(DenseRefineReport) = undefined;
             const held = self.hold(&local, .{});
             var arguments: usearch_dense_refine_plan_finish_t = .{
@@ -1561,7 +1579,6 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .plan = plan.handle,
                 .report = &held.result,
             };
-            plan.* = .{};
             usearch_dense_refine_plan_finish(&arguments);
             return self.end(held);
         }
@@ -1634,7 +1651,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         }
 
         /// See `DenseIndex.reshardPlanFinish`. Calls `usearch_dense_reshard_plan_finish`.
-        pub fn reshardPlanFinish(self: Self, plan: *DenseReshardPlan) Answer(DenseRefineReport) {
+        pub fn reshardPlanFinish(self: Self, plan: DenseReshardPlan) Answer(DenseRefineReport) {
             var local: Deferred(DenseRefineReport) = undefined;
             const held = self.hold(&local, .{});
             var arguments: usearch_dense_reshard_plan_finish_t = .{
@@ -1644,7 +1661,6 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .plan = plan.handle,
                 .report = &held.result,
             };
-            plan.* = .{};
             usearch_dense_reshard_plan_finish(&arguments);
             return self.end(held);
         }
@@ -2351,6 +2367,7 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
         }
     };
     var gathering: DenseReshardPlan = .{};
+    defer gathering.deinit();
     var stopped: types.PhaseProgress = .{};
     try std.testing.expectError(Error.Cancelled, copy.on(executor).reshard(&.{ copy, shards[0], shards[1] }, &.{copy}, .{
         .progress = .of({}, Stop.afterFirst),
@@ -2361,8 +2378,7 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     try std.testing.expect(stopped.phase != .none and stopped.phase != .done);
     for (shards) |shard| try std.testing.expectEqual(@as(usize, 0), (try shard.describe()).size);
     try std.testing.expectEqual(@as(usize, 3), try copy.count(keys[0]));
-    _ = try copy.on(executor).reshardPlanFinish(&gathering);
-    try std.testing.expectEqual(DenseReshardPlan{}, gathering);
+    _ = try copy.on(executor).reshardPlanFinish(gathering);
 
     const reachability = try index.on(executor).health();
     try std.testing.expectEqual([2]usize{ 3, 3 }, [2]usize{ reachability.audited, reachability.reachable });
@@ -2610,12 +2626,20 @@ test "a reporting batch counts what it published, and a stopped sweep answers th
     try std.testing.expect(swept.ordered);
     try std.testing.expect(swept.total != 0);
     var plan: DenseRefinePlan = .{};
+    defer plan.deinit();
     var phase: types.PhaseProgress = .{};
     try std.testing.expectError(Error.Cancelled, index.on(executor).refine(.{ .progress = .of(&swept, Watch.stop), .plan = &plan, .phase = &phase }));
     try std.testing.expect(plan.handle != null and phase.phase != .done);
     _ = try index.on(executor).refine(.{ .plan = &plan, .phase = &phase });
     try std.testing.expectEqual(types.Phase.done, phase.phase);
-    const whole = try index.on(executor).refinePlanFinish(&plan);
-    try std.testing.expectEqual(DenseRefinePlan{}, plan);
+    const whole = try index.on(executor).refinePlanFinish(plan);
+    try std.testing.expectError(Error.InvalidArgument, index.on(executor).refinePlanFinish(plan));
     try std.testing.expect(whole.changed <= whole.reselected);
+
+    // An unfinished plan keeps the index closed to insertions until its free.
+    var dropped: DenseRefinePlan = .{};
+    try std.testing.expectError(Error.Cancelled, index.on(executor).refine(.{ .progress = .of(&swept, Watch.stop), .plan = &dropped }));
+    try std.testing.expectError(Error.Contended, index.on(executor).insert(more[0..1], try .of(f32, slab[0..dimensions], dimensions), .{}));
+    dropped.deinit();
+    try index.on(executor).insert(more[0..1], try .of(f32, slab[0..dimensions], dimensions), .{});
 }

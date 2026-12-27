@@ -1574,6 +1574,7 @@ struct ram_indexes {
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed.
      *  - @c config_mismatch_k @p config does not validate.
+     *  - @c contended_k A plan holds the index sealed.
      */
     expected<std::size_t> storage_requirements(save_config_t const& config) const noexcept {
         return shard_storage_requirements(shards_, config);
@@ -1602,24 +1603,28 @@ struct ram_indexes {
      *  - @c config_mismatch_k @p config does not validate.
      *  - @c invalid_argument_k A part path does not parse.
      *  - @c overflow_k A device ends before a part does.
-     *  - @c contended_k A dispensed batch has yet to publish.
+     *  - @c contended_k A dispensed batch has yet to publish, or a plan holds the index sealed.
      */
     expected<save_plan_t> plan_save(std::string_view path, save_config_t const& config) noexcept {
+        if (shards_.sealed()) return {{}, status_code_t::contended_k};
         return save_plan_t::open(shards_, {}, path, config);
     }
 
-    /** Opens a save into @p buffer - the in-memory sibling of the path form: a lone live shard's
-     *  monolith, or the manifest leading the buffer and the parts it lists. Size the bytes by
-     *  @ref storage_requirements; fewer answer @c overflow_k.
+    /**
+     *  @brief Opens a save into @p buffer - the in-memory sibling of the path form: a lone live
+     *      shard's monolith, or the manifest leading the buffer and the parts it lists.
+     *
+     *  Size the bytes by @ref storage_requirements; fewer answer @c overflow_k.
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed.
      *  - @c unknown_kind_k The stored scalar has no interchange dtype.
      *  - @c config_mismatch_k @p config does not validate.
      *  - @c overflow_k @p buffer is shorter than the checkpoint.
-     *  - @c contended_k A dispensed batch has yet to publish.
+     *  - @c contended_k A dispensed batch has yet to publish, or a plan holds the index sealed.
      */
     expected<save_plan_t> plan_save(bytes_span_t buffer, save_config_t const& config) noexcept {
+        if (shards_.sealed()) return {{}, status_code_t::contended_k};
         return save_plan_t::open(shards_, {}, buffer, config);
     }
 
@@ -1687,8 +1692,8 @@ struct ram_indexes {
      *    data.
      *  - @c invalid_argument_k A part or manifest path does not parse.
      *  - @c overflow_k A device ends before a part or the manifest does.
-     *  - @c contended_k A dispensed batch has yet to publish, a counter moved under
-     *    @c concurrent_k, another call holds @p executor, or its pool runs another dispatch.
+     *  - @c contended_k A dispensed batch has yet to publish, a plan holds the index sealed, a
+     *    counter moved under @c concurrent_k, or another call holds @p executor or its pool.
      */
     template <typename progress_type_ = dummy_progress_t>
     status_t save(std::string_view path, save_config_t const& config, executor_t& executor,
@@ -1700,8 +1705,7 @@ struct ram_indexes {
     }
 
     /**
-     *  Serializes the index into @p buffer - the one-shot over the bytes form of
-     *  @ref plan_save.
+     *  @brief Serializes the index into @p buffer, the one-shot over that form of @ref plan_save.
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed, or @p executor holds no
@@ -1710,8 +1714,8 @@ struct ram_indexes {
      *  - @c config_mismatch_k @p config does not validate, or a header does not fit before its
      *    data.
      *  - @c overflow_k @p buffer is shorter than the checkpoint.
-     *  - @c contended_k A dispensed batch has yet to publish, a counter moved under
-     *    @c concurrent_k, another call holds @p executor, or its pool runs another dispatch.
+     *  - @c contended_k A dispensed batch has yet to publish, a plan holds the index sealed, a
+     *    counter moved under @c concurrent_k, or another call holds @p executor or its pool.
      */
     template <typename progress_type_ = dummy_progress_t>
     status_t save(bytes_span_t buffer, save_config_t const& config, executor_t& executor,

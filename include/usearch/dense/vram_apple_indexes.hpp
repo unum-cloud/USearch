@@ -902,6 +902,7 @@ struct vram_apple_indexes {
         template <typename plans_type_, typename progress_type_>
         status_t drive_(plans_type_& plans, progress_type_& on_visited) noexcept {
             status_t outcome = status_code_t::success_k;
+            bool cancelled = false;
             std::size_t advancing = 0;
             do {
                 for (std::size_t shard = 0; shard != plans.size(); ++shard) {
@@ -917,9 +918,9 @@ struct vram_apple_indexes {
                 advancing = 0;
                 for (std::size_t shard = 0; shard != plans.size(); ++shard)
                     advancing += plans[shard].advance(traversals_[shard]);
-                if (succeeded(outcome) && units.total &&
-                    on_visited(units.completed, units.total) == continuation_t::cancel_k)
-                    return status_code_t::cancelled_k;
+                if (succeeded(outcome) && units.total && !cancelled)
+                    cancelled = on_visited(units.completed, units.total) == continuation_t::cancel_k;
+                if (succeeded(outcome) && cancelled && !any_plan_moves(plans)) return status_code_t::cancelled_k;
             } while (advancing);
             return outcome;
         }
@@ -1836,7 +1837,7 @@ struct vram_apple_indexes {
     /** Bytes a buffer @ref save under @p config writes: a lone live shard's monolith, or the
      *  manifest and every live shard's part it lists; zero for an invalid config or an unplaced
      *  index. The row counts are read now, so a buffer sized here fits a save no row enters
-     *  before. */
+     *  before. A plan holding the index sealed answers @c contended_k. */
     expected<std::size_t> storage_requirements(save_config_t const& config) const noexcept {
         return shard_storage_requirements(shards_, config);
     }

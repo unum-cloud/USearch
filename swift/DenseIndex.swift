@@ -466,21 +466,29 @@ public struct DenseReshardConfig {
 
 /// One refine kept live across calls: the round in hand, and the root every round's health
 /// checks share. A fresh plan opens on the first `refine` naming it, and `finish` closes it;
-/// while it lives the index admits no insertion and no save, and each call names the index and
+/// until then the index admits no insertion and no save, and each call names the index and
 /// executor it was opened with.
-public final class DenseRefinePlan: @unchecked Sendable {
+public final class DenseRefinePlan {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_dense_refine_plan_t?, phase: PhaseProgress)>
-    /// The index the plan refines, held from its first call until its finish.
+    /// The index the plan refines, held from its first call until it is freed.
     var index: DenseIndex?
+    /// The executor the plan runs on, which freeing it may touch.
+    var executor: Executor?
+    /// The call opening the plan, gone once it is final.
+    weak var opener: CallState?
 
     public init() {
         raw = .allocate(capacity: 1)
         raw.initialize(to: (nil, PhaseProgress()))
     }
 
-    deinit { raw.deallocate() }
+    /// Frees the plan, finished or not, before the indexes and the executor it holds.
+    deinit {
+        usearch_dense_refine_plan_free(raw.pointee.handle)
+        raw.deallocate()
+    }
 
     /// Where the last call naming the plan stopped, `done` once its round ended.
     public var phase: PhaseProgress { raw.pointee.phase }
@@ -488,23 +496,31 @@ public final class DenseRefinePlan: @unchecked Sendable {
 
 /// One reshard kept live across calls: its own sources and targets, the entries still to move,
 /// then the rounds of every target that took entries. A fresh plan opens on the first `reshard`
-/// naming it, and `finish` closes it; while it lives every handle it names admits no insertion
-/// and no save, and each call names the executor it was opened with.
-public final class DenseReshardPlan: @unchecked Sendable {
+/// naming it, and `finish` closes it; until then every handle it names admits no insertion and no
+/// save, and each call names the executor it was opened with.
+public final class DenseReshardPlan {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_dense_reshard_plan_t?, phase: PhaseProgress)>
-    /// The indexes the plan moves entries out of, held from its first call until its finish.
+    /// The indexes the plan moves entries out of, held from its first call until it is freed.
     var sources: [DenseIndex] = []
-    /// The indexes the plan moves entries into, held from its first call until its finish.
+    /// The indexes the plan moves entries into, held from its first call until it is freed.
     var targets: [DenseIndex] = []
+    /// The executor the plan runs on, which freeing it may touch.
+    var executor: Executor?
+    /// The call opening the plan, gone once it is final.
+    weak var opener: CallState?
 
     public init() {
         raw = .allocate(capacity: 1)
         raw.initialize(to: (nil, PhaseProgress()))
     }
 
-    deinit { raw.deallocate() }
+    /// Frees the plan, finished or not, before the indexes and the executor it holds.
+    deinit {
+        usearch_dense_reshard_plan_free(raw.pointee.handle)
+        raw.deallocate()
+    }
 
     /// Where the last call naming the plan stopped, `done` once its rounds ended.
     public var phase: PhaseProgress { raw.pointee.phase }
@@ -1578,15 +1594,16 @@ public struct DenseIndexOn: Sendable {
         try run { (call) throws(USearchError) in try call.reshard(sources: sources, targets: targets, config: config) }
     }
 
-    /// Closes a live refine plan and frees it whatever the call answers, reporting what the whole
-    /// plan did to the graph; a round a stop left in hand closes as that stop would have.
+    /// Closes a live refine plan and reports what the whole plan did to the graph; a round a stop
+    /// left in hand closes as that stop would have. A refused call leaves the plan live for another
+    /// try, and one that ran leaves it finished, which every later call refuses.
     @discardableResult
     public func finish(_ plan: DenseRefinePlan) throws(USearchError) -> DenseRefineReport {
         try run { (call) throws(USearchError) in try call.finish(plan) }
     }
 
-    /// Closes a live reshard plan and frees it whatever the call answers, reporting what the whole
-    /// plan did; a plan whose entries have not all moved runs no round and reports zeros.
+    /// Closes a live reshard plan and reports what the whole plan did; a plan whose entries have
+    /// not all moved runs no round and reports zeros. A refused call leaves the plan live.
     @discardableResult
     public func finish(_ plan: DenseReshardPlan) throws(USearchError) -> DenseRefineReport {
         try run { (call) throws(USearchError) in try call.finish(plan) }
@@ -1741,12 +1758,12 @@ public struct DenseIndexDeferredOn: Sendable {
         }
     }
 
-    /// Closes a live refine plan and frees it whatever the call answers.
+    /// Closes a live refine plan, or leaves it live when refused.
     public func finish(_ plan: DenseRefinePlan) throws(USearchError) -> Deferred<DenseRefineReport> {
         try submit { (call) throws(USearchError) in try call.finish(plan) }
     }
 
-    /// Closes a live reshard plan and frees it whatever the call answers.
+    /// Closes a live reshard plan, or leaves it live when refused.
     public func finish(_ plan: DenseReshardPlan) throws(USearchError) -> Deferred<DenseRefineReport> {
         try submit { (call) throws(USearchError) in try call.finish(plan) }
     }
@@ -1907,7 +1924,12 @@ struct DenseCall {
     func refine(config: DenseRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
         callState.stats = config.stats
         callState.plan = config.plan
-        if let plan = config.plan, plan.raw.pointee.handle == nil { plan.index = index }
+        try CallState.requireFinal(config.plan?.opener)
+        if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.opener = callState
+            plan.index = index
+            plan.executor = executor
+        }
         let report = callState.slots(DenseRefineReport())
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         var arguments = usearch_dense_refine_t(
@@ -1930,6 +1952,8 @@ struct DenseCall {
     }
 
     func finish(_ plan: DenseRefinePlan) throws(USearchError) -> Submission<DenseRefineReport> {
+        callState.plan = plan
+        try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_dense_refine_plan_finish_t(
             index: index.raw,
@@ -1940,8 +1964,6 @@ struct DenseCall {
             report: report.pointer(to: \.raw)!
         )
         usearch_dense_refine_plan_finish(&arguments)
-        plan.raw.pointee.handle = nil
-        plan.index = nil
         return try callState.submitted(report)
     }
 
@@ -2066,9 +2088,12 @@ struct DenseCall {
         callState.targets = targets
         callState.stats = config.stats
         callState.plan = config.plan
+        try CallState.requireFinal(config.plan?.opener)
         if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.opener = callState
             plan.sources = sources
             plan.targets = targets
+            plan.executor = executor
         }
         let report = callState.slots(DenseRefineReport())
         let ram = config.memoryDomains.map { domains in
@@ -2118,8 +2143,8 @@ struct DenseCall {
     }
 
     func finish(_ plan: DenseReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
-        callState.sources = plan.sources
-        callState.targets = plan.targets
+        callState.plan = plan
+        try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_dense_reshard_plan_finish_t(
             executor: executor?.raw,
@@ -2129,9 +2154,6 @@ struct DenseCall {
             report: report.pointer(to: \.raw)!
         )
         usearch_dense_reshard_plan_finish(&arguments)
-        plan.raw.pointee.handle = nil
-        plan.sources = []
-        plan.targets = []
         return try callState.submitted(report)
     }
 

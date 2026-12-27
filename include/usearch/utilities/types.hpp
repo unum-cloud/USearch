@@ -1399,6 +1399,21 @@ phase_units_t lead_phase_units(plans_type_ const& plans) noexcept {
     return units;
 }
 
+/** A plan that moves entries before its rounds, as a reshard's does. */
+template <typename plan_type_>
+concept a_moving_plan = requires(plan_type_ const& plan) {
+    { plan.moving() } -> std::same_as<bool>;
+};
+
+/** Whether any of @p plans still moves entries, which a cancel never stops half way. */
+template <typename plans_type_>
+bool any_plan_moves(plans_type_ const& plans) noexcept {
+    if constexpr (a_moving_plan<typename plans_type_::value_type>)
+        for (auto const& plan : plans)
+            if (plan.moving()) return true;
+    return false;
+}
+
 /** The nodes that @p node_id walks across first in round @p round of merging @p parts parts, whose
  *  ascending @p part_bases start below @p nodes: the neighboring group of <tt>2^round</tt> parts,
  *  or none when no group neighbors its own. */

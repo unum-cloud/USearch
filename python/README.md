@@ -161,6 +161,7 @@ while index.on(pool).refine(expansion_factor=128).verdict == usearch.RefineVerdi
 
 The `RefineReport` counts the nodes re-selected and `changed`, the islands reconnected, the `neighborhoods` re-stitched and the links added and dropped, beside the `verdict` and the audits around the round.
 A stopped round still re-links its islands before raising `CancelledError`, and a `usearch.DenseRefinePlan` passed as `plan=` continues it in the next call until `refine_plan_finish` closes it.
+A finish refused while another call holds the executor leaves the plan live for another try, and dropping the plan frees it, finished or not.
 
 ### Resharding
 

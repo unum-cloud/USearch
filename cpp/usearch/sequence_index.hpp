@@ -48,11 +48,11 @@ inline expected<usearch_sequence_metric_t> sequence_metric_from_name(usearch_byt
 /** Owns one cursor, opened by @c sequence_index_t::cursor_init. */
 using sequence_cursor_t = walk<usearch_sequence_cursor_t, usearch_sequence_cursor_free>;
 
-/** A refine in flight, which @c refine opens and continues until @c refine_plan_finish ends. */
-using sequence_refine_plan_t = plan<usearch_sequence_refine_plan_t>;
+/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
+using sequence_refine_plan_t = plan<usearch_sequence_refine_plan_t, usearch_sequence_refine_plan_free>;
 
-/** A reshard in flight, which @c reshard opens and continues until @c reshard_plan_finish ends. */
-using sequence_reshard_plan_t = plan<usearch_sequence_reshard_plan_t>;
+/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
+using sequence_reshard_plan_t = plan<usearch_sequence_reshard_plan_t, usearch_sequence_reshard_plan_free>;
 
 /** The knobs of @c refine and the plan it opens or continues. */
 using sequence_refine_config_t = refine_config<sequence_refine_plan_t>;
@@ -196,8 +196,8 @@ class sequence_index {
             });
     }
 
-    /** Closes and frees @p plan, opened on this index and executor, answering all it did. */
-    deferrable<usearch_refine_report_t> refine_plan_finish(sequence_refine_plan_t plan) const noexcept {
+    /** Closes the round of @p plan, opened on this index and executor, and answers all it did. */
+    deferrable<usearch_refine_report_t> refine_plan_finish(sequence_refine_plan_t const& plan) const noexcept {
         return answered_<deferrable<usearch_refine_report_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_refine_report_t>* written) noexcept {
                 usearch_sequence_refine_plan_finish_t arguments {
@@ -207,7 +207,7 @@ class sequence_index {
     }
 
     /** Moves the entries of @p sources into @p targets with this receiver's executor, answering the
-     *  report of the closing rounds; every handle named outlives the call and the plan's finish. */
+     *  report of the closing rounds; every handle named outlives the call and the plan. */
     deferrable<usearch_refine_report_t> reshard(std::span<usearch_sequence_index_t const> sources,
                                                 std::span<usearch_sequence_index_t const> targets,
                                                 sequence_reshard_config_t const& config = {}) const noexcept {
@@ -233,8 +233,8 @@ class sequence_index {
             });
     }
 
-    /** Closes and frees @p plan, opened with this executor, answering what it did in all. */
-    deferrable<usearch_refine_report_t> reshard_plan_finish(sequence_reshard_plan_t plan) const noexcept {
+    /** Closes the rounds of @p plan, opened with this executor, answering all the plan did. */
+    deferrable<usearch_refine_report_t> reshard_plan_finish(sequence_reshard_plan_t const& plan) const noexcept {
         return answered_<deferrable<usearch_refine_report_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_refine_report_t>* written) noexcept {
                 usearch_sequence_reshard_plan_finish_t arguments {receiver_.executor(), outcome, completion_k,

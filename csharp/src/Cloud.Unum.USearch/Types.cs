@@ -9,6 +9,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 using static Cloud.Unum.USearch.NativeMethods;
@@ -2509,6 +2510,128 @@ internal sealed class NativeArenaHandle : EngineHandle
         NativeMethods.usearch_arena_free(this.handle);
         this.Executor.Dispose();
         return true;
+    }
+}
+
+/// <summary>One plan's pinned cell, whose engine plan is freed, finished or not, when the wrapper is
+/// disposed or collected.</summary>
+internal sealed unsafe class NativePlanHandle : EngineHandle
+{
+    private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
+    private readonly Action<IntPtr> _free;
+
+    /// <summary>The indexes and the executor the plan is opened over, held until it is freed, or until
+    /// the call opening it is refused.</summary>
+    private HandleReference[] _openedOver = [];
+    private int _opening;
+
+    /// <param name="free">The C free of the plan's kind.</param>
+    internal NativePlanHandle(Action<IntPtr> free)
+    {
+        this._free = free;
+        this.SetHandle((IntPtr)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._cell)));
+    }
+
+    /// <summary>Where the library opens the plan and writes how far it got.</summary>
+    internal PlanCell* Cell => (PlanCell*)this.handle;
+
+    /// <summary>The engine's plan, or zero before a call opened one.</summary>
+    internal IntPtr Opened => Volatile.Read(ref this._cell[0].Handle);
+
+    /// <summary>Where the last call naming the plan stopped.</summary>
+    internal PhaseProgress Phase => this._cell[0].Phase.Lift();
+
+    /// <summary>Whether no other call may be opening the plan until the caller calls <see cref="LetOpen"/>.</summary>
+    internal bool ClaimOpening() => Interlocked.Exchange(ref this._opening, 1) == 0;
+
+    /// <summary>Ends the claim, letting go of what the plan would open over if no call opened it.</summary>
+    internal void LetOpen()
+    {
+        if (this.Opened == IntPtr.Zero)
+        {
+            this.LetGo();
+        }
+
+        Volatile.Write(ref this._opening, 0);
+    }
+
+    /// <summary>Holds what the claiming call opens the plan over.</summary>
+    internal void Hold(ReadOnlySpan<EngineHandle?> openedOver)
+    {
+        this._openedOver = new HandleReference[openedOver.Length];
+        for (int position = 0; position < openedOver.Length; position++)
+        {
+            this._openedOver[position] = HandleReference.Of(openedOver[position], "handle the plan opens over");
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override bool ReleaseHandle()
+    {
+        this._free(this.Opened);
+        this.LetGo();
+        return true;
+    }
+
+    private void LetGo()
+    {
+        for (int position = 0; position < this._openedOver.Length; position++)
+        {
+            this._openedOver[position].Dispose();
+        }
+    }
+}
+
+/// <summary>One call's hold on the plan it names, from its submission until it is final.</summary>
+internal unsafe struct PlanReference
+{
+    private NativePlanHandle? _plan;
+    private HandleReference _held;
+    private bool _opens;
+
+    /// <summary>Holds <paramref name="plan"/>, which this call opens over <paramref name="openedOver"/>
+    /// if none did, refused until the call opening it is waited for.</summary>
+    internal void Hold(NativePlanHandle? plan, params ReadOnlySpan<EngineHandle?> openedOver)
+    {
+        this._held = HandleReference.Of(plan, "plan");
+        if (plan is null)
+        {
+            return;
+        }
+
+        if (!plan.ClaimOpening())
+        {
+            throw new USearchException(Status.Contended, "another call is opening the plan");
+        }
+
+        this._plan = plan;
+        this._opens = plan.Opened == IntPtr.Zero;
+        if (this._opens)
+        {
+            plan.Hold(openedOver);
+        }
+        else
+        {
+            plan.LetOpen();
+        }
+    }
+
+    /// <summary>Where the call opens or finds the plan; null for no plan.</summary>
+    internal readonly IntPtr* Slot => this._plan is null ? null : &this._plan.Cell->Handle;
+
+    /// <summary>Where the call writes how far it got; null for no plan.</summary>
+    internal readonly NativePhaseProgress* Phase => this._plan is null ? null : &this._plan.Cell->Phase;
+
+    /// <summary>Lets the plan go; a second release does nothing.</summary>
+    internal void Free()
+    {
+        if (this._opens)
+        {
+            this._plan!.LetOpen();
+        }
+
+        this._opens = false;
+        this._held.Dispose();
     }
 }
 

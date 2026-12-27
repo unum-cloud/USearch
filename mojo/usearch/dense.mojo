@@ -67,6 +67,7 @@ from usearch.types import (
     NULL_ADDRESS,
     NvmeOptions,
     Outcome,
+    PlanHandle,
     PredicateArguments,
     PredicateCost,
     ProgressArguments,
@@ -82,6 +83,8 @@ from usearch.types import (
     _anchor,
     _block,
     _cross,
+    _made_over,
+    _opened,
     _in_arena,
     text_at,
     written_in,
@@ -262,21 +265,27 @@ struct PhaseProgress(Defaultable, ImplicitlyCopyable):
 struct DenseRefinePlan[origin: ImmOrigin](Movable):
     """One refine in flight - `usearch_dense_refine_plan_t`. Binding-only.
 
-    Passed through `DenseRefineConfig.plan`, it opens on the first refine, stays live past a cancel or
-    the end of a round, continues on every later refine, and closes with `refine_plan_finish`. While
-    it lives, the index admits no insertion and no save.
+    Passed through `DenseRefineConfig.plan`, it opens on the first refine, stays live past a cancel or the
+    end of a round, continues on every later refine, and closes with `refine_plan_finish`. That finish,
+    or its release by `usearch_dense_refine_plan_free`, reopens the index, which admits no insertion and
+    no save until then.
     """
 
-    var address: Address
-    """The opaque handle, `NULL_ADDRESS` until a refine opens it."""
+    var handle: PlanHandle
+    """The opaque handle, and the index and executor every refine naming the plan names."""
 
-    def __init__(out self, ref[Self.origin] index: DenseIndex):
-        """A plan no refine opened yet, which keeps `index` alive until it is finished.
+    def __init__(out self: DenseRefinePlan[ImmOrigin(origin_of(index))], ref index: DenseIndex, executor: Executor):
+        """A plan no refine opened yet, which keeps `index` and `executor` alive as long as it is.
 
         Args:
             index: The index every refine naming the plan runs on.
+            executor: The executor every refine naming the plan runs on.
         """
-        self.address = NULL_ADDRESS
+        self.handle = PlanHandle(
+            executor,
+            executor.shared[].library.symbols().dense_refine_plan_free,
+            [index.address, executor.shared[].address],
+        )
 
 
 struct DenseReshardPlan[origin: ImmOrigin](Movable):
@@ -285,11 +294,12 @@ struct DenseReshardPlan[origin: ImmOrigin](Movable):
 
     Passed through `DenseReshardConfig.plan`, it opens on the first reshard, stays live past a cancel,
     moves what is still pending and continues the rounds on every later one, and closes with
-    `dense_reshard_plan_finish`. While it lives, every index it names admits no insertion and no save.
+    `dense_reshard_plan_finish`. That finish, or its release by `usearch_dense_reshard_plan_free`,
+    reopens every index it names, which admit no insertion and no save until then.
     """
 
-    var address: Address
-    """The opaque handle, `NULL_ADDRESS` until a reshard opens it."""
+    var handle: PlanHandle
+    """The opaque handle, and the indexes and executor every reshard naming the plan names."""
 
     def __init__[
         sources_origin: ImmOrigin, targets_origin: ImmOrigin, //
@@ -297,8 +307,9 @@ struct DenseReshardPlan[origin: ImmOrigin](Movable):
         out self: DenseReshardPlan[ImmOrigin(origin_of(_anchor[sources_origin](), _anchor[targets_origin]()))],
         sources: Span[DenseIndex, sources_origin],
         targets: Span[DenseIndex, targets_origin],
+        executor: Executor,
     ):
-        """A plan no reshard opened yet, keeping `sources` and `targets` alive until it is finished.
+        """A plan no reshard opened yet, keeping `sources`, `targets` and `executor` alive as long as it is.
 
         Parameters:
             sources_origin: The sources' origin, inferred from the argument.
@@ -307,8 +318,17 @@ struct DenseReshardPlan[origin: ImmOrigin](Movable):
         Args:
             sources: The indexes whose entries its reshards move, each named once.
             targets: The indexes the entries move into, each named once, a source itself or empty.
+            executor: The executor every reshard naming the plan runs on.
         """
-        self.address = NULL_ADDRESS
+        self.handle = PlanHandle(
+            executor,
+            executor.shared[].library.symbols().dense_reshard_plan_free,
+            _made_over(
+                [sources[position].address for position in range(len(sources))],
+                executor.shared[].address,
+                [targets[position].address for position in range(len(targets))],
+            ),
+        )
 
 
 @fieldwise_init
@@ -473,7 +493,7 @@ struct DenseVectors[dtype: DType, origin: ImmOrigin](Movable, Sized):
 
     Parameters:
         dtype: The element type each row is read as.
-        origin: The arena the rows live in and the executor that made it, both held by this result.
+        origin: The arena the rows live in, held by this result.
     """
 
     var view: RowsViewArguments
@@ -523,7 +543,7 @@ struct DenseBatch[origin: ImmOrigin](Movable, Sized):
     """One cursor pull, read in place from its arena: the keys, and the keys each links to when asked for.
 
     Parameters:
-        origin: The arena the batch lives in and the executor that made it, both held by this result.
+        origin: The arena the batch lives in, held by this result.
     """
 
     var keys_address: Address
@@ -599,7 +619,7 @@ struct DenseDraws[origin: ImmOrigin](Movable, Sized):
     entries it is, the shown or earlier draw it hangs from, and where it is placed.
 
     Parameters:
-        origin: The arena the draws live in and the executor that made it, both held by this result.
+        origin: The arena the draws live in, held by this result.
     """
 
     var outputs: DenseSampleOutputs
@@ -662,7 +682,7 @@ struct DenseProducts[origin: ImmOrigin](Movable):
     where each begins in `keys()` and `scores()`.
 
     Parameters:
-        origin: The arena the pairs live in and the executor that made it, both held by this result.
+        origin: The arena the pairs live in, held by this result.
     """
 
     var view: MatchesTapeViewArguments
@@ -749,15 +769,6 @@ def _slot[
     """A slot a config passes with its origin erased, or `None` for one it passes none."""
     if case .some(slot) = passed:
         return slot.unsafe_origin_cast[MutUntrackedOrigin]()
-    return None
-
-
-def _plan_slot[
-    Passed: AnyType, origin: MutOrigin, //, Plan: AnyType
-](passed: Optional[Pointer[Passed, origin]]) -> Optional[Pointer[Plan, MutUntrackedOrigin]]:
-    """A plan a config passes as the untracked plan its crossing names, or `None` for one it passes none."""
-    if case .some(slot) = passed:
-        return slot.unsafe_bitcast[Plan]().unsafe_origin_cast[MutUntrackedOrigin]()
     return None
 
 
@@ -1351,7 +1362,7 @@ struct DenseRefineArguments(ImplicitlyCopyable):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[DenseRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[Address, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -1400,7 +1411,7 @@ struct DenseReshardArguments(ImplicitlyCopyable):
     var seed: UInt64
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[DenseReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[Address, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -1943,7 +1954,7 @@ struct _DenseRefineCall(Call):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[DenseRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[PlanHandle, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     @staticmethod
@@ -1960,9 +1971,12 @@ struct _DenseRefineCall(Call):
             self.refine,
             self.progress,
             self.stats,
-            self.plan,
+            _opened(self.plan),
             self.phase,
         }
+
+    def continues(self, head: CallHead) -> Bool:
+        return not self.plan or self.plan.value()[].made_over == [head.index, head.executor]
 
     def conclude(deinit self, outputs: DenseRefineReport, viewing: ArenaRead) -> DenseRefineReport:
         return outputs
@@ -1970,7 +1984,7 @@ struct _DenseRefineCall(Call):
 
 @fieldwise_init
 struct _DenseRefinePlanFinishCall(Call):
-    """The crossing of `usearch_dense_refine_plan_finish`, which frees the plan whatever it answers."""
+    """The crossing of `usearch_dense_refine_plan_finish`."""
 
     comptime Arguments = DenseRefinePlanFinishArguments
     comptime Outputs = DenseRefineReport
@@ -2028,7 +2042,7 @@ struct _DenseReshardCall(Call):
     var seed: UInt64
     var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[DenseReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
+    var plan: Optional[Pointer[PlanHandle, MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     def __init__[
@@ -2051,7 +2065,7 @@ struct _DenseReshardCall(Call):
         self.seed = config.seed
         self.progress = config.progress.arguments()
         self.stats = _slot(config.stats)
-        self.plan = _plan_slot[DenseReshardPlan[ImmUntrackedOrigin]](config.plan)
+        self.plan = _slot(Optional(Pointer(to=config.plan.value()[].handle))) if config.plan else None
         self.phase = _slot(config.phase)
 
     @staticmethod
@@ -2078,9 +2092,12 @@ struct _DenseReshardCall(Call):
             self.seed,
             self.progress,
             self.stats,
-            self.plan,
+            _opened(self.plan),
             self.phase,
         }
+
+    def continues(self, head: CallHead) -> Bool:
+        return not self.plan or self.plan.value()[].made_over == _made_over(self.sources, head.executor, self.targets)
 
     def conclude(deinit self, outputs: DenseRefineReport, viewing: ArenaRead) -> DenseRefineReport:
         return outputs
@@ -2088,7 +2105,7 @@ struct _DenseReshardCall(Call):
 
 @fieldwise_init
 struct _DenseReshardPlanFinishCall(Call):
-    """The crossing of `usearch_dense_reshard_plan_finish`, which frees the plan whatever it answers."""
+    """The crossing of `usearch_dense_reshard_plan_finish`."""
 
     comptime Arguments = DenseReshardPlanFinishArguments
     comptime Outputs = DenseRefineReport
@@ -2616,7 +2633,7 @@ struct DenseIndex(DenseVerbs, Movable):
         """
         return Self._load_ram(
             executor,
-            executor.library.symbols().dense_load_ram,
+            executor.shared[].library.symbols().dense_load_ram,
             BytesView.of(path).arguments(),
             ram.arguments(),
             values_per_key,
@@ -2662,7 +2679,7 @@ struct DenseIndex(DenseVerbs, Movable):
         """
         return Self._load_ram(
             executor,
-            executor.library.symbols().dense_load_ram_buffer,
+            executor.shared[].library.symbols().dense_load_ram_buffer,
             BytesView.of(buffer).arguments(),
             ram.arguments(),
             values_per_key,
@@ -2692,7 +2709,7 @@ struct DenseIndex(DenseVerbs, Movable):
         _cross(
             DenseLoadRamArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 source,
@@ -2706,8 +2723,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             verb,
         )
-        executor.library._check(written_in(outcome), detail)
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), detail)
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     @staticmethod
     def load_vram[
@@ -2745,7 +2762,7 @@ struct DenseIndex(DenseVerbs, Movable):
         """
         return Self._load_vram(
             executor,
-            executor.library.symbols().dense_load_vram,
+            executor.shared[].library.symbols().dense_load_vram,
             BytesView.of(path).arguments(),
             vram.arguments(),
             values_per_key,
@@ -2791,7 +2808,7 @@ struct DenseIndex(DenseVerbs, Movable):
         """
         return Self._load_vram(
             executor,
-            executor.library.symbols().dense_load_vram_buffer,
+            executor.shared[].library.symbols().dense_load_vram_buffer,
             BytesView.of(buffer).arguments(),
             vram.arguments(),
             values_per_key,
@@ -2821,7 +2838,7 @@ struct DenseIndex(DenseVerbs, Movable):
         _cross(
             DenseLoadVramArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 source,
@@ -2834,8 +2851,8 @@ struct DenseIndex(DenseVerbs, Movable):
             ),
             verb,
         )
-        executor.library._check(written_in(outcome), detail)
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), detail)
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     @staticmethod
     def view_ram[
@@ -2917,7 +2934,7 @@ struct DenseIndex(DenseVerbs, Movable):
         _cross(
             DenseViewNvmeArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
@@ -2925,10 +2942,10 @@ struct DenseIndex(DenseVerbs, Movable):
                 cpu_class_ceiling,
                 c_size_t(key_table_limit),
             ),
-            executor.library.symbols().dense_view_nvme,
+            executor.shared[].library.symbols().dense_view_nvme,
         )
-        executor.library._check(written_in(outcome), "usearch_dense_view_nvme")
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), "usearch_dense_view_nvme")
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     @staticmethod
     def load_nvme[
@@ -2968,7 +2985,7 @@ struct DenseIndex(DenseVerbs, Movable):
         _cross(
             DenseLoadNvmeArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                executor.address,
+                executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
@@ -2976,10 +2993,10 @@ struct DenseIndex(DenseVerbs, Movable):
                 cpu_class_ceiling,
                 c_size_t(key_table_limit),
             ),
-            executor.library.symbols().dense_load_nvme,
+            executor.shared[].library.symbols().dense_load_nvme,
         )
-        executor.library._check(written_in(outcome), "usearch_dense_load_nvme")
-        return Self(library=executor.library, address=written_in(created))
+        executor.shared[].library._check(written_in(outcome), "usearch_dense_load_nvme")
+        return Self(library=executor.shared[].library, address=written_in(created))
 
     def __deinit__(deinit self):
         """Releases the index and everything it owns. Calls `usearch_dense_free`.
@@ -3007,7 +3024,7 @@ struct DenseIndex(DenseVerbs, Movable):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return DenseIndexOn[combined](
             Pointer[DenseIndex, combined](to=self),
-            executor.address,
+            executor.shared[].address,
         )
 
     def deferred(ref self, ref executor: Executor) -> DenseIndexDeferredOn[ImmOrigin(origin_of(self, executor))]:
@@ -3022,7 +3039,7 @@ struct DenseIndex(DenseVerbs, Movable):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return DenseIndexDeferredOn[combined](
             Pointer[DenseIndex, combined](to=self),
-            executor.address,
+            executor.shared[].address,
         )
 
     def _route[C: Call](self, var call: C) raises Error -> C.Result:
@@ -3210,21 +3227,21 @@ trait DenseVerbs:
         """
         return self._route(_refine_call(config))
 
-    def refine_plan_finish(self, var plan: DenseRefinePlan[_]) raises Error -> DenseRefineReport:
-        """Closes and frees a refine plan whatever the call answers, reopening the index.
+    def refine_plan_finish(self, plan: DenseRefinePlan[_]) raises Error -> DenseRefineReport:
+        """Closes a refine plan and reopens the index; a refused call leaves the plan live for another try.
         Calls `usearch_dense_refine_plan_finish`.
 
         Args:
-            plan: The plan a refine on this index and executor opened, consumed by the call.
+            plan: The plan a refine on this index and executor opened.
 
         Returns:
             What the whole plan did to the graph.
 
         Raises:
-            `Error` with `INVALID_ARGUMENT` for a plan no refine opened, or one opened on another index
-            or executor.
+            `Error` with `INVALID_ARGUMENT` for a finished plan, or one opened on another index or
+            executor, and `UNINITIALIZED` for one no refine opened.
         """
-        return self._route(_DenseRefinePlanFinishCall(plan.address))
+        return self._route(_DenseRefinePlanFinishCall(plan.handle.address))
 
     def health(self) raises Error -> DenseReachability:
         """Measures how much of the graph a search reaches from the root. Calls `usearch_dense_health`.
@@ -3248,7 +3265,7 @@ trait DenseVerbs:
         config: DenseSampleConfig[
             shown_origin, coordinates_origin, focus_origin, progress_origin
         ] = DenseSampleConfig(),
-    ) raises Error -> DenseDraws[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> DenseDraws[ImmOrigin(origin_of(arena))]:
         """Draws up to `wanted` keys around `config.focus`, or across the whole index, each hanging
         from a shown or earlier draw and placed in three dimensions beside the shown ones. Calls
         `usearch_dense_sample`.
@@ -3274,9 +3291,7 @@ trait DenseVerbs:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key, or
             `UNSUPPORTED` off RAM.
         """
-        return self._route(
-            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config)
-        )
+        return self._route(_sample_call[ImmOrigin(origin_of(arena))](wanted, arena._handle, config))
 
     def search[
         queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
@@ -3286,7 +3301,7 @@ trait DenseVerbs:
         wanted: Int,
         mut arena: Arena,
         config: DenseSearchConfig[predicate_origin, progress_origin, stats_origin] = DenseSearchConfig(),
-    ) raises Error -> Matches[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> Matches[ImmOrigin(origin_of(arena))]:
         """Performs k-approximate nearest-neighbor search for a batch of queries, writing the matches
         in a passed arena. Calls `usearch_dense_search`.
 
@@ -3310,9 +3325,7 @@ trait DenseVerbs:
         Raises:
             `Error` if the shapes disagree, or a predicate is passed to a VRAM handle.
         """
-        return self._route(
-            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config)
-        )
+        return self._route(_search_call[ImmOrigin(origin_of(arena))](queries, wanted, arena._handle, config))
 
     def count(self, key: Key) raises Error -> Int:
         """How many entries the index stores under one key. Calls `usearch_dense_count`.
@@ -3330,9 +3343,7 @@ trait DenseVerbs:
 
     def get[
         dtype: DType, kind: ScalarKind = ScalarKind.of[dtype]()
-    ](self, key: Key, mut arena: Arena) raises Error -> DenseVectors[
-        dtype, ImmOrigin(origin_of(arena, _anchor[arena.origin]()))
-    ]:
+    ](self, key: Key, mut arena: Arena) raises Error -> DenseVectors[dtype, ImmOrigin(origin_of(arena))]:
         """Exports every vector stored under one key into a passed arena, one row per entry, in
         insertion order. Calls `usearch_dense_get`.
 
@@ -3353,9 +3364,7 @@ trait DenseVerbs:
             `Error` if the engine refuses the export.
         """
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
-        return self._route(
-            _DenseGetCall[dtype, kind, ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle)
-        )
+        return self._route(_DenseGetCall[dtype, kind, ImmOrigin(origin_of(arena))](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_dense_save`.
@@ -3376,9 +3385,7 @@ trait DenseVerbs:
         """
         _ = self._route(_DenseSaveCall(BytesView.of(path).arguments()))
 
-    def save_buffer(
-        self, mut arena: Arena
-    ) raises Error -> Monolith[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def save_buffer(self, mut arena: Arena) raises Error -> Monolith[ImmOrigin(origin_of(arena))]:
         """Serializes the index as one monolith into a passed arena - the same bytes the path-taking
         sibling writes. Calls `usearch_dense_save_buffer`.
 
@@ -3391,7 +3398,7 @@ trait DenseVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_DenseSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle))
+        return self._route(_DenseSaveBufferCall[ImmOrigin(origin_of(arena))](arena._handle))
 
     def multiply[
         left_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
@@ -3400,7 +3407,7 @@ trait DenseVerbs:
         left: RowsView[left_origin],
         mut arena: Arena,
         config: DenseMultiplyConfig[progress_origin, stats_origin] = DenseMultiplyConfig(),
-    ) raises Error -> DenseProducts[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> DenseProducts[ImmOrigin(origin_of(arena))]:
         """Approximate sparse product of a run of rows against the indexed vectors, into a passed arena.
         Calls `usearch_dense_multiply`.
 
@@ -3425,9 +3432,7 @@ trait DenseVerbs:
         Raises:
             `Error` with `CONFIG_MISMATCH` if the graph was frozen under a distance kind.
         """
-        return self._route(
-            _multiply_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](left, arena._handle, config)
-        )
+        return self._route(_multiply_call[ImmOrigin(origin_of(arena))](left, arena._handle, config))
 
     def maxsim[
         queries_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
@@ -3438,7 +3443,7 @@ trait DenseVerbs:
         wanted: Int,
         mut arena: Arena,
         config: DenseMaxsimConfig[progress_origin, stats_origin] = DenseMaxsimConfig(),
-    ) raises Error -> DenseProducts[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    ) raises Error -> DenseProducts[ImmOrigin(origin_of(arena))]:
         """Late-interaction scoring: every query row takes its best match within a key, and those
         maxima sum to that key's score, written in a passed arena. Calls `usearch_dense_maxsim`.
 
@@ -3467,9 +3472,7 @@ trait DenseVerbs:
             `CONFIG_MISMATCH` if the graph was frozen under a distance kind.
         """
         return self._route(
-            _maxsim_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                queries, rows_per_query, wanted, arena._handle, config
-            )
+            _maxsim_call[ImmOrigin(origin_of(arena))](queries, rows_per_query, wanted, arena._handle, config)
         )
 
 
@@ -3531,7 +3534,7 @@ def _refine_call(config: DenseRefineConfig[...]) -> _DenseRefineCall:
         RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit)),
         config.progress.arguments(),
         _slot(config.stats),
-        _plan_slot[DenseRefinePlan[ImmUntrackedOrigin]](config.plan),
+        _slot(Optional(Pointer(to=config.plan.value()[].handle))) if config.plan else None,
         _slot(config.phase),
     )
 
@@ -3719,9 +3722,16 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_refine`."""
         return {self.index[].library, _refine_call(config), self.index[].address, self.executor}
 
-    def refine_plan_finish(self, var plan: DenseRefinePlan[_]) -> Deferred[_DenseRefinePlanFinishCall, Self.origin]:
+    def refine_plan_finish(
+        self, ref plan: DenseRefinePlan[_]
+    ) -> Deferred[_DenseRefinePlanFinishCall, ImmOrigin(origin_of(_anchor[Self.origin](), plan))]:
         """Submits `DenseVerbs.refine_plan_finish`. Calls `usearch_dense_refine_plan_finish`."""
-        return {self.index[].library, _DenseRefinePlanFinishCall(plan.address), self.index[].address, self.executor}
+        return {
+            self.index[].library,
+            _DenseRefinePlanFinishCall(plan.handle.address),
+            self.index[].address,
+            self.executor,
+        }
 
     def health(self) -> Deferred[_DenseHealthCall, Self.origin]:
         """Submits `DenseVerbs.health`. Calls `usearch_dense_health`."""
@@ -3737,7 +3747,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
             shown_origin, coordinates_origin, focus_origin, progress_origin
         ] = DenseSampleConfig(),
     ) -> Deferred[
-        _DenseSampleCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        _DenseSampleCall[ImmOrigin(origin_of(arena))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](),
@@ -3752,7 +3762,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_sample`."""
         return {
             self.index[].library,
-            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config),
+            _sample_call[ImmOrigin(origin_of(arena))](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3766,7 +3776,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         mut arena: Arena,
         config: DenseSearchConfig[predicate_origin, progress_origin, stats_origin] = DenseSearchConfig(),
     ) -> Deferred[
-        _DenseSearchCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        _DenseSearchCall[ImmOrigin(origin_of(arena))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](),
@@ -3781,7 +3791,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_search`."""
         return {
             self.index[].library,
-            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config),
+            _search_call[ImmOrigin(origin_of(arena))](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3793,14 +3803,14 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     def get[
         dtype: DType, kind: ScalarKind = ScalarKind.of[dtype]()
     ](self, key: Key, mut arena: Arena) -> Deferred[
-        _DenseGetCall[dtype, kind, ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin
+        _DenseGetCall[dtype, kind, ImmOrigin(origin_of(arena))], Self.origin
     ]:
         """Submits `DenseVerbs.get`; the arena must stay allocated and unchanged until final. Calls `usearch_dense_get`.
         """
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
         return {
             self.index[].library,
-            _DenseGetCall[dtype, kind, ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle),
+            _DenseGetCall[dtype, kind, ImmOrigin(origin_of(arena))](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -3819,14 +3829,12 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
             self.executor,
         }
 
-    def save_buffer(
-        self, mut arena: Arena
-    ) -> Deferred[_DenseSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
+    def save_buffer(self, mut arena: Arena) -> Deferred[_DenseSaveBufferCall[ImmOrigin(origin_of(arena))], Self.origin]:
         """Submits `DenseVerbs.save_buffer`; the arena must stay allocated and unchanged until final. Calls `usearch_dense_save_buffer`.
         """
         return {
             self.index[].library,
-            _DenseSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle),
+            _DenseSaveBufferCall[ImmOrigin(origin_of(arena))](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -3839,7 +3847,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         mut arena: Arena,
         config: DenseMultiplyConfig[progress_origin, stats_origin] = DenseMultiplyConfig(),
     ) -> Deferred[
-        _DenseMultiplyCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        _DenseMultiplyCall[ImmOrigin(origin_of(arena))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](), _anchor[left_origin](), _anchor[progress_origin](), _anchor[stats_origin]()
@@ -3850,7 +3858,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_multiply`."""
         return {
             self.index[].library,
-            _multiply_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](left, arena._handle, config),
+            _multiply_call[ImmOrigin(origin_of(arena))](left, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3865,7 +3873,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         mut arena: Arena,
         config: DenseMaxsimConfig[progress_origin, stats_origin] = DenseMaxsimConfig(),
     ) -> Deferred[
-        _DenseMaxsimCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        _DenseMaxsimCall[ImmOrigin(origin_of(arena))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](), _anchor[queries_origin](), _anchor[progress_origin](), _anchor[stats_origin]()
@@ -3876,9 +3884,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_maxsim`."""
         return {
             self.index[].library,
-            _maxsim_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                queries, rows_per_query, wanted, arena._handle, config
-            ),
+            _maxsim_call[ImmOrigin(origin_of(arena))](queries, rows_per_query, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3950,9 +3956,7 @@ struct DenseCursor[origin: ImmOrigin]:
         self.library.symbols().dense_cursor_free(self.address)
         _ = self.library^
 
-    def next_keys(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena, skipping their links. Calls `usearch_dense_cursor_next`.
 
         Args:
@@ -3966,15 +3970,11 @@ struct DenseCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _DenseCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.address, False, wanted, arena._handle
-            ),
+            _DenseCursorNextCall[ImmOrigin(origin_of(arena))](self.address, False, wanted, arena._handle),
             NULL_ADDRESS,
         )
 
-    def next_links(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena, each with the keys it links to.
         Calls `usearch_dense_cursor_next`.
 
@@ -3989,9 +3989,7 @@ struct DenseCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _DenseCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.address, True, wanted, arena._handle
-            ),
+            _DenseCursorNextCall[ImmOrigin(origin_of(arena))](self.address, True, wanted, arena._handle),
             NULL_ADDRESS,
         )
 
@@ -4007,7 +4005,7 @@ struct DenseCursor[origin: ImmOrigin]:
         comptime combined = ImmOrigin(origin_of(self, executor))
         return DenseCursorOn[Self.origin, combined](
             Pointer[DenseCursor[Self.origin], combined](to=self),
-            executor.address,
+            executor.shared[].address,
         )
 
     def _next[C: Call](self, var call: C, executor: Address) raises Error -> C.Result:
@@ -4038,9 +4036,7 @@ struct DenseCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         self.cursor = cursor
         self.executor = executor
 
-    def next_keys(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, skipping their
         links. Calls `usearch_dense_cursor_next`.
 
@@ -4055,15 +4051,11 @@ struct DenseCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _DenseCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.cursor[].address, False, wanted, arena._handle
-            ),
+            _DenseCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, False, wanted, arena._handle),
             self.executor,
         )
 
-    def next_links(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, each with the
         keys it links to. Calls `usearch_dense_cursor_next`.
 
@@ -4078,9 +4070,7 @@ struct DenseCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _DenseCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.cursor[].address, True, wanted, arena._handle
-            ),
+            _DenseCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, True, wanted, arena._handle),
             self.executor,
         )
 
@@ -4151,9 +4141,7 @@ struct DenseSearchStream[origin: ImmOrigin]:
         self.library.symbols().dense_search_stream_free(self.address)
         _ = self.library^
 
-    def next(
-        self, wanted: Int, mut arena: Arena
-    ) raises Error -> Matches[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
+    def next(self, wanted: Int, mut arena: Arena) raises Error -> Matches[ImmOrigin(origin_of(arena))]:
         """Pulls up to `wanted` next-nearest matches into a passed arena, as the one query of a search.
         Calls `usearch_dense_search_stream_next`.
 
@@ -4169,9 +4157,7 @@ struct DenseSearchStream[origin: ImmOrigin]:
         """
         return _block(
             self.library,
-            _DenseSearchStreamNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
-                self.address, wanted, arena._handle
-            ),
+            _DenseSearchStreamNextCall[ImmOrigin(origin_of(arena))](self.address, wanted, arena._handle),
             self.index,
             self.executor,
         )
@@ -4236,7 +4222,9 @@ def dense_reshard[
         different residencies or geometries or a target neither a source nor empty, `UNSUPPORTED` for
         several sources into several targets, or `READ_ONLY` for an NVMe view.
     """
-    return _block(executor.library, _DenseReshardCall(sources, targets, config), NULL_ADDRESS, executor.address)
+    return _block(
+        executor.shared[].library, _DenseReshardCall(sources, targets, config), NULL_ADDRESS, executor.shared[].address
+    )
 
 
 def dense_reshard_deferred[
@@ -4278,34 +4266,49 @@ def dense_reshard_deferred[
 ]:
     """Submits `dense_reshard` to `executor`, answering a `Deferred` at once; the indexes, placements
     and slots must stay allocated and unchanged until final. Calls `usearch_dense_reshard`."""
-    return {executor.library, _DenseReshardCall(sources, targets, config), NULL_ADDRESS, executor.address}
+    return {
+        executor.shared[].library,
+        _DenseReshardCall(sources, targets, config),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    }
 
 
-def dense_reshard_plan_finish(executor: Executor, var plan: DenseReshardPlan[_]) raises Error -> DenseRefineReport:
-    """Closes and frees a reshard plan whatever the call answers, reopening every index it names.
+def dense_reshard_plan_finish(executor: Executor, plan: DenseReshardPlan[_]) raises Error -> DenseRefineReport:
+    """Closes a reshard plan and reopens every index it names; a refused call leaves the plan live for
+    another try.
     Calls `usearch_dense_reshard_plan_finish`.
 
     Args:
         executor: The executor the plan was opened with; it also supplies its queues.
-        plan: The plan a reshard opened, consumed by the call.
+        plan: The plan a reshard opened.
 
     Returns:
         What the whole plan did to the graphs; zeros while entries were still to move.
 
     Raises:
-        `Error` with `INVALID_ARGUMENT` for a plan no reshard opened, or one opened with another executor.
+        `Error` with `INVALID_ARGUMENT` for a finished plan, or one opened with another executor, and
+        `UNINITIALIZED` for one no reshard opened.
     """
-    return _block(executor.library, _DenseReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address)
+    return _block(
+        executor.shared[].library,
+        _DenseReshardPlanFinishCall(plan.handle.address),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    )
 
 
-def dense_reshard_plan_finish_deferred[
-    indexes_origin: ImmOrigin, //
-](ref executor: Executor, var plan: DenseReshardPlan[indexes_origin]) -> Deferred[
-    _DenseReshardPlanFinishCall, ImmOrigin(origin_of(executor, _anchor[indexes_origin]()))
-]:
+def dense_reshard_plan_finish_deferred(
+    ref executor: Executor, ref plan: DenseReshardPlan[_]
+) -> Deferred[_DenseReshardPlanFinishCall, ImmOrigin(origin_of(executor, plan))]:
     """Submits `dense_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_dense_reshard_plan_finish`."""
-    return {executor.library, _DenseReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address}
+    return {
+        executor.shared[].library,
+        _DenseReshardPlanFinishCall(plan.handle.address),
+        NULL_ADDRESS,
+        executor.shared[].address,
+    }
 
 
 # endregion Reshard
@@ -4323,7 +4326,7 @@ def _read_metadata(
     outcome[unsafe_offset=0] = Outcome()
     _cross(
         DenseMetadataReadArguments(
-            executor.address,
+            executor.shared[].address,
             outcome.unsafe_origin_cast[MutUntrackedOrigin](),
             Completion.BLOCKING,
             source,
@@ -4331,7 +4334,7 @@ def _read_metadata(
         ),
         verb,
     )
-    executor.library._check(written_in(outcome), detail)
+    executor.shared[].library._check(written_in(outcome), detail)
     return written_in(described)
 
 
@@ -4358,7 +4361,7 @@ def dense_metadata_read[
     """
     return _read_metadata(
         executor,
-        executor.library.symbols().dense_metadata_read,
+        executor.shared[].library.symbols().dense_metadata_read,
         BytesView.of(path).arguments(),
         "usearch_dense_metadata_read",
     )
@@ -4385,7 +4388,7 @@ def dense_metadata_read_buffer[
     """
     return _read_metadata(
         executor,
-        executor.library.symbols().dense_metadata_read_buffer,
+        executor.shared[].library.symbols().dense_metadata_read_buffer,
         BytesView.of(buffer).arguments(),
         "usearch_dense_metadata_read_buffer",
     )

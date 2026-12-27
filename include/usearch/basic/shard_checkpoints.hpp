@@ -37,11 +37,11 @@
 
 #include <string_view> // `std::string_view` - the checkpoint paths
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected`, `bytes_view_t` - what every step answers
 #include "usearch/utilities/blocking_files.hpp"    // `mapped_file_t` - the parts' bytes
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the part paths & the catalog
-#include "usearch/utilities/safegraphs_format.hpp" // SafeGraphs monoliths, manifests & catalogs
-#include "usearch/basic/ram_index.hpp"             // `columns`, `columns_extents_t`
+#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_part_t`, `safegraphs_write_index` - the files
+#include "usearch/basic/ram_index.hpp"             // `columns_extents_t` - the values a modality stores
 #include "usearch/basic/ram_indexes.hpp"           // `ram_indexes` - the RAM tower's checkpoints
 
 namespace unum::usearch::basic {
@@ -218,6 +218,7 @@ status_t save_shards(shards_type_& shards, residency_type_ residency, std::strin
     using view_t = shard_columns<shards_type_, residency_type_>;
     std::size_t const retired = shards.retired_shards(), count = shards.size() - retired;
     if (!count) return status_code_t::uninitialized_k;
+    if (shards.sealed()) return status_code_t::contended_k;
     if (count == 1) {
         view_t view {shards, residency, retired};
         return safegraphs_write_index(path, view, codec, executor, config, metric, progress);
@@ -302,6 +303,7 @@ expected<std::size_t> shard_storage_requirements(shards_type_& shards, residency
                                                  codec_type_ const& codec, save_config_t const& config,
                                                  std::string_view metric) noexcept {
     if (shards.size() == shards.retired_shards()) return {0, status_code_t::uninitialized_k};
+    if (shards.sealed()) return {0, status_code_t::contended_k};
     growing_buffer<safegraphs_part_t, typename shards_type_::allocator_t> parts {shards.allocator()};
     growing_buffer<std::size_t, typename shards_type_::allocator_t> offsets {shards.allocator()};
     return lay_out_shard_parts_(shards, residency, codec, config, metric, parts, offsets);
@@ -333,6 +335,7 @@ status_t save_shards(shards_type_& shards, residency_type_ residency, bytes_span
     using view_t = shard_columns<shards_type_, residency_type_>;
     std::size_t const retired = shards.retired_shards(), count = shards.size() - retired;
     if (!count) return status_code_t::uninitialized_k;
+    if (shards.sealed()) return status_code_t::contended_k;
     growing_buffer<safegraphs_part_t, typename shards_type_::allocator_t> parts {shards.allocator()};
     growing_buffer<std::size_t, typename shards_type_::allocator_t> offsets {shards.allocator()};
     auto const [bytes, layout_status] = lay_out_shard_parts_(shards, residency, codec, config, metric, parts, offsets);

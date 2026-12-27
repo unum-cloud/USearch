@@ -42,6 +42,7 @@ const os = require("node:os");
 const path = require("node:path");
 const v8 = require("node:v8");
 const vm = require("node:vm");
+const { Worker } = require("node:worker_threads");
 const usearch = require("./dist/cjs/usearch.js");
 
 // A full collection on demand, so the tests can drop a handle and watch what survives it.
@@ -632,6 +633,7 @@ test("Plans hold refines and reshards across calls until finished", () => {
   pool.refine({ plan: refining });
   pool.refine({ plan: refining });
   assert.equal(refining.phase, "done", "each call ends its round");
+  assert.throws(() => index.refinePlanFinish(refining), { code: Status.InvalidArgument }, "it names no executor");
   assert.throws(() => index.insert(5n, new Float32Array([3, 3])), { code: Status.Contended });
   assert(VERDICTS.includes(pool.refinePlanFinish(refining).verdict));
   index.insert(5n, new Float32Array([3, 3]));
@@ -645,12 +647,45 @@ test("Plans hold refines and reshards across calls until finished", () => {
   const closing = index.deferred(EXECUTOR).reshardPlanFinish(resharding);
   assert(VERDICTS.includes(closing.wait().verdict), "a deferred receiver closes it too");
   assert.equal(index.count(6n), 1, "the other source's entries joined the index");
-  assert.throws(() => pool.reshardPlanFinish(resharding), { code: Status.Uninitialized });
+  assert.throws(() => pool.reshardPlanFinish(resharding), { code: Status.InvalidArgument });
 
   const outliving = new usearch.DenseReshardPlan();
   pool.reshard([index, source], [index], { plan: outliving });
   source.free();
   assert.throws(() => pool.reshardPlanFinish(outliving), { code: Status.Uninitialized }, "a source was freed");
+});
+
+test("A dropped plan reopens its index", async () => {
+  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+  index.reserve(4);
+  index.insert([1n, 2n], rows(2, 1, 0, 0, 1));
+  (() => index.on(EXECUTOR).refine({ plan: new usearch.DenseRefinePlan() }))();
+  assert.throws(() => index.insert(3n, new Float32Array([2, 2])), { code: Status.Contended });
+  collect();
+  await new Promise(setImmediate);
+  index.insert(3n, new Float32Array([2, 2]));
+
+  const resharding = new usearch.DenseReshardPlan();
+  index.on(EXECUTOR).reshard([index], [index], { plan: resharding });
+  assert.throws(() => index.on(EXECUTOR).refine({ plan: resharding }), /must be a plan of this verb and modality/);
+  index.on(EXECUTOR).reshardPlanFinish(resharding);
+});
+
+test("A worker may exit while a deferred call opens its plan", async () => {
+  const leave = (usearch) => {
+    const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Euclidean, dimensions: 64 });
+    const places = Float32Array.from({ length: 64 * 1000 }, Math.random);
+    index.reserve(1000);
+    index.insert(
+      Array.from({ length: 1000 }, (_, key) => BigInt(key)),
+      usearch.RowsView.of(places, 64),
+    );
+    index.deferred(usearch.Executor.forRam({ threads: 2 })).refine({ plan: new usearch.DenseRefinePlan() });
+    process.exit();
+  };
+  const code = `(${leave})(require(${JSON.stringify(require.resolve("./dist/cjs/usearch.js"))}))`;
+  for (let worker = 0; worker < 4; worker++)
+    assert.equal(await new Promise((left) => new Worker(code, { eval: true }).on("exit", left)), 0);
 });
 
 test("A sample draws held keys, each placed in three dimensions", () => {
@@ -881,9 +916,9 @@ test("Every enumerator crosses the C name tables", async (t) => {
   });
 
   await t.test("scalar kinds", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 8 });
+    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 16 });
     index.reserve(1);
-    index.insert(1n, new Float32Array(8).fill(1));
+    index.insert(1n, new Float32Array(16).fill(1));
     for (const scalar of Object.values(Scalar)) assert.equal(index.get(1n, new Arena(), { scalar }).scalar, scalar);
   });
 
@@ -1387,7 +1422,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     index.on(EXECUTOR).refine({ plan });
     assert.equal(plan.phase, "done");
     assert.equal(index.on(EXECUTOR).refinePlanFinish(plan).reachability.audited, 64);
-    assert.throws(() => index.on(EXECUTOR).refinePlanFinish(plan), { code: Status.Uninitialized });
+    assert.throws(() => index.on(EXECUTOR).refinePlanFinish(plan), { code: Status.InvalidArgument });
   });
 
   test(`${name}: a refine plan needs an executor`, { skip }, () => {

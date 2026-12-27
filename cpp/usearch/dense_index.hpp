@@ -89,11 +89,11 @@ using dense_cursor_t = walk<usearch_dense_cursor_t, usearch_dense_cursor_free>;
 /** Owns one search stream, opened by @c dense_index_t::search_stream_init. */
 using dense_search_stream_t = walk<usearch_dense_search_stream_t, usearch_dense_search_stream_free>;
 
-/** A refine in flight, which @c refine opens and continues until @c refine_plan_finish ends. */
-using dense_refine_plan_t = plan<usearch_dense_refine_plan_t>;
+/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
+using dense_refine_plan_t = plan<usearch_dense_refine_plan_t, usearch_dense_refine_plan_free>;
 
-/** A reshard in flight, which @c reshard opens and continues until @c reshard_plan_finish ends. */
-using dense_reshard_plan_t = plan<usearch_dense_reshard_plan_t>;
+/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
+using dense_reshard_plan_t = plan<usearch_dense_reshard_plan_t, usearch_dense_reshard_plan_free>;
 
 #pragma region Configs
 
@@ -319,8 +319,8 @@ class dense_index {
             });
     }
 
-    /** Closes and frees @p plan, opened on this index and executor, answering all it did. */
-    deferrable<usearch_refine_report_t> refine_plan_finish(dense_refine_plan_t plan) const noexcept {
+    /** Closes the round of @p plan, opened on this index and executor, and answers all it did. */
+    deferrable<usearch_refine_report_t> refine_plan_finish(dense_refine_plan_t const& plan) const noexcept {
         return answered_<deferrable<usearch_refine_report_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_refine_report_t>* written) noexcept {
                 usearch_dense_refine_plan_finish_t arguments {
@@ -330,7 +330,7 @@ class dense_index {
     }
 
     /** Moves the entries of @p sources into @p targets with this receiver's executor, answering the
-     *  report of the closing rounds; every handle named outlives the call and the plan's finish. */
+     *  report of the closing rounds; every handle named outlives the call and the plan. */
     deferrable<usearch_refine_report_t> reshard(std::span<usearch_dense_index_t const> sources,
                                                 std::span<usearch_dense_index_t const> targets,
                                                 dense_reshard_config_t const& config = {}) const noexcept {
@@ -362,8 +362,8 @@ class dense_index {
             });
     }
 
-    /** Closes and frees @p plan, opened with this executor, answering what it did in all. */
-    deferrable<usearch_refine_report_t> reshard_plan_finish(dense_reshard_plan_t plan) const noexcept {
+    /** Closes the rounds of @p plan, opened with this executor, answering all the plan did. */
+    deferrable<usearch_refine_report_t> reshard_plan_finish(dense_reshard_plan_t const& plan) const noexcept {
         return answered_<deferrable<usearch_refine_report_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_refine_report_t>* written) noexcept {
                 usearch_dense_reshard_plan_finish_t arguments {receiver_.executor(), outcome, completion_k,

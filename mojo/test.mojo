@@ -8,7 +8,8 @@ rest exercise the C ABI directly and are skipped when nothing is on the loader p
 from std.atomic import Atomic
 from std.ffi import c_int, c_size_t
 from std.memory import stack_allocation
-from std.os import getenv, remove, rmdir
+from std.os import getenv, listdir, remove, rmdir
+from std.os.path import exists
 from std.runtime._asyncrt import create_raising_task
 from std.tempfile import mkdtemp
 from std.testing import TestSuite, assert_almost_equal, assert_equal, assert_false, assert_true
@@ -685,16 +686,42 @@ def test_refine_plans_stay_live_until_finished() raises:
     var library = Library()
     var executor = Executor.for_ram(library, threads=2)
     var index = _basis(library)
-    var plan = DenseRefinePlan(index)
+    var plan = DenseRefinePlan(index, executor)
     var progress = PhaseProgress()
     var opened = index.on(executor).refine(DenseRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
-    assert_true(plan.address != NULL_ADDRESS, "the first refine opens the plan")
+    assert_true(plan.handle.address != NULL_ADDRESS, "the first refine opens the plan")
     assert_true(progress.phase == Phase.DONE, "and reports its round ended")
     assert_equal(library.phase_name(progress.phase), "done", "as the engine spells it")
-    var finished = index.deferred(executor).refine_plan_finish(plan^)
+    var status = Status.SUCCESS
+    try:
+        _ = index.refine_plan_finish(plan)
+    except error:
+        status = error.status
+    assert_true(status == Status.INVALID_ARGUMENT, "a finish naming no executor is refused")
+    var finished = index.deferred(executor).refine_plan_finish(plan)
     var whole = finished.wait()
     assert_equal(Int(whole.reachability.reachable), 2, "the whole plan reaches both entries")
     assert_equal(Int(opened.reachability.audited), 2, "as the round audited them")
+
+    var other = _basis(library)
+    var dropped = DenseRefinePlan(index, executor)
+    status = Status.SUCCESS
+    try:
+        _ = other.on(executor).refine(DenseRefineConfig(plan=Pointer(to=dropped)))
+    except error:
+        status = error.status
+    assert_true(status == Status.INVALID_ARGUMENT, "a plan made over one index opens on no other")
+    _ = index.on(executor).refine(DenseRefineConfig(plan=Pointer(to=dropped)))
+    var rows = [Float32(1), 1]
+    var keys = [Key(integer=2)]
+    status = Status.SUCCESS
+    try:
+        index.on(executor).insert(keys, RowsView.of(rows, 2))
+    except error:
+        status = error.status
+    assert_true(status == Status.CONTENDED, "an open plan keeps the index closed to insertions")
+    _ = dropped^
+    index.on(executor).insert(keys, RowsView.of(rows, 2))
 
 
 def test_reshard_gathers_its_sources() raises:
@@ -713,14 +740,14 @@ def test_reshard_gathers_its_sources() raises:
     parts.append(_basis(library))
     parts.append(shard^)
     var shards = Span(parts)
-    var plan = DenseReshardPlan(parts, shards[0:1])
+    var plan = DenseReshardPlan(parts, shards[0:1], executor)
     var report = dense_reshard(executor, parts, shards[0:1], DenseReshardConfig(plan=Pointer(to=plan)))
-    assert_true(plan.address != NULL_ADDRESS, "a reshard passed a plan opens it")
+    assert_true(plan.handle.address != NULL_ADDRESS, "a reshard passed a plan opens it")
     assert_equal(Int(parts[0].describe().size), 3, "the shard's entry joined")
     assert_equal(parts[0].count(Key(integer=3)), 1, "under its own key")
     assert_equal(Int(parts[1].describe().size), 0, "and the shard is left empty")
     assert_true(report.changed <= report.reselected, "the closing round changes only what it re-selected")
-    var finished = dense_reshard_plan_finish_deferred(executor, plan^)
+    var finished = dense_reshard_plan_finish_deferred(executor, plan)
     assert_equal(Int(finished.wait().reachability.audited), 3, "the whole plan reports the gathered target")
 
 
@@ -1223,19 +1250,22 @@ def test_awaited_failures_raise() raises:
     assert_equal(failing^.wait(), Int(Status.SHAPE_MISMATCH.code), "the refusal reaches the awaiting task")
 
 
-def test_arenas_free_before_their_executor() raises:
-    """An arena holds the origin of the executor that made it, so the executor outlives it past its own last use."""
+def test_arenas_outlive_their_reassigned_executor() raises:
+    """An arena shares the executor that made it, which outlives a new one taking its variable."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
+    if not exists("/proc/self/task"):
+        _skipped("this system lists no threads")
+        return
     var library = Library()
-    var index = _basis(library)
     var executor = Executor.for_ram(library, threads=2)
+    var spawned = len(listdir("/proc/self/task"))
     var arena = Arena(executor, Residency.RAM)
-    var query = [Float32(0), 1]
-    for _ in range(2):
-        var matches = index.search(RowsView.of(query, 2), 1, arena)
-        assert_true(matches.key(0, 0) == Key(integer=1), "the arena serves calls after its executor's last use")
+    executor = Executor.for_ram(library, threads=2)
+    assert_true(len(listdir("/proc/self/task")) > spawned, "the arena keeps the threads of the first executor")
+    assert_true(arena.residency() == Residency.RAM, "the arena outlives its executor's variable")
+    executor.drain()
 
 
 # endregion Deferred Calls
@@ -1529,7 +1559,7 @@ def test_sequence_refine_plan_resumes_and_finishes() raises:
     assert_equal(Int(round.reachability.audited), 32, "a round audits every entry")
     assert_true(round.changed <= round.reselected, "and changes only what it re-selected")
 
-    var plan = SequenceRefinePlan(index)
+    var plan = SequenceRefinePlan(index, executor)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1548,16 +1578,16 @@ def test_sequence_refine_plan_resumes_and_finishes() raises:
     assert_true(progress.phase != Phase.DONE, "short of its end")
     _ = index.on(executor).refine(SequenceRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
     assert_true(progress.phase == Phase.DONE, "the next call ends it")
-    var whole = index.on(executor).refine_plan_finish(plan^)
+    var whole = index.on(executor).refine_plan_finish(plan)
     assert_equal(Int(whole.reachability.audited), 32, "the whole plan reports every entry")
     status = Status.SUCCESS
     try:
-        _ = index.on(executor).refine_plan_finish(SequenceRefinePlan(index))
+        _ = index.on(executor).refine_plan_finish(plan)
     except error:
         status = error.status
-    assert_true(status == Status.UNINITIALIZED, "a plan no refine opened, or one finished, is refused")
+    assert_true(status == Status.INVALID_ARGUMENT, "a finished plan is refused")
 
-    var inline = SequenceRefinePlan(index)
+    var inline = SequenceRefinePlan(index, executor)
     status = Status.SUCCESS
     try:
         _ = index.refine(SequenceRefineConfig(plan=Pointer(to=inline)))
@@ -1590,7 +1620,7 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     cut.append(SequenceIndex.init_ram(library))
     cut.append(SequenceIndex.init_ram(library))
     var cut_shards = Span(cut)
-    var plan = SequenceReshardPlan(cut_shards[0:1], cut_shards[1:3])
+    var plan = SequenceReshardPlan(cut_shards[0:1], cut_shards[1:3], executor)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1617,7 +1647,7 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
         SequenceReshardConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)),
     )
     assert_true(progress.phase == Phase.DONE, "the next call naming the plan ends its rounds")
-    var finished = sequence_reshard_plan_finish_deferred(executor, plan^)
+    var finished = sequence_reshard_plan_finish_deferred(executor, plan)
     _ = finished.wait()
     assert_equal(Int(cut[0].describe().size), 0, "the source is left empty and live")
 
@@ -1769,7 +1799,7 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
     var restored = ShapesIndex.load_ram_buffer(executor, monolith.bytes())
     assert_equal(Int(restored.describe().total_points), Int(index.describe().total_points), "every point loads back")
 
-    var plan = ShapesRefinePlan(index)
+    var plan = ShapesRefinePlan(index, executor)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1785,7 +1815,7 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
         assert_true(error.status == Status.CANCELLED, "only the handler stops the round")
     _ = index.on(executor).refine(ShapesRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
     assert_true(progress.phase == Phase.DONE, "the next call ends it")
-    assert_equal(Int(index.on(executor).refine_plan_finish(plan^).reachability.audited), 16, "the plan saw all")
+    assert_equal(Int(index.on(executor).refine_plan_finish(plan).reachability.audited), 16, "the plan saw all")
 
     var parts = List[ShapesIndex]()
     for stream in range(2):
@@ -1944,7 +1974,7 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
     var restored = GeospatialIndex.load_ram_buffer(executor, monolith.bytes())
     assert_equal(Int(restored.describe().size), 16, "every entry loads back")
 
-    var plan = GeospatialRefinePlan(index)
+    var plan = GeospatialRefinePlan(index, executor)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1960,7 +1990,7 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
         assert_true(error.status == Status.CANCELLED, "only the handler stops the round")
     _ = index.on(executor).refine(GeospatialRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
     assert_true(progress.phase == Phase.DONE, "the next call ends it")
-    assert_equal(Int(index.on(executor).refine_plan_finish(plan^).reachability.audited), 16, "the plan saw all")
+    assert_equal(Int(index.on(executor).refine_plan_finish(plan).reachability.audited), 16, "the plan saw all")
 
     var parts = List[GeospatialIndex]()
     for stream in range(2):
@@ -2081,7 +2111,7 @@ def main() raises:
     suite.test[test_deferred_results_view_the_callers_arena]()
     suite.test[test_awaited_fan_out_answers_both_shards]()
     suite.test[test_awaited_failures_raise]()
-    suite.test[test_arenas_free_before_their_executor]()
+    suite.test[test_arenas_outlive_their_reassigned_executor]()
     suite.test[test_multiplication_reports_every_scored_pair]()
     suite.test[test_late_interaction_scores_over_documents]()
     suite.test[test_sequence_index_starts_empty_and_keeps_its_metric]()

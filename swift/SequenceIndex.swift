@@ -197,40 +197,56 @@ public typealias SequenceRefineConfig = BasicRefineConfig<SequenceRefinePlan>
 public typealias SequenceReshardConfig = BasicReshardConfig<SequenceReshardPlan>
 
 /// One sequence refine kept live across calls; see `DenseRefinePlan`, whose rules it follows.
-public final class SequenceRefinePlan: @unchecked Sendable {
+public final class SequenceRefinePlan {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_sequence_refine_plan_t?, phase: PhaseProgress)>
-    /// The index the plan refines, held from its first call until its finish.
+    /// The index the plan refines, held from its first call until it is freed.
     var index: SequenceIndex?
+    /// The executor the plan runs on, which freeing it may touch.
+    var executor: Executor?
+    /// The call opening the plan, gone once it is final.
+    weak var opener: CallState?
 
     public init() {
         raw = .allocate(capacity: 1)
         raw.initialize(to: (nil, PhaseProgress()))
     }
 
-    deinit { raw.deallocate() }
+    /// Frees the plan, finished or not, before the indexes and the executor it holds.
+    deinit {
+        usearch_sequence_refine_plan_free(raw.pointee.handle)
+        raw.deallocate()
+    }
 
     /// Where the last call naming the plan stopped, `done` once its round ended.
     public var phase: PhaseProgress { raw.pointee.phase }
 }
 
 /// One sequence reshard kept live across calls; see `DenseReshardPlan`, whose rules it follows.
-public final class SequenceReshardPlan: @unchecked Sendable {
+public final class SequenceReshardPlan {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_sequence_reshard_plan_t?, phase: PhaseProgress)>
-    /// The indexes the plan moves entries out of, held from its first call until its finish.
+    /// The indexes the plan moves entries out of, held from its first call until it is freed.
     var sources: [SequenceIndex] = []
-    /// The indexes the plan moves entries into, held from its first call until its finish.
+    /// The indexes the plan moves entries into, held from its first call until it is freed.
     var targets: [SequenceIndex] = []
+    /// The executor the plan runs on, which freeing it may touch.
+    var executor: Executor?
+    /// The call opening the plan, gone once it is final.
+    weak var opener: CallState?
 
     public init() {
         raw = .allocate(capacity: 1)
         raw.initialize(to: (nil, PhaseProgress()))
     }
 
-    deinit { raw.deallocate() }
+    /// Frees the plan, finished or not, before the indexes and the executor it holds.
+    deinit {
+        usearch_sequence_reshard_plan_free(raw.pointee.handle)
+        raw.deallocate()
+    }
 
     /// Where the last call naming the plan stopped, `done` once its rounds ended.
     public var phase: PhaseProgress { raw.pointee.phase }
@@ -727,13 +743,13 @@ public struct SequenceIndexOn: Sendable {
         try run { (call) throws(USearchError) in try call.reshard(sources: sources, targets: targets, config: config) }
     }
 
-    /// Closes a live refine plan and frees it whatever the call answers.
+    /// Closes a live refine plan, or leaves it live when refused.
     @discardableResult
     public func finish(_ plan: SequenceRefinePlan) throws(USearchError) -> DenseRefineReport {
         try run { (call) throws(USearchError) in try call.finish(plan) }
     }
 
-    /// Closes a live reshard plan and frees it whatever the call answers.
+    /// Closes a live reshard plan, or leaves it live when refused.
     @discardableResult
     public func finish(_ plan: SequenceReshardPlan) throws(USearchError) -> DenseRefineReport {
         try run { (call) throws(USearchError) in try call.finish(plan) }
@@ -852,12 +868,12 @@ public struct SequenceIndexDeferredOn: Sendable {
         }
     }
 
-    /// Closes a live refine plan and frees it whatever the call answers.
+    /// Closes a live refine plan, or leaves it live when refused.
     public func finish(_ plan: SequenceRefinePlan) throws(USearchError) -> Deferred<DenseRefineReport> {
         try submit { (call) throws(USearchError) in try call.finish(plan) }
     }
 
-    /// Closes a live reshard plan and frees it whatever the call answers.
+    /// Closes a live reshard plan, or leaves it live when refused.
     public func finish(_ plan: SequenceReshardPlan) throws(USearchError) -> Deferred<DenseRefineReport> {
         try submit { (call) throws(USearchError) in try call.finish(plan) }
     }
@@ -1002,7 +1018,12 @@ struct SequenceCall {
     func refine(config: SequenceRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
         callState.stats = config.stats
         callState.plan = config.plan
-        if let plan = config.plan, plan.raw.pointee.handle == nil { plan.index = index }
+        try CallState.requireFinal(config.plan?.opener)
+        if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.opener = callState
+            plan.index = index
+            plan.executor = executor
+        }
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_sequence_refine_t(
             index: index.raw,
@@ -1021,6 +1042,8 @@ struct SequenceCall {
     }
 
     func finish(_ plan: SequenceRefinePlan) throws(USearchError) -> Submission<DenseRefineReport> {
+        callState.plan = plan
+        try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_sequence_refine_plan_finish_t(
             index: index.raw,
@@ -1031,8 +1054,6 @@ struct SequenceCall {
             report: report.pointer(to: \.raw)!
         )
         usearch_sequence_refine_plan_finish(&arguments)
-        plan.raw.pointee.handle = nil
-        plan.index = nil
         return try callState.submitted(report)
     }
 
@@ -1090,9 +1111,12 @@ struct SequenceCall {
         callState.targets = targets
         callState.stats = config.stats
         callState.plan = config.plan
+        try CallState.requireFinal(config.plan?.opener)
         if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.opener = callState
             plan.sources = sources
             plan.targets = targets
+            plan.executor = executor
         }
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_sequence_reshard_t(
@@ -1116,8 +1140,8 @@ struct SequenceCall {
     }
 
     func finish(_ plan: SequenceReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
-        callState.sources = plan.sources
-        callState.targets = plan.targets
+        callState.plan = plan
+        try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_sequence_reshard_plan_finish_t(
             executor: executor?.raw,
@@ -1127,9 +1151,6 @@ struct SequenceCall {
             report: report.pointer(to: \.raw)!
         )
         usearch_sequence_reshard_plan_finish(&arguments)
-        plan.raw.pointee.handle = nil
-        plan.sources = []
-        plan.targets = []
         return try callState.submitted(report)
     }
 

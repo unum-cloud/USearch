@@ -33,10 +33,8 @@
  *  @section wolfram_plans Plans
  *
  *  A refine or reshard plan is a @c Plan expression boxing the engine's handle and the phase the
- *  last call naming it stopped at. A call copies the box in and writes it back once final, so a
- *  parked call never points into a box the kernel may release, and a finish empties the box before
- *  the call crosses, as the library frees the plan whatever it answers. A box released while its
- *  plan lives leaks the plan, as an unfinished plan does in C.
+ *  last call naming it stopped at. A call naming the plan while the one opening it runs is refused,
+ *  a finish closes the plan's round, and only releasing the box frees the plan, finished or not.
  *
  *  @section wolfram_arenas Arenas
  *
@@ -406,7 +404,7 @@ static int executor_from_argument(MArgument argument, usearch_executor_t* execut
 /** The box behind a @c Plan expression: one refine or reshard plan of any family. */
 typedef struct plan_t {
 
-    /** The engine's plan: @c NULL until a call opens it, and again once a finish consumes it. */
+    /** The engine's plan: @c NULL until a call opens it. */
     union {
         usearch_dense_refine_plan_t dense_refine;
         usearch_dense_reshard_plan_t dense_reshard;
@@ -418,9 +416,30 @@ typedef struct plan_t {
         usearch_geospatial_reshard_plan_t geospatial_reshard;
     } handle;
 
+    /** Frees the handle through the verb of its family; @c NULL until a call names the plan. */
+    void (*release)(struct plan_t* plan);
+
+    /** The call opening the plan, until that call is released. */
+    struct call_t* opener;
+
     /** Where the last call naming the plan stopped. */
     usearch_phase_progress_t progress;
 } plan_t;
+
+static void release_dense_refine(plan_t* plan) { usearch_dense_refine_plan_free(plan->handle.dense_refine); }
+static void release_dense_reshard(plan_t* plan) { usearch_dense_reshard_plan_free(plan->handle.dense_reshard); }
+static void release_sequence_refine(plan_t* plan) { usearch_sequence_refine_plan_free(plan->handle.sequence_refine); }
+static void release_sequence_reshard(plan_t* plan) {
+    usearch_sequence_reshard_plan_free(plan->handle.sequence_reshard);
+}
+static void release_shapes_refine(plan_t* plan) { usearch_shapes_refine_plan_free(plan->handle.shapes_refine); }
+static void release_shapes_reshard(plan_t* plan) { usearch_shapes_reshard_plan_free(plan->handle.shapes_reshard); }
+static void release_geospatial_refine(plan_t* plan) {
+    usearch_geospatial_refine_plan_free(plan->handle.geospatial_refine);
+}
+static void release_geospatial_reshard(plan_t* plan) {
+    usearch_geospatial_reshard_plan_free(plan->handle.geospatial_reshard);
+}
 
 #pragma endregion Managed Expressions
 
@@ -457,9 +476,9 @@ struct call_t {
     /** The @c DeferredCall slot a deferred call parks in; @c NULL for a blocking one. */
     void** parked;
 
-    /** The @c Plan the call names, zero for none, and the copy of its box the library writes. */
+    /** The @c Plan the call names, zero and @c NULL for none. */
     mint plan_id;
-    plan_t plan;
+    plan_t* plan;
 
     /** Tensors and arrays passed @c Shared, disowned once the call is final. */
     MTensor tensors[call_holds_k];
@@ -560,6 +579,8 @@ static void* call_own(call_t* call, void* memory) {
 /** Releases what a final call passed and the call itself. */
 static void call_free(WolframLibraryData library_data, call_t* call) {
     if (call == &unallocated_call) return;
+    plan_t* const plan = (plan_t*)handles_find(&plans, call->plan_id);
+    if (plan && plan->opener == call) plan->opener = NULL;
     for (size_t position = 0; position != call->tensors_count; ++position)
         library_data->MTensor_disown(call->tensors[position]);
     for (size_t position = 0; position != call->arrays_count; ++position)
@@ -745,26 +766,24 @@ static usearch_status_t call_traversal(WolframLibraryData library_data, call_t* 
                                               : call_refuse(call, parsed, "the traversal is neither walk nor scan");
 }
 
-/** Copies the box of the @c Plan an ID names into the call, zero naming none; the call writes the
- *  box back once final. */
-static usearch_status_t call_plan(call_t* call, MArgument argument) {
+/** Names the @c Plan of an ID for the call, zero naming none; @p release frees the plan the call
+ *  opens. */
+static usearch_status_t call_plan(call_t* call, MArgument argument, void (*release)(plan_t*)) {
     if (!call_ready(call)) return call->outcome.status;
     mint const plan_id = MArgument_getInteger(argument);
     if (!plan_id) return usearch_status_success_k;
-    plan_t const* const box = (plan_t const*)handles_find(&plans, plan_id);
-    if (!box) return call_refuse(call, usearch_status_uninitialized_k, "the Plan was released");
+    plan_t* const plan = (plan_t*)handles_find(&plans, plan_id);
+    if (!plan) return call_refuse(call, usearch_status_uninitialized_k, "the Plan was released");
+    if (plan->opener && usearch_outcome_status(&plan->opener->outcome) == usearch_status_deferred_k)
+        return call_refuse(call, usearch_status_contended_k, "another call is opening the Plan");
+    if (!plan->handle.dense_refine) {
+        plan->release = release;
+        plan->opener = call;
+    }
+    else if (plan->release != release)
+        return call_refuse(call, usearch_status_invalid_argument_k, "the Plan belongs to another verb");
     call->plan_id = plan_id;
-    call->plan = *box;
-    return usearch_status_success_k;
-}
-
-/** Moves the plan of a @c Plan out of its box into a finish, which frees it whatever it answers. */
-static usearch_status_t call_take_plan(call_t* call, MArgument argument) {
-    if (!call_ready(call)) return call->outcome.status;
-    plan_t* const box = (plan_t*)handles_find(&plans, MArgument_getInteger(argument));
-    if (!box) return call_refuse(call, usearch_status_uninitialized_k, "the Plan was released");
-    call->plan = *box;
-    memset(&box->handle, 0, sizeof(box->handle));
+    call->plan = plan;
     return usearch_status_success_k;
 }
 
@@ -820,10 +839,8 @@ static call_t* call_open(MArgument const* arguments, handles_t const* family, ch
 }
 
 /** Answers a final call: its outputs, copied out of any arena, on success, its status and detail
- *  otherwise; then writes its plan back and releases it. */
+ *  otherwise; then releases it. */
 static int call_finish(WolframLibraryData library_data, call_t* call, MArgument result) {
-    plan_t* const box = call->plan_id ? (plan_t*)handles_find(&plans, call->plan_id) : NULL;
-    if (box) *box = call->plan;
     int answered;
     if (call->outcome.status != usearch_status_success_k)
         answered = answer_failure(library_data, call->outcome.status, call->outcome.message, result);
@@ -851,8 +868,8 @@ static int call_answer(WolframLibraryData library_data, call_t* call, MArgument 
 
 #pragma region Library Lifecycle
 
-/** Frees a released dense index; the kernel binds no cursor, and a plan box released while its plan
- *  lives leaks the plan rather than freeing it. */
+/** Frees a released dense index; the kernel binds no cursor, and releases it
+ *  after the plans holding it. */
 static void manage_index(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) {
         handles_admit(&indexes, id, empty_slot);
@@ -861,8 +878,8 @@ static void manage_index(WolframLibraryData library_data, mbool mode, mint id) {
     usearch_dense_free((usearch_dense_index_t)handles_release(&indexes, id));
 }
 
-/** Frees a released sequence index; the kernel binds no cursor, and a plan box released while its
- *  plan lives leaks the plan rather than freeing it. */
+/** Frees a released sequence index; the kernel binds no cursor, and releases it
+ *  after the plans holding it. */
 static void manage_sequence(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) {
         handles_admit(&sequences, id, empty_slot);
@@ -871,8 +888,8 @@ static void manage_sequence(WolframLibraryData library_data, mbool mode, mint id
     usearch_sequence_free((usearch_sequence_index_t)handles_release(&sequences, id));
 }
 
-/** Frees a released shapes index; the kernel binds no cursor, and a plan box released while its
- *  plan lives leaks the plan rather than freeing it. */
+/** Frees a released shapes index; the kernel binds no cursor, and releases it
+ *  after the plans holding it. */
 static void manage_shapes(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) {
         handles_admit(&shapes, id, empty_slot);
@@ -881,8 +898,8 @@ static void manage_shapes(WolframLibraryData library_data, mbool mode, mint id) 
     usearch_shapes_free((usearch_shapes_index_t)handles_release(&shapes, id));
 }
 
-/** Frees a released geospatial index; the kernel binds no cursor, and a plan box released while its
- *  plan lives leaks the plan rather than freeing it. */
+/** Frees a released geospatial index; the kernel binds no cursor, and releases it
+ *  after the plans holding it. */
 static void manage_geospatial(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) {
         handles_admit(&geospatials, id, empty_slot);
@@ -912,14 +929,19 @@ static void manage_arena(WolframLibraryData library_data, mbool mode, mint id) {
     usearch_arena_free((usearch_arena_t)handles_release(&arenas, id));
 }
 
-/** Boxes a new plan, empty until a call opens it; a released box leaks a plan still live, as an
- *  unfinished plan does in C. */
+/** Boxes a new plan, empty until a call opens it, and frees a released one, finished or not, once
+ *  the call opening it is final. */
 static void manage_plan(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) {
         plan_t* const box = (plan_t*)calloc(1, sizeof(plan_t));
         if (box && !handles_admit(&plans, id, box)) free(box);
+        return;
     }
-    else free(handles_release(&plans, id));
+    plan_t* const plan = (plan_t*)handles_release(&plans, id);
+    if (!plan) return;
+    if (plan->opener) usearch_outcome_wait(&plan->opener->outcome);
+    if (plan->release) plan->release(plan);
+    free(plan);
 }
 
 /** Waits for a released deferred call that was never waited on, then releases what it passed. */
@@ -1981,7 +2003,7 @@ EXTERN_C DLLEXPORT int DenseRefine(WolframLibraryData library_data, mint argumen
                                    MArgument result) {
     call_t* const call = dense_open(arguments);
     usearch_refine_options_t const refine = call_refine_options(call, arguments + receiver_arguments);
-    call_plan(call, arguments[receiver_arguments + 2]);
+    call_plan(call, arguments[receiver_arguments + 2], release_dense_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_dense_refine(&(usearch_dense_refine_t) {
@@ -1991,8 +2013,8 @@ EXTERN_C DLLEXPORT int DenseRefine(WolframLibraryData library_data, mint argumen
             .completion = call->completion,
             .report = &call->report,
             .refine = refine,
-            .plan = call->plan_id ? &call->plan.handle.dense_refine : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.dense_refine : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -2001,7 +2023,7 @@ EXTERN_C DLLEXPORT int DenseRefine(WolframLibraryData library_data, mint argumen
 EXTERN_C DLLEXPORT int DenseRefinePlanFinish(WolframLibraryData library_data, mint arguments_count,
                                              MArgument* arguments, MArgument result) {
     call_t* const call = dense_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_dense_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {
@@ -2009,7 +2031,7 @@ EXTERN_C DLLEXPORT int DenseRefinePlanFinish(WolframLibraryData library_data, mi
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.dense_refine,
+            .plan = call->plan ? call->plan->handle.dense_refine : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -2042,7 +2064,7 @@ EXTERN_C DLLEXPORT int DenseReshard(WolframLibraryData library_data, mint argume
     call_size(call, listed[8], &shard_capacity, "shard capacity must not be negative");
     usearch_refine_options_t const refine = call_refine_options(call, listed + 9);
     uint64_t const seed = (uint64_t)MArgument_getInteger(listed[11]);
-    call_plan(call, listed[12]);
+    call_plan(call, listed[12], release_dense_reshard);
     call->answer = answer_refine;
     // The placements live in the call, so a parked call keeps them alive until it is final.
     usearch_ram_options_t* const ram = (usearch_ram_options_t*)call_own(call, calloc(1, sizeof(usearch_ram_options_t)));
@@ -2071,8 +2093,8 @@ EXTERN_C DLLEXPORT int DenseReshard(WolframLibraryData library_data, mint argume
             .report = &call->report,
             .refine = refine,
             .seed = seed,
-            .plan = call->plan_id ? &call->plan.handle.dense_reshard : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.dense_reshard : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     }
     return call_answer(library_data, call, result);
@@ -2082,14 +2104,14 @@ EXTERN_C DLLEXPORT int DenseReshard(WolframLibraryData library_data, mint argume
 EXTERN_C DLLEXPORT int DenseReshardPlanFinish(WolframLibraryData library_data, mint arguments_count,
                                               MArgument* arguments, MArgument result) {
     call_t* const call = dense_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_dense_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_dense_reshard_plan_finish(&(usearch_dense_reshard_plan_finish_t) {
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.dense_reshard,
+            .plan = call->plan ? call->plan->handle.dense_reshard : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -3400,7 +3422,7 @@ EXTERN_C DLLEXPORT int SequenceRefine(WolframLibraryData library_data, mint argu
                                       MArgument result) {
     call_t* const call = sequence_open(arguments);
     usearch_refine_options_t const refine = call_refine_options(call, arguments + receiver_arguments);
-    call_plan(call, arguments[receiver_arguments + 2]);
+    call_plan(call, arguments[receiver_arguments + 2], release_sequence_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_sequence_refine(&(usearch_sequence_refine_t) {
@@ -3410,8 +3432,8 @@ EXTERN_C DLLEXPORT int SequenceRefine(WolframLibraryData library_data, mint argu
             .completion = call->completion,
             .report = &call->report,
             .refine = refine,
-            .plan = call->plan_id ? &call->plan.handle.sequence_refine : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.sequence_refine : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -3420,7 +3442,7 @@ EXTERN_C DLLEXPORT int SequenceRefine(WolframLibraryData library_data, mint argu
 EXTERN_C DLLEXPORT int SequenceRefinePlanFinish(WolframLibraryData library_data, mint arguments_count,
                                                 MArgument* arguments, MArgument result) {
     call_t* const call = sequence_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_sequence_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_sequence_refine_plan_finish(&(usearch_sequence_refine_plan_finish_t) {
@@ -3428,7 +3450,7 @@ EXTERN_C DLLEXPORT int SequenceRefinePlanFinish(WolframLibraryData library_data,
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.sequence_refine,
+            .plan = call->plan ? call->plan->handle.sequence_refine : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -3540,7 +3562,7 @@ EXTERN_C DLLEXPORT int SequenceReshard(WolframLibraryData library_data, mint arg
     call_handles(library_data, call, listed[1], &sequences, &targets, &targets_count);
     usearch_refine_options_t const refine = call_refine_options(call, listed + 2);
     uint64_t const seed = (uint64_t)MArgument_getInteger(listed[4]);
-    call_plan(call, listed[5]);
+    call_plan(call, listed[5], release_sequence_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_sequence_reshard(&(usearch_sequence_reshard_t) {
@@ -3554,8 +3576,8 @@ EXTERN_C DLLEXPORT int SequenceReshard(WolframLibraryData library_data, mint arg
             .report = &call->report,
             .refine = refine,
             .seed = seed,
-            .plan = call->plan_id ? &call->plan.handle.sequence_reshard : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.sequence_reshard : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -3564,14 +3586,14 @@ EXTERN_C DLLEXPORT int SequenceReshard(WolframLibraryData library_data, mint arg
 EXTERN_C DLLEXPORT int SequenceReshardPlanFinish(WolframLibraryData library_data, mint arguments_count,
                                                  MArgument* arguments, MArgument result) {
     call_t* const call = sequence_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_sequence_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_sequence_reshard_plan_finish(&(usearch_sequence_reshard_plan_finish_t) {
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.sequence_reshard,
+            .plan = call->plan ? call->plan->handle.sequence_reshard : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -3705,7 +3727,7 @@ EXTERN_C DLLEXPORT int ShapesRefine(WolframLibraryData library_data, mint argume
                                     MArgument result) {
     call_t* const call = shapes_open(arguments);
     usearch_refine_options_t const refine = call_refine_options(call, arguments + receiver_arguments);
-    call_plan(call, arguments[receiver_arguments + 2]);
+    call_plan(call, arguments[receiver_arguments + 2], release_shapes_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_shapes_refine(&(usearch_shapes_refine_t) {
@@ -3715,8 +3737,8 @@ EXTERN_C DLLEXPORT int ShapesRefine(WolframLibraryData library_data, mint argume
             .completion = call->completion,
             .report = &call->report,
             .refine = refine,
-            .plan = call->plan_id ? &call->plan.handle.shapes_refine : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.shapes_refine : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -3725,7 +3747,7 @@ EXTERN_C DLLEXPORT int ShapesRefine(WolframLibraryData library_data, mint argume
 EXTERN_C DLLEXPORT int ShapesRefinePlanFinish(WolframLibraryData library_data, mint arguments_count,
                                               MArgument* arguments, MArgument result) {
     call_t* const call = shapes_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_shapes_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_shapes_refine_plan_finish(&(usearch_shapes_refine_plan_finish_t) {
@@ -3733,7 +3755,7 @@ EXTERN_C DLLEXPORT int ShapesRefinePlanFinish(WolframLibraryData library_data, m
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.shapes_refine,
+            .plan = call->plan ? call->plan->handle.shapes_refine : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -3846,7 +3868,7 @@ EXTERN_C DLLEXPORT int ShapesReshard(WolframLibraryData library_data, mint argum
     call_handles(library_data, call, listed[1], &shapes, &targets, &targets_count);
     usearch_refine_options_t const refine = call_refine_options(call, listed + 2);
     uint64_t const seed = (uint64_t)MArgument_getInteger(listed[4]);
-    call_plan(call, listed[5]);
+    call_plan(call, listed[5], release_shapes_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_shapes_reshard(&(usearch_shapes_reshard_t) {
@@ -3860,8 +3882,8 @@ EXTERN_C DLLEXPORT int ShapesReshard(WolframLibraryData library_data, mint argum
             .report = &call->report,
             .refine = refine,
             .seed = seed,
-            .plan = call->plan_id ? &call->plan.handle.shapes_reshard : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.shapes_reshard : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -3870,14 +3892,14 @@ EXTERN_C DLLEXPORT int ShapesReshard(WolframLibraryData library_data, mint argum
 EXTERN_C DLLEXPORT int ShapesReshardPlanFinish(WolframLibraryData library_data, mint arguments_count,
                                                MArgument* arguments, MArgument result) {
     call_t* const call = shapes_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_shapes_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_shapes_reshard_plan_finish(&(usearch_shapes_reshard_plan_finish_t) {
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.shapes_reshard,
+            .plan = call->plan ? call->plan->handle.shapes_reshard : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -4008,7 +4030,7 @@ EXTERN_C DLLEXPORT int GeospatialRefine(WolframLibraryData library_data, mint ar
                                         MArgument result) {
     call_t* const call = geospatial_open(arguments);
     usearch_refine_options_t const refine = call_refine_options(call, arguments + receiver_arguments);
-    call_plan(call, arguments[receiver_arguments + 2]);
+    call_plan(call, arguments[receiver_arguments + 2], release_geospatial_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_geospatial_refine(&(usearch_geospatial_refine_t) {
@@ -4018,8 +4040,8 @@ EXTERN_C DLLEXPORT int GeospatialRefine(WolframLibraryData library_data, mint ar
             .completion = call->completion,
             .report = &call->report,
             .refine = refine,
-            .plan = call->plan_id ? &call->plan.handle.geospatial_refine : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.geospatial_refine : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -4028,7 +4050,7 @@ EXTERN_C DLLEXPORT int GeospatialRefine(WolframLibraryData library_data, mint ar
 EXTERN_C DLLEXPORT int GeospatialRefinePlanFinish(WolframLibraryData library_data, mint arguments_count,
                                                   MArgument* arguments, MArgument result) {
     call_t* const call = geospatial_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_geospatial_refine);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_geospatial_refine_plan_finish(&(usearch_geospatial_refine_plan_finish_t) {
@@ -4036,7 +4058,7 @@ EXTERN_C DLLEXPORT int GeospatialRefinePlanFinish(WolframLibraryData library_dat
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.geospatial_refine,
+            .plan = call->plan ? call->plan->handle.geospatial_refine : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);
@@ -4191,7 +4213,7 @@ EXTERN_C DLLEXPORT int GeospatialReshard(WolframLibraryData library_data, mint a
     call_handles(library_data, call, listed[1], &geospatials, &targets, &targets_count);
     usearch_refine_options_t const refine = call_refine_options(call, listed + 2);
     uint64_t const seed = (uint64_t)MArgument_getInteger(listed[4]);
-    call_plan(call, listed[5]);
+    call_plan(call, listed[5], release_geospatial_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_geospatial_reshard(&(usearch_geospatial_reshard_t) {
@@ -4205,8 +4227,8 @@ EXTERN_C DLLEXPORT int GeospatialReshard(WolframLibraryData library_data, mint a
             .report = &call->report,
             .refine = refine,
             .seed = seed,
-            .plan = call->plan_id ? &call->plan.handle.geospatial_reshard : NULL,
-            .phase = call->plan_id ? &call->plan.progress : NULL,
+            .plan = call->plan ? &call->plan->handle.geospatial_reshard : NULL,
+            .phase = call->plan ? &call->plan->progress : NULL,
         });
     return call_answer(library_data, call, result);
 }
@@ -4215,14 +4237,14 @@ EXTERN_C DLLEXPORT int GeospatialReshard(WolframLibraryData library_data, mint a
 EXTERN_C DLLEXPORT int GeospatialReshardPlanFinish(WolframLibraryData library_data, mint arguments_count,
                                                    MArgument* arguments, MArgument result) {
     call_t* const call = geospatial_open(arguments);
-    call_take_plan(call, arguments[receiver_arguments]);
+    call_plan(call, arguments[receiver_arguments], release_geospatial_reshard);
     call->answer = answer_refine;
     if (call_ready(call))
         usearch_geospatial_reshard_plan_finish(&(usearch_geospatial_reshard_plan_finish_t) {
             .executor = call->executor,
             .outcome = &call->outcome,
             .completion = call->completion,
-            .plan = call->plan.handle.geospatial_reshard,
+            .plan = call->plan ? call->plan->handle.geospatial_reshard : NULL,
             .report = &call->report,
         });
     return call_answer(library_data, call, result);

@@ -214,7 +214,8 @@ while (index.on(pool).refine(wide).verdict() == DenseIndex.RefineVerdict.IMPROVE
 ```
 
 A `DenseRefinePlan` passed in the config makes a round resumable: a cancel from the progress handler answers `Status.CANCELLED` and leaves the plan open, the next `refine` naming it continues where the cancel came, and `plan.phase()` reports where the last call stopped.
-`refinePlanFinish` on the receiver ends it with the whole plan's report, blocking or deferred; a plan dropped open is never finished and keeps the index closed to insertions.
+`refinePlanFinish` on the receiver ends it with the whole plan's report, blocking or deferred, and reopens the index to insertions.
+A finish refused by a busy executor leaves the plan live for another try, and a plan dropped open reopens the index once the collector frees it.
 On a loaded NVMe index, `memoryLimit` caps the bytes held for the one part a round rewrites, and a smaller one streams that part's rounds from the drives.
 
 ```java
