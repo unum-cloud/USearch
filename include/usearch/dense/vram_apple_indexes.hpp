@@ -26,25 +26,28 @@
  */
 #pragma once
 
+#include <cstring> // `std::memcmp` - keys compare by their bytes, whatever their type
+
 #include <mutex>        // `std::unique_lock` - the windows' hold on the gate
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
 #include <span>         // `std::span` - the caller's keys & the merged ranking
 #include <string_view>  // `std::string_view` - the checkpoint paths
-#include <type_traits>  // `std::invoke_result_t`, `std::is_same_v`
-#include <utility>      // `std::move`, `std::forward`, `std::exchange`, `std::swap`
+#include <type_traits>  // `std::invoke_result_t`, `std::is_same_v` - what a bracketed read answers
+#include <utility>      // `std::move`, `std::exchange`, `std::swap` - moved indexes & plans
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the shard set's words
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected` - what every verb answers
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the plans' state & the moves
 #include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator` - the host columns' placement
-#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `load_config_t`, `safegraphs_read_metadata`
+#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `load_config_t` - checkpoints
 #include "usearch/utilities/ram_shards.hpp"        // `shard_set` - the shards, their keys & routing
 #include "usearch/utilities/vram_shards.hpp"       // `stream_of` - the pairing lookup
+#include "usearch/utilities/ram_sorts.hpp"         // `radix_group`, `partial_sort` - the nominees' grouping & ranking
 #include "usearch/utilities/ram_walks.hpp"         // `cursor_walk` - the cursor's walk
-#include "usearch/dense/types.hpp"
-#include "usearch/dense/shard_checkpoints.hpp"
-#include "usearch/dense/vram_apple_index.hpp"
+#include "usearch/dense/types.hpp"                 // `search_result_t`, `rows_view_t` - what the verbs take & fill
+#include "usearch/dense/shard_checkpoints.hpp"     // `shard_save_plan`, `shard_load_plan` - a checkpoint shard by shard
+#include "usearch/dense/vram_apple_index.hpp"      // `vram_apple_index` - one shard
 
 namespace unum::usearch::dense {
 
@@ -165,6 +168,9 @@ struct vram_apple_indexes {
     using distance_t = typename index_t::distance_t;
     using scalar_t = typename index_t::scalar_t;
     using dot_result_t = typename scalar_t::dot_result_t;
+
+    /** NumKong's aggregation over the stored scalar's dots, what a MaxSim total sums in. */
+    using total_t = typename scalar_t::reduce_moments_sum_t;
     using vector_view_t = typename index_t::vector_view_t;
     using vectors_view_t = typename index_t::vectors_view_t;
 
@@ -801,7 +807,7 @@ struct vram_apple_indexes {
         /** The phase the shards are in: the first shard still moving or rounding names it. */
         phase_t phase() const noexcept { return phase_(shard_plans_); }
 
-        /** Where that phase sits among a round's six; zero once every shard's round ended. */
+        /** Where that phase sits among a round's seven; zero once every shard's round ended. */
         std::size_t ordinal() const noexcept { return ordinal_(shard_plans_); }
 
         /** Units of that phase done and in all, summed over the shards in that phase. */
@@ -1035,7 +1041,7 @@ struct vram_apple_indexes {
             return splitting_() ? refine_plan_t::phase_(shard_splits_) : rounds_.phase();
         }
 
-        /** Where the rounds' phase sits among a round's six, and its units done and in all. */
+        /** Where the rounds' phase sits among a round's seven, and its units done and in all. */
         std::size_t ordinal() const noexcept {
             return splitting_() ? refine_plan_t::ordinal_(shard_splits_) : rounds_.ordinal();
         }
@@ -1599,8 +1605,7 @@ struct vram_apple_indexes {
 
     /**
      *  @brief Late-interaction scores of query groups against every shard: each query row takes its
-     *      best dot within a key among the tokens it ranked, and those maxima sum to that key's
-     *      score.
+     *      best dot among all of a key's tokens, and those maxima sum to that key's score.
      *
      *  @param[in] queries The token rows of every query, back to back.
      *  @param[in] query_offsets Where each query's rows start, one more than the queries, the
@@ -1616,10 +1621,10 @@ struct vram_apple_indexes {
      *  @param[in] hints Refused unless empty, until device walks seed from keys.
      *
      *  Each window's queries stage their runs at their strides, and the offsets publish once every
-     *  window is reduced. A key some row never ranked misses that row's maximum, so with
-     *  non-negative per-row maxima a score comes out below its exact value, never above. Whole
-     *  queries cross @c window_rows_k rows at a time, or one query when it outgrows that, and a
-     *  refused window leaves the tape unpublished.
+     *  window is reduced. The walks only nominate keys: every token of a key any row ranked is then
+     *  rescored, so a score is exact, though a key no row ranked goes missing. Whole queries cross
+     *  @c window_rows_k rows at a time, or one query when it outgrows that, and a refused window
+     *  leaves the tape unpublished.
      *
      *  @par Statuses:
      *  - @c uninitialized_k The index has no shards.
@@ -1631,6 +1636,8 @@ struct vram_apple_indexes {
      *  - @c unsupported_k A scan is asked, @p hints are not empty, or the queries hold unequal
      *    rows.
      *  - @c shape_mismatch_k A query holds no rows.
+     *  - @c overflow_k A window's ranked tokens, or a shard's nominated ones, pass 32 bits.
+     *  - @c out_of_memory_k The host scratch or a shard's staging cannot grow.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
      */
@@ -1669,40 +1676,55 @@ struct vram_apple_indexes {
             std::size_t const width = shards_[0].index->non_zero_expansion_factor(rows_config);
             std::size_t const window_rows = max_of<std::size_t>(window_rows_k / rows_per_query, 1) * rows_per_query;
             std::size_t const staged_rows = min_of(rows_count, window_rows);
-            growing_buffer<key_t, forkunion_allocator_t> row_keys {shards_.allocator()};
-            growing_buffer<distance_t, forkunion_allocator_t> row_distances {shards_.allocator()};
-            growing_buffer<std::size_t, forkunion_allocator_t> row_counts {shards_.allocator()};
-            growing_buffer<std::size_t, forkunion_allocator_t> group_counts {shards_.allocator()};
-            maxsim_reducer<key_t, distance_t, forkunion_allocator_t> reduce {shards_.allocator()};
-            if (failed(row_keys.resize_uninitialized(staged_rows * width)) ||
-                failed(row_distances.resize_uninitialized(staged_rows * width)) ||
-                failed(row_counts.resize_uninitialized(staged_rows)) ||
-                failed(group_counts.resize_uninitialized(staged_rows / rows_per_query)) ||
-                failed(reduce.reserve(rows_per_query, width)))
-                return {{}, status_code_t::out_of_memory_k};
+            // The nominees of a window are grouped and listed by 32-bit positions.
+            if (wraps_on_multiply(staged_rows, width) || !std::in_range<u32_t>(staged_rows * width))
+                return {{}, status_code_t::overflow_k};
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
-            // The reducer writes a rectangle, which the queries' stagings on the tape are.
-            nk::matrix_span<key_t> const staged_keys = nk::matrix_span<key_t> {
-                matches.keys.data() + matches.staging_of(0), groups_count,
-                stride}[nk::all, nk::range(std::size_t {0}, kept), nk::slice];
-            nk::matrix_span<score_type_> const staged_scores = nk::matrix_span<score_type_> {
-                matches.scores.data() + matches.staging_of(0), groups_count,
-                stride}[nk::all, nk::range(std::size_t {0}, kept), nk::slice];
+            scratch_allocator_t const scratch {executor.host_arena};
+            growing_buffer<key_t, scratch_allocator_t> row_keys {scratch};
+            growing_buffer<distance_t, scratch_allocator_t> row_distances {scratch};
+            growing_buffer<std::size_t, scratch_allocator_t> row_counts {scratch};
+            maxsim_scratch_t nominated {scratch};
+            if (failed(row_keys.resize_uninitialized(staged_rows * width)) ||
+                failed(row_distances.resize_uninitialized(staged_rows * width)) ||
+                failed(row_counts.resize_uninitialized(staged_rows)))
+                return {{}, status_code_t::out_of_memory_k};
+            // Larger totals first, ties by key bytes, as on the CPU.
+            auto better = [&](maxsim_ranked<total_t> const& first, maxsim_ranked<total_t> const& second) noexcept {
+                if (first.total != second.total) return first.total > second.total;
+                return std::memcmp(&nominated.nominees[first.candidate].key, &nominated.nominees[second.candidate].key,
+                                   sizeof(key_t)) < 0;
+            };
             auto maxsim_window = [&](std::size_t first, std::size_t taking) noexcept -> expected<search_result_t> {
                 nk::matrix_span<key_t> const ranked_keys {row_keys.data(), taking, width};
                 nk::matrix_span<distance_t> const ranked_distances {row_distances.data(), taking, width};
                 std::span<std::size_t> const ranked_counts = to_writable_span(row_counts).first(taking);
-                auto [ranked, search_status] = fanout.search_shards(queries.slice(first, taking), rows_config,
-                                                                    ranked_keys, ranked_distances, ranked_counts);
-                if (failed(search_status)) return {ranked, search_status};
-                std::size_t const first_group = first / rows_per_query, groups = taking / rows_per_query;
-                nk::range_t const window_groups = nk::range(first_group, first_group + groups);
-                ranked.count = reduce(ranked_keys, ranked_distances, ranked_counts,
-                                      staged_keys[window_groups, nk::slice], staged_scores[window_groups, nk::slice],
-                                      to_writable_span(group_counts).first(groups),
-                                      scored.subspan(first_group, groups));
-                return {ranked, search_status};
+                rows_view_t const window = queries.slice(first, taking);
+                auto [ranked, status] = fanout.search_shards(window, rows_config, ranked_keys, ranked_distances,
+                                                             ranked_counts);
+                if (succeeded(status)) status = nominate_(ranked_keys, ranked_counts, rows_per_query, nominated);
+                if (succeeded(status)) status = rescore_(fanout, window, rows_per_query, nominated);
+                if (failed(status)) return {ranked, status};
+
+                ranked.count = 0;
+                std::size_t const first_group = first / rows_per_query;
+                for (std::size_t group = 0, begin = 0; group != nominated.group_ends.size(); ++group) {
+                    std::size_t const end = nominated.group_ends[group];
+                    std::span<maxsim_ranked<total_t>> const best =
+                        to_writable_span(nominated.ranked).subspan(begin, end - begin);
+                    std::size_t const written = min_of(kept, best.size());
+                    partial_sort(best, written, better);
+                    std::size_t const first_match = matches.staging_of(first_group + group);
+                    for (std::size_t rank = 0; rank != written; ++rank) {
+                        matches.keys[first_match + rank] = nominated.nominees[best[rank].candidate].key;
+                        matches.scores[first_match + rank] = static_cast<score_type_>(best[rank].total);
+                    }
+                    scored[first_group + group] = best.size();
+                    ranked.count += written;
+                    begin = end;
+                }
+                return {ranked, status};
             };
             auto const [reduced, reduced_status] = for_each_window<search_result_t>(rows_count, window_rows,
                                                                                     maxsim_window);
@@ -2279,6 +2301,9 @@ struct vram_apple_indexes {
             return shards_.snapshot(to_writable_span(visible_)).status;
         }
 
+        /** Every shard's visible rows as @ref begin found them. */
+        std::span<node_id_t const> visible() const noexcept { return to_span(visible_); }
+
         /** Submits @p submit under the snapshot on every shard before awaiting any, then sleeps on
          *  each shard's command buffer in submit order, never polling, handing each shard and its
          *  context to @p merge once it finished, so one merge overlaps the later shards' walks;
@@ -2404,6 +2429,133 @@ struct vram_apple_indexes {
         growing_buffer<distance_t, arena_allocator<distance_t, forkunion_allocator_t>> shard_distances_;
         growing_buffer<scored_node_t, arena_allocator<scored_node_t, forkunion_allocator_t>> frame_;
     };
+
+    /** Host scratch of one call, carved from its executor's arena once the fan-out rewound it. */
+    using scratch_allocator_t = arena_allocator<byte_t, forkunion_allocator_t>;
+
+    /** One key a MaxSim query nominated. */
+    struct maxsim_nominee_t {
+        key_t key;
+    };
+
+    /** What the windows of one MaxSim stage on the host, each reusing the last one's memory. */
+    struct maxsim_scratch_t {
+
+        /** Every query's nominees back to back, their totals, and where each query's end. */
+        growing_buffer<maxsim_nominee_t, scratch_allocator_t> nominees;
+        growing_buffer<maxsim_ranked<total_t>, scratch_allocator_t> ranked;
+        growing_buffer<std::size_t, scratch_allocator_t> group_ends;
+
+        /** Every shard's runs of nodes, one per nominee and one closing them, and the nodes. */
+        growing_buffer<metal_nominee_run_t, scratch_allocator_t> runs;
+        growing_buffer<node_id_t, scratch_allocator_t> nodes;
+        growing_buffer<std::size_t, scratch_allocator_t> shard_ends;
+
+        /** One shard's best dot per nominee and token row, then the best over the shards. */
+        growing_buffer<dot_result_t, scratch_allocator_t> shard_dots, best_dots;
+
+        explicit maxsim_scratch_t(scratch_allocator_t scratch) noexcept
+            : nominees(scratch), ranked(scratch), group_ends(scratch), runs(scratch), nodes(scratch),
+              shard_ends(scratch), shard_dots(scratch), best_dots(scratch) {}
+    };
+
+    /** Sizes @p buffer to @p count for one window, at least doubling any growth, so the arena keeps
+     *  little of what ever wider windows outgrow. */
+    template <typename element_type_>
+    static status_t size_window_(growing_buffer<element_type_, scratch_allocator_t>& buffer,
+                                 std::size_t count) noexcept {
+        buffer.clear();
+        if (status_t const grown = buffer.reserve(count); failed(grown)) return grown;
+        return buffer.resize_uninitialized(count);
+    }
+
+    /** Lists in @p nominated the distinct keys every query's @p rows_per_query rankings hold. */
+    static status_t nominate_(nk::matrix_view<key_t> ranked_keys, std::span<std::size_t const> ranked_counts,
+                              std::size_t rows_per_query, maxsim_scratch_t& nominated) noexcept {
+        std::size_t const groups = ranked_counts.size() / rows_per_query;
+        std::size_t hits = 0, unique = 0;
+        for (std::size_t const count : ranked_counts) hits += count;
+        if (failed(size_window_(nominated.nominees, hits)) || failed(nominated.group_ends.resize(groups)))
+            return status_code_t::out_of_memory_k;
+        for (std::size_t group = 0; group != groups; ++group) {
+            // At most one distinct key per hit read, so staging past them overwrites none.
+            std::size_t end = unique;
+            for (std::size_t row = group * rows_per_query; row != (group + 1) * rows_per_query; ++row)
+                for (std::size_t hit = 0; hit != ranked_counts[row]; ++hit)
+                    nominated.nominees[end++] = {ranked_keys[row, hit]};
+            std::size_t const first = unique;
+            radix_group(to_writable_span(nominated.nominees).subspan(first, end - first), &maxsim_nominee_t::key);
+            for (std::size_t hit = first; hit != end; ++hit)
+                if (unique == first || !(nominated.nominees[unique - 1].key == nominated.nominees[hit].key))
+                    nominated.nominees[unique++] = nominated.nominees[hit];
+            nominated.group_ends[group] = unique;
+        }
+        nominated.nominees.extend_uninitialized(unique);
+        return status_code_t::success_k;
+    }
+
+    /** Totals every nominee in @p nominated over its query's rows in @p queries: every shard's
+     *  tokens of the key visible to the walks are listed, its best dots taken on its device, and
+     *  their maxima over the shards summed. */
+    status_t rescore_(fanout_t& fanout, rows_view_t queries, std::size_t rows_per_query,
+                      maxsim_scratch_t& nominated) noexcept {
+        std::span<node_id_t const> const visible = fanout.visible();
+        std::size_t const nominees_count = nominated.nominees.size(), shards = visible.size();
+        std::size_t const runs_per_shard = nominees_count + 1;
+        if (!nominees_count) return status_code_t::success_k;
+        if (failed(size_window_(nominated.ranked, nominees_count)) ||
+            failed(size_window_(nominated.runs, shards * runs_per_shard)) ||
+            failed(nominated.shard_ends.resize(shards)) ||
+            failed(size_window_(nominated.shard_dots, nominees_count * rows_per_query)) ||
+            failed(size_window_(nominated.best_dots, nominees_count * rows_per_query)))
+            return status_code_t::out_of_memory_k;
+        status_t listed = status_code_t::success_k;
+        auto list_node = [&](node_id_t node) noexcept {
+            if (failed(nominated.nodes.push_back(node))) listed = status_code_t::out_of_memory_k;
+        };
+        nominated.nodes.clear();
+        for (std::size_t shard = 0; shard != shards; ++shard) {
+            std::size_t const first_node = nominated.nodes.size();
+            std::span<metal_nominee_run_t> const runs =
+                to_writable_span(nominated.runs).subspan(shard * runs_per_shard, runs_per_shard);
+            for (std::size_t nominee = 0, group = 0; nominee != nominees_count; ++nominee) {
+                while (nominee == nominated.group_ends[group]) ++group;
+                runs[nominee] = {static_cast<u32_t>(nominated.nodes.size() - first_node),
+                                 static_cast<u32_t>(group * rows_per_query)};
+                shards_[shard].index->keys().find_each(nominated.nominees[nominee].key, visible[shard], list_node);
+            }
+            nominated.shard_ends[shard] = nominated.nodes.size();
+            runs[nominees_count] = {static_cast<u32_t>(nominated.nodes.size() - first_node), 0};
+        }
+        if (failed(listed)) return listed;
+
+        for (dot_result_t& best : nominated.best_dots) best = dot_result_t::finite_min();
+        auto nodes_of = [&](std::size_t shard) noexcept {
+            std::size_t const first = shard ? nominated.shard_ends[shard - 1] : 0;
+            return to_span(nominated.nodes).subspan(first, nominated.shard_ends[shard] - first);
+        };
+        auto submit_shard = [&](std::size_t shard, traversal_context_t& traversal, std::size_t) noexcept -> status_t {
+            if (nodes_of(shard).empty()) return status_code_t::success_k;
+            return shards_[shard].index->submit_maxsim_rescore_(
+                queries, to_span(nominated.runs).subspan(shard * runs_per_shard, runs_per_shard), nodes_of(shard),
+                {nominated.shard_dots.data(), nominees_count, rows_per_query}, traversal);
+        };
+        // Every shard's dots land in the same staging, as each merges before the next is awaited.
+        auto merge_shard = [&](std::size_t shard, traversal_context_t const&) noexcept {
+            if (nodes_of(shard).empty()) return;
+            for (std::size_t dot = 0; dot != nominated.best_dots.size(); ++dot)
+                nominated.best_dots[dot] = max_of(nominated.best_dots[dot], nominated.shard_dots[dot]);
+        };
+        if (status_t const rescored = fanout.for_each_shard(submit_shard, merge_shard, {}).status; failed(rescored))
+            return rescored;
+        nk::matrix_span<dot_result_t> const best_dots {nominated.best_dots.data(), nominees_count, rows_per_query};
+        for (std::size_t nominee = 0; nominee != nominees_count; ++nominee) {
+            total_t total {};
+            for (dot_result_t const best : to_span(best_dots.row(nominee).as_vector())) total += total_t(best);
+            nominated.ranked[nominee] = {static_cast<u32_t>(nominee), total};
+        }
+        return status_code_t::success_k;
+    }
 
     /** One unreserved shard placed on the device of @p stream; null when the allocation fails. */
     index_ptr_t build_(typename executor_t::stream_t const& stream) const noexcept {

@@ -1765,7 +1765,7 @@ struct vram_amd_ragged_graph {
             if (failed(status_)) return status_;
             switch (phase_) {
             case phase_t::health_k: status_ = health.queue(context); break;
-            case phase_t::heal_k: status_ = index_->queue_heal_(context, health, swept_after_); break;
+            case phase_t::heal_k: status_ = index_->queue_heal_(context, health, swept_after_, tally_.verdict); break;
             case phase_t::gather_k: status_ = index_->queue_gather_(context, *this); break;
             case phase_t::restitch_k: status_ = index_->queue_restitch_(context, *this); break;
             case phase_t::reach_k: status_ = index_->queue_reach_(context, *this); break;
@@ -4145,13 +4145,16 @@ struct vram_amd_ragged_graph {
 
     /** Queues the distance-free heal of every island component @p plan named on @p context 's
      *  stream, on one thread, after the check that followed @p swept_after : the opening check's
-     *  heal zeroes the round's counters and changed bits first, and each later one adds to them. */
-    status_t queue_heal_(traversal_context_t& context, health_plan_t const& plan, phase_t swept_after) noexcept {
+     *  heal zeroes the round's counters and changed bits first, and each later one adds to them. It
+     *  is pass zero, swapping no link, unless @p verdict says a stop left no restitch after it. */
+    status_t queue_heal_(traversal_context_t& context, health_plan_t const& plan, phase_t swept_after,
+                         refine_verdict_t verdict) noexcept {
         auto const [graph_kernels, kernels_status] = graph_kernels_(context);
         if (failed(kernels_status)) return kernels_status;
         hip_stream_handle_t const stream = context.stream();
         vram_graph<node_id_t> graph {};
         graph.health = health_record_(plan);
+        graph.health.pass = swept_after == phase_t::none_k && verdict != refine_verdict_t::stopped_k ? 0u : 1u;
         std::size_t const round_offset = offsetof(round_counters_t, healed);
         if (swept_after == phase_t::none_k &&
             (failed(hip_vendor_t::fill(api(), reinterpret_cast<byte_t*>(graph.health.counters) + round_offset, 0,

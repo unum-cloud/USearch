@@ -27,28 +27,28 @@
  */
 #pragma once
 
-#include <cassert> // `assert`
-#include <cstring> // `std::memset`, `std::memcpy`
+#include <cassert> // `assert` - a covering read's length & buffer
+#include <cstring> // `std::memset`, `std::memcpy` - cleared slots, copied neighbors
 
-#include <array>       // `std::array`
-#include <bit>         // `std::bit_cast`, `std::popcount`, `std::countr_zero`
-#include <chrono>      // `std::chrono::steady_clock`, for per-query latencies
-#include <concepts>    // `std::same_as`
+#include <array>       // `std::array` - one read's completion & a header's prefix
+#include <bit>         // `std::bit_cast`, `std::popcount`, `std::countr_zero` - the header & the bitsets' lanes
+#include <chrono>      // `std::chrono::steady_clock` - per-query latencies
+#include <concepts>    // `std::same_as` - a walk without a predicate
 #include <functional>  // `std::less`, `std::hash` - each key's listed entries in order, and the keys' table
-#include <limits>      // `std::numeric_limits`
-#include <new>         // placement `new`
-#include <span>        // `std::span`
-#include <string_view> // `std::string_view`
-#include <type_traits> // `std::remove_cv_t`
+#include <limits>      // `std::numeric_limits` - a word's lanes & unknown depths
+#include <new>         // placement `new` - the walks in a call's block
+#include <span>        // `std::span` - media, requests & rows in bulk
+#include <string_view> // `std::string_view` - the paths parts open from
+#include <type_traits> // `std::remove_cv_t` - a predicate's own type
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/utilities/nvme_device.hpp"       // `io_request_t`, `io_completion_t`, `block_bytes_of`
-#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer`
-#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator_t`
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected` - what a walk answers & ranks
+#include "usearch/utilities/nvme_device.hpp"       // `io_request_t`, `io_completion_t` - the drive's reads
+#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - a header & a path
+#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator_t` - a header's memory
 #include "usearch/utilities/ram_sorts.hpp"         // `partial_sort` - the order located reads merge in
 #include "usearch/utilities/ram_tables.hpp"        // `chunked_multimap`, `fingerprint_multimap` - listed and held keys
 #include "usearch/utilities/ram_walks.hpp"         // `cursor_walk`, `ram_head_groups_frontier` - walk orders
-#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_read_metadata`, `safegraphs_widened_key`
+#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_read_metadata` - headers & stored keys
 #include "usearch/utilities/sample.hpp"            // `sample_plan` - what a SAMPLE call over parts draws through
 
 namespace unum::usearch::utilities {
@@ -426,8 +426,8 @@ enum class nvme_walk_stage_t : u8_t {
      *  hint before the walk seeds. */
     confirming_k,
 
-    /** Its landmarks are in flight in hop slot zero, and every entry that arrives enters the
-     *  frontier; spare hop slots may already expand the landmarks that finished. */
+    /** A batch of its landmarks is in flight, alone, and every entry of it enters the frontier
+     *  once the batch retires. */
     seeding_k,
 
     /** Its landmarks all arrived, and its expansions, or the scores they issued, are in
@@ -481,7 +481,7 @@ struct nvme_flight {
 static_assert(sizeof(nvme_flight<u32_t>) == 16, "A flight is 16 bytes, so none straddles a cache line");
 
 /** A node one walk scored, which an aggregating predicate holds beside its key until the walker
- *  settles the batch it finished in; flat, so a 32-bit node and a 64-bit distance fit 16 bytes. */
+ *  settles the hop that scored it; flat, so a 32-bit node and a 64-bit distance fit 16 bytes. */
 template <typename node_id_type_, typename distance_type_>
 struct nvme_walk_payload {
 
@@ -667,25 +667,28 @@ class query_walker {
     }
 
     /** Carves every walk, query and flight of the thread, and reserves an aggregating predicate for
-     *  the widest batch it can gather: every flight of the thread arriving at once. */
+     *  more than the hop it gathers at once: every flight of the thread. */
     status_t reserve() noexcept {
         std::size_t const parts = parts_.size(), queries = shape_.queries_per_thread;
         std::size_t const walks = queries * parts, flights = walks * shape_.walk_flights;
+        std::size_t const hop_slots = walks * shape_.hops_per_walk, landmarks = nvme_landmarks(nvme_widest_row(parts_));
         walk_t* const walk_slots = carve_<walk_t>(walks);
         query_t* const query_slots = carve_<query_t>(queries);
         nvme_query_slot_t* const slot_states = carve_<nvme_query_slot_t>(queries);
         flight_t* const flight_states = carve_<flight_t>(flights);
         u32_t* const free_flights = carve_<u32_t>(flights);
-        u32_t* const hop_flights = carve_<u32_t>(walks * shape_.hop_slots);
+        u32_t* const hop_flights = carve_<u32_t>(hop_slots);
+        u32_t* const hop_expansions = carve_<u32_t>(hop_slots);
+        u32_t* const held_counts = carve_<u32_t>(hop_slots);
+        u32_t* const held_flights = carve_<u32_t>(hop_slots * landmarks);
         io_request_t* const backlog = carve_<io_request_t>(shape_.buffers);
         io_completion_t* const completions = carve_<io_completion_t>(shape_.buffers);
         if (!walk_slots || !query_slots || !slot_states || !flight_states || !free_flights || !hop_flights ||
-            !backlog || !completions)
+            !hop_expansions || !held_counts || !held_flights || !backlog || !completions)
             return status_code_t::out_of_memory_k;
 
         scratch_allocator_t const allocator {arena_};
         nvme_queue_sizes_t const queue_sizes = shape_.queue_sizes;
-        std::size_t const landmarks = nvme_landmarks(nvme_widest_row(parts_));
         // A seeding walk hands over every candidate it keeps, past one landmark batch.
         std::size_t const seed_slots_count = walks_carry_roles_k ? max_of(landmarks, shape_.expansion_factor)
                                                                  : landmarks;
@@ -726,7 +729,10 @@ class query_walker {
         slots_ = {slot_states, queries};
         flights_ = {flight_states, flights};
         free_flights_ = {free_flights, flights};
-        hop_flights_ = {hop_flights, walks * shape_.hop_slots};
+        hop_flights_ = {hop_flights, hop_slots};
+        hop_expansions_ = {hop_expansions, hop_slots};
+        held_counts_ = {held_counts, hop_slots};
+        held_flights_ = {held_flights, hop_slots * landmarks};
         free_count_ = flights;
         backlog_ = {backlog, shape_.buffers};
         completions_ = {completions, shape_.buffers};
@@ -767,9 +773,6 @@ class query_walker {
                 std::size_t advancing = 0;
                 for (io_completion_t const& completion : completions_.first(polled))
                     if (route_completion_(completion)) completions_[advancing++] = completion;
-                // Walks advance once the whole batch finished and its admissions settled, so their
-                // next hops weigh every query that did.
-                settle_admissions_();
                 if (succeeded(failure_))
                     for (io_completion_t const& completion : completions_.first(advancing))
                         advance_walk_(static_cast<u32_t>(completion.context));
@@ -859,23 +862,40 @@ class query_walker {
         return atomic_ref<std::size_t>(*shape_.cursor).load(std::memory_order_relaxed) >= shape_.queries_count;
     }
 
-    /** Hop slots a walk may hold now: its own share, and once the batch ran out, the shares of the
-     *  query slots that went idle; the shares only grow after that, so the free list never runs
-     *  dry. */
-    std::size_t live_hops_() const noexcept {
-        std::size_t const queries = shape_.queries_per_thread;
-        if (queries_in_flight_ == queries || !exhausted_()) return shape_.hops_per_walk;
-        std::size_t const inherited = (queries - queries_in_flight_) * shape_.walk_flights /
-                                      (queries_in_flight_ * (nvme_widest_row(parts_) + 1));
-        return min_of(shape_.hop_slots, shape_.hops_per_walk + inherited);
-    }
-
     u32_t take_flight_() noexcept { return free_flights_[--free_count_]; }
     void release_flight_(u32_t flight) noexcept { free_flights_[free_count_++] = flight; }
 
-    /** The flights each hop slot of @p walk_index waits on; a zero slot is free. */
+    /** The flights each hop slot of @p walk_index waits on; hop h of the walk takes slot h modulo
+     *  their count. */
     std::span<u32_t> hop_flights_of_(u32_t walk_index) noexcept {
-        return hop_flights_.subspan(walk_index * shape_.hop_slots, shape_.hop_slots);
+        return hop_flights_.subspan(walk_index * shape_.hops_per_walk, shape_.hops_per_walk);
+    }
+
+    /** The expansion flight each hop slot of @p walk_index issued, whose neighbors row it reads in
+     *  issue order. */
+    std::span<u32_t> hop_expansions_of_(u32_t walk_index) noexcept {
+        return hop_expansions_.subspan(walk_index * shape_.hops_per_walk, shape_.hops_per_walk);
+    }
+
+    /** How many scores each hop slot of @p walk_index issued, held until its hop retires. */
+    std::span<u32_t> held_counts_of_(u32_t walk_index) noexcept {
+        return held_counts_.subspan(walk_index * shape_.hops_per_walk, shape_.hops_per_walk);
+    }
+
+    /** The score flights hop slot @p slot of @p walk_index holds, room for a landmark batch, in
+     *  issue order. */
+    std::span<u32_t> held_flights_of_(u32_t walk_index, u32_t slot) noexcept {
+        std::size_t const capacity = held_flights_.size() / held_counts_.size();
+        return held_flights_.subspan((walk_index * shape_.hops_per_walk + slot) * capacity, capacity);
+    }
+
+    /** Empties every hop slot of @p walk_index and restarts its hop counts, as it starts a walk. */
+    void clear_hops_(u32_t walk_index) noexcept {
+        walk_t& walk = walks_[walk_index];
+        walk.issued_hops = walk.read_hops = walk.retired_hops = 0;
+        std::span<u32_t> const hop_flights = hop_flights_of_(walk_index), held_counts = held_counts_of_(walk_index);
+        std::memset(hop_flights.data(), 0, hop_flights.size_bytes());
+        std::memset(held_counts.data(), 0, held_counts.size_bytes());
     }
 
     /** Whether a hop slot of @p walk_index still waits on a flight. */
@@ -976,8 +996,7 @@ class query_walker {
                 walk.shard = shard;
                 walk.query_slot = slot_index;
                 walk.stage = nvme_walk_stage_t::seeding_k;
-                std::span<u32_t> const hop_flights = hop_flights_of_(walk_index);
-                std::memset(hop_flights.data(), 0, hop_flights.size_bytes());
+                clear_hops_(walk_index);
                 if constexpr (requires { walk.seeds; }) walk.seeds = {};
                 if constexpr (tier_primes_walks_k) tier_t::prime_walk_(primed, walk);
                 if constexpr (requires { primed.find_hinted(shard, walk.seed_slots); }) {
@@ -995,11 +1014,13 @@ class query_walker {
 
     /** Issues up to @p count fresh landmarks of walk @p walk_index as one hop, answering how
      *  many: its seeds first, each taken once and skipped when already visited, then uniform
-     *  draws. A walk seeds only with nothing in flight, so the hop takes slot zero. */
+     *  draws. A walk seeds only with nothing in flight, so the hop reads no neighbors row. */
     std::size_t seed_landmarks_(u32_t walk_index, std::size_t count) noexcept {
         walk_t& walk = walks_[walk_index];
         node_id_t const nodes = parts_[walk.shard].nodes;
         if (failed(walk.visited.reserve(walk.visited.size() + count))) return saturate_(walk), 0;
+        std::span<u32_t> const hop_flights = hop_flights_of_(walk_index);
+        u32_t const slot = walk.issued_hops % static_cast<u32_t>(hop_flights.size());
         std::size_t issued = 0;
         while (issued != count && walk.visited.size() < nodes) {
             node_id_t landmark = nodes;
@@ -1014,11 +1035,11 @@ class query_walker {
                 while (walk.visited.contains(landmark)) landmark = landmark + 1 == nodes ? 0 : landmark + 1;
             }
             [[maybe_unused]] membership_t const membership = walk.visited.insert(landmark);
-            issue_score_(walk_index, landmark, 0);
+            issue_score_(walk_index, landmark, slot);
             ++issued;
         }
-        std::span<u32_t> const hop_flights = hop_flights_of_(walk_index);
-        hop_flights[0] = static_cast<u32_t>(issued);
+        hop_flights[slot] = static_cast<u32_t>(issued);
+        if (issued) walk.read_hops = ++walk.issued_hops;
         return issued;
     }
 
@@ -1063,6 +1084,9 @@ class query_walker {
         u32_t const flight = take_flight_();
         flights_[flight] = flight_t {walk_index, node, hop, static_cast<u8_t>(shape_.buffers_per_flight),
                                      nvme_purpose_t::score_k};
+        std::span<u32_t> const held_flights = held_flights_of_(walk_index, hop);
+        std::span<u32_t> const held_counts = held_counts_of_(walk_index);
+        held_flights[held_counts[hop]++] = flight;
         issue_row_read_(flight, nvme_purpose_t::score_k, flight);
         if constexpr (query_t::key_reads_k == nvme_key_reads_t::scored_k)
             issue_row_read_(flight, nvme_purpose_t::key_k, key_buffer_(flight));
@@ -1085,24 +1109,11 @@ class query_walker {
         case nvme_purpose_t::score_k: {
             prefetcher_.prefetch(fetched_row_(flight_index, nvme_purpose_t::score_k, flight_index),
                                  row_bytes_(flight, nvme_purpose_t::score_k));
-            u32_t const walk_index = flight.issuer;
-            walk_t& walk = walks_[walk_index];
-            std::span<u32_t> const hop_flights = hop_flights_of_(walk_index);
-            [[maybe_unused]] fu::status_t const queued = walk.staged.push_back(flight_index);
-            // A quad scores once full or once a hop's last row arrives, whichever hops its lanes
-            // came from.
-            if (--hop_flights[flight.position] && !walk.staged.full()) return true;
-            score_staged_flights_(walk);
-            // Landmarks take hop slot zero, so seeding ends once that slot drains with no seeds
-            // left for another landmark batch.
-            if (walk.stage == nvme_walk_stage_t::seeding_k && !hop_flights[0] &&
-                (walk.seeds.empty() ||
-                 !seed_landmarks_(walk_index,
-                                  min_of(walk.seeds.size(), nvme_landmarks(parts_[walk.shard].connectivity)))))
-                walk.stage = nvme_walk_stage_t::expanding_k;
+            std::span<u32_t> const hop_flights = hop_flights_of_(flight.issuer);
+            --hop_flights[flight.position];
             return true;
         }
-        case nvme_purpose_t::expand_k: expand_fetched_row_(flight.issuer, flight_index); return true;
+        case nvme_purpose_t::expand_k: read_expansions_(flight.issuer); return true;
         case nvme_purpose_t::key_k: {
             u32_t const slot_index = flight.issuer;
             byte_t const* const stored = fetched_row_(flight_index, nvme_purpose_t::key_k, flight_index);
@@ -1129,6 +1140,20 @@ class query_walker {
             return walk.staged.clear();
         }
         tier_t::score_staged_(*this, walk);
+    }
+
+    /** Scores the flights hop slot @p slot of @p walk_index holds, a quad at a time in issue order,
+     *  and settles what its queries' predicate gathered, so no read's arrival steers the path. */
+    void score_hop_(u32_t walk_index, u32_t slot) noexcept {
+        walk_t& walk = walks_[walk_index];
+        std::span<u32_t> const held_counts = held_counts_of_(walk_index);
+        for (u32_t const flight : held_flights_of_(walk_index, slot).first(held_counts[slot])) {
+            [[maybe_unused]] fu::status_t const queued = walk.staged.push_back(flight);
+            if (walk.staged.full()) score_staged_flights_(walk);
+        }
+        score_staged_flights_(walk);
+        held_counts[slot] = 0;
+        settle_admissions_();
     }
 
     /** Merges the ascending @p scored entries of @p walk into its candidates, and queues them for
@@ -1235,8 +1260,8 @@ class query_walker {
                  [this](walk_payload_t const& payload) noexcept { admit_payload_(payload); });
     }
 
-    /** Answers what the thread's predicate gathered over a completion batch, so every walk advances
-     *  on its whole admitted set. */
+    /** Answers what the thread's predicate gathered over a hop, so its walk advances on its whole
+     *  admitted set. */
     void settle_admissions_() noexcept {
         if constexpr (query_t::admitting_k)
             settle_predicate(thread_predicate(*inputs_.predicate, thread_),
@@ -1263,62 +1288,93 @@ class query_walker {
             parts_[shard_of_(flights_[flight_index])].key_dtype);
     }
 
-    /** Expands the closest frontier nodes into the free hop slots of @p walk_index while each lies
-     *  inside the full stopping candidates' radius; with nothing in flight, re-seeds a frontier
-     *  drained before the bound fills, or finishes. */
+    /** Retires the finished hops of @p walk_index in issue order, each scoring the rows it held,
+     *  ending a landmark batch and refilling the free hop slots; with nothing in flight, re-seeds a
+     *  frontier drained before the bound fills, or finishes. */
     void advance_walk_(u32_t walk_index) noexcept {
         walk_t& walk = walks_[walk_index];
         if (walk.stage == nvme_walk_stage_t::finished_k) return;
-        if (walk.stage == nvme_walk_stage_t::draining_k) {
-            if (!in_flight_(walk_index)) finish_walk_(walk_index);
-            return;
+        std::span<u32_t> const hop_flights = hop_flights_of_(walk_index);
+        u32_t const hops = static_cast<u32_t>(hop_flights.size());
+        // Each retirement refills before the next scores, so no read's arrival steers the path.
+        while (walk.stage != nvme_walk_stage_t::draining_k && walk.retired_hops != walk.issued_hops &&
+               !hop_flights[walk.retired_hops % hops]) {
+            score_hop_(walk_index, walk.retired_hops++ % hops);
+            if (walk.stage == nvme_walk_stage_t::seeding_k &&
+                (walk.seeds.empty() ||
+                 !seed_landmarks_(walk_index,
+                                  min_of(walk.seeds.size(), nvme_landmarks(parts_[walk.shard].connectivity)))) &&
+                walk.stage != nvme_walk_stage_t::draining_k)
+                walk.stage = nvme_walk_stage_t::expanding_k;
+            if (walk.stage == nvme_walk_stage_t::expanding_k) expand_frontier_(walk_index);
         }
-        query_t const& query = queries_[walk.query_slot];
-        std::size_t const expansion_factor = shape_.expansion_factor;
-        results_array_t const& stopping = query.stopping_candidates(walk);
-        bool const stopping_full = stopping.size() == expansion_factor;
-        std::span<u32_t> const hop_flights = hop_flights_of_(walk_index).first(live_hops_());
-        for (u32_t slot = 0; slot != hop_flights.size(); ++slot) {
-            if (hop_flights[slot]) continue;
-            scored_node_t candidate;
-            if constexpr (ranks_heads_k) {
-                head_groups_frontier_t& head_groups = head_groups_frontiers_[walk_index];
-                typename head_groups_frontier_t::head_group_t* const group = head_groups.next_open_group();
-                if (!group) break;
-                candidate = group->unexpanded_keys.top();
-                // Reserved ahead of the pop, so a refusal keeps the candidate and ends the walk.
-                if (failed(head_groups.expand(*group))) {
-                    saturate_(walk);
-                    break;
-                }
-            }
-            else {
-                if (walk.frontier.empty()) break;
-                candidate = walk.frontier.top();
-                if (stopping_full && candidate.distance > stopping.top().distance) break;
-                if (stopping_full && walk.frontier.capacity() - walk.frontier.size() < parts_[walk.shard].connectivity)
-                    walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
-                walk.frontier.pop();
-            }
-            ++telemetry_.visited_members;
-            u32_t const flight = take_flight_();
-            flights_[flight] = flight_t {walk_index, candidate.node_id, slot, 1, nvme_purpose_t::expand_k};
-            issue_row_read_(flight, nvme_purpose_t::expand_k, flight);
-            hop_flights[slot] = 1;
+        if (walk.stage == nvme_walk_stage_t::draining_k) {
+            if (in_flight_(walk_index)) return;
+            // Draining releases the flights unscored.
+            for (u32_t slot = 0; slot != hops; ++slot) score_hop_(walk_index, slot);
+            return finish_walk_(walk_index);
         }
         if (in_flight_(walk_index)) return;
         // A walk only reaches nodes connected to its seeds, so a frontier drained before the
         // stopping candidates fill re-seeds, and a heads walk re-seeds while a group is short.
-        bool drained_short = walk.frontier.empty() && stopping.size() < expansion_factor;
-        if constexpr (ranks_heads_k)
-            drained_short = walk.stage != nvme_walk_stage_t::draining_k &&
-                            !head_groups_frontiers_[walk_index].every_group_full();
+        bool drained_short = walk.frontier.empty() &&
+                             queries_[walk.query_slot].stopping_candidates(walk).size() < shape_.expansion_factor;
+        if constexpr (ranks_heads_k) drained_short = !head_groups_frontiers_[walk_index].every_group_full();
         if (drained_short) {
             walk.stage = nvme_walk_stage_t::seeding_k;
             if (seed_landmarks_(walk_index, nvme_landmarks(parts_[walk.shard].connectivity)))
                 return void(++telemetry_.restarts);
         }
         finish_walk_(walk_index);
+    }
+
+    /** Expands the closest frontier nodes into the free hop slots of @p walk_index while each lies
+     *  inside the full stopping candidates' radius. */
+    void expand_frontier_(u32_t walk_index) noexcept {
+        walk_t& walk = walks_[walk_index];
+        results_array_t const& stopping = queries_[walk.query_slot].stopping_candidates(walk);
+        bool const stopping_full = stopping.size() == shape_.expansion_factor;
+        std::span<u32_t> const hop_flights = hop_flights_of_(walk_index), expansions = hop_expansions_of_(walk_index);
+        u32_t const hops = static_cast<u32_t>(hop_flights.size());
+        while (walk.issued_hops - walk.retired_hops != hops) {
+            scored_node_t candidate;
+            if constexpr (ranks_heads_k) {
+                head_groups_frontier_t& head_groups = head_groups_frontiers_[walk_index];
+                typename head_groups_frontier_t::head_group_t* const group = head_groups.next_open_group();
+                if (!group) return;
+                candidate = group->unexpanded_keys.top();
+                // Reserved ahead of the pop, so a refusal keeps the candidate and ends the walk.
+                if (failed(head_groups.expand(*group))) return saturate_(walk);
+            }
+            else {
+                if (walk.frontier.empty()) return;
+                candidate = walk.frontier.top();
+                if (stopping_full && candidate.distance > stopping.top().distance) return;
+                if (stopping_full && walk.frontier.capacity() - walk.frontier.size() < parts_[walk.shard].connectivity)
+                    walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
+                walk.frontier.pop();
+            }
+            ++telemetry_.visited_members;
+            u32_t const slot = walk.issued_hops++ % hops;
+            u32_t const flight = take_flight_();
+            flights_[flight] = flight_t {walk_index, candidate.node_id, slot, 1, nvme_purpose_t::expand_k};
+            issue_row_read_(flight, nvme_purpose_t::expand_k, flight);
+            hop_flights[slot] = 1;
+            expansions[slot] = flight;
+        }
+    }
+
+    /** Reads the arrived neighbors rows of @p walk_index in issue order, so each hop claims the
+     *  neighbors no earlier hop claimed, whichever row lands first. */
+    void read_expansions_(u32_t walk_index) noexcept {
+        walk_t& walk = walks_[walk_index];
+        std::span<u32_t const> const expansions = hop_expansions_of_(walk_index);
+        while (walk.read_hops != walk.issued_hops) {
+            u32_t const flight = expansions[walk.read_hops % expansions.size()];
+            if (flights_[flight].reads_left) return;
+            ++walk.read_hops;
+            expand_fetched_row_(walk_index, flight);
+        }
     }
 
     /** Reads the fetched neighbors row of @p flight_index and issues a score for every unvisited
@@ -1365,11 +1421,13 @@ class query_walker {
         walk.staged.clear();
         walk.role = score_role_t::search_k;
         walk.stage = nvme_walk_stage_t::seeding_k;
+        clear_hops_(walk_index);
         return seed_landmarks_(walk_index, landmarks) != 0;
     }
 
-    /** Merges @p walk_index into its query, and once every walk of the query finished, starts the
-     *  query's resolution; a seeding walk hands its nearest nodes to the walk it seeds instead. */
+    /** Finishes @p walk_index, and once every walk of its query finished, merges them in shard
+     *  order and starts the query's resolution; a seeding walk instead hands its nearest nodes to
+     *  the walk it seeds. */
     void finish_walk_(u32_t walk_index) noexcept {
         walk_t& walk = walks_[walk_index];
         if constexpr (walks_carry_roles_k)
@@ -1378,8 +1436,10 @@ class query_walker {
         u32_t const slot_index = walk.query_slot;
         nvme_query_slot_t& slot = slots_[slot_index];
         assert(slot.stage == nvme_query_stage_t::walking_k && "Only a walking query's walks finish");
-        queries_[slot_index].finish_walk(walk);
         if (--slot.walks_left) return;
+        // Merged in shard order, so equal distances rank alike however the walks finish.
+        for (walk_t const& merged : walks_.subspan(slot_index * parts_.size(), parts_.size()))
+            queries_[slot_index].finish_walk(merged);
         slot.stage = nvme_query_stage_t::resolving_k;
         slot.outputs = static_cast<u32_t>(queries_[slot_index].output_count());
         resolve_query_(slot_index);
@@ -1424,7 +1484,7 @@ class query_walker {
     /** The executor thread this walker runs on, whose predicate it asks. */
     std::size_t thread_ = 0;
 
-    /** Streams each finished row toward the core while the rest of its quad is still in flight. */
+    /** Streams each finished row toward the core while the rest of its hop is still in flight. */
     object_prefetcher<cache_hints_type_> prefetcher_;
 
     std::span<walk_t> walks_;
@@ -1438,6 +1498,9 @@ class query_walker {
     std::span<flight_t> flights_;
     std::span<u32_t> free_flights_;
     std::span<u32_t> hop_flights_;
+    std::span<u32_t> hop_expansions_;
+    std::span<u32_t> held_counts_;
+    std::span<u32_t> held_flights_;
     std::span<io_request_t> backlog_;
     std::span<io_completion_t> completions_;
     std::size_t free_count_ = 0;

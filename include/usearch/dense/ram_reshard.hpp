@@ -17,13 +17,13 @@
  */
 #pragma once
 
-#include <cstring> // `std::memset`
+#include <cstring> // `std::memset` - the cursors' start
 
-#include <span>    // `std::span`
-#include <utility> // `std::exchange`
+#include <span>    // `std::span` - the sources & the targets
+#include <utility> // `std::exchange` - a moved plan's counts
 
-#include "usearch/dense/types.hpp" // `reshard_config_t`, `reshard_report_t`
-#include "usearch/dense/ram_indexes.hpp"
+#include "usearch/dense/types.hpp"       // `reshard_config_t`, `reshard_report_t` - what a reshard takes & answers
+#include "usearch/dense/ram_indexes.hpp" // `ram_indexes` - the shards a plan moves rows between
 
 namespace unum::usearch::dense {
 
@@ -214,7 +214,7 @@ struct [[nodiscard]] ram_reshard_plan {
         return shard_plans_.empty() ? phase_t::none_k : shard_plans_[0].phase();
     }
 
-    /** Where the rounds' phase sits among a round's six; zero in the moves and once every target
+    /** Where the rounds' phase sits among a round's seven; zero in the moves and once every target
      *  shard's round ended. */
     std::size_t ordinal() const noexcept {
         if (!splits_()) return rounds_.ordinal();

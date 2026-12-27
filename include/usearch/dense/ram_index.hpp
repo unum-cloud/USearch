@@ -6,28 +6,28 @@
  */
 #pragma once
 
-#include <cassert> // `assert`
-#include <cstring> // `std::memcpy`, `std::memset`
+#include <cassert> // `assert` - the packed kernels' answers
+#include <cstring> // `std::memcpy`, `std::memset` - copied rows, cleared columns
 
-#include <array>       // `std::array`
-#include <bit>         // `std::bit_width`, `std::bit_floor`, `std::has_single_bit`
+#include <array>       // `std::array` - a quad's lanes
+#include <bit>         // `std::bit_width`, `std::bit_floor`, `std::has_single_bit` - capacities by powers of two
 #include <functional>  // `std::identity` - the single index's resolver
-#include <limits>      // `std::numeric_limits`
-#include <span>        // `std::span`
+#include <limits>      // `std::numeric_limits` - thresholds & counts not yet met
+#include <span>        // `std::span` - rows, nodes & scores in bulk
 #include <type_traits> // `std::is_same_v` - the tiles kit a scan streams through
 #include <utility>     // `std::to_underlying` - the connectivity checked
 
-#include <forkunion/atomics.hpp> // `fu::standard_atomic_ref`
-#include <forkunion/types.hpp>   // `fu::wait_capped_t`
-#include <numkong/tensor.hpp>
+#include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the default over plain counters
+#include <forkunion/types.hpp>   // `fu::wait_capped_t` - a wait for rows still growing
+#include <numkong/tensor.hpp>    // `nk::matrix_view`, `nk::matrix_span` - row batches & their outputs
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/utilities/ram_buffers.hpp"
-#include "usearch/utilities/ram_sorts.hpp" // `network_sort` - the scored quads
-#include "usearch/utilities/ram_tables.hpp"
-#include "usearch/utilities/ram_walks.hpp" // `ram_head_groups_frontier`
-#include "usearch/dense/types.hpp"
-#include "usearch/dense/ram_metric.hpp"
+#include "usearch/utilities/types.hpp"       // `status_t`, `expected` - what every verb answers & scores
+#include "usearch/utilities/ram_buffers.hpp" // `growing_buffer`, `sorted_buffer`, `arena_allocator` - a call's scratch
+#include "usearch/utilities/ram_sorts.hpp"   // `network_sort` - the scored quads
+#include "usearch/utilities/ram_tables.hpp"  // `growing_hash_set`, `keyed_nodes` - visited rows & the keys
+#include "usearch/utilities/ram_walks.hpp"   // `ram_head_groups_frontier` - an attend's frontiers
+#include "usearch/dense/types.hpp"           // `search_config_t`, `closing_phase` - settings & how a round ends
+#include "usearch/dense/ram_metric.hpp"      // `a_quads_kit`, `dot_result_t` - the kernels a quad scores through
 
 namespace unum::usearch::dense {
 
@@ -2842,9 +2842,9 @@ struct ram_index {
      *  nearest hub, and again inside every neighborhood over its capacity, a restitch of each
      *  neighborhood in one core's cache, every entry keeping the diverse links among its own and
      *  its nearest neighborhood-mates and no others, and the closing health check from the same
-     *  root, which decides the verdict. When the heal left islands with no link to or from the
-     *  root's component, such as a moved part, the round heals and re-stitches again from that
-     *  check, while each heal leaves fewer such islands than the one before it; no phase walks.
+     *  root, which decides the verdict. What is left unreached, such as a moved part the first heal
+     *  found no link to, heals again by the links the restitch gave it, checked again, while that
+     *  shrinks, and what those heals leave restitches again among new hubs; no phase walks.
      *
      *  Tasks of the current phase are disjoint ranges, so any number of threads may @ref run them
      *  at once; @ref advance is the single-caller barrier between phases and answers whether
@@ -2884,7 +2884,7 @@ struct ram_index {
         refine_plan_t(refine_plan_t&& other) noexcept
             : health(std::move(other.health)), index_(std::exchange(other.index_, nullptr)),
               changed_(std::move(other.changed_)), phase_(other.phase_), swept_after_(other.swept_after_),
-              islands_waiting_(other.islands_waiting_), waiting_before_(other.waiting_before_), tally_(other.tally_),
+              islands_left_(other.islands_left_), restitch_left_(other.restitch_left_), tally_(other.tally_),
               status_(other.status_), cache_bytes_(other.cache_bytes_), hubs_per_draw_(other.hubs_per_draw_),
               neighborhood_capacity_(other.neighborhood_capacity_), hub_nodes_(std::move(other.hub_nodes_)),
               hub_vectors_(std::move(other.hub_vectors_)), hub_norms_(std::move(other.hub_norms_)),
@@ -2955,10 +2955,11 @@ struct ram_index {
         }
 
         /** Skips what is left of the round's phase in hand, at a barrier: an opening health check,
-         *  or a heal not yet run, ends the round with nothing written; a hubs draw, a gather or a
-         *  restitch sends the round to the closing health check, the heal's links and the
-         *  neighborhoods already re-stitched standing; the closing health check runs on, and the
-         *  verdict reads stopped. A no-op once the round is over. */
+         *  or the first heal not yet run, ends the round with nothing written; a hubs draw, a
+         *  gather or a restitch sends the round to the closing health check, the heal's links and
+         *  the neighborhoods already re-stitched standing; the closing health check runs on, a
+         *  later heal not yet run ends the round as that check found it, and the verdict reads
+         *  stopped. A no-op once the round is over. */
         void stop() noexcept {
             if (rounding()) stop_round_();
         }
@@ -3066,7 +3067,7 @@ struct ram_index {
         enum class taken_t : u8_t { written_k, present_k, refused_k };
 
         /** Opens the health check following @p phase from the root the last one kept: the opening
-         *  one after none, or the closing one after the restitch. */
+         *  one after none, or a closing one after the restitch or a heal. */
         void open_health_(phase_t phase) noexcept {
             health.restart_sweep();
             swept_after_ = phase;
@@ -3104,8 +3105,8 @@ struct ram_index {
         }
 
         /** Takes in a converged health check: the opening one opens the round; the closing one
-         *  heals again from what it measured while each heal leaves fewer islands waiting than
-         *  the one before it, and otherwise decides the verdict. */
+         *  heals, else restitches, again while fewer entries are left unreached than the last time,
+         *  and otherwise decides the verdict. */
         void converge_() noexcept {
             auto const [reachability, status] = health.finish();
             // An adjacency the audit could not place fails the plan, never reads as no islands.
@@ -3117,12 +3118,11 @@ struct ram_index {
             std::size_t const islands = reachability.audited_nodes - reachability.reachable_nodes;
             tally_.reachability = reachability;
             if (swept_after_ == phase_t::none_k) return open_round_(reachability);
-            // The restitch gave the islands the heal could not link their links, which a heal from
-            // this check follows without a distance, as a moved part nothing links into needs.
             bool const stopped = tally_.verdict == refine_verdict_t::stopped_k;
-            if (heals_again(islands, islands_waiting_, waiting_before_) && !stopped) return heal_from_(reachability);
-            tally_.verdict = concluded_verdict(tally_);
-            phase_ = phase_t::done_k;
+            phase_ = stopped ? phase_t::done_k : closing_phase(islands, islands_left_, restitch_left_);
+            // The seed before mixes in, so a graph the round left as it was still draws new hubs.
+            if (phase_ == phase_t::hubs_k) round_seed_ = mix_bits(round_seed_ ^ round_seed(reachability));
+            if (phase_ == phase_t::done_k) tally_.verdict = concluded_verdict(tally_);
         }
 
         /** Folds one task's spend into the count. */
@@ -3140,7 +3140,10 @@ struct ram_index {
          *  neighborhood, or the next phase opens. */
         void advance_round_() noexcept {
             switch (phase_) {
-            case phase_t::heal_k: phase_ = phase_t::hubs_k; break;
+            case phase_t::heal_k:
+                if (swept_after_ == phase_t::none_k) phase_ = phase_t::hubs_k;
+                else open_health_(phase_t::heal_k);
+                break;
             case phase_t::hubs_k:
                 status_ = draw_hubs_();
                 phase_ = failed(status_) ? phase_t::done_k : phase_t::gather_k;
@@ -3233,15 +3236,8 @@ struct ram_index {
         void open_round_(reachability_t const& opening) noexcept {
             tally_.opening = opening;
             tally_.islands_found = opening.audited_nodes - opening.reachable_nodes;
-            islands_waiting_ = (std::numeric_limits<std::size_t>::max)();
-            heal_from_(opening);
-        }
-
-        /** Seeds the draws from the health check @p measured and opens the heal of the islands it
-         *  named, counting anew the ones it leaves waiting. */
-        void heal_from_(reachability_t const& measured) noexcept {
-            round_seed_ = round_seed(measured);
-            waiting_before_ = std::exchange(islands_waiting_, 0);
+            round_seed_ = round_seed(opening);
+            islands_left_ = restitch_left_ = (std::numeric_limits<std::size_t>::max)();
             phase_ = health.visible ? phase_t::heal_k : phase_t::done_k;
         }
 
@@ -3537,44 +3533,39 @@ struct ram_index {
          *  with neither waits for a later round, whose restitch gives it the links to heal by. */
         void heal_(task_t const& task) noexcept {
             auto keeps_none = [](node_id_t) noexcept { return false; };
-            std::size_t healed = 0, waiting = 0;
+            std::size_t healed = 0;
             for (std::size_t rank = task.nodes.first; rank < task.nodes.bound; ++rank) {
                 if (!health.island_first(rank)) continue;
                 u8_t const roles = health.island_roles(rank);
                 node_id_t const entry = health.island_entry(rank);
                 if (roles & health_plan_t::unreached_island_k)
-                    if (node_id_t const owner = link_unreached_(entry, waiting); owner != node_id_unknown_k)
+                    if (node_id_t const owner = link_unreached_(entry); owner != node_id_unknown_k)
                         health.record_heal_link(owner, entry), ++healed;
                 node_id_t const parent = health.island_entry_parent(rank);
                 if ((roles & health_plan_t::stranded_island_k) && parent != node_id_unknown_k &&
                     add_or_swap_link_(entry, parent, keeps_none) == taken_t::written_k)
                     health.record_heal_link(entry, parent), ++healed;
-                waiting += (roles & health_plan_t::stranded_island_k) && parent == node_id_unknown_k;
             }
             add_(tally_.islands_reconnected, healed);
-            add_(islands_waiting_, waiting);
         }
 
         /** Links unreached island entry @p entry from the first of its own links inside the root's
          *  component that takes it, else, as full hubs refuse every link, from a free slot of the
-         *  first row of the component its links link to; answers the owner or none, and an entry
-         *  with no owner either way adds to @p waiting. */
-        node_id_t link_unreached_(node_id_t entry, std::size_t& waiting) noexcept {
-            auto keeps_none = [](node_id_t) noexcept { return false; };
+         *  first row of the component its links link to; answers the owner or none. Only a heal
+         *  after the restitch swaps, as the restitch itself links most entries by distance. */
+        node_id_t link_unreached_(node_id_t entry) noexcept {
+            auto keeps_opening = [opening = swept_after_ == phase_t::none_k](node_id_t) noexcept { return opening; };
             auto keeps_all = [](node_id_t) noexcept { return true; };
             node_id_t owner = node_id_unknown_k;
-            std::size_t owners = 0;
             auto offer = [&](node_id_t link, auto const& keeps) noexcept {
                 if (owner != node_id_unknown_k || link >= health.visible || !health.in_component(link)) return;
-                ++owners;
                 if (add_or_swap_link_(link, entry, keeps) == taken_t::written_k) owner = link;
             };
-            index_->for_each_member_(entry, [&](node_id_t link) noexcept { offer(link, keeps_none); });
+            index_->for_each_member_(entry, [&](node_id_t link) noexcept { offer(link, keeps_opening); });
             auto offer_free = [&](node_id_t link) noexcept { offer(link, keeps_all); };
             index_->for_each_member_(entry, [&](node_id_t hop) noexcept {
                 if (owner == node_id_unknown_k && hop < health.visible) index_->for_each_member_(hop, offer_free);
             });
-            waiting += !owners;
             return owner;
         }
 
@@ -3658,10 +3649,10 @@ struct ram_index {
          *  phase after it converges. */
         phase_t swept_after_ = phase_t::none_k;
 
-        /** Island components the last heal could not link, having no link to or from the root's,
-         *  and those the heal before it could not, which the repeats must shrink. */
-        std::size_t islands_waiting_ = 0;
-        std::size_t waiting_before_ = 0;
+        /** Entries left unreached when a closing health check last healed and last restitched
+         *  again, which the next must lower for another. */
+        std::size_t islands_left_ = 0;
+        std::size_t restitch_left_ = 0;
 
         /** Counts summed through @c atomic_ref by the tasks, and set by @ref advance. */
         refine_report_t tally_;

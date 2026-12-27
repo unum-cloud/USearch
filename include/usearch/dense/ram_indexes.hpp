@@ -14,33 +14,33 @@
  */
 #pragma once
 
-#include <cassert> // `assert`
-#include <cstring> // `std::memset`, `std::memcpy`, `std::memmove`, `std::memcmp`
+#include <cassert> // `assert` - a dispensed plan must finish
+#include <cstring> // `std::memcpy`, `std::memmove`, `std::memcmp` - rows & keys move as bytes
 
-#include <array>        // `std::array`
+#include <array>        // `std::array` - the one-shot drivers' arenas
 #include <limits>       // `std::numeric_limits` - the open threshold of a short exact ranking
 #include <numbers>      // `std::numbers::log2e_v` - a scanned logit in base 2
 #include <mutex>        // `std::lock_guard` - the dispensing mutex, `std::unique_lock` - the windows' hold
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
-#include <span>         // `std::span`
-#include <string_view>  // `std::string_view`
-#include <type_traits>  // `std::is_same_v`, `std::invoke_result_t`
-#include <utility>      // `std::move`, `std::swap`
+#include <span>         // `std::span` - the caller's keys, traversals & counts
+#include <string_view>  // `std::string_view` - the checkpoint's path
+#include <type_traits>  // `std::is_same_v` - whether a walk filters
+#include <utility>      // `std::move`, `std::swap` - moved indexes & plans
 
-#include <forkunion/forkunion.h> // `fu_memory_domain_id_t`
+#include <forkunion/forkunion.h> // `fu_memory_domain_id_t` - where a shard is placed
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the default reference
 #include <forkunion/locks.hpp>   // `fu::spin_mutex_t` - the dispensing lock
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected` - what every verb answers & counts
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the plans' per-thread state
-#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator`, `ram_executor_t`, `shared_mutex`
-#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `load_config_t`, `safegraphs_read_metadata`
+#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator_t` - memory, threads & the gate
+#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `load_config_t` - checkpoints
 #include "usearch/utilities/ram_shards.hpp"        // `shard_set` - the shards & their routing
 #include "usearch/utilities/ram_walks.hpp"         // `cursor_walk` - the cursor's walk
 #include "usearch/utilities/sample.hpp"            // `sample_plan` - the SAMPLE verb's roots, paths & regions
-#include "usearch/dense/types.hpp"
-#include "usearch/dense/shard_checkpoints.hpp"
-#include "usearch/dense/ram_index.hpp"
+#include "usearch/dense/types.hpp"                 // `search_result_t`, `products_tape` - what the verbs fill & rank
+#include "usearch/dense/shard_checkpoints.hpp"     // `shard_save_plan`, `shard_load_plan` - a checkpoint shard by shard
+#include "usearch/dense/ram_index.hpp"             // `ram_index` - one shard
 
 namespace unum::usearch::dense {
 
@@ -838,7 +838,7 @@ struct ram_indexes {
             return shard_plans_.empty() ? phase_t::health_k : shard_plans_[0].phase();
         }
 
-        /** Where that phase sits among a round's six; zero once every shard's round ended. */
+        /** Where that phase sits among a round's seven; zero once every shard's round ended. */
         std::size_t ordinal() const noexcept {
             for (typename index_t::refine_plan_t const& plan : shard_plans_)
                 if (plan.rounding()) return plan.ordinal();

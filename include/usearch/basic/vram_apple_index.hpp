@@ -1733,7 +1733,7 @@ struct vram_apple_graph {
             if (context.device() != index_->device_.ordinal) return status_ = status_code_t::config_mismatch_k;
             switch (phase_) {
             case phase_t::health_k: status_ = health.queue(context); break;
-            case phase_t::heal_k: status_ = index_->queue_heal_(health, context); break;
+            case phase_t::heal_k: status_ = index_->queue_heal_(health, swept_after_, tally_.verdict, context); break;
             case phase_t::gather_k: status_ = index_->queue_gather_(*this, context); break;
             case phase_t::restitch_k: status_ = index_->queue_restitch_(*this, context); break;
             case phase_t::reach_k: status_ = index_->queue_reach_(*this, context); break;
@@ -3782,11 +3782,14 @@ struct vram_apple_graph {
         return launch.submit(alone ? 1u : spread_(kernel, items), metal_threadgroup_threads_k);
     }
 
-    /** Encodes the heal of the islands @p health named, none when it named none. */
-    status_t queue_heal_(health_plan_t& health, traversal_context_t& context) noexcept {
+    /** Encodes the heal of the islands @p health named, none when it named none. The opening heal
+     *  is pass zero, swapping no link, unless @p verdict says a stop left no restitch after it. */
+    status_t queue_heal_(health_plan_t& health, phase_t swept_after, refine_verdict_t verdict,
+                         traversal_context_t& context) noexcept {
         if (!health.islands()) return status_code_t::success_k;
         metal_graph_arguments_t arguments = graph_arguments_();
         arguments.end_id = health.visible;
+        arguments.pass = swept_after == phase_t::none_k && verdict != refine_verdict_t::stopped_k ? 0u : 1u;
         arguments.islands = static_cast<u32_t>(health.islands());
         return launch_check_(vram_kernel_t::heal_islands_k, arguments, health.layout, 1, context);
     }

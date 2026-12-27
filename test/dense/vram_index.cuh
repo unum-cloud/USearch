@@ -17,18 +17,18 @@
 #include <string>      // `std::string` - a cell's vendor-prefixed name
 #include <string_view> // `std::string_view` - the phase a round's barrier names
 
-#include "dense.cuh"
+#include "dense.cuh" // `dense_expect_next_hub_heals`, `dense_expect_halves_restitch` - the shared scenarios
 
 #if USEARCH_ARCH_CUDA_
-#include "usearch/dense/vram_nvidia_index.cuh" // the index's out-of-class members, which the NVIDIA shards compile
+#include "usearch/dense/vram_nvidia_index.cuh" // `vram_nvidia_index` - its members, which the NVIDIA shards compile
 #endif
 #if USEARCH_ARCH_ROCM_
-#include "usearch/dense/vram_amd_index.hip" // the index's out-of-class members, which the AMD shards compile
+#include "usearch/dense/vram_amd_index.hip" // `vram_amd_index` - its members, which the AMD shards compile
 #endif
 
-#include "vram_amd.hpp"
-#include "vram_apple.hpp"
-#include "vram_nvidia.hpp"
+#include "vram_amd.hpp"    // `vram_cell` - the AMD index & its factory
+#include "vram_apple.hpp"  // `vram_cell` - the Apple index & its factory
+#include "vram_nvidia.hpp" // `vram_cell` - the NVIDIA index & its factory
 
 namespace unum::usearch::test::dense {
 
@@ -248,8 +248,14 @@ expected<refine_report_t> dense_vram_round(index_type_& index, typename index_ty
                                            at_barrier_type_&& at_barrier) {
     auto [plan, status] = index.plan_refine(config, context);
     if (failed(status)) return {{}, status};
-    while (succeeded(plan.queue(context, config)) && succeeded(plan.wait(context)) && plan.advance()) at_barrier(plan);
-    return plan.finish(context);
+    // Apple's plan takes the context at a barrier, and none to finish.
+    auto advance = [&]() noexcept {
+        if constexpr (requires { plan.advance(context); }) return plan.advance(context);
+        else return plan.advance();
+    };
+    while (succeeded(plan.queue(context, config)) && succeeded(plan.wait(context)) && advance()) at_barrier(plan);
+    if constexpr (requires { plan.finish(context); }) return plan.finish(context);
+    else return plan.finish();
 }
 
 /** A VRAM index whose rows hold @p links, one list of targets per entry, its vectors drawn from
@@ -281,8 +287,8 @@ std::unique_ptr<index_type_> dense_vram_index_of_links(make_index_type_ const& m
 /** The round's contract on a device, as the RAM round keeps it, one behaviour a scenario: planted
  *  islands end at zero with no distance spent healing them, a round stopped in any phase leaves
  *  searches no worse, a cache of a few rows gathers the wide neighborhoods again until each fits
- *  its capacity, identical entries over capacity are cut by ID, and a graph refined until converged
- *  changes no link set on the next round. */
+ *  its capacity, identical entries over capacity are cut by ID, two halves no link joins restitch
+ *  once more, and a graph refined until converged changes no link set on the next round. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
@@ -411,7 +417,8 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
             expect_true(gathers >= 2);
             expect_equal(report.reselected_nodes, built);
             expect_true(report.neighborhoods > 1 && report.widest_neighborhood <= narrow_capacity);
-            expect_true(report.reachability.reachable_nodes >= report.opening.reachable_nodes);
+            // What the restitch leaves unreached heals again, without a second restitch.
+            expect_equal(report.reachability.reachable_nodes, built);
         }
 
         // Identical entries all lie nearest to one hub, so no gather splits them; they are cut into
@@ -436,6 +443,21 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
             expect_true(report.reachability.reachable_nodes >= report.opening.reachable_nodes);
         }
 
+        if constexpr (kernel_ != nk_kernel_dot_k)
+            dense_expect_halves_restitch(
+                vectors,
+                [&](auto rows, auto links) {
+                    std::unique_ptr<index_type_> index = make_index(ledger, {dimensions, connectivity_16_k});
+                    expect_true(succeeded(index->reserve({built}).status));
+                    expect_equal(dense_load(*index, make_index, {dense_matrix_bytes(rows), dense_matrix_bytes(links)},
+                                            to_span(keys), built, {0, static_cast<node_id_t>(built)}),
+                                 status_code_t::success_k);
+                    return index;
+                },
+                [&](index_type_& index, auto&& at_barrier) {
+                    return dense_vram_round(index, narrow, context, at_barrier);
+                });
+
         // Rounds until one converges, then the next changes no link set and keeps every entry.
         if constexpr (kernel_ != nk_kernel_dot_k) {
             std::unique_ptr<index_type_> const index = load();
@@ -450,6 +472,49 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
             expect_true(succeeded(again_status));
             expect_true(again.verdict == refine_verdict_t::converged_k && again.changed_nodes == 0);
             expect_equal(again.reachability.reachable_nodes, report.reachability.reachable_nodes);
+        }
+    }
+    expect_equal(ledger.live_bytes, 0);
+}
+
+/** One round over a dot graph, whose short rows few others link to, ends with every row reachable:
+ *  the restitch leaves some unreached, which only a heal after the closing health check links back.
+ *  A round stopped before that heal reports the check that found them. A hub refusing an entry
+ *  leaves it to the next. */
+template <typename executor_type_>
+void test_dense_vram_late_heals(u64_t seed, executor_type_& executor) {
+    using cell_t = vram_cell<executor_type_::vendor_k, nk_bf16_k, nk_kernel_dot_k>;
+    using index_t = typename cell_t::index_t;
+    using scalar_t = typename index_t::scalar_t;
+    constexpr std::size_t entries = 600;
+    cell_t const cell {executor.stream(0)};
+    allocation_ledger_t ledger;
+    {
+        typename index_t::traversal_context_t context = dense_make_context<index_t>(cell);
+        dense_expect_next_hub_heals(
+            [&](auto const& links) { return dense_vram_index_of_links<index_t>(cell, ledger, links, seed); },
+            [&](index_t& index, auto&& at_barrier) { return dense_vram_round(index, {}, context, at_barrier); });
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
+        nk::matrix<scalar_t> const vectors = make_vectors<scalar_t>(entries, dimensions,
+                                                                    stream_key(seed, "late_heals"));
+        std::vector<typename index_t::key_t> const keys = dense_keys<index_t>(entries);
+        for (bool const stopping : {false, true}) {
+            std::unique_ptr<index_t> const index = cell(ledger, {dimensions, connectivity_16_k});
+            expect_true(succeeded(index->reserve({entries}).status));
+            expect_true(succeeded(index->insert(to_span(keys), vectors.view(), {}, {}, context).status));
+            typename index_t::refine_config_t config;
+            config.cache_bytes = 2 * (connectivity_16_k + 1) * index->row_bytes();
+            bool restitched = false;
+            std::size_t left = 0;
+            auto const [report, status] = dense_vram_round(*index, config, context, [&](auto& plan) noexcept {
+                restitched |= plan.phase() == phase_t::restitch_k;
+                if (left || !restitched || plan.phase() != phase_t::heal_k) return;
+                left = plan.health.islands();
+                if (stopping) plan.stop();
+            });
+            expect_true(status == (stopping && left ? status_code_t::cancelled_k : status_code_t::success_k));
+            expect_equal(report.reachability.reachable_nodes, stopping ? entries - left : entries);
+            expect_true(report.changed_nodes <= entries);
         }
     }
     expect_equal(ledger.live_bytes, 0);
@@ -696,7 +761,10 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         expect_true(angular_ptr->attend(random.view(), heads_count, sink_of(0), {}, context).status ==
                     status_code_t::config_mismatch_k);
 
-        dense_expect_vram_folded_heads(*fresh_ptr, to_span(keys), context, record, walk, final_ranks_sink_of);
+        // Rows wide enough for every node prune no link, so the walk reaches them all.
+        std::unique_ptr<index_type_> const linked_ptr = make_index(ledger, nk_kernel_dot_k,
+                                                                   {dimensions, connectivity_128_k});
+        dense_expect_vram_folded_heads(*linked_ptr, to_span(keys), context, record, walk, final_ranks_sink_of);
 
         // Heads over disjoint clusters, each cluster's keys 4x the next one's: at the clustered
         // breadth every group's leading head absorbs all of its own top 8 and the leaders three
@@ -708,19 +776,19 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         for (std::size_t const clusters : dense_attend_clusters_k) {
             nk::matrix<f32_t> clustered = make_matrix<f32_t>(records_count, dimensions);
             nk::matrix<f32_t> pointing = make_matrix<f32_t>(clusters, dimensions);
-            dense_fill_clustered(clustered, pointing, stream_key(seed, "vram_attend", 3));
-            std::unique_ptr<index_type_> const clustered_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
             byte_t* const clustered_orders = orders_of(clusters);
-            bool const walked =
-                clustered_ptr->reserve({records_count}).status == status_code_t::success_k &&
-                clustered_ptr->insert(to_span(clustered_keys), rows_view_t {clustered.view()}, {}, {}, context)
-                        .status == status_code_t::success_k &&
-                copy(clustered_orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)) &&
-                clustered_ptr->attend(rows_view_t {pointing.view()}, clusters, sink_of(0, clusters), broad, context)
-                        .status == status_code_t::success_k &&
-                copy(record.orders.data(), clustered_orders, column_bytes);
-            if (!expect_true(walked)) continue;
-            dense_expect_clustered(clustered, pointing, record.orders);
+            dense_expect_clustered(clustered, pointing, seed, "vram_attend", [&]() -> u32_t const* {
+                std::unique_ptr<index_type_> const clustered_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
+                bool const walked =
+                    clustered_ptr->reserve({records_count}).status == status_code_t::success_k &&
+                    clustered_ptr->insert(to_span(clustered_keys), rows_view_t {clustered.view()}, {}, {}, context)
+                            .status == status_code_t::success_k &&
+                    copy(clustered_orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)) &&
+                    clustered_ptr->attend(rows_view_t {pointing.view()}, clusters, sink_of(0, clusters), broad, context)
+                            .status == status_code_t::success_k &&
+                    copy(record.orders.data(), clustered_orders, column_bytes);
+                return walked ? record.orders.data() : nullptr;
+            });
         }
     }
     expect_equal(ledger.live_bytes, 0);

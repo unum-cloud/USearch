@@ -32,21 +32,21 @@
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
 #include <span>         // `std::span` - the caller's keys & the merged ranking
 #include <string_view>  // `std::string_view` - the checkpoint paths
-#include <type_traits>  // `std::is_same_v`
-#include <utility>      // `std::move`, `std::exchange`, `std::swap`
+#include <type_traits>  // `std::is_same_v` - the score types a product keeps
+#include <utility>      // `std::move`, `std::exchange`, `std::swap` - moved indexes & plans
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the shard set's words
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected` - what every verb answers
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the plans' state & the key staging
 #include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator` - the host columns' placement
-#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `load_config_t`, `safegraphs_read_metadata`
+#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `load_config_t` - checkpoints
 #include "usearch/utilities/ram_shards.hpp"        // `shard_set` - the shards, their keys & routing
 #include "usearch/utilities/ram_walks.hpp"         // `breadth_first_walk`, `cursor_order_t` - the cursor's walk
 #include "usearch/utilities/vram_shards.hpp"       // `vram_shard_fanout` - one batched read over the shards
-#include "usearch/dense/types.hpp"
-#include "usearch/dense/shard_checkpoints.hpp"
-#include "usearch/dense/vram_amd_index.hpp"
+#include "usearch/dense/types.hpp"                 // `search_result_t`, `rows_view_t` - what the verbs take & fill
+#include "usearch/dense/shard_checkpoints.hpp"     // `shard_save_plan`, `shard_load_plan` - a checkpoint shard by shard
+#include "usearch/dense/vram_amd_index.hpp"        // `vram_amd_index` - one shard
 
 namespace unum::usearch::dense {
 
@@ -889,7 +889,7 @@ struct vram_amd_indexes {
         /** The phase the shards are in: the first shard whose plan has not ended names it. */
         phase_t phase() const noexcept { return phase_(shard_plans_); }
 
-        /** Where that phase sits among a round's six; zero once every shard's round ended. */
+        /** Where that phase sits among a round's seven; zero once every shard's round ended. */
         std::size_t ordinal() const noexcept { return ordinal_(shard_plans_); }
 
         /** Units of that phase done and in all, summed over the shards in that phase. */
@@ -1132,7 +1132,7 @@ struct vram_amd_indexes {
             return splitting_() ? rounds_.phase_(shard_splits_) : rounds_.phase();
         }
 
-        /** Where the rounds' phase sits among a round's six, and its units done and in all. */
+        /** Where the rounds' phase sits among a round's seven, and its units done and in all. */
         std::size_t ordinal() const noexcept {
             return splitting_() ? rounds_.ordinal_(shard_splits_) : rounds_.ordinal();
         }

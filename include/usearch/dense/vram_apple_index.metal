@@ -1186,6 +1186,37 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
     }
 }
 
+/** Writes each nominee's best dot with every token row of its query over the nominee's nodes, one
+ *  simdgroup per nominee and one token row per lane: the MSL twin of @c vram_maxsim_rescore. A
+ *  nominee's nodes end where the next one's start, and one without any keeps the lowest dot. */
+[[host_name("metal_maxsim_rescore_kernel")]] kernel void metal_maxsim_rescore_kernel(
+    constant metal_arguments_t& arguments [[buffer(metal_arguments_buffer_k)]],
+    device uint4 const* vectors [[buffer(metal_vectors_buffer_k)]],
+    device uint4 const* queries [[buffer(metal_staging_buffer_k)]],
+    device uint2 const* nominees [[buffer(metal_nominees_buffer_k)]],
+    device uint const* nodes [[buffer(metal_nominated_nodes_buffer_k)]],
+    device dot_t* best_dots [[buffer(metal_best_dots_buffer_k)]], uint group [[threadgroup_position_in_grid]],
+    uint groups [[threadgroups_per_grid]], uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    uint const fragments = arguments.fragments_per_row, rows = arguments.wanted, slices = groups * metal_simdgroups_k;
+    for (uint nominee = group * metal_simdgroups_k + simdgroup; nominee < arguments.queries_count; nominee += slices) {
+        // The first node first, then the query's first token row, as the host lays them.
+        uint2 const run = nominees[nominee];
+        uint const end = nominees[nominee + 1].x;
+        for (uint row = lane; row < rows; row += metal_simdgroup_width_k) {
+            device uint4 const* const token = metal_row(queries, run.y + row, fragments);
+            dot_t best = numeric_limits<dot_t>::lowest();
+            for (uint entry = run.x; entry != end; ++entry) {
+                dot_t const dot = metal_rows_dot(metal_row(vectors, nodes[entry], fragments), token,
+                                                 arguments.code_fragments_per_row, arguments.scales_offset);
+                // Spelled out, so a NaN dot is skipped as on the other backends.
+                best = dot > best ? dot : best;
+            }
+            best_dots[ulong(nominee) * rows + row] = best;
+        }
+    }
+}
+
 /** Sums a batch's per-query counts into the counters' matched words on the grid's first simdgroup
  *  alone, so the host reads one word instead of every query's count. */
 [[host_name("metal_sum_counts_kernel")]] kernel void metal_sum_counts_kernel(
@@ -1848,6 +1879,8 @@ inline metal_health_t metal_health(constant metal_arguments_t& arguments, device
         if (lane == 0 && way.at_lowest > 1 && way.lowest < health.depth_to_root(row))
             metal_bitset_claim(two_ways_to_root, row);
         uint const linked_by = health.in_links_of(row);
+        // Saturated as RAM's byte, so a hub giving up a link falls behind the other hubs.
+        if (lane == 0) warp_t::store_relaxed(health.in_links + row, linked_by);
         unlinked += linked_by == 0, underlinked += linked_by < out_links;
     }
     if (lane != 0) return;
@@ -1971,10 +2004,10 @@ inline bool metal_add_or_swap_link(thread metal_health_t& health, device uint* c
         for (uint slot = 0; !present && free_slot == connectivity && slot != connectivity && health.in_component(owner);
              ++slot) {
             uint const resident = slot ? row[slot] : first;
-            if (resident >= health.rows_count || health.in_links_of(resident) <= richest_links + 1u) continue;
+            if (resident >= health.rows_count || keeps(resident) || health.in_links_of(resident) <= richest_links + 1u)
+                continue;
             richest = slot, richest_links = health.in_links_of(resident);
         }
-        if (richest != connectivity && keeps(richest ? row[richest] : first)) richest = connectivity;
         uint const displaced = richest == connectivity ? metal_unknown_k : richest ? row[richest] : first;
         if (present) {}
         else if (free_slot != connectivity) row[free_slot] = member, written = true;
@@ -1991,19 +2024,18 @@ inline bool metal_add_or_swap_link(thread metal_health_t& health, device uint* c
 }
 
 /** Links unreached island entry @p entry as the RAM round's @c link_unreached_ does: from the first
- *  of its own links inside the root's component, else, as a full hub refuses, from a free slot of
- *  the first row of the component its links link to; answers the owner or none. */
-inline uint metal_link_unreached(thread metal_health_t& health, device uint* changed, uint entry,
+ *  of its own links inside the root's component that takes it, else from a free slot of the first
+ *  row of the component its links link to; answers the owner or none. Only a heal after the
+ *  restitch swaps, as the restitch itself links most entries by distance. */
+inline uint metal_link_unreached(thread metal_health_t& health, device uint* changed, uint entry, uint pass,
                                  thread uint& changed_rows) {
-    auto keeps_none = [](uint) { return false; };
+    auto keeps_opening = [=](uint) { return pass == 0; };
     auto keeps_all = [](uint) { return true; };
     auto owns = [&](uint link) { return link < health.rows_count && link != entry && health.in_component(link); };
     device uint* const row = health.row(entry);
-    uint owner = metal_unknown_k;
-    for (uint slot = 0; slot != health.connectivity && owner == metal_unknown_k && row[slot] != metal_unknown_k; ++slot)
-        if (owns(row[slot])) owner = row[slot];
-    if (owner != metal_unknown_k && metal_add_or_swap_link(health, changed, owner, entry, changed_rows, keeps_none))
-        return owner;
+    for (uint slot = 0; slot != health.connectivity && row[slot] != metal_unknown_k; ++slot)
+        if (owns(row[slot]) && metal_add_or_swap_link(health, changed, row[slot], entry, changed_rows, keeps_opening))
+            return row[slot];
     for (uint slot = 0; slot != health.connectivity && row[slot] != metal_unknown_k; ++slot) {
         uint const hop = row[slot];
         if (hop == entry || hop >= health.rows_count) continue;
@@ -2046,7 +2078,7 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
         if (island_components[rank] != rank) continue;
         uint const roles = island_roles[rank], member = island_entries[2 * rank], entry = island_nodes[member];
         if (roles & metal_unreached_island_k) {
-            uint const owner = metal_link_unreached(health, changed, entry, changed_rows);
+            uint const owner = metal_link_unreached(health, changed, entry, arguments.pass, changed_rows);
             if (owner != metal_unknown_k) health.record_heal_link(owner, entry), ++healed;
         }
         uint const parent = island_parents[member];

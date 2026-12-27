@@ -18,25 +18,23 @@
  */
 #pragma once
 
-#include <cstdint> // `std::uintptr_t`, for the checkpoint paths' per-run salt
-#include <cstdio>  // `std::remove`, `std::rename`, `std::snprintf`, for the checkpoint's files
+#include <cstdio> // `std::remove`, `std::rename` - the checkpoints' files
 
-#include <algorithm>    // `std::is_sorted`, `std::nth_element`, `std::ranges::equal`
-#include <array>        // `std::array`
-#include <bit>          // `std::bit_cast`, for `uuid128_t` keys from numbers
-#include <filesystem>   // `std::filesystem::temp_directory_path`, the directory parts go into
-#include <memory>       // `std::unique_ptr`, for the rewrites' checkpoints
-#include <string>       // `std::string`, for the relocation's directory
-#include <string_view>  // `std::string_view`
-#include <system_error> // `std::error_code`, for the temporary directory
-#include <vector>       // `std::vector`
+#include <algorithm>    // `std::is_sorted`, `std::nth_element`, `std::ranges::equal` - ranked hits
+#include <array>        // `std::array` - small batches of entries
+#include <filesystem>   // `std::filesystem::temp_directory_path` - the directory parts go into
+#include <memory>       // `std::unique_ptr` - the rewrites' checkpoints
+#include <string>       // `std::string` - the parts' paths
+#include <string_view>  // `std::string_view` - a scenario's name & a part's path
+#include <system_error> // `std::error_code` - the temporary directory
+#include <vector>       // `std::vector` - the counts of a batch
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::format`, `fmt::println` - paths & what a case measured
 
-#include "usearch/dense/nvme_reshard.hpp"
-#include "usearch/dense/ram_indexes.hpp"
+#include "usearch/dense/nvme_reshard.hpp" // `plan_refine`, `plan_reshard` - the rewrites under test
+#include "usearch/dense/ram_indexes.hpp"  // `ram_indexes` - the index a checkpoint is saved from
 
-#include "dense.cuh"
+#include "dense.cuh" // `dense_indexes_executor`, `dense_key` - the shared scenarios
 
 namespace unum::usearch::test::dense {
 
@@ -184,12 +182,15 @@ struct nvme_reference {
                     succeeded(viewed.hold_keys(forkunion_allocator_t {no_memory_domain_k}, 0, holding.executor)));
     }
 
-    /** The rows once more as one shard, whose save is a lone monolith, built on first use. */
+    /** The rows once more as one shard, whose save is a lone monolith, built on first use from one
+     *  thread, so a seed always gives the same graph. */
     ram_t& whole() noexcept {
         if (whole_.shards_count()) return whole_;
         expect_true(succeeded(whole_.emplace(no_memory_domain_k)));
         expect_true(succeeded(whole_.reserve({keys.size()}).status));
-        expect_true(succeeded(whole_.insert(to_span(keys), vectors.view(), {}, builder.executor).status));
+        auto [calling_thread, thread_status] = ram_t::executor_t::on_calling_thread();
+        expect_true(succeeded(thread_status) &&
+                    succeeded(whole_.insert(to_span(keys), vectors.view(), {}, calling_thread).status));
         return whole_;
     }
 
@@ -1040,13 +1041,18 @@ void test_nvme_indexes_pipelined(u64_t seed) {
                                                               stream_key(seed, "nvme_pipelined_queries"));
     auto const queries = owned.view();
     nvme_rankings<nvme_type_> const exact = reference.exhaustive_rankings(queries, wanted);
-    nvme_rankings<nvme_type_> lone {1, wanted};
+    nvme_rankings<nvme_type_> lone {1, wanted}, again {1, wanted};
     // The true neighbors of `query` that `ranked` found in its row `row`.
     auto hits = [&](nvme_rankings<nvme_type_> const& ranked, std::size_t row, std::size_t query) {
         std::size_t found = 0;
         for (key_t const& key : ranked.keys_of(row))
             for (key_t const& truth : exact.keys_of(query)) found += key == truth;
         return found;
+    };
+    auto expect_repeated = [](nvme_rankings<nvme_type_> const& first, nvme_rankings<nvme_type_> const& repeated) {
+        expect_true(first.counts == repeated.counts);
+        for (std::size_t row = 0; row != first.counts.size(); ++row)
+            expect_true(std::ranges::equal(first.keys_of(row), repeated.keys_of(row)));
     };
     std::size_t hop_by_hop_hits = 0, pipelined_hits = 0, hop_by_hop_trips = 0, pipelined_trips = 0;
     for (std::size_t query = 0; query != queries_count; ++query) {
@@ -1057,12 +1063,38 @@ void test_nvme_indexes_pipelined(u64_t seed) {
         auto const [pipelined, pipelined_status] = lone.search(viewed, row, deep.executor, wanted);
         expect_equal(pipelined_status, status_code_t::success_k);
         nvme_expect_rankings(reference, row, lone, lone);
+        expect_equal(again.search(viewed, row, deep.executor, wanted).status, status_code_t::success_k);
+        expect_repeated(lone, again);
         pipelined_hits += hits(lone, 0, query), pipelined_trips += pipelined.round_trips;
     }
     expect_true(pipelined_hits >= hop_by_hop_hits);
-    // Kernel queues finish a submit's reads over several waits, in any order, and walks break
-    // distance ties by completion order, so only blocking reads count one round trip per hop and
-    // replay a walk exactly.
+
+    // A batch short enough to leave each walk several hops repeats too, filtered at once or by a
+    // gathering predicate, whichever walk reads first.
+    constexpr std::size_t few_count = 3;
+    auto const few = queries[nk::range(std::size_t {0}, few_count), nk::slice];
+    auto const is_eighth = [](key_t key) noexcept {
+        return dense_key_number(key) % 8 ? admission_t::reject_k : admission_t::admit_k;
+    };
+    auto const one_in_eight = quad_predicate(is_eighth);
+    auto gathering = gathering_per_thread<key_t, typename nvme_type_::walk_payload_t>(is_eighth, deep.executor.size());
+    nvme_rankings<nvme_type_> few_first {few_count, wanted}, few_again {few_count, wanted};
+    for (std::size_t round = 0; round != 8; ++round) {
+        for (nvme_rankings<nvme_type_>* const ranked : {&few_first, &few_again})
+            expect_equal(ranked->search(viewed, few, deep.executor, wanted).status, status_code_t::success_k);
+        expect_repeated(few_first, few_again);
+        for (nvme_rankings<nvme_type_>* const ranked : {&few_first, &few_again})
+            expect_equal(viewed.search_if(few, ranked->matches(), {}, one_in_eight, deep.executor, {}).status,
+                         status_code_t::success_k);
+        expect_repeated(few_first, few_again);
+        for (nvme_rankings<nvme_type_>* const ranked : {&few_first, &few_again})
+            expect_equal(viewed.search_if(few, ranked->matches(), {}, gathering, deep.executor, {}).status,
+                         status_code_t::success_k);
+        expect_repeated(few_first, few_again);
+    }
+
+    // Kernel queues finish a submit's reads over several waits, in any order, so only blocking
+    // reads count one round trip per hop.
     if constexpr (nvme_type_::queue_t::transport() != io_transport_t::blocking_k) return;
     expect_true(pipelined_trips < hop_by_hop_trips);
 
@@ -1071,13 +1103,12 @@ void test_nvme_indexes_pipelined(u64_t seed) {
     auto const [deep_result, deep_status] = full.search(viewed, queries, deep.executor, wanted);
     expect_equal(shallow_status, status_code_t::success_k);
     expect_equal(deep_status, status_code_t::success_k);
-    // Scheduling decides when walks inherit idle flights, so the batch is judged by true neighbors.
     std::size_t shallow_hits = 0, deep_hits = 0;
     for (std::size_t query = 0; query != queries_count; ++query)
         shallow_hits += hits(hop_by_hop, query, query), deep_hits += hits(full, query, query);
     expect_true(deep_hits >= shallow_hits);
-    // Past the batch's end, deep queues let walks inherit idle flights and hold hops a walk
-    // advancing hop by hop never reaches, so they may only do more work, never less.
+    // A deep queue holds hops a walk advancing hop by hop never reaches, so it may only do more
+    // work, never less.
     expect_true(deep_result.visited_members >= shallow_result.visited_members);
     expect_true(deep_result.computed_distances >= shallow_result.computed_distances);
     expect_true(deep_result.neighbor_reads.count >= shallow_result.neighbor_reads.count);
@@ -1455,7 +1486,20 @@ void test_nvme_index_attend(u64_t seed) {
     std::size_t const sated = expect_records(all_heads);
     expect_true(sated > 0 && sated <= quad_lanes_k);
     expect_equal(stopped.computed_distances, sated);
-    // Reads complete in any order, so the walks' distance counts vary from call to call.
+
+    // On a deep queue a walk keeps several hops in flight, yet folds the same keys in one order.
+    dense_indexes_executor<nvme_type_> deep {nvme_deep_queue_depth_k};
+    if (!expect_equal(deep.status, status_code_t::success_k)) return;
+    auto attend_deep = [&] {
+        expect_equal(part.attend(rows_view_t {all_heads}, heads_count, records.sink<dot_result_t>(heads_count), {},
+                                 deep.executor)
+                         .status,
+                     status_code_t::success_k);
+        return std::tuple {records.orders, records.distances, records.dots};
+    };
+    auto const folded = attend_deep();
+    for (std::size_t round = 0; round != 8; ++round) expect_true(attend_deep() == folded);
+
     dense_expect_final_ranks(
         std::span<u32_t const>(records.orders).first(rows_count), records.sink<dot_result_t>(heads_count),
         [&](u32_t final_ranks) {
@@ -1489,42 +1533,43 @@ void test_nvme_index_attend(u64_t seed) {
     for (std::size_t const clusters : dense_attend_clusters_k) {
         nk::matrix<f32_t> clustered = make_matrix<f32_t>(clustered_count, dimensions);
         nk::matrix<f32_t> pointing = make_matrix<f32_t>(clusters, dimensions);
-        dense_fill_clustered(clustered, pointing, stream_key(seed, "nvme_attend", 3));
-        nvme_reference<nvme_type_> clustered_reference {"nvme_attend_clustered", kernel_, clustered_count, dimensions,
-                                                        seed};
-        std::size_t filled = 0;
-        for (auto row : clustered_reference.vectors.rows()) {
-            auto values = row.as_vector();
-            for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
-                values[dimension] = narrowed_value<scalar_t>(clustered[filled, dimension]);
-            ++filled;
-        }
-        nvme_type_ clustered_whole {forkunion_allocator_t {no_memory_domain_k}};
-        clustered_reference.view_monolith(clustered_whole);
-        std::unique_ptr<index_t> const clustered_ptr {new (std::nothrow) index_t(kernel_)};
-        expect_equal(clustered_ptr->view(clustered_reference.checkpoint.monolith.data()), status_code_t::success_k);
-        if (!clustered_reference.held()) continue;
-        // The misses read the rows in placement order, as the records name them.
-        nk::vector<key_t> clustered_keys = make_vector<key_t>(clustered_count);
-        nk::matrix<scalar_t> clustered_placed = make_vectors<scalar_t>(clustered_count, dimensions, 0);
-        expect_equal(
-            clustered_whole.read_entries(0, to_writable_span(clustered_keys), clustered_placed.span(), driver.executor)
-                .status,
-            status_code_t::success_k);
-        for (std::size_t row = 0; row != clustered_count; ++row) {
-            auto const values = clustered_placed.view().row(row).as_vector();
-            for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
-                clustered[row, dimension] = static_cast<f32_t>(widened_value<scalar_t>(values[dimension]));
-        }
         dense_attend_records_t clustered_records {clustered_count, clusters};
-        typename index_t::search_config_t const broad {
-            static_cast<typename index_t::candidates_count_t>(dense_attend_clustered_breadth_k)};
-        expect_equal(clustered_ptr
-                         ->attend(rows_view_t {pointing.view()}, clusters,
-                                  clustered_records.sink<dot_result_t>(clusters), broad, driver.executor)
-                         .status,
-                     status_code_t::success_k);
-        dense_expect_clustered(clustered, pointing, clustered_records.orders);
+        dense_expect_clustered(clustered, pointing, seed, "nvme_attend", [&]() -> u32_t const* {
+            nvme_reference<nvme_type_> clustered_reference {"nvme_attend_clustered", kernel_, clustered_count,
+                                                            dimensions, seed};
+            std::size_t filled = 0;
+            for (auto row : clustered_reference.vectors.rows()) {
+                auto values = row.as_vector();
+                for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
+                    values[dimension] = narrowed_value<scalar_t>(clustered[filled, dimension]);
+                ++filled;
+            }
+            nvme_type_ clustered_whole {forkunion_allocator_t {no_memory_domain_k}};
+            clustered_reference.view_monolith(clustered_whole);
+            std::unique_ptr<index_t> const clustered_ptr {new (std::nothrow) index_t(kernel_)};
+            expect_equal(clustered_ptr->view(clustered_reference.checkpoint.monolith.data()), status_code_t::success_k);
+            if (!clustered_reference.held()) return nullptr;
+            // The misses read the rows in placement order, as the records name them.
+            nk::vector<key_t> clustered_keys = make_vector<key_t>(clustered_count);
+            nk::matrix<scalar_t> clustered_placed = make_vectors<scalar_t>(clustered_count, dimensions, 0);
+            expect_equal(
+                clustered_whole
+                    .read_entries(0, to_writable_span(clustered_keys), clustered_placed.span(), driver.executor)
+                    .status,
+                status_code_t::success_k);
+            for (std::size_t row = 0; row != clustered_count; ++row) {
+                auto const values = clustered_placed.view().row(row).as_vector();
+                for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
+                    clustered[row, dimension] = static_cast<f32_t>(widened_value<scalar_t>(values[dimension]));
+            }
+            typename index_t::search_config_t const broad {
+                static_cast<typename index_t::candidates_count_t>(dense_attend_clustered_breadth_k)};
+            auto const status = clustered_ptr
+                                    ->attend(rows_view_t {pointing.view()}, clusters,
+                                             clustered_records.sink<dot_result_t>(clusters), broad, driver.executor)
+                                    .status;
+            return succeeded(status) ? clustered_records.orders.data() : nullptr;
+        });
     }
 }
 
@@ -1924,9 +1969,9 @@ void test_nvme_rewrites_refine(u64_t seed) {
         return files;
     };
     target.parts = 1;
-    std::size_t restitches = 0;
+    std::size_t restitches = 0, neighborhoods = 0;
     do {
-        if (plan.phase() == phase_t::restitch_k) restitches += plan.tasks().size();
+        if (plan.phase() == phase_t::restitch_k) ++restitches, neighborhoods = plan.tasks().size();
         for (auto const task : plan.tasks()) {
             expect_equal(plan.run(task, fixture.driver.executor), status_code_t::success_k);
             expect_true(stem_files() <= 2u);
@@ -1937,12 +1982,14 @@ void test_nvme_rewrites_refine(u64_t seed) {
     target.parts = refined.target_shards;
     refine_report_t const& round = refined.graph;
     expect_equal(refined.moved_entries, 0u);
-    expect_equal(round.reselected_nodes, rewrite_entries_k);
+    // A closing check that heals no further restitches every entry again.
+    expect_true(restitches > 0);
+    expect_equal(round.reselected_nodes, restitches * rewrite_entries_k);
     expect_true(round.changed_nodes > 0 && round.changed_nodes <= round.reselected_nodes);
     expect_true(round.islands_found > 0);
-    expect_true(round.neighborhoods > 1 && round.neighborhoods == restitches);
+    expect_true(round.neighborhoods > 1 && round.neighborhoods == neighborhoods);
     expect_true(round.widest_neighborhood < rewrite_entries_k);
-    expect_true(round.reachability.reachable_nodes > round.opening.reachable_nodes);
+    expect_equal(round.reachability.reachable_nodes, rewrite_entries_k);
     expect_equal(stem_files(), 2u);
     if (!fixture.held()) return;
 

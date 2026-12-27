@@ -160,7 +160,7 @@
 #ifndef UNUM_USEARCH_DENSE_INDEX_H
 #define UNUM_USEARCH_DENSE_INDEX_H
 
-#include "usearch/types.h"
+#include "usearch/types.h" // `usearch_status_t`, `usearch_arena_t` - what every verb answers & fills
 
 #ifdef __cplusplus
 extern "C" {
@@ -1060,11 +1060,11 @@ typedef struct usearch_dense_refine_t {
  *  neighborhood is idempotent and claims no identity, so a stopped round leaves the graph correct
  *  and merely less improved: nothing unwinds, and the call answers @c usearch_status_cancelled_k.
  *  On every residency a round heals before it draws its hubs, and a stop skips what is left of the
- *  phase in hand: in the opening health check, or before the heal ran, it ends the round with
+ *  phase in hand: in the opening health check, or before the first heal ran, it ends the round with
  *  nothing written; in the hubs or the gather it moves on to the closing health check with nothing
  *  written past the heal's links; in the restitch it keeps the neighborhoods already re-stitched
- *  and moves on to the closing health check; the closing health check runs to its end, and the
- *  report's verdict reads stopped.
+ *  and moves on to the closing health check; the closing health check runs to its end, a later heal
+ *  is skipped, and the report's verdict reads stopped.
  *  Without a @c plan the index keeps nothing of a stopped round. With one, a cancel stops nothing:
  *  the plan stays live, the report holds the round so far, and the next call continues
  *  where the cancel came.

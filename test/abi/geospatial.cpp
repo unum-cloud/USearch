@@ -26,9 +26,9 @@
 #include <string>    // `std::string` - the cells' names
 #include <vector>    // `std::vector` - the observations
 
-#include "usearch/geospatial_index.h"
+#include "usearch/geospatial_index.h" // `usearch_geospatial_get`, `usearch_geospatial_within` - the verbs under test
 
-#include "harness.hpp"
+#include "harness.hpp" // `run_test_case`, `skip_left_out`, `expect_true` - the cases & their checks
 
 namespace unum::usearch::test::abi {
 
@@ -229,13 +229,19 @@ static void test_geospatial_device_scan(sweep_cell_t const& cell, u64_t seed) {
 
 void run_geospatial_abi_cases() {
     bool const near_kept = kept_in(usearch_geospatial_relations_compiled(), usearch_geospatial_relation_near_k);
-    char const* const near_left_out = "built without near in USEARCH_GEOSPATIAL_RELATIONS";
+    std::span<gpu_device_t const> const listed = gpu_devices();
+    std::size_t const device = test_run.settings.devices.empty() ? 0 : test_run.settings.devices.front();
+    bool const on_apple = device < listed.size() && listed[device].vendor == gpu_vendor_t::apple_k;
     // Each stream keeps the name its cell had before the label spelled the constants.
     for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
         std::string const name = fmt::format("geospatial {} near", name_of(cell));
         std::string const label = fmt::format("test_geospatial_behaviors({}, {}, {})", constant_of(cell.residency),
                                               constant_of(cell.cpu_class), cell.shards);
-        if (!near_kept) run_test_case(label.c_str(), skip_left_out, near_left_out);
+        char const* const left_out = !near_kept ? "built without near in USEARCH_GEOSPATIAL_RELATIONS"
+                                     : on_apple && cell.residency == usearch_residency_vram_k
+                                         ? "no Apple GPU runs geospatial relations"
+                                         : nullptr;
+        if (left_out) run_test_case(label.c_str(), skip_left_out, left_out);
         else run_test_case(label.c_str(), test_geospatial_behaviors, cell, stream_key(test_run.settings.seed, name));
         if (cell.residency == usearch_residency_ram_k && cell.cpu_class == usearch_cpu_class_unknown_k &&
             cell.shards == 1)
@@ -244,8 +250,8 @@ void run_geospatial_abi_cases() {
         if (cell.residency != usearch_residency_vram_k || cell.cpu_class != usearch_cpu_class_unknown_k) continue;
         std::string const scan_label = fmt::format("test_geospatial_device_scan({}, {})", constant_of(cell.cpu_class),
                                                    cell.shards);
-        if (!near_kept) {
-            run_test_case(scan_label.c_str(), skip_left_out, near_left_out);
+        if (left_out) {
+            run_test_case(scan_label.c_str(), skip_left_out, left_out);
             continue;
         }
         run_test_case(scan_label.c_str(), test_geospatial_device_scan, cell,

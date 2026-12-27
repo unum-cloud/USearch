@@ -9,10 +9,10 @@
 #error "USearch requires C++23 or later"
 #endif
 
-#include <cassert> // `assert` on the `to_span` and `compact_neighbors` contracts
-#include <cstddef> // `std::byte`
-#include <cstdint> // `std::uint32_t`, `std::uint64_t`
-#include <cstring> // `std::memmove`, `std::memcmp`, `std::memcpy`
+#include <cassert> // `assert` - the `compact_neighbors` contract
+#include <cstddef> // `std::byte` - a UUID's storage
+#include <cstdint> // `std::uint32_t`, `std::uint64_t` - the fixed-width aliases
+#include <cstring> // `std::memmove`, `std::memcmp`, `std::memcpy` - ranks shift, UUIDs compare
 
 #include <array>       // `std::array` - a quad's keys and admissions
 #include <atomic>      // `std::atomic_ref` - under `standard_atomic_ref`
@@ -23,12 +23,12 @@
 #include <limits>      // `std::numeric_limits` - the claim word's closed sentinel
 #include <memory>      // `std::unique_ptr`, `std::allocator_traits`, `std::construct_at` - `allocate_unique`
 #include <optional>    // `std::optional` - the identity a `uuid128_t` may render
-#include <span>        // `std::span`
-#include <string_view> // `std::string_view`
+#include <span>        // `std::span` - the byte views
+#include <string_view> // `std::string_view` - names of dtypes
 #include <type_traits> // `std::type_identity_t`, `std::conditional_t` - the kit cascades, `std::underlying_type_t`
 #include <utility>     // `std::make_index_sequence` - a round's static tail, `std::to_underlying`, `std::in_range`
 
-#include "usearch/types.h"                  // `usearch_status_t` and the `USEARCH_OS_*_` identity
+#include "usearch/types.h" // `usearch_status_t` - the codes mirrored here, and the `USEARCH_OS_*_` identity
 #include "usearch/utilities/sanitizers.hpp" // `annotate_lock_shared_started` - the gate's TSan annotations
 
 /*  Compiling for x86: USEARCH_ARCH_X8664_
@@ -2173,20 +2173,12 @@ constexpr u64_t mix_bits(u64_t word) noexcept {
     return word ^ (word >> 31);
 }
 
-/** The seed of a round's draws from the health check @p measured that opened the round or its
- *  latest heal, so a round over a changed graph draws anew while the ID order decides nothing. */
+/** The seed of a round's draws from the health check @p measured before them, so a restitch of a
+ *  changed graph draws anew while the ID order decides nothing. */
 constexpr u64_t round_seed(reachability_t const& measured) noexcept {
     return mix_bits(measured.audited_nodes ^
                     mix_bits(measured.reachable_nodes ^
                              mix_bits(measured.unlinked ^ mix_bits(measured.underlinked ^ measured.depth_from_root))));
-}
-
-/** Whether a closing health check leaving @p islands entries unreached heals again from what it
- *  measured: while the last heal left fewer island components @p waiting, with no link to or from
- *  the root's, than the heal before it left, @p waiting_before. The restitch between them gives
- *  those islands the links a heal follows without a distance. */
-constexpr bool heals_again(std::size_t islands, std::size_t waiting, std::size_t waiting_before) noexcept {
-    return islands && waiting && waiting < waiting_before;
 }
 
 /** How far @p candidate sits past @p query on the Fibonacci-hashed ring, the hashes' difference

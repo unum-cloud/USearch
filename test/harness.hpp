@@ -21,7 +21,7 @@
 #include <cctype>  // `std::tolower` - a setting's flag spelling
 #include <cmath>   // `std::fabs`, `std::fmax`, `std::pow`, `std::sqrt`, `std::llround` - error statistics, scaling
 #include <cstdio>  // `std::FILE`, `std::fflush`, `std::remove` - the run's lines, a viewed checkpoint's files
-#include <cstdlib> // `std::malloc`, `std::free`, `std::abort`, `std::getenv`
+#include <cstdlib> // `std::malloc`, `std::free`, `std::getenv` - counted memory & settings
 #include <cstring> // `std::memset`, `std::memcmp`, `std::strcmp` - a freed block's scribble, the keys, the settings
 
 #include <algorithm>       // `std::sort`, `std::unique`, `std::any_of`, `std::find` - the dispensed IDs, draws, cursors
@@ -41,32 +41,32 @@
 #include <span>            // `std::span` - the dispensed-ID density check
 #include <string>          // `std::string` - a cell's checkpoint stem
 #include <string_view>     // `std::string_view` - the stream names
-#include <system_error>    // `std::errc`, `std::error_code`
+#include <system_error>    // `std::errc`, `std::error_code` - parsed numbers & scratch directories
 #include <thread>          // `std::this_thread::yield` - bounded spins and the flaky waiter's stalls
 #include <type_traits>     // `std::invoke_result_t`, `std::type_identity_t` - case results, check contexts
 #include <vector>          // `std::vector` - the gathered predicate items
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println`, `fmt::formatter` - the report
 
-#include <numkong/cast.h> // `nk_f32_to_f16_best` & kin - the narrow floats a fixture draws
-#include <numkong/tensor.hpp>
-#include <numkong/vector.hpp>
+#include <numkong/cast.h>     // `nk_f32_to_f16_best` & kin - the narrow floats a fixture draws
+#include <numkong/tensor.hpp> // `nk::matrix` - the rows a case draws
+#include <numkong/vector.hpp> // `nk::vector` - the columns a case draws
 
-#include "usearch/types.h" // `usearch_version_name`, `usearch_capabilities_compiled`, `usearch_capabilities_available`
+#include "usearch/types.h"                   // `usearch_version_name` - what the run reports
 #include "usearch/utilities/ram_buffers.hpp" // `growing_arena` - a sharded cursor's links
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"       // `status_t`, `expected`, `gpu_device_t` - what the checks compare
 
 #include "abi.hpp" // `tools::settings_t`, `tools::copied_matches_t` - what every suite shares
 
 #if USEARCH_OS_WINDOWS_
-#include <csignal> // `std::signal`, `std::raise`, `SIGTRAP`
-#include <io.h>    // `_write`
+#include <csignal> // `std::signal`, `std::raise`, `SIGTRAP` - crash reports
+#include <io.h>    // `_write` - a crash report
 #elif USEARCH_OS_POSIX_
-#include <csignal>  // `std::signal`, `std::raise`, `SIGTRAP`
-#include <unistd.h> // `write`, `STDERR_FILENO`
+#include <csignal>  // `std::signal`, `std::raise`, `SIGTRAP` - crash reports
+#include <unistd.h> // `write`, `STDERR_FILENO` - a crash report
 /*  Only glibc and Darwin ship `backtrace` in libc itself; FreeBSD and musl need another library. */
 #if (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
-#include <execinfo.h> // `backtrace`, `backtrace_symbols_fd`
+#include <execinfo.h> // `backtrace`, `backtrace_symbols_fd` - a crash report's frames
 #endif
 #endif // USEARCH_OS_WINDOWS_
 
@@ -801,7 +801,7 @@ inline constexpr char needs_64_lane_waves_k[] = "needs gpu_device_t::warp_lanes 
 /** Why an AMD case skips in a build that keeps no CDNA3 class. */
 inline constexpr char built_without_cdna3_k[] = "built without USEARCH_TARGET_AMD_CDNA3";
 
-/** A case over a member the build's selection leaves out, skipped for @p reason. */
+/** A case over a member the build's selection or the device leaves out, skipped for @p reason. */
 inline case_result_t skip_left_out(char const* reason) noexcept { return case_result_t::skipped(reason); }
 
 /** Whether bit @p value of a @c usearch_*_compiled mask is set, a member the build keeps. */

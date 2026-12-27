@@ -19,7 +19,7 @@
 #pragma once
 
 #include <cmath>   // `std::fmax` - a head's best dot and a fold's clamp
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - a head's columns
 #include <cstdint> // `std::uintptr_t` - a lane's row start crosses the warp as an integer
 
 #include <concepts>    // `std::same_as` - what a kit's and a sink's members answer
@@ -27,13 +27,13 @@
 #include <type_traits> // `std::conditional_t` - a builder's frontier by its rung
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the views name the metric
-#include <numkong/types.h>        // the vendor detection the cast below tests before including it
+#include <numkong/types.h>        // `nk_dtype_t` - and the vendor detection the cast below tests
 #include <numkong/cast/simt.cuh>  // `nk_cast_unit_simt_` - a gathered row's cast
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/dense/types.hpp"
-#include "usearch/utilities/vram_queue.cuh"
-#include "usearch/dense/vram_index.hpp" // the records the views are read off
+#include "usearch/utilities/types.hpp"      // `u32_t`, `min_of` - the words & bounds a kernel counts by
+#include "usearch/dense/types.hpp"          // `node_id_t`, `a_final_ranks_sink` - what the walks rank & where
+#include "usearch/utilities/vram_queue.cuh" // `a_vram_warp`, `vram_scored_node` - the warps & their queues
+#include "usearch/dense/vram_index.hpp"     // `vram_gather_neighborhoods_t` - the records the views are read off
 
 namespace unum::usearch::dense {
 
@@ -3534,6 +3534,8 @@ __device__ __forceinline__ void vram_health_count_links(vram_health_t const& hea
         if (warp.lane == 0 && way.at_lowest > 1 && way.lowest < warp_type_::load_relaxed(health.depths_to_root[row]))
             vram_bitset_insert<warp_type_>(health.two_ways_to_root, row);
         u32_t const in_links = min_of(warp_type_::load_relaxed(health.in_links[row]), 255u);
+        // Saturated as RAM's byte, so a hub giving up a link falls behind the other hubs.
+        if (warp.lane == 0) warp_type_::store_relaxed(health.in_links[row], in_links);
         unlinked += in_links == 0, underlinked += in_links < out_links;
     }
     if (warp.lane == 0 && unlinked) warp_type_::fetch_add_relaxed(health.counters->unlinked, unlinked);
@@ -3724,10 +3726,9 @@ __device__ __forceinline__ bool vram_add_or_swap_link(vram_health_t const& healt
         if (!present && free_slot == connectivity && vram_in_component<warp_type_>(health, owner))
             for (u32_t slot = 0; slot != connectivity; ++slot) {
                 u32_t const resident = row[slot];
-                if (resident >= rows || in_links(resident) <= richest_links + 1u) continue;
+                if (resident >= rows || keeps(resident) || in_links(resident) <= richest_links + 1u) continue;
                 richest = slot, richest_links = in_links(resident);
             }
-        if (richest != connectivity && keeps(row[richest])) richest = connectivity;
         if (present) {}
         else if (free_slot != connectivity) warp_type_::store_relaxed(row[free_slot], member), written = true;
         else if (richest != connectivity &&
@@ -3745,23 +3746,22 @@ __device__ __forceinline__ bool vram_add_or_swap_link(vram_health_t const& healt
 }
 
 /** Links unreached island entry @p entry as RAM's @c link_unreached_ does: from the first of its
- *  own links inside the root's component, else, as a full hub refuses, from a free slot of the
- *  first row of the component its links link to; answers the owner or none. */
+ *  own links inside the root's component that takes it, else, as full hubs refuse every link, from
+ *  a free slot of the first row of the component its links link to; answers the owner or none.
+ *  Only a heal after the restitch swaps, as the restitch itself links most entries by distance. */
 template <a_vram_warp warp_type_>
 __device__ __forceinline__ u32_t vram_link_unreached(vram_health_t const& health, u32_t entry,
                                                      u32_t& changed) noexcept {
-    auto keeps_none = [](u32_t) noexcept { return false; };
+    auto keeps_opening = [opening = health.pass == 0](u32_t) noexcept { return opening; };
     auto keeps_all = [](u32_t) noexcept { return true; };
     auto owns = [&](u32_t link) noexcept {
         return link != node_id_unknown_k && link != entry && link < health.rows_count &&
                vram_in_component<warp_type_>(health, link);
     };
     u32_t const* const links = vram_row(health.neighbors, entry, health.connectivity);
-    u32_t owner = node_id_unknown_k;
-    for (u32_t slot = 0; slot != health.connectivity && owner == node_id_unknown_k; ++slot)
-        if (owns(links[slot])) owner = links[slot];
-    if (owner != node_id_unknown_k && vram_add_or_swap_link<warp_type_>(health, owner, entry, changed, keeps_none))
-        return owner;
+    for (u32_t slot = 0; slot != health.connectivity; ++slot)
+        if (owns(links[slot]) && vram_add_or_swap_link<warp_type_>(health, links[slot], entry, changed, keeps_opening))
+            return links[slot];
     for (u32_t slot = 0; slot != health.connectivity; ++slot) {
         u32_t const hop = links[slot];
         if (hop == node_id_unknown_k || hop == entry || hop >= health.rows_count) continue;

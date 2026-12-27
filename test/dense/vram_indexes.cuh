@@ -10,12 +10,12 @@
  */
 #pragma once
 
-#include "usearch/dense/vram_amd_reshard.hpp"    // `plan_reshard` of AMD shards into RAM
-#include "usearch/dense/vram_nvidia_reshard.hpp" // `plan_reshard` of NVIDIA shards into RAM
+#include "usearch/dense/vram_amd_reshard.hpp"    // `plan_reshard` - AMD shards into RAM
+#include "usearch/dense/vram_nvidia_reshard.hpp" // `plan_reshard` - NVIDIA shards into RAM
 
-#include "dense.cuh"
+#include "dense.cuh"        // `dense_indexes_executor`, `dense_key` - the shared scenarios
 #include "nvme_indexes.hpp" // `nvme_reference`, `checkpoint_files_t` - the round trip through storage
-#include "vram_index.cuh"   // the vendor's `vram_cell`
+#include "vram_index.cuh"   // `vram_cell` - the vendor's index & its factory
 
 namespace unum::usearch::test::dense {
 
@@ -212,6 +212,70 @@ template <nk_dtype_t dtype_, typename executor_type_>
 void test_vram_scan_configuration(u64_t seed, executor_type_& executor) {
     using indexes_t = typename vram_cell<executor_type_::vendor_k, dtype_, nk_kernel_dot_k>::indexes_t;
     test_dense_indexes_scan<indexes_t, nk_kernel_dot_k>(seed, executor);
+}
+
+/** MaxSim over two shards sums a document's exact maxima even where the walks ranked none of its
+ *  tokens: 5 on every query row beats 7 on half of them, though 24 tokens of 6 crowd it out of the
+ *  16 ranked for the last three rows. */
+template <typename indexes_type_>
+void test_dense_vram_indexes_maxsim_unranked(typename indexes_type_::executor_t& placement) {
+    using scalar_t = typename indexes_type_::scalar_t;
+    using key_t = typename indexes_type_::key_t;
+    constexpr std::size_t tokens_per_query = 4, crowd = 24, wanted = 2;
+    constexpr std::size_t rows_count = 3 + (tokens_per_query - 1) * crowd;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
+
+    dense_indexes_executor<indexes_type_> driver {placement};
+    if (failed(driver.status)) return void(expect_true(false));
+    // Wide enough to link every token to every other, so only the ranked width drops any.
+    indexes_type_ indexes {nk_kernel_dot_k,
+                           {dimensions, connectivity_128_k},
+                           forkunion_allocator_t {no_memory_domain_k}};
+    expect_true(succeeded(driver.place_on(indexes, driver.executor.stream(0))));
+    expect_true(succeeded(driver.place_on(indexes, driver.executor.stream(0))));
+    expect_true(succeeded(indexes.reserve({rows_count}).status));
+
+    nk::matrix<scalar_t> queries = make_matrix<scalar_t>(tokens_per_query, dimensions);
+    nk::matrix<scalar_t> rows = make_matrix<scalar_t>(rows_count, dimensions);
+    nk::vector<key_t> keys = make_vector<key_t>(rows_count);
+    key_t const moderate = dense_key<key_t>(1), strong = dense_key<key_t>(2);
+    for (std::size_t token = 0; token != tokens_per_query; ++token) {
+        queries[token, token] = narrowed_value<scalar_t>(1.0);
+        rows[token / 2, token] = narrowed_value<scalar_t>(5.0);
+    }
+    rows[2, 0] = rows[2, 1] = narrowed_value<scalar_t>(7.0);
+    keys[0] = keys[1] = moderate, keys[2] = strong;
+    for (std::size_t row = 3; row != rows_count; ++row) {
+        rows[row, 1 + (row - 3) / crowd] = narrowed_value<scalar_t>(6.0);
+        keys[row] = dense_key<key_t>(row);
+    }
+    expect_true(succeeded(indexes.insert(to_span(keys), rows.view(), {}, driver.executor).status));
+
+    std::array<key_t, wanted> found_keys {};
+    std::array<f64_t, wanted> found_scores {};
+    std::array<std::size_t, 2> offsets {};
+    std::array<std::size_t, 1> scored {};
+    products_tape<key_t, f64_t> const matches {std::span {found_keys}, std::span {found_scores}, std::span {offsets},
+                                               wanted};
+    std::array<std::size_t, 2> const query_offsets {0, tokens_per_query};
+    typename indexes_type_::search_config_t const narrow {.expansion_factor = 16};
+    expect_equal(drive_maxsim(indexes, queries.view(), std::span<std::size_t const> {query_offsets}, matches,
+                              std::span {scored}, {narrow, wanted}, driver)
+                     .status,
+                 status_code_t::success_k);
+    expect_equal(offsets[1], wanted);
+    expect_true(found_keys[0] == moderate && found_keys[1] == strong);
+    expect_equal(found_scores[0], 20.0);
+    expect_equal(found_scores[1], 14.0);
+}
+
+/** MaxSim over one dtype's rows on the vendor under test. */
+template <nk_dtype_t dtype_, typename executor_type_>
+    requires vram_compiled<executor_type_::vendor_k>
+void test_vram_maxsim_configuration(u64_t seed, executor_type_& executor) {
+    using indexes_t = typename vram_cell<executor_type_::vendor_k, dtype_, nk_kernel_dot_k>::indexes_t;
+    test_dense_vram_indexes_maxsim_unranked<indexes_t>(executor);
+    test_dense_indexes_maxsim<indexes_t, nk_kernel_dot_k>(seed, executor);
 }
 
 /** A scan over two shards, one holding a row with a NaN component and the other a finite row,

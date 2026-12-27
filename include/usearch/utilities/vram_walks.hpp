@@ -166,7 +166,7 @@ struct vram_health_t {
     u32_t depth = 0;
 
     /** Which step of the island passes a launch of @c island_components_k or @c label_islands_k
-     *  runs, a @c vram_island_pass_t. */
+     *  runs, a @c vram_island_pass_t; a round's opening heal is pass zero, the later ones one. */
     u32_t pass = 0;
     u8_t* depths_from_root = nullptr;
     u8_t* depths_to_root = nullptr;

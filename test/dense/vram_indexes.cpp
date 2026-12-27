@@ -8,9 +8,9 @@
 
 #include <string> // `std::string` - the cases' vendor labels
 
-#include <usearch_features.h> // `dense_dtype_compiled`
+#include <usearch_features.h> // `dense_dtype_compiled` - the dtypes a build keeps
 
-#include "vram_indexes.cuh"
+#include "vram_indexes.cuh" // `test_vram_scan_configuration`, `test_vram_maxsim_configuration` - the cases
 
 using namespace unum::usearch;
 namespace util = unum::usearch::utilities;
@@ -23,9 +23,14 @@ void test::dense::run_vram_indexes_cases(executor_type_& executor) {
                   test_vram_indexes_configuration<nk_bf16_k, nk_kernel_angular_k, executor_type_>, seed, executor);
     run_test_case(fmt::format("test_vram_arena_configuration<nk_bf16_k, nk_kernel_angular_k>({})", vendor).c_str(),
                   test_vram_arena_configuration<nk_bf16_k, nk_kernel_angular_k, executor_type_>, seed, executor);
-    if constexpr (dense_dtype_compiled(usearch_scalar_bf16_k))
+    run_test_case(fmt::format("test_dense_vram_late_heals({})", vendor).c_str(),
+                  test_dense_vram_late_heals<executor_type_>, seed, executor);
+    if constexpr (dense_dtype_compiled(usearch_scalar_bf16_k)) {
         run_test_case(fmt::format("test_vram_scan_configuration<nk_bf16_k, nk_kernel_dot_k>({})", vendor).c_str(),
                       test_vram_scan_configuration<nk_bf16_k, executor_type_>, seed, executor);
+        run_test_case(fmt::format("test_vram_maxsim_configuration<nk_bf16_k, nk_kernel_dot_k>({})", vendor).c_str(),
+                      test_vram_maxsim_configuration<nk_bf16_k, executor_type_>, seed, executor);
+    }
     if constexpr (dense_dtype_compiled(usearch_scalar_f16_k))
         run_test_case(fmt::format("test_vram_scan_configuration<nk_f16_k, nk_kernel_dot_k>({})", vendor).c_str(),
                       test_vram_scan_configuration<nk_f16_k, executor_type_>, seed, executor);
@@ -44,9 +49,12 @@ void test::dense::run_vram_indexes_cases(executor_type_& executor) {
     if constexpr (dense_dtype_compiled(usearch_scalar_nvfp4_k))
         run_test_case(fmt::format("test_vram_scan_configuration<nk_nvfp4_k, nk_kernel_dot_k>({})", vendor).c_str(),
                       test_vram_scan_configuration<nk_nvfp4_k, executor_type_>, seed, executor);
-    if constexpr (dense_dtype_compiled(usearch_scalar_i8_k))
+    if constexpr (dense_dtype_compiled(usearch_scalar_i8_k)) {
         run_test_case(fmt::format("test_vram_scan_configuration<nk_i8_k, nk_kernel_dot_k>({})", vendor).c_str(),
                       test_vram_scan_configuration<nk_i8_k, executor_type_>, seed, executor);
+        run_test_case(fmt::format("test_vram_maxsim_configuration<nk_i8_k, nk_kernel_dot_k>({})", vendor).c_str(),
+                      test_vram_maxsim_configuration<nk_i8_k, executor_type_>, seed, executor);
+    }
     if constexpr (dense_dtype_compiled(usearch_scalar_i4x2_k))
         run_test_case(fmt::format("test_vram_scan_configuration<nk_i4_k, nk_kernel_dot_k>({})", vendor).c_str(),
                       test_vram_scan_configuration<nk_i4_k, executor_type_>, seed, executor);

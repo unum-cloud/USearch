@@ -2939,9 +2939,10 @@ struct ram_index {
 
         /** Links unreached island entry @p entry from the first of its own links inside the root's
          *  component that takes it, else, as full hubs refuse every link, from a free slot of the
-         *  first list of the component its links link to; answers the owner or none. */
+         *  first list of the component its links link to; answers the owner or none. Only a heal
+         *  after the restitch swaps, as the restitch itself links most entries by distance. */
         node_id_t link_unreached_(node_id_t entry) noexcept {
-            auto keeps_none = [](node_id_t) noexcept { return false; };
+            auto keeps_opening = [opening = swept_after_ == phase_t::none_k](node_id_t) noexcept { return opening; };
             auto keeps_all = [](node_id_t) noexcept { return true; };
             auto takes = [&](node_id_t owner, auto const& keeps) noexcept {
                 return owner < health.visible && owner != entry && health.in_component(owner) &&
@@ -2950,7 +2951,7 @@ struct ram_index {
             for (std::size_t slot = 0;; ++slot) {
                 node_id_t const link = link_at_(entry, slot);
                 if (link == missing_k) break;
-                if (takes(link, keeps_none)) return link;
+                if (takes(link, keeps_opening)) return link;
             }
             for (std::size_t slot = 0;; ++slot) {
                 node_id_t const hop = link_at_(entry, slot);

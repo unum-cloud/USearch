@@ -125,8 +125,8 @@
 #ifndef UNUM_USEARCH_TYPES_H
 #define UNUM_USEARCH_TYPES_H
 
-#include <stddef.h> // `size_t`
-#include <stdint.h> // `uint8_t`, `int32_t`, `uint32_t`
+#include <stddef.h> // `size_t` - counts, dimensions & strides
+#include <stdint.h> // `uint8_t`, `int32_t`, `uint32_t` - the ABI's fixed-width fields
 
 #pragma region Platform Identity
 
@@ -1017,10 +1017,11 @@ typedef enum usearch_refine_verdict_t {
  *      @c plan_finish lands the whole plan's.
  *
  *  Every one of those verbs ends in rounds, each a health check, a heal, a draw of hubs, a gather
- *  and a restitch, closed by a second health check, and the report counts them. @c changed never
- *  exceeds @c reselected, and a round over a settled graph changes nothing. A call that fails
- *  before its closing health check reports zeros; one its progress handler stopped closes its round
- *  as a stop does, so its report stands beside the @c usearch_status_cancelled_k it answers.
+ *  and a restitch, closed by a second health check, which may heal and restitch again what it finds
+ *  unreached, and the report counts them. @c changed never exceeds @c reselected, and a round over
+ *  a settled graph changes nothing. A call that fails before its closing health check reports
+ *  zeros; one its progress handler stopped closes its round as a stop does, so its report stands
+ *  beside the @c usearch_status_cancelled_k it answers.
  */
 typedef struct usearch_refine_report_t {
 

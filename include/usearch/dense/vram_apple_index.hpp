@@ -19,41 +19,41 @@
  */
 #pragma once
 
-#include <array>   // `std::array` - a health check's entries per depth, an output's extents
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 #include <cstdio>  // `std::snprintf` - the source's prelude
-#include <cstring> // `std::memcpy`, `std::memset`
+#include <cstring> // `std::memcpy`, `std::memset` - staged inputs, cleared counters
 
 #include <functional> // `std::hash` - the default hash of a key
 
+#include <array>        // `std::array` - a health check's entries per depth, an output's extents
 #include <atomic>       // `std::memory_order`
-#include <bit>          // `std::bit_ceil`, `std::bit_width`, `std::countr_zero`, `std::has_single_bit`
+#include <bit>          // `std::bit_ceil`, `std::has_single_bit` - lanes per row & connectivities
 #include <concepts>     // `std::convertible_to`, `std::same_as` - an attend's sink
 #include <mutex>        // `std::mutex` - the growth hold
 #include <shared_mutex> // `std::shared_mutex` - walks share the storage, growth takes it alone
-#include <span>         // `std::span`
-#include <utility>      // `std::exchange`, `std::forward`, `std::to_underlying`
+#include <span>         // `std::span` - the caller's nodes, distances & counts
+#include <utility>      // `std::exchange`, `std::to_underlying` - moved plans, pipelines by kernel
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the published words
 #include <forkunion/types.hpp>   // `fu::wait_capped_t` - the watermark's turn
 
-#include <numkong/capabilities.h> // `nk_kernel_kind_t`
-#include <numkong/tensor.hpp>     // `nk::matrix_span`, `nk::range`
-#include <numkong/types.hpp>      // `nk::type_for`
-#include <numkong/vector.hpp>
+#include <numkong/capabilities.h> // `nk_kernel_kind_t` - the metric an index is built for
+#include <numkong/tensor.hpp>     // `nk::matrix_view`, `nk::matrix_span` - row batches & their outputs
+#include <numkong/types.hpp>      // `nk::type_for` - the scalar behind a dtype
+#include <numkong/vector.hpp>     // `nk::vector_span` - one row's operands
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"      // `status_t`, `phase_t` - what the verbs & plans answer
 #include "usearch/utilities/ram_device.hpp" // `forkunion_allocator_t` - the key column's placement
 #include "usearch/utilities/ram_sorts.hpp"  // `order_by_neighborhood`, `split_wide_neighborhoods` - a round's barriers
 #include "usearch/utilities/ram_tables.hpp" // `keyed_nodes` - every node's key and every key's nodes
-#include "usearch/utilities/vram_apple_device.hpp"
-#include "usearch/utilities/vram_device.hpp" // `vram_kernel_symbol_t` - a kernel's name
-#include "usearch/utilities/vram_walks.hpp"  // `gpu_arena_shape`, `gpu_walk_visits`, `gpu_candidate_slots`
-#include "usearch/dense/types.hpp"
+#include "usearch/utilities/vram_apple_device.hpp" // `metal_launch_t`, `metal_buffer_t` - the command buffers & memory
+#include "usearch/utilities/vram_device.hpp"       // `vram_kernel_symbol_t` - a kernel's name
+#include "usearch/utilities/vram_walks.hpp"        // `gpu_arena_shape`, `gpu_walk_visits` - a walk's sizes
+#include "usearch/dense/types.hpp"                 // `search_config_t`, `closing_phase` - settings & how a round ends
 #include "usearch/dense/ram_metric.hpp" // `import_row` - rows cross into the shared staging in the stored scalar
-#include "usearch/dense/vram_index.hpp" // `vram_scan_ranges`, `vram_scan_scratch_bytes`
+#include "usearch/dense/vram_index.hpp" // `vram_scan_ranges`, `vram_scan_scratch_bytes` - a scan's tiles
 #include "usearch/utilities/vram_apple_shared.hpp" // `metal_counter_t`, `metal_extent_t` - read before the dense words
-#include "usearch/dense/vram_apple_shared.hpp"     // `metal_arguments_t`, `metal_buffer_index_t`, `metal_metric_t`
+#include "usearch/dense/vram_apple_shared.hpp"     // `metal_arguments_t` - what the kernels bind
 
 namespace unum::usearch::dense {
 
@@ -229,10 +229,9 @@ inline constexpr metal_rung<vram_kernel_t> metal_rungs[] = {
 /** Every dense-only instantiation @c vram_apple_index.metal exports, built beside the shared
  *  ones. */
 inline constexpr metal_rung<vram_dense_kernel_t> metal_dense_rungs[] = {
-    {vram_dense_kernel_t::derive_norms_k, 0},
-    {vram_dense_kernel_t::gather_vectors_k, 0},
-    {vram_dense_kernel_t::scan_k, 0},
-    {vram_dense_kernel_t::merge_ranges_k, 0},
+    {vram_dense_kernel_t::derive_norms_k, 0},   {vram_dense_kernel_t::gather_vectors_k, 0},
+    {vram_dense_kernel_t::scan_k, 0},           {vram_dense_kernel_t::merge_ranges_k, 0},
+    {vram_dense_kernel_t::maxsim_rescore_k, 0},
 };
 
 /** Spells the @c host_name @c vram_apple_index.metal exports @p rung under: the kernel's name, then
@@ -269,11 +268,20 @@ inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_de
     case vram_dense_kernel_t::gather_vectors_k: symbol.append("metal_gather_vectors_kernel"); return;
     case vram_dense_kernel_t::scan_k: symbol.append("metal_scan_kernel"); return;
     case vram_dense_kernel_t::merge_ranges_k: symbol.append("metal_merge_ranges_kernel"); return;
+    case vram_dense_kernel_t::maxsim_rescore_k: symbol.append("metal_maxsim_rescore_kernel"); return;
     case vram_dense_kernel_t::attend_k: symbol.append("metal_attend_kernel_"); break;
     default: return;
     }
     symbol.append_value(rung.slots);
 }
+
+/** Where one MaxSim nominee's nodes start in its shard's list, ending where the next nominee's do,
+ *  and its query's first token row. */
+struct metal_nominee_run_t {
+    u32_t first_node = 0;
+    u32_t first_row = 0;
+};
+static_assert(sizeof(metal_nominee_run_t) == 8, "The kernel reads a nominee as two 32-bit words");
 
 /** What a search launch writes: ranked distances, or every scored pair of a product. */
 enum class metal_output_t : bool { distances_k, products_k };
@@ -1599,10 +1607,12 @@ struct vram_apple_index {
      *  hub, and again inside every neighborhood over its capacity, a restitch of each neighborhood
      *  in one core's threadgroup memory, every entry keeping the diverse links among its own and
      *  its nearest neighborhood-mates and no others, and the closing health check from the same
-     *  root, which decides the verdict. Hubs are drawn and entries ordered by neighborhood on the
-     *  host over unified memory at the barriers. @ref plan_refine sized every column, so no phase
-     *  allocates. Every phase takes the context the plan was opened on back from its caller. Holds
-     *  the index's batch lock from plan to death, so demands an exclusive caller.
+     *  root, which decides the verdict. What is left unreached heals again, checked again, while
+     *  that shrinks, and what those heals leave restitches again among new hubs. Hubs are drawn and
+     *  entries ordered by neighborhood on the host over unified memory at the barriers. @ref
+     *  plan_refine sized every column, so no phase allocates. Every phase takes the context the
+     *  plan was opened on back from its caller. Holds the index's batch lock from plan to death, so
+     *  demands an exclusive caller.
      */
     struct refine_plan_t {
         refine_plan_t() noexcept = default;
@@ -1625,7 +1635,7 @@ struct vram_apple_index {
             if (failed(status_)) return status_;
             switch (phase_) {
             case phase_t::health_k: status_ = health.queue(context); break;
-            case phase_t::heal_k: status_ = index_->queue_heal_(health, context); break;
+            case phase_t::heal_k: status_ = index_->queue_heal_(health, swept_after_, tally_.verdict, context); break;
             case phase_t::gather_k: status_ = queue_gather_(context); break;
             case phase_t::restitch_k: status_ = queue_restitch_(context); break;
             default: break;
@@ -1654,9 +1664,9 @@ struct vram_apple_index {
             switch (phase_) {
             case phase_t::heal_k:
                 tally_.islands_reconnected += words[metal_round_healed_k];
-                tally_.changed_nodes = words[metal_round_changed_k];
-                // A round bound after a reshard's stop heals and verifies alone.
-                if (tally_.verdict == refine_verdict_t::stopped_k) verify_(phase_t::restitch_k);
+                // A closing heal verifies alone, as does a round bound after a reshard's stop.
+                if (swept_after_ != phase_t::none_k || tally_.verdict == refine_verdict_t::stopped_k)
+                    verify_(phase_t::heal_k);
                 else phase_ = phase_t::hubs_k;
                 break;
             case phase_t::hubs_k:
@@ -1669,7 +1679,6 @@ struct vram_apple_index {
                 break;
             case phase_t::restitch_k:
                 tally_.reselected_nodes += health.visible;
-                tally_.changed_nodes = words[metal_round_changed_k];
                 tally_.added_links += metal_tally(words, metal_round_added_k);
                 tally_.dropped_links += metal_tally(words, metal_round_dropped_k);
                 verify_(phase_t::restitch_k);
@@ -1680,9 +1689,10 @@ struct vram_apple_index {
         }
 
         /** Skips what is left of the round's phase in hand, as the RAM round's @c stop does: an
-         *  opening health check, or a heal not yet run, ends the round with nothing written; a hubs
-         *  draw, a gather or a restitch sends the round to the closing health check; the closing
-         *  one runs on, and the verdict reads stopped. */
+         *  opening health check, or the first heal not yet run, ends the round with nothing
+         *  written; a hubs draw, a gather or a restitch sends the round to the closing health
+         *  check; the closing one runs on, and the verdict reads stopped; a closing heal not yet
+         *  run concludes the round from the last check. */
         void stop() noexcept {
             if (!rounding()) return;
             tally_.verdict = refine_verdict_t::stopped_k;
@@ -1690,10 +1700,7 @@ struct vram_apple_index {
             case phase_t::health_k:
                 if (swept_after_ == phase_t::none_k) phase_ = phase_t::done_k;
                 break;
-            case phase_t::heal_k:
-                tally_.reachability = tally_.opening;
-                phase_ = phase_t::done_k;
-                break;
+            case phase_t::heal_k: phase_ = phase_t::done_k; break;
             case phase_t::hubs_k:
             case phase_t::gather_k:
             case phase_t::restitch_k: verify_(phase_t::restitch_k); break;
@@ -1702,11 +1709,7 @@ struct vram_apple_index {
         }
 
         /** Whether the plan runs a round's phase, whose every barrier a caller's progress hears. */
-        bool rounding() const noexcept {
-            if (phase_ == phase_t::health_k)
-                return swept_after_ == phase_t::none_k || swept_after_ == phase_t::restitch_k;
-            return phase_ >= phase_t::heal_k && phase_ <= phase_t::restitch_k;
-        }
+        bool rounding() const noexcept { return phase_ >= phase_t::health_k && phase_ <= phase_t::restitch_k; }
 
         /** The phase the plan is in. */
         phase_t phase() const noexcept { return phase_; }
@@ -1738,8 +1741,7 @@ struct vram_apple_index {
         /** Opens the next round once one ended, from the root the closing check kept: the count and
          *  the changed marks start over, and the opening check sweeps again. A no-op mid-round. */
         void next_round() noexcept {
-            if (!index_ || phase_ != phase_t::done_k || failed(status_)) return;
-            if (swept_after_ != phase_t::none_k && swept_after_ != phase_t::restitch_k) return;
+            if (!index_ || !health.visible || phase_ != phase_t::done_k || failed(status_)) return;
             tally_ = {};
             verify_(phase_t::none_k);
         }
@@ -1764,20 +1766,32 @@ struct vram_apple_index {
         friend struct vram_apple_index;
         friend reshard_plan_t;
 
-        /** Opens the check following @p phase from the root the last one kept. */
+        /** Opens the check following @p phase from the root the last one kept, taking in the rows
+         *  changed since the last check, whose count the sweep zeroes. */
         void verify_(phase_t phase) noexcept {
+            u32_t const* const words = health.counters();
+            if (phase != phase_t::none_k) tally_.changed_nodes += words[metal_round_changed_k];
             health.restart_sweep();
             swept_after_ = phase;
             phase_ = phase_t::health_k;
         }
 
-        /** Takes in a converged check: opens the round after the opening one, concludes it after
-         *  the closing one; answers whether a phase follows. */
+        /** Takes in a converged check: the opening one opens the round; the closing one heals, else
+         *  restitches, again while fewer entries are left unreached than the last time, and
+         *  otherwise concludes the round; answers whether a phase follows. */
         bool converge_() noexcept {
             reachability_t const reachability = health.finish();
             tally_.reachability = reachability;
-            if (swept_after_ == phase_t::none_k) open_round_(reachability);
-            else phase_ = phase_t::done_k, tally_.verdict = concluded_verdict(tally_);
+            if (swept_after_ == phase_t::none_k) {
+                open_round_(reachability);
+                return phase_ != phase_t::done_k;
+            }
+            std::size_t const islands = reachability.audited_nodes - reachability.reachable_nodes;
+            bool const stopped = tally_.verdict == refine_verdict_t::stopped_k;
+            phase_ = stopped ? phase_t::done_k : closing_phase(islands, islands_left_, restitch_left_);
+            // The seed before mixes in, so a graph the round left as it was still draws new hubs.
+            if (phase_ == phase_t::hubs_k) round_seed_ = mix_bits(round_seed_ ^ round_seed(reachability));
+            if (phase_ == phase_t::done_k) tally_.verdict = concluded_verdict(tally_);
             return phase_ != phase_t::done_k;
         }
 
@@ -1787,10 +1801,8 @@ struct vram_apple_index {
         void open_round_(reachability_t const& opening) noexcept {
             tally_.opening = opening;
             tally_.islands_found = opening.audited_nodes - opening.reachable_nodes;
-            round_seed_ = mix_bits(
-                opening.audited_nodes ^
-                mix_bits(opening.reachable_nodes ^
-                         mix_bits(opening.unlinked ^ mix_bits(opening.underlinked ^ opening.depth_from_root))));
+            round_seed_ = round_seed(opening);
+            islands_left_ = restitch_left_ = (std::numeric_limits<std::size_t>::max)();
             std::memset(health.template column<byte_t>(health.layout.changed), 0,
                         divide_round_up<std::size_t>(health.visible, 32) * sizeof(u32_t));
             phase_ = health.visible ? phase_t::heal_k : phase_t::done_k;
@@ -1905,6 +1917,11 @@ struct vram_apple_index {
 
         /** The phase the current check follows, which decides the phase after it converges. */
         phase_t swept_after_ = phase_t::none_k;
+
+        /** Entries left unreached when a closing health check last healed and last restitched
+         *  again, which the next must lower for another. */
+        std::size_t islands_left_ = 0;
+        std::size_t restitch_left_ = 0;
         phase_t phase_ = phase_t::done_k;
         status_t status_ = status_code_t::success_k;
         refine_report_t tally_;
@@ -3625,11 +3642,14 @@ struct vram_apple_index {
         return launch.submit(groups, threadgroup_threads_());
     }
 
-    /** Encodes the heal of the islands @p health named, none when it named none. */
-    status_t queue_heal_(health_plan_t& health, traversal_context_t& context) noexcept {
+    /** Encodes the heal of the islands @p health named, none when it named none. The opening heal
+     *  is pass zero, swapping no link, unless @p verdict says a stop left no restitch after it. */
+    status_t queue_heal_(health_plan_t& health, phase_t swept_after, refine_verdict_t verdict,
+                         traversal_context_t& context) noexcept {
         if (!health.islands()) return status_code_t::success_k;
         metal_arguments_t arguments = arguments_();
         arguments.end_id = health.visible;
+        arguments.pass = swept_after == phase_t::none_k && verdict != refine_verdict_t::stopped_k ? 0u : 1u;
         arguments.islands_count = static_cast<u32_t>(health.islands());
         return launch_round_(vram_kernel_t::heal_islands_k, arguments, health.layout, 1, context);
     }
@@ -3816,6 +3836,57 @@ struct vram_apple_index {
             walk_blocks_(rows.size(), max_of(resident_blocks_(vram_dense_kernel_t::gather_vectors_k, 0), 1u)),
             threadgroup_threads_());
         return {failed(submitted) ? nullptr : context.staging_.host + outputs_offset, submitted};
+    }
+
+    /**
+     *  @brief Submits a MaxSim's rescoring on @p context: the best dot of every nominee with each
+     *      token row of its query over the nominee's @p nodes, parking @p best_dots, one row per
+     *      nominee and one column per token row, for its @c wait to fill.
+     *
+     *  @param[in] nominees One per row of @p best_dots, then one closing the last run of nodes.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p context rides another device or cannot walk.
+     *  - @c overflow_k The @p nodes pass 32 bits.
+     *  - @c out_of_memory_k The staging cannot grow.
+     */
+    status_t submit_maxsim_rescore_(rows_view_t queries, std::span<metal_nominee_run_t const> nominees,
+                                    std::span<node_id_t const> nodes, nk::matrix_span<dot_result_t> best_dots,
+                                    traversal_context_t& context) noexcept {
+        if (context.device() != device_.ordinal || !context) return status_code_t::config_mismatch_k;
+        if (!std::in_range<u32_t>(nodes.size())) return status_code_t::overflow_k;
+        std::size_t const nominees_offset = queries.rows * row_bytes();
+        std::size_t const nodes_offset = nominees_offset + nominees.size_bytes();
+        std::size_t const dots_offset = nodes_offset + nodes.size_bytes();
+        std::size_t const staging_bytes = dots_offset +
+                                          best_dots.extent(0) * best_dots.extent(1) * sizeof(dot_result_t);
+        bool fresh = false;
+        if (status_t const staged = context.reserve_staging(staging_bytes + widened_bytes_(), fresh); failed(staged))
+            return staged;
+        byte_t* const staging = context.staging_.host;
+        stage_rows_(staging, queries, staging + staging_bytes);
+        std::memcpy(staging + nominees_offset, nominees.data(), nominees.size_bytes());
+        std::memcpy(staging + nodes_offset, nodes.data(), nodes.size_bytes());
+        metal_arguments_t arguments = arguments_();
+        arguments.queries_count = static_cast<u32_t>(best_dots.extent(0));
+        arguments.wanted = static_cast<u32_t>(best_dots.extent(1));
+        shared_lock_t storage {storage_};
+        metal_launch_t launch {context.api(), context.commands(),
+                               pipeline_(vram_dense_kernel_t::maxsim_rescore_k, 0).pipeline};
+        if (!launch) return status_code_t::device_k;
+        bind_storage_(launch, arguments);
+        launch.bind(context.staging_, metal_staging_buffer_k);
+        launch.bind(context.staging_, metal_nominees_buffer_k, nominees_offset);
+        launch.bind(context.staging_, metal_nominated_nodes_buffer_k, nodes_offset);
+        launch.bind(context.staging_, metal_best_dots_buffer_k, dots_offset);
+        if (status_t const submitted = launch.submit(
+                walk_blocks_(best_dots.extent(0),
+                             max_of(resident_blocks_(vram_dense_kernel_t::maxsim_rescore_k, 0), 1u)),
+                threadgroup_threads_());
+            failed(submitted))
+            return submitted;
+        context.pending_outputs_[0] = {dots_offset, words_of_(best_dots)};
+        return status_code_t::success_k;
     }
 
     /**

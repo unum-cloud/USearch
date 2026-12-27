@@ -24,25 +24,25 @@
 #include <cassert> // `assert` - the CPU casts never refuse
 #include <cmath>   // `std::exp`, `std::fabs` - the search and algebra oracles
 #include <cstdio>  // `stderr` - the repeat warning
-#include <cstdlib> // `std::abs`
+#include <cstdlib> // `std::abort` - inputs that could not be made
 #include <cstring> // `std::strlen`, `std::memcmp`, `std::memcpy` - the fetched-row byte comparison, the repeated rows
 
-#include <algorithm> // `std::sort`, `std::unique`, `std::all_of`, `std::rotate`
-#include <array>     // `std::array`
-#include <chrono>    // `std::chrono::microseconds`
+#include <algorithm> // `std::sort`, `std::all_of`, `std::rotate` - oracles & rows out of place
+#include <array>     // `std::array` - small batches of counts
+#include <chrono>    // `std::chrono::steady_clock` - the racers' deadline
 #include <memory>    // `std::allocator` - the part path buffer, `std::unique_ptr` - every scenario's index
 #include <thread>    // `std::this_thread::sleep_for`
-#include <vector>    // `std::vector`
+#include <vector>    // `std::vector` - the keys of a case
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println` - what a case measured
 
 #include <forkunion/atomics.hpp>   // `fu::standard_atomic_ref` - the flags and counters threads share
 #include <forkunion/forkunion.hpp> // `fu::topology_t`, `fu::pool_t` - the threads a case races
-#include <numkong/numkong.h>
-#include <numkong/tensor.hpp>
+#include <numkong/numkong.h>       // `nk_kernel_kind_t`, `nk_configure_thread_cpu` - the metrics & a tile's setup
+#include <numkong/tensor.hpp>      // `nk::matrix`, `nk::range` - the rows & their slices
 
-#include "harness.hpp"
-#include "usearch/utilities/types.hpp"
+#include "harness.hpp" // `expect_true`, `make_vectors`, `allocation_ledger_t` - checks, inputs & the memory count
+#include "usearch/utilities/types.hpp"             // `status_code_t`, `to_span` - what the verbs answer & take
 #include "usearch/utilities/ram_device.hpp"        // `ram_executor` - the RAM residency's executor
 #include "usearch/utilities/sanitizers.hpp"        // `assert_no_locks_held` - the racing threads' tail check
 #include "usearch/utilities/safegraphs_format.hpp" // `save_config_t`, `safegraphs_read_header` - the checkpoints' surface
@@ -806,6 +806,69 @@ status_t dense_load(index_type_& index, make_index_type_ const& make_index,
     if constexpr (requires { index.load(columns, keys, rows, source_range, make_index.stream); })
         return index.load(columns, keys, rows, source_range, make_index.stream);
     else return index.load(columns, keys, rows, source_range);
+}
+
+/** A hub that refuses a lost entry sends the heal to the entry's next link. Entry 36 links to hub
+ *  1, whose residents each keep their only in-link, and to hub 2, which has a free slot or, when
+ *  full, residents many others link to. No row the hubs link to has a free slot, and the opening
+ *  heal swaps no link, so a full hub 2 leaves the entry lost. @p index_of loads a graph of links,
+ *  @p round runs a round. */
+template <typename index_of_type_, typename round_type_>
+void dense_expect_next_hub_heals(index_of_type_ const& index_of, round_type_ const& round) {
+    constexpr node_id_t residents = 3, filled = 19, lost = 36;
+    for (bool const full : {false, true}) {
+        std::vector<std::vector<node_id_t>> links(lost + 1);
+        links[0] = {1, 2}, links[lost] = {1, 2};
+        for (node_id_t node = residents; node != filled; ++node) links[1].push_back(node);
+        for (node_id_t node = filled; node != lost; ++node) {
+            if (links[0].size() != connectivity_16_k) links[0].push_back(node);
+            if (links[2].size() + !full != connectivity_16_k) links[2].push_back(node);
+            for (node_id_t resident = residents; resident != filled; ++resident)
+                if (links[resident].size() != connectivity_16_k) links[resident].push_back(node);
+            for (node_id_t peer = filled; peer != lost; ++peer)
+                if (peer != node) links[node].push_back(peer);
+        }
+        links[filled].back() = 0;
+        auto const index = index_of(links);
+        if (!expect_true(index != nullptr)) return;
+        auto const [report, status] = round(*index, [](auto& plan) noexcept {
+            if (plan.phase() == phase_t::hubs_k) plan.stop();
+        });
+        expect_equal(status, status_code_t::cancelled_k);
+        expect_equal(report.islands_found, 1u);
+        expect_equal(report.islands_reconnected, full ? 0u : 1u);
+        expect_equal(report.reachability.reachable_nodes, links.size() - full);
+    }
+}
+
+/** Two halves of identical entries, copies of the first two of @p vectors, share no link and no
+ *  neighborhood, so the closing heals stall and the round restitches once more, unless stopped
+ *  before the first of them. @p load loads rows with their links, and @p round runs one round, both
+ *  as the residency does. */
+template <typename scalar_type_, typename load_type_, typename round_type_>
+void dense_expect_halves_restitch(nk::matrix<scalar_type_> const& vectors, load_type_ const& load,
+                                  round_type_ const& round) {
+    std::size_t const entries = vectors.extent(0), dimensions = vectors.extent(1), half = entries / 2;
+    nk::matrix<scalar_type_> halves = make_matrix<scalar_type_>(entries, dimensions);
+    nk::matrix<node_id_t> rings = make_matrix<node_id_t>(entries, static_cast<std::size_t>(connectivity_16_k));
+    for (std::size_t entry = 0; entry != entries; ++entry) {
+        std::memcpy(halves.row(entry).as_vector().byte_data(), vectors.view().row(entry / half).as_vector().byte_data(),
+                    packed_bytes(scalar_type_::dtype(), dimensions));
+        auto row = rings.span().row(entry).as_vector();
+        for (std::size_t slot = 0; slot != row.size(); ++slot) row[slot] = node_id_unknown_k;
+        row[0] = static_cast<node_id_t>(entry / half * half + (entry + 1) % half);
+    }
+    for (bool const stopping : {false, true}) {
+        auto const index = load(halves.view(), rings.view());
+        bool restitched = false;
+        auto const [report, status] = round(*index, [&](auto& plan) noexcept {
+            restitched |= plan.phase() == phase_t::restitch_k;
+            if (stopping && restitched && plan.phase() == phase_t::heal_k) plan.stop();
+        });
+        expect_equal(status, stopping ? status_code_t::cancelled_k : status_code_t::success_k);
+        expect_equal(report.reselected_nodes, stopping ? entries : 2 * entries);
+        expect_equal(report.reachability.reachable_nodes, half);
+    }
 }
 
 /**
@@ -2798,6 +2861,9 @@ constexpr std::size_t dense_attend_clusters_k[] = {6, 2 * attend_head_groups_k};
 /** Keys leading each cluster of a clustered attend, pointing along its head. */
 constexpr std::size_t dense_attend_leaders_k = 8;
 
+/** Graphs a clustered attend is judged over, as one graph's misses vary too much. */
+constexpr std::size_t dense_attend_graphs_k = 8;
+
 /** Fills @p keys in as many clusters as @p heads has rows: key n joins cluster n mod heads, set
  *  only over that cluster's slice of the dimensions, each cluster's values 4x the next one's. The
  *  @ref dense_attend_leaders_k keys leading each cluster point along its head, all ones over its
@@ -2844,15 +2910,23 @@ std::size_t dense_clustered_misses(nk::matrix<f32_t> const& keys, nk::matrix<f32
     return missed;
 }
 
-/** A clustered attend's walk at @ref dense_attend_clustered_breadth_k, by the keys @p orders shows
- *  scored: each group's leading head misses none of its top @ref dense_attend_leaders_k, and the
- *  leaders together at most a quarter of their top @ref dense_attend_ranked_k. */
-template <typename orders_type_>
-void dense_expect_clustered(nk::matrix<f32_t> const& keys, nk::matrix<f32_t> const& heads, orders_type_ const& orders) {
-    std::size_t const leaders = attend_groups_count(heads.extent(0));
-    expect_equal(dense_clustered_misses(keys, heads, orders, dense_attend_leaders_k), std::size_t {0});
-    expect_true(4 * dense_clustered_misses(keys, heads, orders, dense_attend_ranked_k) <=
-                leaders * dense_attend_ranked_k);
+/** Clustered attends at @ref dense_attend_clustered_breadth_k over @ref dense_attend_graphs_k
+ *  graphs: each fills @p keys and @p heads from @p stream, and @p walk indexes and attends them,
+ *  answering each key's order, null once refused. Each group's leading head misses none of its top
+ *  @ref dense_attend_leaders_k on the first graph, and over all graphs the leaders together miss at
+ *  most a quarter of their top @ref dense_attend_ranked_k. */
+template <typename walk_type_>
+void dense_expect_clustered(nk::matrix<f32_t>& keys, nk::matrix<f32_t>& heads, u64_t seed, std::string_view stream,
+                            walk_type_ const& walk) {
+    std::size_t missed = 0;
+    for (std::size_t graph = 0; graph != dense_attend_graphs_k; ++graph) {
+        dense_fill_clustered(keys, heads, stream_key(seed, stream, 3 + graph));
+        u32_t const* const orders = walk();
+        if (!expect_true(orders != nullptr)) return;
+        if (!graph) expect_equal(dense_clustered_misses(keys, heads, orders, dense_attend_leaders_k), std::size_t {0});
+        missed += dense_clustered_misses(keys, heads, orders, dense_attend_ranked_k);
+    }
+    expect_true(4 * missed <= dense_attend_graphs_k * attend_groups_count(heads.extent(0)) * dense_attend_ranked_k);
 }
 
 /** The first and last heads share a group. A lone numeric head wins in either position, and
@@ -2989,21 +3063,22 @@ void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t
     typename index_type_::search_config_t const broad {
         static_cast<typename index_type_::candidates_count_t>(dense_attend_clustered_breadth_k)};
     for (std::size_t const clusters : dense_attend_clusters_k) {
-        std::unique_ptr<index_type_> const clustered_ptr = make_index(ledger);
+        std::unique_ptr<index_type_> clustered_ptr;
         nk::matrix<f32_t> clustered = make_matrix<f32_t>(clustered_count, dimensions);
         nk::matrix<f32_t> pointing = make_matrix<f32_t>(clusters, dimensions);
-        dense_fill_clustered(clustered, pointing, stream_key(seed, "attend", 3));
         dense_attend_records_t clustered_records {clustered_count, clusters};
-        bool const walked =
-            clustered_ptr->reserve({clustered_count}).status == status_code_t::success_k &&
-            clustered_ptr->insert(to_span(clustered_keys), rows_view_t {clustered.view()}, {}, {}, context).status ==
-                status_code_t::success_k &&
-            clustered_ptr
-                    ->attend(rows_view_t {pointing.view()}, clusters, clustered_records.sink<dot_result_t>(clusters),
-                             broad, context)
-                    .status == status_code_t::success_k;
-        if (!expect_true(walked)) return;
-        dense_expect_clustered(clustered, pointing, clustered_records.orders);
+        dense_expect_clustered(clustered, pointing, seed, "attend", [&]() -> u32_t const* {
+            clustered_ptr = make_index(ledger);
+            bool const walked =
+                clustered_ptr->reserve({clustered_count}).status == status_code_t::success_k &&
+                clustered_ptr->insert(to_span(clustered_keys), rows_view_t {clustered.view()}, {}, {}, context)
+                        .status == status_code_t::success_k &&
+                clustered_ptr
+                        ->attend(rows_view_t {pointing.view()}, clusters,
+                                 clustered_records.sink<dot_result_t>(clusters), broad, context)
+                        .status == status_code_t::success_k;
+            return walked ? clustered_records.orders.data() : nullptr;
+        });
         // Every group holds two heads here, so the final ranks fold the union of 8 groups.
         if (clusters != 2 * attend_head_groups_k) continue;
         dense_expect_final_ranks(
@@ -3119,9 +3194,8 @@ void test_dense_indexes_products(u64_t seed, placement_types_&... placement) {
  *  as wide as the index ranks the oracle's best documents, a default one ranks only keys of the
  *  index, every query keeps the wanted count on a tape with room for more, and offsets past the
  *  rows refuse. Host towers also rank a scan, cut queries of 3 and 5 rows from one batch, and rank
- *  a 16-row query, as wide as a matrix engine's tile. Every score is recorded against its exact
- *  one and warns past three sigmas: the reducer truncates each row's ranking and imputes the rows
- *  it misses at the floor, so no path promises exact scores. */
+ *  a 16-row query, as wide as a matrix engine's tile. Every score must match its exact one, as
+ *  walks and scans only nominate documents, whose every token is then scored. */
 template <typename indexes_type_, typename... placement_types_>
 void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
     using scalar_t = typename indexes_type_::scalar_t;
@@ -3147,8 +3221,7 @@ void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
     expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), {}, driver.executor).status));
 
     // A document's exact score over query rows [first, end), the leading stored rows: every row's
-    // best dot among its tokens, summed. Test rows are non-negative, so every dot is too, and a row
-    // that misses a document only lowers its score.
+    // best dot among its tokens, summed. Test rows are non-negative, so every best starts at zero.
     auto const queries = vectors[nk::range(std::size_t {0}, queries_count * tokens_per_query), nk::slice];
     auto exact_of = [&](std::size_t first, std::size_t end, std::size_t document) noexcept {
         f64_t total = 0;
@@ -3216,7 +3289,7 @@ void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
     expect_true(succeeded(maxsim(queries, exhaustive).status));
     expect_ranked(exact.view(), queries_count);
 
-    // A default walk may miss a document and score the ones it nominates from truncated rankings.
+    // A default walk may miss a document, yet scores the ones it nominates exactly.
     expect_true(succeeded(maxsim(queries, {}).status));
     for (std::size_t query = 0; query != queries_count; ++query)
         for (std::size_t rank = 0; rank != kept_of(query); ++rank) {
@@ -3259,7 +3332,7 @@ void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
     // Offsets past the rows refuse their layout.
     expect_equal(maxsim(queries[nk::range(std::size_t {0}, tokens_per_query + 1), nk::slice], {}).status,
                  status_code_t::config_mismatch_k);
-    // Every residency sums each row's best native dot over exact rankings: all assert alike.
+    // Every residency sums each row's best native dot over a document's tokens: all assert alike.
     expect_errors("maxsim scores", comparison_family_t::approximate_k, comparison_verdict_t::assert_k, score_errors, 0);
 }
 

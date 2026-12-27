@@ -17,14 +17,12 @@
 
 #include <string_view> // `std::string_view` - the phase a round stands in
 
-#include <fmt/format.h>
+#include <numkong/tensor.hpp> // `nk::matrix`, `nk::range` - the rows & their slices
 
-#include <numkong/tensor.hpp>
+#include "usearch/dense/ram_index.hpp" // `ram_index` - the index under test
 
-#include "usearch/dense/ram_index.hpp"
-
-#include "dense.cuh"
-#include "verb_shapes.hpp"
+#include "dense.cuh"       // `dense_expect_next_hub_heals`, `dense_expect_halves_restitch` - the shared scenarios
+#include "verb_shapes.hpp" // `a_dense_shard_searcher` - the verbs' shapes
 
 namespace unum::usearch::test::dense {
 
@@ -414,8 +412,8 @@ static nk::matrix<node_id_t> ram_index_rows(index_type_& index, make_index_type_
 /** The round's contract, one behaviour a scenario: planted islands end at zero with no distance
  *  spent healing them, a round stopped in any phase leaves searches no worse, a cache of a few rows
  *  gathers the wide neighborhoods again until each fits its capacity, identical entries over
- *  capacity are cut by ID, renumbering the entries changes recall within noise only, and a graph
- *  refined until converged changes no link set on the next round. */
+ *  capacity are cut by ID, two halves no link joins restitch once more, renumbering the entries
+ *  changes recall within noise only, and a converged graph changes no link on the next round. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
@@ -480,6 +478,10 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         }
     }
 
+    dense_expect_next_hub_heals(
+        [&](links_t const& links) { return ram_index_of_links<index_type_>(make_index, ledger, links, seed); },
+        [&](index_type_& index, auto&& at_barrier) { return ram_index_round(index, {}, context, at_barrier); });
+
     std::size_t const built = 600;
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(built, dimensions, stream_key(seed, "rounds"));
     std::vector<key_t> const keys = dense_keys<index_type_>(built);
@@ -539,7 +541,8 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         expect_true(report.neighborhoods > 1 && report.widest_neighborhood != 0);
         expect_true(report.widest_neighborhood <= widest);
         if (widest == narrow_capacity) expect_true(gathers >= 2);
-        expect_true(report.reachability.reachable_nodes >= report.opening.reachable_nodes);
+        // What the one restitch leaves unreached heals again, as `reselected_nodes` counts it once.
+        expect_equal(report.reachability.reachable_nodes, built);
     }
 
     // Identical entries all lie nearest to one hub, so no gather splits them; they are cut into
@@ -559,6 +562,11 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         expect_true(report.widest_neighborhood <= widest);
         expect_true(report.reachability.reachable_nodes >= report.opening.reachable_nodes);
     }
+
+    if constexpr (kernel_ != nk_kernel_dot_k)
+        dense_expect_halves_restitch(
+            vectors, [&](auto rows, auto links) { return load(rows, links, to_span(keys)); },
+            [&](index_type_& index, auto&& at_barrier) { return ram_index_round(index, narrow, context, at_barrier); });
 
     // The same graph under shuffled IDs draws other entries but reaches recall within noise.
     if constexpr (kernel_ != nk_kernel_dot_k) {

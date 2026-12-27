@@ -50,20 +50,20 @@
  */
 #pragma once
 
-#include <cstdio>  // `std::remove`, `std::snprintf`
-#include <cstring> // `std::memcpy`, `std::memset`
+#include <cstdio>  // `std::remove`, `std::snprintf` - the parts' files & names
+#include <cstring> // `std::memcpy`, `std::memset` - staged names, cleared columns
 
-#include <array>       // `std::array`
+#include <array>       // `std::array` - a column's shape
 #include <memory>      // `std::unique_ptr`, `std::destroy_at` - the RAM index a block builds in
-#include <new>         // placement `new`
-#include <span>        // `std::span`
-#include <string_view> // `std::string_view`
-#include <utility>     // `std::move`, `std::exchange`, `std::as_const`
+#include <new>         // placement `new` - the round's columns in the workspace
+#include <span>        // `std::span` - the sources, the targets & the workspace
+#include <string_view> // `std::string_view` - the target's path
+#include <utility>     // `std::move`, `std::as_const` - the files a plan takes over & commits
 
-#include "usearch/utilities/ram_sorts.hpp" // `partial_sort`
-#include "usearch/dense/types.hpp"         // `reshard_config_t`, `reshard_report_t`
-#include "usearch/dense/ram_index.hpp"     // `ram_index`, the RAM index a block build fills
-#include "usearch/dense/nvme_indexes.hpp"
+#include "usearch/utilities/ram_sorts.hpp"     // `partial_sort` - sources & hubs in order
+#include "usearch/dense/types.hpp"             // `reshard_config_t`, `reshard_report_t` - what a round takes & decides
+#include "usearch/dense/ram_index.hpp"         // `ram_index` - the RAM index a block build fills
+#include "usearch/dense/nvme_indexes.hpp"      // `nvme_indexes` - the parts a plan reads
 #include "usearch/dense/shard_checkpoints.hpp" // `monolith_layout_t`, `monolith_header` - the target parts' headers
 
 namespace unum::usearch::dense {
@@ -324,7 +324,7 @@ struct [[nodiscard]] nvme_reshard_plan {
      *  the closing one, the write counting as the restitch it applies; zero outside a round. */
     std::size_t ordinal() const noexcept {
         return round_ordinal(phase_ == phase_t::write_k ? phase_t::restitch_k : phase_,
-                             health_after_ == phase_t::write_k ? phase_t::write_k : phase_t::none_k);
+                             health_after_ == phase_t::build_k ? phase_t::none_k : phase_t::write_k);
     }
 
     /** Tasks of the phase in hand run so far, and in all. */
@@ -409,6 +409,8 @@ struct [[nodiscard]] nvme_reshard_plan {
             case phase_t::build_k: open_round_(0); break;
             case phase_t::health_k:
                 if (health_after_ != phase_t::write_k) phase_ = phase_t::hubs_k;
+                // What the closing check healed is checked again.
+                else if (islands_left_) break;
                 else if (another_round_()) health_after_ = phase_t::build_k;
                 else close_part_();
                 break;
@@ -2230,8 +2232,9 @@ struct [[nodiscard]] nvme_reshard_plan {
 
     /** Audits target part @p task.part from its root. The opening check places the round's columns
      *  and its tape, seeds the round's draws from what it measured, and heals the islands it names
-     *  in the same call, whose first arena holds them; the closing check concludes the round and
-     *  folds it into the result. */
+     *  in the same call, whose first arena holds them. The closing check heals, else restitches,
+     *  again while fewer entries are left unreached than the last time, and otherwise concludes
+     *  the round and folds it into the result. */
     status_t health_(task_t const& task, executor_t& executor) noexcept {
         target_t& target = targets_[task.part];
         std::size_t const nodes = target.view.size(), connectivity = connectivity_(),
@@ -2254,17 +2257,27 @@ struct [[nodiscard]] nvme_reshard_plan {
         if (failed(audit_status)) return audit_status;
         if (!opening) {
             round_.reachability = audited;
-            // The restitch gave the islands the heal could not link their links, which a heal from
-            // this check follows without a distance, while each heal leaves fewer waiting.
-            if (heals_again(audited.audited_nodes - audited.reachable_nodes, islands_waiting_, waiting_before_)) {
+            // What the restitch left unreached heals with no distance while that shrinks, and what
+            // the heals leave restitches among new hubs, each count kept once its step succeeds.
+            std::size_t const left = audited.audited_nodes - audited.reachable_nodes;
+            std::size_t islands_left = islands_left_, restitch_left = restitch_left_;
+            phase_t const next = closing_phase(left, islands_left, restitch_left);
+            if (next == phase_t::heal_k) {
+                status_t const healed = heal_(target, islands);
+                if (succeeded(healed)) islands_left_ = islands_left;
+                return healed;
+            }
+            if (next == phase_t::hubs_k) {
                 for (std::size_t& run : tape_runs_) run = 0;
                 if (status_t const reopened = open_tape_(target, tape_runs_.size() * tile_rows_ * tape_row_bytes_());
                     failed(reopened))
                     return reopened;
+                restitch_left_ = restitch_left, islands_left_ = islands_left;
+                round_seed_ = mix_bits(round_seed_ ^ round_seed(audited));
                 health_after_ = phase_t::health_k;
-                heal_from_(audited);
-                return heal_(target, islands);
+                return status_code_t::success_k;
             }
+            islands_left_ = 0;
             round_.verdict = concluded_verdict(round_);
             close_round_(round_);
             return status_code_t::success_k;
@@ -2272,16 +2285,9 @@ struct [[nodiscard]] nvme_reshard_plan {
         round_ = {};
         round_.opening = audited;
         round_.islands_found = audited.audited_nodes - audited.reachable_nodes;
-        islands_waiting_ = (std::numeric_limits<std::size_t>::max)();
-        heal_from_(audited);
+        islands_left_ = restitch_left_ = (std::numeric_limits<std::size_t>::max)();
+        round_seed_ = round_seed(audited);
         return heal_(target, islands);
-    }
-
-    /** Seeds the draws from the health check @p measured and starts counting anew the islands its
-     *  heal leaves waiting. */
-    void heal_from_(reachability_t const& measured) noexcept {
-        round_seed_ = round_seed(measured);
-        waiting_before_ = std::exchange(islands_waiting_, 0);
     }
 
     /** Rounds a part runs at most while each improves when the plan stitches moved entries in, so
@@ -2322,8 +2328,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     /** Links every unreached or stranded island the health check named through the root's component
      *  with no distance, as the RAM round heals: an unreached one's entry as @ref link_unreached_
      *  does, a stranded one's entry to the entry of the component linking to it, each row read,
-     *  changed and written alone. A component with neither counts as waiting for the links a
-     *  restitch gives it. */
+     *  changed and written alone. A component with neither waits for a restitch's links. */
     status_t heal_(target_t& target, islands_t const& islands) noexcept {
         std::size_t const connectivity = connectivity_();
         workspace_arena_t arena = arena_over_(round_spare_);
@@ -2341,11 +2346,9 @@ struct [[nodiscard]] nvme_reshard_plan {
                 if (status_t const status = link_unreached_(target, entry, links, hop_links, row); failed(status))
                     return status;
             node_id_t const parent = islands.island_entry_parent(rank);
-            bool const stranded = (roles & islands_t::stranded_island_k) != 0;
-            if (stranded && parent != node_id_unknown_k)
+            if ((roles & islands_t::stranded_island_k) && parent != node_id_unknown_k)
                 if (status_t const status = link_island_(target, entry, parent, row, keeps_none).status; failed(status))
                     return status;
-            islands_waiting_ += stranded && parent == node_id_unknown_k;
         }
         return status_code_t::success_k;
     }
@@ -2353,32 +2356,28 @@ struct [[nodiscard]] nvme_reshard_plan {
     /** Links unreached island entry @p entry as the RAM heal does: from the first of its own links
      *  inside the root's component that takes it, else, as full hubs refuse every link, from a
      *  free slot of the first row of the component its links link to. A row led by its own entry
-     *  is a forgotten one, as the health check reads it, and an entry with no owner either way
-     *  counts as waiting. @p links, @p hop_links and @p row stage the rows it reads. */
+     *  is a forgotten one, as the health check reads it. Only a heal after the restitch swaps, as
+     *  the restitch itself links most entries by distance. @p links, @p hop_links and @p row stage
+     *  the rows it reads. */
     status_t link_unreached_(target_t& target, node_id_t entry, node_id_t* links, node_id_t* hop_links,
                              node_id_t* row) noexcept {
         std::size_t const nodes = target.view.size(), connectivity = connectivity_();
-        auto keeps_none = [](node_id_t) noexcept { return false; };
+        auto keeps_opening = [opening = health_after_ != phase_t::write_k](node_id_t) noexcept { return opening; };
         auto keeps_all = [](node_id_t) noexcept { return true; };
         if (status_t const read = read_row_(target, entry, links); failed(read)) return read;
-        if (links[0] == entry) {
-            ++islands_waiting_;
-            return status_code_t::success_k;
-        }
-        std::size_t owners = 0;
+        if (links[0] == entry) return status_code_t::success_k;
         bool linked = false;
         auto offer = [&](node_id_t const* candidates, auto const& keeps) noexcept -> status_t {
             for (std::size_t slot = 0; slot != connectivity && !linked; ++slot) {
                 node_id_t const owner = candidates[slot];
                 if (owner >= nodes || owner == entry || !in_component_(owner)) continue;
-                ++owners;
                 auto const [written, status] = link_island_(target, owner, entry, row, keeps);
                 if (failed(status)) return status;
                 linked = written;
             }
             return status_code_t::success_k;
         };
-        if (status_t const status = offer(links, keeps_none); failed(status)) return status;
+        if (status_t const status = offer(links, keeps_opening); failed(status)) return status;
         for (std::size_t slot = 0; slot != connectivity && !linked; ++slot) {
             node_id_t const hop = links[slot];
             if (hop >= nodes || hop == entry) continue;
@@ -2386,7 +2385,6 @@ struct [[nodiscard]] nvme_reshard_plan {
             if (hop_links[0] == hop) continue;
             if (status_t const status = offer(hop_links, keeps_all); failed(status)) return status;
         }
-        islands_waiting_ += !owners;
         return status_code_t::success_k;
     }
 
@@ -2863,7 +2861,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     std::size_t round_part_ = 0;
 
     /** The phase the health check in hand follows: write for the closing check, any other for the
-     *  opening one, and health for a heal a closing check opened again. */
+     *  opening one, and health for a restitch a closing check opened again. */
     phase_t health_after_ = phase_t::build_k;
 
     /** The round's health check columns, at the workspace front past the changed bits. */
@@ -2884,10 +2882,10 @@ struct [[nodiscard]] nvme_reshard_plan {
     /** The workspace past the round's columns, which its tasks stage in. */
     bytes_span_t round_spare_;
 
-    /** Island components the last heal could not link, having no link to or from the root's, and
-     *  those the heal before it could not, which the repeats must shrink. */
-    std::size_t islands_waiting_ = 0;
-    std::size_t waiting_before_ = 0;
+    /** Entries left unreached when a closing health check last healed, zero once none follows, and
+     *  last restitched again, which the next must lower for another. */
+    std::size_t islands_left_ = 0;
+    std::size_t restitch_left_ = 0;
 
     /** Hubs one gather draws at most, the most entries one neighborhood holds, and rows a tile. */
     std::size_t hubs_per_draw_ = 0;
@@ -3234,7 +3232,7 @@ struct [[nodiscard]] nvme_refine_plan {
     /** The phase of the part in hand, done once the pass ended; @c none_k in an empty plan. */
     phase_t phase() const noexcept { return index_ ? part_.phase() : phase_t::none_k; }
 
-    /** Where the part in hand's phase sits among a round's six, and its tasks run and in all. */
+    /** Where the part in hand's phase sits among a round's seven, and its tasks run and in all. */
     std::size_t ordinal() const noexcept { return part_.ordinal(); }
     std::size_t completed() const noexcept { return part_.completed(); }
     std::size_t total() const noexcept { return part_.total(); }

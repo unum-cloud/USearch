@@ -23,31 +23,31 @@
  */
 #pragma once
 
-#include <cstring> // `std::memcmp`, `std::memset`
+#include <cstring> // `std::memcmp`, `std::memset` - keys compare as bytes, counts start at zero
 
 #include <array>       // `std::array` - a quad's distances, scored rows and verdicts
-#include <concepts>    // `std::same_as`
+#include <concepts>    // `std::same_as` - the node-ID types the index takes
 #include <limits>      // `std::numeric_limits` - the node ID ceiling
 #include <memory>      // `std::destroy_n` - the listing shares
-#include <span>        // `std::span`
-#include <string_view> // `std::string_view`
-#include <type_traits> // `std::remove_cvref_t`, `std::invoke_result_t`, `std::is_same_v`, `std::is_constructible_v`
-#include <utility>     // `std::move`
+#include <span>        // `std::span` - the caller's keys, distances & counts
+#include <string_view> // `std::string_view` - the path a checkpoint opens from
+#include <type_traits> // `std::remove_cvref_t`, `std::is_same_v` - whether a walk filters
+#include <utility>     // `std::move` - the metrics & media a call takes over
 
 #include <forkunion/atomics.hpp>               // `fu::standard_atomic_ref` - the default reference
 #include <forkunion/types.hpp>                 // `fu::limited_array` - a quad's staged lanes
 #include <smashtable/immutable_elias_fano.hpp> // `st::immutable_elias_fano` - the row directories
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/utilities/nvme_device.hpp"       // `nvme_executor`, `file_medium_t`, `io_request_t`
-#include "usearch/utilities/nvme_walks.hpp"        // `query_walker`, `nvme_begin_call`, `nvme_sample_rows`
-#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer`, `sorted_buffer`, `arena_allocator`
-#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator`
-#include "usearch/utilities/ram_sorts.hpp"         // `network_sort`
-#include "usearch/utilities/ram_tables.hpp"        // `growing_hash_set`
-#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_node_id_dtype`, `safegraphs_widened_key`
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected` - what every verb answers & ranks
+#include "usearch/utilities/nvme_device.hpp"       // `nvme_executor`, `file_medium_t` - the drive's reads
+#include "usearch/utilities/nvme_walks.hpp"        // `query_walker`, `nvme_begin_call` - the shared walk
+#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer`, `sorted_buffer` - a call's scratch
+#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator` - the row directories
+#include "usearch/utilities/ram_sorts.hpp"         // `network_sort` - a hop's scored rows
+#include "usearch/utilities/ram_tables.hpp"        // `growing_hash_set` - the rows a walk visited
+#include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_node_id_dtype` - stored IDs & keys
 #include "usearch/utilities/sample.hpp"            // `sample_plan` - the SAMPLE verb's roots, paths & regions
-#include "usearch/basic/ram_index.hpp"             // `scored_node`, `metric_staging_t`, `unbounded_radius`
+#include "usearch/basic/ram_index.hpp"             // `metric_staging_t` - the metrics' batches & radii
 
 namespace unum::usearch::basic {
 
@@ -1130,6 +1130,15 @@ class nvme_parts_catalog {
         /** The query slot this walk belongs to. */
         u32_t query_slot = 0;
 
+        /** Hops it issued, hop h taking hop slot h modulo the hops it keeps. */
+        u32_t issued_hops = 0;
+
+        /** Hops whose neighbors rows it read, in issue order. */
+        u32_t read_hops = 0;
+
+        /** Hops it retired, in issue order, each scoring the rows it fetched. */
+        u32_t retired_hops = 0;
+
         /** Where the walk stands. */
         nvme_walk_stage_t stage = nvme_walk_stage_t::finished_k;
 
@@ -1164,10 +1173,6 @@ class nvme_parts_catalog {
         /** Hops each walk keeps in flight: the queue depth its thread's queries leave idle, one for
          *  a full batch. */
         std::size_t hops_per_walk = 1;
-
-        /** Hop slots each walk's span holds: its own @c hops_per_walk, and past the batch's end the
-         *  shares of every other query slot of its thread, which then sit idle. */
-        std::size_t hop_slots = 1;
 
         /** Buffers per flight: two when keys are fetched beside values. */
         std::size_t buffers_per_flight = 1;
@@ -1223,9 +1228,6 @@ class nvme_parts_catalog {
                                           max_of<std::size_t>(1, divide_round_up(queries_count, threads)));
         shape.hops_per_walk = max_of<std::size_t>(1, queue_depth / (shape.queries_per_thread * hop_depth));
         shape.walk_flights = first_hop + (shape.hops_per_walk - 1) * (connectivity + 1);
-        // Past the batch's end a walk inherits the flights of the query slots that went idle.
-        shape.hop_slots = shape.hops_per_walk +
-                          (shape.queries_per_thread - 1) * shape.walk_flights / (connectivity + 1);
         std::size_t const queries = shape.queries_per_thread, walks = queries * parts.size();
         std::size_t const flights = walks * shape.walk_flights;
         shape.buffers = flights * shape.buffers_per_flight;
@@ -1238,15 +1240,16 @@ class nvme_parts_catalog {
                                      slice_t::reserved_bytes(visited_set_t::memory_usage(shape.queue_sizes.visited)) +
                                      slice_t::reserved_bytes(max_of(nvme_landmarks(connectivity), expansion_factor) *
                                                              sizeof(nvme_seed<node_id_t>));
-        shape.scratch_bytes = walks * per_walk + slice_t::reserved_bytes(walks * sizeof(walk_t)) +
-                              slice_t::reserved_bytes(queries * sizeof(query_type_)) +
-                              queries * slice_t::reserved_bytes(staged_bytes) +
-                              slice_t::reserved_bytes(queries * sizeof(nvme_query_slot_t)) +
-                              slice_t::reserved_bytes(flights * sizeof(nvme_flight<node_id_t>)) +
-                              slice_t::reserved_bytes(flights * sizeof(u32_t)) +
-                              slice_t::reserved_bytes(walks * shape.hop_slots * sizeof(u32_t)) +
-                              slice_t::reserved_bytes(shape.buffers * sizeof(io_request_t)) +
-                              slice_t::reserved_bytes(shape.buffers * sizeof(io_completion_t)) + default_alignment_k;
+        shape.scratch_bytes =
+            walks * per_walk + slice_t::reserved_bytes(walks * sizeof(walk_t)) +
+            slice_t::reserved_bytes(queries * sizeof(query_type_)) + queries * slice_t::reserved_bytes(staged_bytes) +
+            slice_t::reserved_bytes(queries * sizeof(nvme_query_slot_t)) +
+            slice_t::reserved_bytes(flights * sizeof(nvme_flight<node_id_t>)) +
+            slice_t::reserved_bytes(flights * sizeof(u32_t)) +
+            3 * slice_t::reserved_bytes(walks * shape.hops_per_walk * sizeof(u32_t)) +
+            slice_t::reserved_bytes(walks * shape.hops_per_walk * nvme_landmarks(connectivity) * sizeof(u32_t)) +
+            slice_t::reserved_bytes(shape.buffers * sizeof(io_request_t)) +
+            slice_t::reserved_bytes(shape.buffers * sizeof(io_completion_t)) + default_alignment_k;
         shape.buffer_bytes = staging_bytes_(media, parts);
         return shape;
     }

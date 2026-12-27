@@ -849,6 +849,8 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
         if (lane == 0 && way.at_lowest > 1 && way.lowest < health.depth_to_root(node))
             metal_bitset_claim(two_ways_to_root, node);
         uint const linked_by = health.in_links_of(node);
+        // Saturated as RAM's byte, so a hub giving up a link falls behind the other hubs.
+        if (lane == 0) metal_warp_t::store_relaxed(health.in_links + node, linked_by);
         unlinked += linked_by == 0, underlinked += linked_by < out_links;
     }
     if (lane != 0) return;
@@ -974,10 +976,10 @@ inline bool metal_add_or_swap_link(thread metal_health_t& health, device uint* c
         for (uint slot = 0; !present && free_slot == connectivity && slot != connectivity && health.in_component(owner);
              ++slot) {
             uint const resident = slot ? links[slot] : first;
-            if (resident >= health.rows_count || health.in_links_of(resident) <= richest_links + 1u) continue;
+            if (resident >= health.rows_count || keeps(resident) || health.in_links_of(resident) <= richest_links + 1u)
+                continue;
             richest = slot, richest_links = health.in_links_of(resident);
         }
-        if (richest != connectivity && keeps(richest ? links[richest] : first)) richest = connectivity;
         uint const displaced = richest == connectivity ? metal_unknown_k : richest ? links[richest] : first;
         if (present) {}
         else if (free_slot != connectivity) links[free_slot] = member, written = true;
@@ -993,39 +995,28 @@ inline bool metal_add_or_swap_link(thread metal_health_t& health, device uint* c
     return true;
 }
 
-/** The first of @p entry 's own links, in slot order up to its first sentinel, that lies inside the
- *  root's component, or the sentinel for none: where a heal links an unreached island from. */
-inline uint metal_first_link_into_component(thread metal_health_t& health, uint entry) {
-    device uint* const links = health.links_of(entry);
-    for (uint slot = 0; slot != health.connectivity; ++slot) {
-        uint const link = links[slot];
-        if (link == metal_unknown_k) return metal_unknown_k;
-        if (link < health.rows_count && link != entry && health.in_component(link)) return link;
-    }
-    return metal_unknown_k;
-}
-
 /** Links unreached island entry @p entry as the RAM round's @c link_unreached_ does: from the first
- *  of its own links inside the root's component, else, as a full hub refuses, from a free slot of
- *  the first row of the component its links link to; answers the owner or none. */
-inline uint metal_link_unreached(thread metal_health_t& health, device uint* changed, uint entry,
+ *  of its own links inside the root's component that takes it, else from a free slot of the first
+ *  row of the component its links link to; answers the owner or none. Only a heal after the
+ *  restitch swaps, as the restitch itself links most entries by distance. */
+inline uint metal_link_unreached(thread metal_health_t& health, device uint* changed, uint entry, uint pass,
                                  thread uint& changed_rows) {
-    auto keeps_none = [](uint) { return false; };
+    auto keeps_opening = [=](uint) { return pass == 0; };
     auto keeps_all = [](uint) { return true; };
-    uint const owner = metal_first_link_into_component(health, entry);
-    if (owner != metal_unknown_k && metal_add_or_swap_link(health, changed, owner, entry, changed_rows, keeps_none))
-        return owner;
+    auto owns = [&](uint link) { return link < health.rows_count && link != entry && health.in_component(link); };
     device uint* const links = health.links_of(entry);
+    for (uint slot = 0; slot != health.connectivity && links[slot] != metal_unknown_k; ++slot)
+        if (owns(links[slot]) &&
+            metal_add_or_swap_link(health, changed, links[slot], entry, changed_rows, keeps_opening))
+            return links[slot];
     for (uint slot = 0; slot != health.connectivity && links[slot] != metal_unknown_k; ++slot) {
         uint const hop = links[slot];
         if (hop == entry || hop >= health.rows_count) continue;
         device uint* const hop_links = health.links_of(hop);
-        for (uint hop_slot = 0; hop_slot != health.connectivity; ++hop_slot) {
-            uint const candidate = hop_links[hop_slot];
-            if (candidate < health.rows_count && candidate != entry && health.in_component(candidate) &&
-                metal_add_or_swap_link(health, changed, candidate, entry, changed_rows, keeps_all))
-                return candidate;
-        }
+        for (uint hop_slot = 0; hop_slot != health.connectivity; ++hop_slot)
+            if (owns(hop_links[hop_slot]) &&
+                metal_add_or_swap_link(health, changed, hop_links[hop_slot], entry, changed_rows, keeps_all))
+                return hop_links[hop_slot];
     }
     return metal_unknown_k;
 }
@@ -1060,8 +1051,9 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
     for (uint rank = 0; rank != arguments.islands; ++rank) {
         if (island_components[rank] != rank) continue;
         uint const roles = island_roles[rank], member = island_entries[2 * rank], entry = island_nodes[member];
-        uint const owner = roles & metal_unreached_island_k ? metal_link_unreached(health, changed, entry, changed_rows)
-                                                            : metal_unknown_k;
+        uint const owner = roles & metal_unreached_island_k
+                               ? metal_link_unreached(health, changed, entry, arguments.pass, changed_rows)
+                               : metal_unknown_k;
         if (owner != metal_unknown_k) health.record_heal_link(owner, entry), ++healed;
         uint const parent = island_parents[member];
         if ((roles & metal_stranded_island_k) && parent != metal_unknown_k &&

@@ -51,6 +51,7 @@ enum metal_metric_t : unsigned int {
  *  heads and its keeps word, and an attend its sink's bytes and the buffer the sink names; a gather
  *  binds its listed rows and its outputs, a count sum the counts, and a split's partition its node
  *  parts, proposals, two frontiers, the parts' sizes and round counts and the placed counts. A
+ *  MaxSim rescoring binds its nominees, their nodes and their best dots past the common ones. A
  *  health check and a round bind the round's counters and the check's columns, then the islands'
  *  columns, or the round's columns, which alias them. */
 enum metal_buffer_index_t : unsigned int {
@@ -81,6 +82,10 @@ enum metal_buffer_index_t : unsigned int {
     metal_gathered_rows_buffer_k = 7,
     metal_gathered_outputs_buffer_k = 8,
     metal_counts_buffer_k = 7,
+
+    metal_nominees_buffer_k = 7,
+    metal_nominated_nodes_buffer_k = 8,
+    metal_best_dots_buffer_k = 9,
 
     metal_node_parts_buffer_k = 7,
     metal_proposals_buffer_k = 8,

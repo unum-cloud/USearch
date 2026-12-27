@@ -31,15 +31,15 @@
 #include <numkong/each/serial.h> // `nk_each_rmsnorm_arguments_t` - the unit-RMS import's record
 #include <numkong/tensor.hpp>    // `nk::matrix_span` - the batches' views
 #include <numkong/types.hpp>     // `nk::type_for` - the stored scalar of a dtype
-#include <numkong/vector.hpp>
+#include <numkong/vector.hpp>    // `nk::vector_view` - one row
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"       // `status_t`, `phase_t`, `expected` - what the verbs & plans answer
 #include "usearch/utilities/ram_device.hpp"  // `forkunion_allocator_t` - the host key column's placement
 #include "usearch/utilities/ram_sorts.hpp"   // `order_by_neighborhood` - a round's barriers order its mirrors
 #include "usearch/utilities/ram_tables.hpp"  // `keyed_nodes` - every node's key and every key's nodes
 #include "usearch/utilities/vram_device.hpp" // `vram_kernel_t` - the kernels the core launches and sizes grids for
-#include "usearch/utilities/vram_walks.hpp"  // `gpu_arena_shape_t`, `gpu_candidate_slots`, `vram_bitset_t`
-#include "usearch/dense/types.hpp"
+#include "usearch/utilities/vram_walks.hpp"  // `gpu_arena_shape_t`, `gpu_candidate_slots` - a walk's sizes
+#include "usearch/dense/types.hpp"           // `search_config_t`, `closing_phase` - settings & how a round ends
 
 namespace unum::usearch::dense {
 
@@ -1759,8 +1759,9 @@ struct vram_shard_core {
      *  its own entries, then restitches each neighborhood inside one multiprocessor: every entry
      *  keeps the diverse links among its own and its nearest neighborhood-mates and those
      *  reachability needs, never refilled. The closing health check from the same root decides the
-     *  verdict. The hubs are drawn and the entries ordered by neighborhood on the host, at the
-     *  barriers, over page-locked mirrors.
+     *  verdict: what is left unreached heals again, checked again, while that shrinks, and what
+     *  those heals leave restitches again among new hubs. The hubs are drawn and the entries
+     *  ordered by neighborhood on the host, at the barriers, over page-locked mirrors.
      *
      *  A phase queues its launches and their copies behind the context's event and never waits;
      *  planning made every allocation, so no phase allocates, and only a device fault fails one.
@@ -1795,7 +1796,7 @@ struct vram_shard_core {
             if (failed(kernels_status)) return kernels_status;
             switch (phase_) {
             case phase_t::health_k: status_ = health.queue(context); break;
-            case phase_t::heal_k: status_ = index_->queue_heal_(context, health); break;
+            case phase_t::heal_k: status_ = index_->queue_heal_(context, health, swept_after_); break;
             case phase_t::gather_k: status_ = index_->queue_gather_(context, *this); break;
             case phase_t::restitch_k: status_ = index_->queue_restitch_(context, *this); break;
             // The barrier closing the draw draws the hubs, which the gather uploads with its runs.
@@ -1821,7 +1822,10 @@ struct vram_shard_core {
                 if (health.advance()) return true;
                 converge_();
                 break;
-            case phase_t::heal_k: phase_ = phase_t::hubs_k; break;
+            case phase_t::heal_k:
+                if (swept_after_ == phase_t::none_k) phase_ = phase_t::hubs_k;
+                else verify_(phase_t::heal_k);
+                break;
             case phase_t::hubs_k: draw_hubs_(), phase_ = phase_t::gather_k; break;
             // Neighborhoods over capacity gather again among their own entries.
             case phase_t::gather_k:
@@ -1836,11 +1840,12 @@ struct vram_shard_core {
             return succeeded(status_) && phase_ != phase_t::done_k;
         }
 
-        /** Skips what is left of the round's phase in hand: an opening health check, or a heal not
-         *  yet run, ends the round with nothing written; a hubs draw, a gather or a restitch sends
-         *  the round to the closing health check, the heal's links and the neighborhoods already
-         *  re-stitched standing; the closing check runs on, and the verdict reads stopped. A no-op
-         *  outside a round. */
+        /** Skips what is left of the round's phase in hand: an opening health check, or the first
+         *  heal not yet run, ends the round with nothing written; a hubs draw, a gather or a
+         *  restitch sends the round to the closing health check, the heal's links and the
+         *  neighborhoods already re-stitched standing; the closing check runs on, and the verdict
+         *  reads stopped; a closing heal not yet run concludes the round from the last check. Does
+         *  nothing once no round is running. */
         void stop() noexcept {
             if (!rounding()) return;
             tally_.verdict = refine_verdict_t::stopped_k;
@@ -1849,8 +1854,8 @@ struct vram_shard_core {
                 if (swept_after_ == phase_t::none_k) phase_ = phase_t::done_k;
                 break;
             case phase_t::heal_k:
-                tally_.reachability = tally_.opening;
-                phase_ = phase_t::done_k;
+                if (swept_after_ == phase_t::none_k) phase_ = phase_t::done_k;
+                else close_round_();
                 break;
             case phase_t::hubs_k:
             case phase_t::gather_k:
@@ -1860,11 +1865,7 @@ struct vram_shard_core {
         }
 
         /** Whether the plan runs a round, whose every barrier a caller's progress hears. */
-        bool rounding() const noexcept {
-            if (phase_ == phase_t::health_k)
-                return swept_after_ == phase_t::none_k || swept_after_ == phase_t::restitch_k;
-            return phase_ >= phase_t::heal_k && phase_ <= phase_t::restitch_k;
-        }
+        bool rounding() const noexcept { return phase_ >= phase_t::health_k && phase_ <= phase_t::restitch_k; }
 
         /** The phase the plan is in. */
         phase_t phase() const noexcept { return phase_; }
@@ -1900,8 +1901,7 @@ struct vram_shard_core {
         /** Opens the next round once one ended, from the root the closing health check kept: the
          *  report starts over, and the opening health check sweeps again; a no-op mid-round. */
         void next_round() noexcept {
-            if (phase_ != phase_t::done_k || failed(status_)) return;
-            if (swept_after_ != phase_t::none_k && swept_after_ != phase_t::restitch_k) return;
+            if (!index_ || !health.visible || phase_ != phase_t::done_k || failed(status_)) return;
             tally_ = {};
             verify_(phase_t::none_k);
         }
@@ -1939,8 +1939,9 @@ struct vram_shard_core {
             phase_ = phase_t::health_k;
         }
 
-        /** Takes in a converged check: opens the round after the opening one, concludes it after
-         *  the closing one. */
+        /** Takes in a converged check: the opening one opens the round; the closing one heals, else
+         *  restitches, again while fewer entries are left unreached than the last time, and
+         *  otherwise concludes the round. */
         void converge_() noexcept {
             auto const [reachability, status] = health.finish();
             // A check that failed fails the plan, never reads as no islands.
@@ -1950,8 +1951,13 @@ struct vram_shard_core {
                 return;
             }
             tally_.reachability = reachability;
-            if (swept_after_ == phase_t::none_k) open_round_(reachability);
-            else close_round_();
+            if (swept_after_ == phase_t::none_k) return open_round_(reachability);
+            std::size_t const islands = reachability.audited_nodes - reachability.reachable_nodes;
+            bool const stopped = tally_.verdict == refine_verdict_t::stopped_k;
+            phase_ = stopped ? phase_t::done_k : closing_phase(islands, islands_left_, restitch_left_);
+            // The seed before mixes in, so a graph the round left as it was still draws new hubs.
+            if (phase_ == phase_t::hubs_k) round_seed_ = mix_bits(round_seed_ ^ round_seed(reachability));
+            if (phase_ == phase_t::done_k) close_round_();
         }
 
         /** Takes in the opening health check and opens the heal, the round's draws seeded from what
@@ -1959,15 +1965,13 @@ struct vram_shard_core {
         void open_round_(reachability_t const& opening) noexcept {
             tally_.opening = opening;
             tally_.islands_found = opening.audited_nodes - opening.reachable_nodes;
-            round_seed_ = mix_bits(
-                opening.audited_nodes ^
-                mix_bits(opening.reachable_nodes ^
-                         mix_bits(opening.unlinked ^ mix_bits(opening.underlinked ^ opening.depth_from_root))));
+            round_seed_ = round_seed(opening);
+            islands_left_ = restitch_left_ = (std::numeric_limits<std::size_t>::max)();
             phase_ = health.visible ? phase_t::heal_k : phase_t::done_k;
         }
 
-        /** Concludes the round once its closing health check converged, from the counts the heal
-         *  and the restitch left: stopped as the caller left it, converged when it changed no
+        /** Concludes the round once its closing health check converged, from the counts the heals
+         *  and the restitches left: stopped as the caller left it, converged when it changed no
          *  entry's link set, improved otherwise. */
         void close_round_() noexcept {
             round_counters_t const& counters = *health.counters_;
@@ -2064,6 +2068,11 @@ struct vram_shard_core {
 
         /** The phase the current health check follows, which decides the one after it. */
         phase_t swept_after_ = phase_t::none_k;
+
+        /** Entries left unreached when a closing health check last healed and last restitched
+         *  again, which the next must lower for another. */
+        std::size_t islands_left_ = 0;
+        std::size_t restitch_left_ = 0;
         phase_t phase_ = phase_t::done_k;
         status_t status_ = status_code_t::success_k;
         refine_report_t tally_;
@@ -3852,19 +3861,22 @@ struct vram_shard_core {
         return queued;
     }
 
-    /** Queues the round's start on @p context 's stream, its counters and changed bits zeroed, then
-     *  the distance-free heal of every island component @p plan named, on one thread. */
-    status_t queue_heal_(traversal_context_t& context, health_plan_t const& plan) noexcept {
+    /** Queues the distance-free heal of every island component @p plan named on @p context 's
+     *  stream, on one thread. The opening one, @p swept_after no phase, starts the round, zeroing
+     *  its counters and changed bits first. */
+    status_t queue_heal_(traversal_context_t& context, health_plan_t const& plan, phase_t swept_after) noexcept {
         auto const [kernels, kernels_status] = kernels_type_::kernel_table_of(context);
         if (failed(kernels_status)) return kernels_status;
         stream_handle_t const stream = context.stream();
         vram_arguments_t arguments {};
         arguments.health = health_record_(plan);
+        arguments.health.pass = swept_after == phase_t::none_k ? 0u : 1u;
         std::size_t const round_offset = offsetof(round_counters_t, healed);
-        if (failed(vendor_t::fill(api(), reinterpret_cast<byte_t*>(arguments.health.counters) + round_offset, 0,
-                                  sizeof(round_counters_t) - round_offset, stream)) ||
-            failed(
-                vendor_t::fill(api(), arguments.health.changed.words, 0, plan.columns_.words * sizeof(u32_t), stream)))
+        if (swept_after == phase_t::none_k &&
+            (failed(vendor_t::fill(api(), reinterpret_cast<byte_t*>(arguments.health.counters) + round_offset, 0,
+                                   sizeof(round_counters_t) - round_offset, stream)) ||
+             failed(vendor_t::fill(api(), arguments.health.changed.words, 0, plan.columns_.words * sizeof(u32_t),
+                                   stream))))
             return status_code_t::device_k;
         if (!plan.counters_->islands) return status_code_t::success_k;
         return kernels_.launch_(*kernels, vram_kernel_t::heal_islands_k, 0, 1, 0, stream, arguments);

@@ -6,21 +6,19 @@
  */
 #pragma once
 
-#include <cstring> // `std::memcmp` - keys compare by their bytes, whatever their type
+#include <cstring> // `std::memmove` - a tape's runs close up in place
 
 #include <bit>         // `std::bit_cast` - the sign of an integer `1 - dot`
 #include <concepts>    // `std::same_as` - the attend sinks' and the sharded indexes' verb shapes
-#include <limits>      // `std::numeric_limits` - the reducer's hit ceiling & unscored rows
+#include <limits>      // `std::numeric_limits` - the closing heals' first bound
 #include <memory>      // `std::allocator_traits` - a block-scaled scalar's scales table
-#include <span>        // `std::span` - the reducer's rankings & outputs
+#include <span>        // `std::span` - the hints, the tapes & the attend sinks
 #include <type_traits> // `std::is_trivially_copyable_v` - an attend sink travels as bytes
 #include <variant>     // `std::monostate` - the scales table of a scalar without block scales
 
 #include <numkong/tensor.hpp> // `nk::matrix_view` - the indexer heads
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/utilities/ram_buffers.hpp" // `growing_buffer` - the reducer's staging
-#include "usearch/utilities/ram_sorts.hpp"   // `radix_group`, `partial_sort` - the reducer's grouping & selection
+#include "usearch/utilities/types.hpp" // `status_t`, `phase_t`, `scored_node_t` - what the shared records hold
 
 namespace unum::usearch::dense {
 using namespace unum::usearch::utilities;
@@ -350,6 +348,17 @@ struct [[nodiscard]] reshard_report_t {
     /** The rounds over every target, counted as every refine counts them. */
     refine_report_t graph;
 };
+
+/** The phase after a dense round's closing health check left @p left entries unreached: a heal,
+ *  with no distance, while that shrinks; else a restitch among new hubs, for what no link reaches,
+ *  while that shrinks from the last one; else none. Keeps in @p islands_left and @p restitch_left
+ *  the counts the next check must lower. */
+constexpr phase_t closing_phase(std::size_t left, std::size_t& islands_left, std::size_t& restitch_left) noexcept {
+    if (left && left < islands_left) return islands_left = left, phase_t::heal_k;
+    if (!left || left >= restitch_left) return phase_t::done_k;
+    restitch_left = left, islands_left = (std::numeric_limits<std::size_t>::max)();
+    return phase_t::hubs_k;
+}
 
 /** Optional tuning knobs for every ranking walk on every residency; zeros mean "derive from
  *  connectivity". */
@@ -849,127 +858,6 @@ struct maxsim_ranked {
 static_assert(sizeof(maxsim_ranked<nk::f32_t>) == 8 && sizeof(maxsim_ranked<nk::i64_t>) == 16 &&
                   sizeof(maxsim_ranked<nk::u64_t>) == 16,
               "Ranked candidates fill a hot array per query, so each stays an 8- or 16-byte power of two");
-
-/** One ranked hit while @c maxsim_reducer folds a query, then one document's summed maxima. */
-template <typename key_type_>
-struct maxsim_entry {
-
-    /** The document the ranked token belongs to. */
-    key_type_ key;
-
-    /** The query row that ranked it, counted within its query. */
-    u32_t row;
-
-    /** Its dot against that row, then the document's summed per-row maxima once the query folds. */
-    f64_t score;
-};
-
-/**
- *  @brief Late-interaction scores from per-row rankings: each row's best dot per key, summed per
- *      key over its query, the largest an output row holds written largest first.
- *
- *  Every row is one query token's ranking under the inner kind, where a distance is @c 1 @c - @c dot, so a
- *  key a row never ranked adds nothing for that row. The staging is sized once by @c reserve, and both the
- *  grouping and the selection run in place, so a reduction never allocates.
- */
-template <typename key_type_, typename distance_type_, typename allocator_type_>
-class maxsim_reducer {
-  public:
-    using key_t = key_type_;
-    using distance_t = distance_type_;
-    using entry_t = maxsim_entry<key_t>;
-
-    explicit maxsim_reducer(allocator_type_ allocator) noexcept : staged_(allocator), row_best_(allocator) {}
-
-    /**
-     *  Sizes the staging for queries of @p rows_per_query rankings, each @p width hits wide; a
-     *  query wider than @c u32_t hits refuses with @c config_mismatch_k.
-     *
-     *  @par Statuses:
-     *  - @c config_mismatch_k A query holds more hits than @c u32_t counts.
-     */
-    status_t reserve(std::size_t rows_per_query, std::size_t width) noexcept {
-        std::size_t const hits = rows_per_query * width;
-        if (hits > (std::numeric_limits<u32_t>::max)()) return status_code_t::config_mismatch_k;
-        rows_per_query_ = rows_per_query;
-        if (status_t const sized = staged_.resize_uninitialized(hits); failed(sized)) return sized;
-        if (status_t const sized = row_best_.resize_uninitialized(rows_per_query); failed(sized)) return sized;
-        for (std::size_t row = 0; row != rows_per_query; ++row) row_best_[row] = unscored_k;
-        return status_code_t::success_k;
-    }
-
-    /**
-     *  @param[in] row_keys Keys of every row's ranking, one ranking per row, at most the reserved
-     *      width.
-     *  @param[in] row_distances Distances of the same rankings, parallel to @p row_keys.
-     *  @param[in] row_counts Hits ranked per row.
-     *  @param[out] keys The best keys of each query, one query per row, as many as its width.
-     *  @param[out] scores Their summed maxima as @p score_type_, largest first, parallel to
-     *      @p keys.
-     *  @param[out] counts Keys written per query, one per query.
-     *  @param[out] scored Keys scored per query, before the width of @p keys cut any.
-     *  @return The keys written over every query.
-     */
-    template <typename score_type_>
-    std::size_t operator()(nk::matrix_view<key_t> row_keys, nk::matrix_view<distance_t> row_distances,
-                           std::span<std::size_t const> row_counts, nk::matrix_span<key_t> keys,
-                           nk::matrix_span<score_type_> scores, std::span<std::size_t> counts,
-                           std::span<std::size_t> scored) noexcept {
-        entry_t* const staged = staged_.data();
-        std::size_t written = 0;
-        for (std::size_t query = 0; query != counts.size(); ++query) {
-            std::size_t ranked = 0;
-            for (std::size_t row = 0; row != rows_per_query_; ++row) {
-                std::size_t const ranking = query * rows_per_query_ + row;
-                for (std::size_t hit = 0; hit != row_counts[ranking]; ++hit)
-                    staged[ranked++] = {row_keys[ranking, hit], static_cast<u32_t>(row),
-                                        1 - static_cast<f64_t>(row_distances[ranking, hit])};
-            }
-
-            // Grouped by key in place, each key's run adds every row's best dot once, restoring the row slots.
-            radix_group(to_writable_span(staged_).first(ranked), &entry_t::key);
-            std::size_t unique = 0;
-            for (std::size_t run = 0, end = 0; run != ranked; run = end) {
-                while (end != ranked && same_key_(staged[end].key, staged[run].key)) ++end;
-                for (std::size_t hit = run; hit != end; ++hit)
-                    row_best_[staged[hit].row] = max_of(row_best_[staged[hit].row], staged[hit].score);
-                f64_t sum = 0;
-                for (std::size_t hit = run; hit != end; ++hit)
-                    if (f64_t& best = row_best_[staged[hit].row]; best != unscored_k) sum += best, best = unscored_k;
-                staged[unique++] = {staged[run].key, 0, sum};
-            }
-
-            std::size_t const kept = min_of(keys.extent(1), unique);
-            partial_sort(to_writable_span(staged_).first(unique), kept, better_);
-            for (std::size_t rank = 0; rank != kept; ++rank)
-                keys[query, rank] = staged[rank].key,
-                            scores[query, rank] = static_cast<score_type_>(staged[rank].score);
-            counts[query] = kept;
-            scored[query] = unique;
-            written += kept;
-        }
-        return written;
-    }
-
-  private:
-
-    /** Marks a row slot no hit of the current key has scored yet. */
-    static constexpr f64_t unscored_k = std::numeric_limits<f64_t>::lowest();
-
-    static bool same_key_(key_t const& first, key_t const& second) noexcept {
-        return std::memcmp(&first, &second, sizeof(key_t)) == 0;
-    }
-
-    /** Larger scores first, ties broken by key so equal scores rank reproducibly. */
-    static bool better_(entry_t const& first, entry_t const& second) noexcept {
-        if (first.score != second.score) return first.score > second.score;
-        return std::memcmp(&first.key, &second.key, sizeof(key_t)) < 0;
-    }
-
-    growing_buffer<entry_t, allocator_type_> staged_;
-    growing_buffer<f64_t, allocator_type_> row_best_;
-    std::size_t rows_per_query_ = 0;
-};
 
 /**
  *  @brief A sharded dense index whose reading verbs take the one order every residency shares:
