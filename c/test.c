@@ -20,42 +20,43 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
-#include <stdio.h>  // `printf`, `snprintf`
-#include <stdlib.h> // `malloc`, `free`, `getenv`, `strtoull`, `srand`
-#include <string.h> // `memset`, `memcmp`
-#include <time.h>   // `time`, for a drawn seed
+#include <stdio.h>  // `printf`, `snprintf` - the report & the names of files
+#include <stdlib.h> // `malloc`, `free`, `getenv`, `strtoull`, `srand` - drawn rows & settings
+#include <string.h> // `memset`, `memcmp` - cleared outputs & compared bytes
+#include <time.h>   // `time` - a drawn seed
 
-#include <errno.h>    // `errno`, `ENOENT`
+#include <errno.h>    // `errno`, `ENOENT` - a file that must be gone
 #include <inttypes.h> // `PRIu64` - the run's lines
-#include <math.h>     // `fabsf`, `fabs`
-#include <stdbool.h>  // `bool`
-#include <stdint.h>   // `uint8_t`, `uint64_t`
+#include <math.h>     // `fabsf`, `fabs` - how far a score strays
 
-#include "usearch/arrow.h"
-#include "usearch/dense_index.h"
-#include "usearch/geospatial_index.h"
-#include "usearch/sequence_index.h"
-#include "usearch/shapes_index.h"
+#include <stdbool.h> // `bool` - what a check answers
+#include <stdint.h>  // `uint8_t`, `uint64_t` - rows & keys
+
+#include "usearch/arrow.h"            // `usearch_rows_view_from_arrow`, `usearch_keys_view_from_arrow` - Arrow's arrays
+#include "usearch/dense_index.h"      // `usearch_dense_insert`, `usearch_dense_search` - the dense verbs
+#include "usearch/geospatial_index.h" // `usearch_geospatial_search` - the geospatial verbs
+#include "usearch/sequence_index.h"   // `usearch_sequence_search` - the sequence verbs
+#include "usearch/shapes_index.h"     // `usearch_shapes_search` - the shapes verbs
 
 #if USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
-#include <signal.h> // `signal`, `raise`, `SIGSEGV`
+#include <signal.h> // `signal`, `raise`, `SIGSEGV` - crash reports
 #endif
 
 /* `dbghelp.h` needs types `windows.h` defines, so a blank line keeps clang-format from sorting it first. */
 #if USEARCH_OS_WINDOWS_
-#include <winsock2.h>
-#include <windows.h>
+#include <winsock2.h> // before `windows.h`, which would bring the first `winsock.h`
+#include <windows.h>  // `GetCurrentProcess` - the process a crash report reads
 
-#include <dbghelp.h> // `CaptureStackBackTrace`, `SymFromAddr`
-#include <io.h>      // `_write`
+#include <dbghelp.h> // `CaptureStackBackTrace`, `SymFromAddr` - a crash report's frames
+#include <io.h>      // `_write` - a crash report
 #pragma comment(lib, "Dbghelp.lib")
 #else
-#include <stdatomic.h> // `atomic_bool`, `atomic_load`, `atomic_store`
-#include <unistd.h>    // `write`, `STDERR_FILENO`
+#include <stdatomic.h> // `atomic_bool`, `atomic_load`, `atomic_store` - what racing threads share
+#include <unistd.h>    // `write`, `STDERR_FILENO` - a crash report
 
 /*  Only glibc and Darwin ship `backtrace` in libc itself; FreeBSD and musl need another library. */
 #if (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
-#include <execinfo.h> // `backtrace`, `backtrace_symbols_fd`
+#include <execinfo.h> // `backtrace`, `backtrace_symbols_fd` - a crash report's frames
 #endif
 #endif // USEARCH_OS_WINDOWS_
 
@@ -2242,8 +2243,8 @@ usearch_outcome_t sample_draws(usearch_dense_index_t index, usearch_executor_t e
         sampled->ordinals[draw] = ordinals[draw];
         sampled->parented[draw] = parents.counts[draw];
         if (parents.counts[draw]) sampled->parents[draw] = parents.keys[draw * parents.columns];
-        memcpy(sampled->coordinates + draw * 3, (char const*)coordinates.data + draw * coordinates.stride,
-               3 * sizeof(float));
+        memcpy(sampled->coordinates + draw * 3,
+               usearch_advance_bytes_const_(coordinates.data, draw * coordinates.stride), 3 * sizeof(float));
     }
     return outcome;
 }
@@ -2291,7 +2292,8 @@ size_t get_entry(usearch_dense_index_t index, usearch_executor_t executor, usear
                                               .outputs_scalar = usearch_scalar_f32_k});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return 0;
     if (ordinal < written)
-        memcpy(row, (char const*)vectors.data + ordinal * vectors.stride, neighborhood_dimensions_k * sizeof(float));
+        memcpy(row, usearch_advance_bytes_const_(vectors.data, ordinal * vectors.stride),
+               neighborhood_dimensions_k * sizeof(float));
     return written;
 }
 
@@ -2586,7 +2588,7 @@ void test_sequence_saves_and_loads_a_file(void) {
                                                         .arena = arena});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         expect_at(written == 1 && offsets_of(got)[1] - offsets_of(got)[0] == 7 &&
-                      memcmp((uint8_t const*)got.data + offsets_of(got)[0], "sitting", 7) == 0,
+                      memcmp(usearch_advance_bytes_const_(got.data, offsets_of(got)[0]), "sitting", 7) == 0,
                   __FILE__, __LINE__, "Get hands the stored bytes back");
         if (reloaded) break;
 
@@ -2719,9 +2721,10 @@ void test_sequence_saves_and_loads_a_file(void) {
                                                         .written = &viewed_written,
                                                         .arena = arena});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        expect_at(viewed_written == 1 && offsets_of(viewed_got)[1] - offsets_of(viewed_got)[0] == 7 &&
-                      memcmp((uint8_t const*)viewed_got.data + offsets_of(viewed_got)[0], "sitting", 7) == 0,
-                  __FILE__, __LINE__, "A view from storage hands the stored bytes back");
+        expect_at(
+            viewed_written == 1 && offsets_of(viewed_got)[1] - offsets_of(viewed_got)[0] == 7 &&
+                memcmp(usearch_advance_bytes_const_(viewed_got.data, offsets_of(viewed_got)[0]), "sitting", 7) == 0,
+            __FILE__, __LINE__, "A view from storage hands the stored bytes back");
         usearch_sequence_refine(
             &(usearch_sequence_refine_t) {.index = viewed, .executor = storage, .outcome = &outcome});
         expect_at(outcome.status == usearch_status_read_only_k, __FILE__, __LINE__,
@@ -4328,9 +4331,10 @@ static void fill_unknown_heights(size_t first_row, size_t first_column, size_t r
     (void)first_row;
     (void)first_column;
     (void)state;
-    for (size_t row = 0; row != rows; ++row)
-        for (size_t column = 0; column != columns; ++column)
-            ((float*)((char*)heights + row * heights_stride))[column] = NAN;
+    for (size_t row = 0; row != rows; ++row) {
+        float* const row_heights = usearch_advance_bytes_(heights, row * heights_stride);
+        for (size_t column = 0; column != columns; ++column) row_heights[column] = NAN;
+    }
 }
 
 /** A GPU geospatial index refuses a terrain filled by a callback and lines of sight without a
@@ -6662,8 +6666,8 @@ void test_arrow_rows_and_keys(void) {
                 usearch_rows_view_from_arrow(&schema, &array.array, &viewed, &viewed_count) == usearch_status_success_k,
                 __FILE__, __LINE__, "A slice imports"))
             return;
-        expect_at(viewed.data == (void const*)(bytes + rows.stride) && viewed_count == 2, __FILE__, __LINE__,
-                  "A slice applies its offset");
+        expect_at(viewed.data == usearch_advance_bytes_const_(bytes, rows.stride) && viewed_count == 2, __FILE__,
+                  __LINE__, "A slice applies its offset");
         release_column(&schema, &array);
     }
 
@@ -6952,8 +6956,8 @@ void test_arrow_matches(void) {
     uint8_t* const bytes = bytes_in_arena(index, executor, arena);
     size_t* const tape_offsets = (size_t*)bytes;
     tape_offsets[0] = 0, tape_offsets[1] = 1, tape_offsets[2] = 3;
-    usearch_key_t const* const tape_keys = (usearch_key_t const*)(bytes + 64);
-    usearch_distance_t const* const tape_scores = (usearch_distance_t const*)(bytes + 128);
+    usearch_key_t const* const tape_keys = usearch_advance_bytes_(bytes, 64);
+    usearch_distance_t const* const tape_scores = usearch_advance_bytes_(bytes, 128);
     usearch_matches_tape_view_t const ragged = {tape_keys, tape_scores, tape_offsets};
     if (!expect_at(usearch_matches_tape_view_to_arrow(ragged, 2, arena, &schema, &array) == usearch_status_success_k,
                    __FILE__, __LINE__, "A tape of matches exports"))

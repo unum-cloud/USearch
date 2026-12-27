@@ -14,7 +14,7 @@
  *  submits it there and answers a @c Deferred. A verb fills one call record and opens its result
  *  as the slot the library writes into, so the same body serves every completion.
  */
-#include "lib.h"
+#include "lib.h" // `usearch_py_call_open`, `usearch_py_size_from_object` - calls & their arguments
 
 #pragma region Handles
 
@@ -172,8 +172,10 @@ static void terrain_trampoline(size_t first_row, size_t first_column, size_t row
                                size_t heights_stride, void* state) {
     PyObject* const callback = (PyObject*)state;
     size_t const stride = heights_stride ? heights_stride : columns * sizeof(float);
-    for (size_t row = 0; row != rows; ++row)
-        for (size_t column = 0; column != columns; ++column) ((float*)((char*)heights + row * stride))[column] = NAN;
+    for (size_t row = 0; row != rows; ++row) {
+        float* const row_heights = usearch_advance_bytes_(heights, row * stride);
+        for (size_t column = 0; column != columns; ++column) row_heights[column] = NAN;
+    }
     PyGILState_STATE const gil_state = PyGILState_Ensure();
     Py_ssize_t shape[2] = {(Py_ssize_t)rows, (Py_ssize_t)columns};
     Py_ssize_t strides[2] = {(Py_ssize_t)stride, (Py_ssize_t)sizeof(float)};
@@ -716,7 +718,8 @@ static PyObject* GeospatialIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* GeospatialIndex_get_counter(GeospatialIndex* self, void* closure) {
     usearch_geospatial_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    return PyLong_FromSize_t(*(size_t const*)((char const*)&description + (size_t)closure));
+    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    return PyLong_FromSize_t(*counter);
 }
 
 static PyObject* GeospatialIndex_get_cpu_class(GeospatialIndex* self, void* closure) {

@@ -17,22 +17,22 @@
 
 #include <cassert> // `assert` - a run expanded within its own entries
 #include <cstddef> // `std::size_t`, `std::to_integer` - a padding fill
-#include <cstdint> // `std::uint8_t`
+#include <cstdint> // `std::uint8_t`, `std::uintptr_t` - fill bytes & slice alignment
 #include <cstring> // `std::memcpy`, `std::memset`, `std::memmove` - a fresh chunk starts zeroed
 
-#include <array>       // `std::array` - batch-of-four overloads, the chunk directories, the arena's runs
+#include <array>       // `std::array` - batch-of-four overloads, the chunk directories, the arena's chunks
 #include <bit>         // `std::bit_width`, `std::bit_floor` - the closed-form chunk location
 #include <concepts>    // `std::same_as` - the buffer-allocator concept
 #include <span>        // `std::span` - the sorted-batch insert argument
-#include <functional>  // `std::less`
+#include <functional>  // `std::less` - the default order
 #include <limits>      // `std::numeric_limits` - the arena's chunk bound
 #include <memory>      // `std::allocator`, `std::destroy_n` - built values
-#include <new>         // `new (ptr) element_t(value)` for "placement-new"
-#include <type_traits> // `std::is_trivially_destructible`, `std::is_trivially_copyable`, `std::is_nothrow_*`
-#include <utility>     // `std::swap`, `std::move`, `std::forward`
+#include <new>         // `new (ptr) element_t(value)` - values built in place
+#include <type_traits> // `std::is_trivially_copyable`, `std::is_nothrow_destructible` - values moved as bytes
+#include <utility>     // `std::swap`, `std::move`, `std::forward` - moved owners
 
-#include "usearch/utilities/types.hpp"      // `status_t`, `succeeded`, `failed`
-#include "usearch/utilities/sanitizers.hpp" // `annotate_container`
+#include "usearch/utilities/types.hpp"      // `status_t`, `succeeded`, `failed` - what growth answers
+#include "usearch/utilities/sanitizers.hpp" // `annotate_container` - unused room marked for the sanitizer
 
 namespace unum::usearch::utilities {
 
@@ -1415,20 +1415,20 @@ inline void expand_entries_forward(bytes_span_t entries, std::size_t count, std:
 template <a_buffer_allocator upstream_allocator_ = std::allocator<byte_t>>
 class growing_arena {
     using upstream_t = typename std::allocator_traits<upstream_allocator_>::template rebind_alloc<std::byte>;
-    using run_t = growing_buffer<std::byte, upstream_t>;
+    using chunk_t = growing_buffer<std::byte, upstream_t>;
 
     /** Each chunk at least doubles the one it outgrew, so no more are alive at once than a byte
      *  count has bits. */
     static constexpr std::size_t max_chunks_k = std::numeric_limits<std::size_t>::digits;
 
-    /** The live chunks, oldest first, the last of the first @c chunks_ being the newest, the one
-     *  reservations bump; the rest hold nothing, so no chunk takes a record from any heap. */
-    std::array<run_t, max_chunks_k> runs_;
+    /** The first @c chunks_count_ are live, oldest first, and reservations bump the last of them.
+     *  The rest hold nothing, so no chunk takes a record from any heap. */
+    std::array<chunk_t, max_chunks_k> chunks_;
 
-    /** How many of @c runs_ hold a chunk. */
-    std::size_t chunks_ = 0;
+    /** How many of @c chunks_ hold a chunk. */
+    std::size_t chunks_count_ = 0;
 
-    /** Places every run - the thread's memory domain. */
+    /** Places every chunk - the thread's memory domain. */
     upstream_t upstream_;
 
     /** Bytes the live chunks may span together, past which growth is refused. */
@@ -1444,16 +1444,17 @@ class growing_arena {
         requires std::default_initializable<upstream_t>
         : growing_arena(upstream_t {}) {}
     explicit growing_arena(upstream_t upstream, std::size_t limit = (std::numeric_limits<std::size_t>::max)()) noexcept
-        : runs_(empty_runs_(upstream, std::make_index_sequence<max_chunks_k> {})), upstream_(upstream), limit_(limit) {}
+        : chunks_(empty_chunks_(upstream, std::make_index_sequence<max_chunks_k> {})), upstream_(upstream),
+          limit_(limit) {}
 
     /** The allocator every chunk of this arena comes from. */
     upstream_t const& upstream() const noexcept { return upstream_; }
     growing_arena(growing_arena&& other) noexcept
-        : runs_(std::move(other.runs_)), chunks_(util::exchange(other.chunks_, 0)), upstream_(other.upstream_),
-          limit_(other.limit_) {}
+        : chunks_(std::move(other.chunks_)), chunks_count_(util::exchange(other.chunks_count_, 0)),
+          upstream_(other.upstream_), limit_(other.limit_) {}
     growing_arena& operator=(growing_arena&& other) noexcept {
-        std::swap(runs_, other.runs_);
         std::swap(chunks_, other.chunks_);
+        std::swap(chunks_count_, other.chunks_count_);
         std::swap(upstream_, other.upstream_);
         std::swap(limit_, other.limit_);
         return *this;
@@ -1462,21 +1463,21 @@ class growing_arena {
     /** Bytes across chunks. */
     std::size_t capacity() const noexcept {
         std::size_t bytes = 0;
-        for (std::size_t chunk = 0; chunk != chunks_; ++chunk) bytes += runs_[chunk].capacity();
+        for (std::size_t chunk = 0; chunk != chunks_count_; ++chunk) bytes += chunks_[chunk].capacity();
         return bytes;
     }
 
     /** Bytes handed out across chunks, the padding before every slice included. */
     std::size_t size() const noexcept {
         std::size_t bytes = 0;
-        for (std::size_t chunk = 0; chunk != chunks_; ++chunk) bytes += runs_[chunk].size();
+        for (std::size_t chunk = 0; chunk != chunks_count_; ++chunk) bytes += chunks_[chunk].size();
         return bytes;
     }
 
     /** Opens the seed chunk at @p bytes, the width every later chunk doubles from; a
      *  seeded arena answers in one compare. */
     status_t reserve_exactly(std::size_t bytes) noexcept {
-        if (chunks_) return status_code_t::success_k;
+        if (chunks_count_) return status_code_t::success_k;
         return grow_(bytes);
     }
 
@@ -1485,70 +1486,70 @@ class growing_arena {
      *  limit or the upstream refuses. */
     std::byte* allocate(std::size_t bytes, std::size_t alignment) noexcept {
         if (!alignment) return nullptr;
-        if (chunks_)
-            if (std::byte* const slice = slice_(runs_[chunks_ - 1], bytes, alignment)) return slice;
-        std::size_t const last_width = chunks_ ? runs_[chunks_ - 1].capacity() : 0;
+        if (chunks_count_)
+            if (std::byte* const slice = slice_(chunks_[chunks_count_ - 1], bytes, alignment)) return slice;
+        std::size_t const last_width = chunks_count_ ? chunks_[chunks_count_ - 1].capacity() : 0;
         std::size_t const available = limit_ - capacity(), padding = alignment - 1;
         if (bytes > available || padding > available - bytes) return nullptr;
         std::size_t const doubled = last_width > available / 2 ? available : last_width * 2;
         if (failed(grow_(max_of(doubled, max_of<std::size_t>(bytes + padding, 1))))) return nullptr;
-        return slice_(runs_[chunks_ - 1], bytes, alignment);
+        return slice_(chunks_[chunks_count_ - 1], bytes, alignment);
     }
 
     /** Rewinds the newest chunk and drops the ones it outgrew, so the next call starts at
      *  the high-water mark. */
     void clear() noexcept {
-        if (!chunks_) return;
-        if (chunks_ > 1) std::swap(runs_[0], runs_[chunks_ - 1]);
-        for (std::size_t chunk = 1; chunk != chunks_; ++chunk) runs_[chunk].reset();
-        chunks_ = 1;
-        runs_[0].clear();
+        if (!chunks_count_) return;
+        if (chunks_count_ > 1) std::swap(chunks_[0], chunks_[chunks_count_ - 1]);
+        for (std::size_t chunk = 1; chunk != chunks_count_; ++chunk) chunks_[chunk].reset();
+        chunks_count_ = 1;
+        chunks_[0].clear();
     }
 
     /** Releases every chunk. */
     void reset() noexcept {
-        for (std::size_t chunk = 0; chunk != chunks_; ++chunk) runs_[chunk].reset();
-        chunks_ = 0;
+        for (std::size_t chunk = 0; chunk != chunks_count_; ++chunk) chunks_[chunk].reset();
+        chunks_count_ = 0;
     }
 
     /** Whether @p pointer lies inside any chunk, which the next rewind reuses or frees. */
     bool contains(void const* pointer) const noexcept {
         std::uintptr_t const address = reinterpret_cast<std::uintptr_t>(pointer);
-        for (std::size_t chunk = 0; chunk != chunks_; ++chunk) {
-            std::uintptr_t const first = reinterpret_cast<std::uintptr_t>(runs_[chunk].data());
-            if (address >= first && address < first + runs_[chunk].capacity()) return true;
+        for (std::size_t chunk = 0; chunk != chunks_count_; ++chunk) {
+            std::uintptr_t const first = reinterpret_cast<std::uintptr_t>(chunks_[chunk].data());
+            if (address >= first && address < first + chunks_[chunk].capacity()) return true;
         }
         return false;
     }
 
   private:
 
-    /** Every run empty over @p upstream, one per index. */
+    /** Every chunk empty over @p upstream, one per index. */
     template <std::size_t... indices_>
-    static std::array<run_t, max_chunks_k> empty_runs_(upstream_t const& upstream,
-                                                       std::index_sequence<indices_...>) noexcept {
-        return {{(static_cast<void>(indices_), run_t {upstream})...}};
+    static std::array<chunk_t, max_chunks_k> empty_chunks_(upstream_t const& upstream,
+                                                           std::index_sequence<indices_...>) noexcept {
+        return {{(static_cast<void>(indices_), chunk_t {upstream})...}};
     }
 
     /** Grows by a chunk of @p width bytes, the newest from now on, the old ones kept behind. */
     status_t grow_(std::size_t width) noexcept {
-        if (chunks_ == max_chunks_k) return status_code_t::out_of_memory_k;
+        if (chunks_count_ == max_chunks_k) return status_code_t::out_of_memory_k;
         if (width > limit_ - capacity()) return {status_code_t::out_of_memory_k, "Arena would pass its scratch limit"};
-        if (status_t const sized = runs_[chunks_].reserve_exactly(width); failed(sized)) return sized;
-        ++chunks_;
+        if (status_t const sized = chunks_[chunks_count_].reserve_exactly(width); failed(sized)) return sized;
+        ++chunks_count_;
         return status_code_t::success_k;
     }
 
-    /** The address-aligned slice at the end of @p run, or null when it cannot fit @p bytes. */
-    static std::byte* slice_(run_t& run, std::size_t bytes, std::size_t alignment) noexcept {
+    /** The address-aligned slice at the end of @p chunk, or null when it cannot fit @p bytes. */
+    static std::byte* slice_(chunk_t& chunk, std::size_t bytes, std::size_t alignment) noexcept {
         // Aligned by address, not by offset: the upstream only promises what `malloc` does.
-        std::uintptr_t const cursor = reinterpret_cast<std::uintptr_t>(run.data() + run.size());
+        std::uintptr_t const cursor = reinterpret_cast<std::uintptr_t>(chunk.data() + chunk.size());
         std::size_t const remainder = cursor % alignment;
         std::size_t const padding = remainder ? alignment - remainder : 0;
-        std::size_t const available = run.capacity() - run.size();
+        std::size_t const available = chunk.capacity() - chunk.size();
         if (padding > available || bytes > available - padding) return nullptr;
-        run.extend_uninitialized(run.size() + padding + bytes);
-        return run.data() + run.size() - bytes;
+        chunk.extend_uninitialized(chunk.size() + padding + bytes);
+        return chunk.data() + chunk.size() - bytes;
     }
 };
 

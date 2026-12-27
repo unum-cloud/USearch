@@ -7,9 +7,9 @@
  */
 #pragma once
 
-#include "usearch/dense/vram_apple_indexes.hpp"
+#include "usearch/dense/vram_apple_indexes.hpp" // `vram_apple_indexes` - the index under test
 
-#include "dense.cuh"
+#include "dense.cuh" // `vram_cell` - the factory the shared scenarios take
 
 namespace unum::usearch::test::dense {
 
@@ -18,11 +18,11 @@ namespace unum::usearch::test::dense {
  *  Apple flat matrices. */
 struct counting_metal_allocator_t {
     counting_metal_allocator_t() noexcept = default;
-    counting_metal_allocator_t(allocation_ledger_t& ledger, metal_shared_allocator_t const& shared) noexcept
-        : shared_(shared), ledger_(&ledger) {}
+    counting_metal_allocator_t(allocation_ledger_t& ledger, metal_unified_allocator_t const& unified) noexcept
+        : unified_(unified), ledger_(&ledger) {}
 
     metal_buffer_t allocate(std::size_t bytes) noexcept {
-        metal_buffer_t buffer = shared_.allocate(bytes);
+        metal_buffer_t buffer = unified_.allocate(bytes);
         if (ledger_ && buffer) {
             fu::standard_atomic_ref<std::ptrdiff_t>(ledger_->live_bytes)
                 .store_add(static_cast<std::ptrdiff_t>(buffer.bytes));
@@ -34,14 +34,14 @@ struct counting_metal_allocator_t {
         if (ledger_ && buffer)
             fu::standard_atomic_ref<std::ptrdiff_t>(ledger_->live_bytes)
                 .store_sub(static_cast<std::ptrdiff_t>(buffer.bytes));
-        shared_.deallocate(buffer);
+        unified_.deallocate(buffer);
     }
-    int device() const noexcept { return shared_.device(); }
-    metal_context_t* context() const noexcept { return shared_.context(); }
-    kernel_tables<metal_module_t>* kernels() const noexcept { return shared_.kernels(); }
+    int device() const noexcept { return unified_.device(); }
+    metal_context_t* context() const noexcept { return unified_.context(); }
+    kernel_tables<metal_module_t>* kernels() const noexcept { return unified_.kernels(); }
 
   private:
-    metal_shared_allocator_t shared_;
+    [[no_unique_address]] metal_unified_allocator_t unified_;
     allocation_ledger_t* ledger_ = nullptr;
 };
 
@@ -137,7 +137,7 @@ struct vram_cell<gpu_vendor_t::apple_k, dtype_, kernel_> {
                                         typename index_t::geometry_t geometry) const noexcept {
         counting_metal_allocator_t const allocator {
             ledger,
-            metal_shared_allocator_t {*stream.handle.context(), static_cast<int>(stream.ordinal), *stream.kernels}};
+            metal_unified_allocator_t {*stream.handle.context(), static_cast<int>(stream.ordinal), *stream.kernels}};
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(kernel_, geometry, allocator, allocator));
     }
 

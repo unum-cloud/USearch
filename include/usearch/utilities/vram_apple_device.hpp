@@ -16,21 +16,21 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
-#include <cstring> // `std::strcmp`, `std::strncpy`, `std::memcpy`
+#include <cstddef> // `std::size_t` - byte counts
+#include <cstring> // `std::strcmp`, `std::strncpy`, `std::memcpy` - names & staged bytes
 
 #include <array>   // `std::array` - the sources a library compiles from
 #include <span>    // `std::span` - the device list an executor opens over
-#include <utility> // `std::exchange`, `std::move`, `std::swap`, `std::to_underlying`
+#include <utility> // `std::exchange`, `std::move`, `std::to_underlying` - moved owners & codes
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the executor's held word, the pipeline count
 #include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - the pipeline tables
 
 #include <numkong/tensor.hpp> // `nk::matrix_span` - where a walk's outputs land
 
-#include "usearch/utilities/blocking_files.hpp" // `shared_library_t` - Metal opened at first use
-#include "usearch/utilities/ram_buffers.hpp"    // `growing_buffer` - an executor's streams and the pipeline registry
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/blocking_files.hpp"    // `shared_library_t` - Metal opened at first use
+#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - an executor's streams and the pipeline registry
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected`, `gpu_device_t` - what the owners answer
 #include "usearch/utilities/vram_apple_shared.hpp" // `metal_counter_t` - the words a context reads its telemetry from
 
 namespace unum::usearch::utilities {
@@ -638,8 +638,6 @@ struct metal_launch_t {
     }
 };
 
-#pragma region Shared VRAM Executor
-
 /** The state of a command buffer the device ran, @c MTLCommandBufferStatusCompleted. */
 inline constexpr std::size_t metal_completed_k = 4;
 
@@ -830,18 +828,18 @@ struct metal_event_t {
  *  device, each allocation its own @c MTLBuffer, so a matrix grows by allocating a wider one and
  *  copying. It names the queue work is committed to, pointing at an executor's stream owner, which
  *  never moves, or the device's default queue, and the pipeline tables launches read. */
-struct metal_shared_allocator_t {
-    metal_shared_allocator_t() noexcept = default;
+struct metal_unified_allocator_t {
+    metal_unified_allocator_t() noexcept = default;
 
     /** Allocates on the Apple GPU @p device, whose context is @p context, committing to its
      *  default queue and launching through @p kernels. */
-    metal_shared_allocator_t(metal_context_t& context, int device, kernel_tables<metal_module_t>& kernels) noexcept
+    metal_unified_allocator_t(metal_context_t& context, int device, kernel_tables<metal_module_t>& kernels) noexcept
         : context_(&context), device_(device), kernels_(&kernels) {}
 
     /** Allocates on the device of an executor's @p stream and commits to its queue; a template only
      *  because that @c stream_t is declared after it. */
     template <typename stream_type_>
-    explicit metal_shared_allocator_t(stream_type_ const& stream) noexcept
+    explicit metal_unified_allocator_t(stream_type_ const& stream) noexcept
         : context_(stream.handle.context()), stream_(&stream.handle), device_(static_cast<int>(stream.ordinal)),
           kernels_(stream.kernels) {}
 
@@ -878,12 +876,12 @@ inline u32_t* metal_words(metal_buffer_t const& counters) noexcept { return rein
 /** One caller's scratch for driving an Apple index: the walks' arena, the staging of one batch,
  *  the telemetry counters, and where a deferred walk's outputs land at its @ref wait. Two contexts
  *  on one index share only the storage; one context holds one call in flight. */
-template <typename buffers_allocator_type_ = metal_shared_allocator_t>
+template <typename buffers_allocator_type_ = metal_unified_allocator_t>
 struct metal_traversal_context {
 
     /** The device, queue and pipeline tables the context submits through, an allocator because the
      *  residency-level harnesses build every context from its @c allocator_t. */
-    using allocator_t = metal_shared_allocator_t;
+    using allocator_t = metal_unified_allocator_t;
 
     /** The backend of the arena, the staging and the counters, on the stream's device. */
     using buffers_allocator_t = buffers_allocator_type_;
@@ -1065,7 +1063,7 @@ struct metal_scratch_t {
         if (contexts.size() >= contexts_count) return status_code_t::success_k;
         if (failed(contexts.reserve_exactly(contexts_count))) return status_code_t::out_of_memory_k;
         while (contexts.size() != contexts_count) {
-            traversal_context_t context {metal_shared_allocator_t {stream}};
+            traversal_context_t context {metal_unified_allocator_t {stream}};
             if (!context) return status_code_t::out_of_memory_k;
             contexts.push_back_reserved(std::move(context));
         }
@@ -1079,6 +1077,8 @@ struct metal_scratch_t {
         arena = {};
     }
 };
+
+#pragma region Shared VRAM Executor
 
 /**
  *  @brief The queues a call commits to, one per entry of the devices it was spawned over, in the
@@ -1426,12 +1426,12 @@ inline status_t reserve_scratch(metal_executor_t::stream_t& stream, std::size_t 
  *  of @ref gpu_arena_t. It grows Shared @c MTLBuffer chunks on the device, each at least twice the
  *  last, and hands out their contents, which the host and the device both read; it still serves
  *  only the executor that made it, as every vendor's arena does. */
-struct metal_device_arena_t {
+struct metal_unified_arena_t {
 
     /** Grows on the device of the executor's @p stream; a template only because that @c stream_t
      *  is declared after it. */
     template <typename stream_type_>
-    explicit metal_device_arena_t(stream_type_ const& stream) noexcept : allocator_(stream) {}
+    explicit metal_unified_arena_t(stream_type_ const& stream) noexcept : allocator_(stream) {}
 
     /** Carves @p count values from the newest chunk, opening a wider one when they do not fit, or
      *  null when the device refuses it. */
@@ -1482,7 +1482,7 @@ struct metal_device_arena_t {
     int device() const noexcept { return allocator_.device(); }
 
   private:
-    [[no_unique_address]] metal_shared_allocator_t allocator_;
+    [[no_unique_address]] metal_unified_allocator_t allocator_;
 
     /** The Shared buffers handed out since the last rewind, oldest first, each twice the last. */
     growing_buffer<metal_buffer_t> chunks_ {global_allocator};

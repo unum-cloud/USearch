@@ -16,26 +16,26 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts of shards & entries
 
 #include <functional>  // `std::hash` - the shard set's key hash
 #include <limits>      // `std::numeric_limits` - the node-ID type's sentinel
 #include <span>        // `std::span` - the caller's keys & counts
 #include <string_view> // `std::string_view` - the checkpoint paths
-#include <utility>     // `std::move`, `std::exchange`
+#include <utility>     // `std::move`, `std::exchange` - moved indexes & plans
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the shard set's words
 #include <numkong/tensor.hpp>    // `nk::matrix_span` - the merged rankings
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"             // `status_t`, `expected` - what every verb answers
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the plans' parts & the moves
 #include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator_t` - the shard table's placement
-#include "usearch/utilities/vram_apple_device.hpp" // `metal_executor_t`, `metal_traversal_context`
+#include "usearch/utilities/vram_apple_device.hpp" // `metal_executor_t` - the queues a call runs on
 #include "usearch/utilities/ram_shards.hpp"        // `shard_set` - the shard table
 #include "usearch/utilities/vram_shards.hpp"       // `stream_of` - the pairing lookup
 #include "usearch/utilities/ram_walks.hpp"         // `breadth_first_walk`, `cursor_order_t` - the cursor's walk
-#include "usearch/basic/vram_apple_index.hpp"
-#include "usearch/basic/shard_checkpoints.hpp" // `save_shards`, `load_shards`
+#include "usearch/basic/vram_apple_index.hpp"      // `refine_plan_t`, `reshard_plan_t` - one shard's plans
+#include "usearch/basic/shard_checkpoints.hpp"     // `save_shards`, `load_shards` - a checkpoint shard by shard
 
 namespace unum::usearch::basic {
 
@@ -1046,7 +1046,7 @@ struct vram_apple_indexes {
     traversal_context_t traversal_(executor_t& executor, std::size_t shard) const noexcept {
         std::size_t const stream = util::stream_of(shards_, executor, shard);
         if (stream == executor.size()) return traversal_context_t {};
-        return traversal_context_t {metal_shared_allocator_t {executor.stream(stream)}};
+        return traversal_context_t {metal_unified_allocator_t {executor.stream(stream)}};
     }
 
     /** The live shard at @p live, counted past the retired ones. */

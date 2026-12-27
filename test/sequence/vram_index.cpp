@@ -24,7 +24,7 @@
 #include <cstdio>  // `std::remove` - a reloaded checkpoint's files
 #include <cstring> // `std::memcpy`, `std::memcmp` - a query's exact distances, a gathered sequence
 
-#include <algorithm>   // `std::nth_element`
+#include <algorithm>   // `std::nth_element` - the oracle's nearest
 #include <array>       // `std::array` - the templates
 #include <limits>      // `std::numeric_limits` - the node-ID type's sentinel
 #include <memory>      // `std::unique_ptr` - a sharded index's shards
@@ -35,23 +35,23 @@
 
 #include <usearch_features.h> // `sequence_metric_compiled` - the sequence metrics a build keeps
 
-#include "usearch/sequence_index.h"
-#include "usearch/sequence/ram_index.hpp"
+#include "usearch/sequence_index.h"       // `usearch_sequence_init_vram` - the C verbs over the same index
+#include "usearch/sequence/ram_index.hpp" // `ram_index` - the index on CPUs & a value's size
 #if USEARCH_ARCH_CUDA_
-#include "usearch/sequence/vram_nvidia_metric.cuh"
-#include "usearch/basic/vram_nvidia_indexes.hpp"
+#include "usearch/sequence/vram_nvidia_metric.cuh" // `alignment_ladder` - the NVIDIA kits
+#include "usearch/basic/vram_nvidia_indexes.hpp"   // `vram_nvidia_indexes` - the sharded index
 #endif
 #if USEARCH_ARCH_ROCM_
-#include "usearch/sequence/vram_amd_metric.hip"
-#include "usearch/basic/vram_amd_indexes.hpp"
+#include "usearch/sequence/vram_amd_metric.hip" // `alignment_ladder` - the AMD kits
+#include "usearch/basic/vram_amd_indexes.hpp"   // `vram_amd_indexes` - the sharded index
 #endif
 #if USEARCH_ARCH_METAL_
-#include "usearch/sequence/vram_apple_index.hpp"
+#include "usearch/sequence/vram_apple_index.hpp" // `vram_apple_index` - the index on Apple GPUs
 #endif
 
-#include "harness.hpp"
-#include "classes.hpp"       // `gpu_class_t`, `cuda_class_k` - the class each vendor's cells run
-#include "sequence_kits.hpp" // `sequence_vram_kit`, `sequence_nvidia_fatbin`, `sequence_amd_code_object`
+#include "harness.hpp" // `run_test_case`, `expect_equal` - the cases & their checks
+#include "classes.hpp" // `gpu_class_t`, `cuda_class_k` - the class each vendor's cells run
+#include "sequence_kits.hpp" // `sequence_vram_kit`, `sequence_nvidia_fatbin`, `sequence_amd_code_object` - what a build compiles
 
 #if USEARCH_ARCH_CUDA_
 
@@ -423,12 +423,12 @@ struct apple_cells_t {
     template <usearch_sequence_metric_t metric_, typename node_id_type_>
     using index_t = vram_apple_index<sequence_vram_kit<metric_, gpu_class_t::apple_metal7_k>, node_id_type_>;
 
-    static metal_shared_allocator_t storage(executor_t& executor, int) noexcept {
-        return metal_shared_allocator_t {*executor.stream(0).handle.context(),
-                                         static_cast<int>(executor.stream(0).ordinal), *executor.stream(0).kernels};
+    static metal_unified_allocator_t storage(executor_t& executor, int) noexcept {
+        return metal_unified_allocator_t {*executor.stream(0).handle.context(),
+                                          static_cast<int>(executor.stream(0).ordinal), *executor.stream(0).kernels};
     }
-    static metal_shared_allocator_t arena(executor_t& executor) noexcept {
-        return metal_shared_allocator_t {executor.stream(0)};
+    static metal_unified_allocator_t arena(executor_t& executor) noexcept {
+        return metal_unified_allocator_t {executor.stream(0)};
     }
     inline static constexpr gpu_vendor_t vendor_k = gpu_vendor_t::apple_k;
 

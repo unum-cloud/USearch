@@ -125,11 +125,11 @@ expected<reshard_report_t> reshard(std::span<indexes_type_* const> sources, std:
  *
  *  @tparam wait_type_ What a reader spanning the shards waits through while a commit is in flight.
  */
-template <                                        //
-    typename key_type_ = uuid128_t,               //
-    nk_dtype_t vector_dtype_ = nk_i8_k,           //
-    nk_capability_t capability_ = nk_cap_metal_k, //
-    typename wait_type_ = dummy_waiter_t,         //
+template <                                //
+    typename key_type_,                   //
+    nk_dtype_t vector_dtype_,             //
+    nk_capability_t capability_,          //
+    typename wait_type_ = dummy_waiter_t, //
     typename key_hash_type_ = std::hash<key_type_>>
 struct vram_apple_indexes {
     template <typename indexes_type_>
@@ -143,8 +143,8 @@ struct vram_apple_indexes {
     using cursor_t = vram_apple_indexes_cursor<vram_apple_indexes>;
 
     /** The shard type - geometry parameters in the shard's own order, so the two never disagree. */
-    using index_t = vram_apple_index<vector_dtype_, capability_, wait_type_, metal_shared_allocator_t,
-                                     metal_shared_allocator_t, metal_shared_allocator_t, key_type_, key_hash_type_>;
+    using index_t = vram_apple_index<vector_dtype_, capability_, wait_type_, metal_unified_allocator_t,
+                                     metal_unified_allocator_t, metal_unified_allocator_t, key_type_, key_hash_type_>;
 
     /** The caller-visible identity of every entry, which each shard files beside its own nodes. */
     using key_t = key_type_;
@@ -2244,7 +2244,7 @@ struct vram_apple_indexes {
             if (failed(traversals.reserve_exactly(shards.size()))) return status_code_t::out_of_memory_k;
             for (std::size_t shard = 0; shard != shards.size(); ++shard) {
                 traversals.push_back_reserved(traversal_context_t {
-                    metal_shared_allocator_t {executor.stream(util::stream_of(shards, executor, shard))}});
+                    metal_unified_allocator_t {executor.stream(util::stream_of(shards, executor, shard))}});
                 if (!traversals.back()) return status_code_t::out_of_memory_k;
             }
             return status_code_t::success_k;
@@ -2560,8 +2560,8 @@ struct vram_apple_indexes {
     /** One unreserved shard placed on the device of @p stream; null when the allocation fails. */
     index_ptr_t build_(typename executor_t::stream_t const& stream) const noexcept {
         // Storage commits to no queue of its own, so it outlives the executor that placed it.
-        metal_shared_allocator_t const allocator {*stream.handle.context(), static_cast<int>(stream.ordinal),
-                                                  *stream.kernels};
+        metal_unified_allocator_t const allocator {*stream.handle.context(), static_cast<int>(stream.ordinal),
+                                                   *stream.kernels};
         return allocate_unique<index_t>(forkunion_allocator_t {}, kernel(), geometry_, allocator, allocator,
                                         shards_.allocator());
     }

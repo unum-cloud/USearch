@@ -296,15 +296,15 @@ enum class metal_output_t : bool { distances_k, products_k };
  *  the widest register rung take the arena frontier, as on NVIDIA and AMD.
  *  A batch waits through @p wait_type_ for the batches before it to publish.
  */
-template <                                                          //
-    nk_dtype_t vector_dtype_ = nk_i8_k,                             //
-    nk_capability_t capability_ = nk_cap_metal_k,                   //
-    typename wait_type_ = dummy_waiter_t,                           //
-    typename vectors_allocator_type_ = metal_shared_allocator_t,    //
-    typename neighbors_allocator_type_ = metal_shared_allocator_t,  //
-    typename traversals_allocator_type_ = metal_shared_allocator_t, //
-    typename key_type_ = uuid128_t,                                 //
-    typename key_hash_type_ = std::hash<key_type_>                  //
+template <                                                           //
+    nk_dtype_t vector_dtype_,                                        //
+    nk_capability_t capability_,                                     //
+    typename wait_type_ = dummy_waiter_t,                            //
+    typename vectors_allocator_type_ = metal_unified_allocator_t,    //
+    typename neighbors_allocator_type_ = metal_unified_allocator_t,  //
+    typename traversals_allocator_type_ = metal_unified_allocator_t, //
+    typename key_type_ = uuid128_t,                                  //
+    typename key_hash_type_ = std::hash<key_type_>                   //
     >
 struct vram_apple_index {
 

@@ -14,12 +14,12 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 #include <cstdio>  // `std::snprintf` - the source's prelude
-#include <cstring> // `std::memcpy`, `std::memset`
+#include <cstring> // `std::memcpy`, `std::memset` - staged inputs, cleared counters
 
 #include <array>      // `std::array` - a health check's entries per depth
-#include <bit>        // `std::bit_ceil`, `std::bit_floor`, `std::has_single_bit`, `std::popcount`
+#include <bit>        // `std::bit_floor`, `std::has_single_bit`, `std::popcount` - warps, degrees & reach
 #include <concepts>   // `std::same_as` - the sharded index takes 32-bit shards
 #include <functional> // `std::hash` - the key map's default hash
 #include <limits>     // `std::numeric_limits` - the node-ID type's sentinel
@@ -31,18 +31,18 @@
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the records hold the kernel kind
 #include <numkong/tensor.hpp>     // `nk::matrix_span` - the outputs of a search
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - the source and the plans' host columns
-#include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator_t` - the host keys' placement
-#include "usearch/utilities/ram_sorts.hpp"         // `order_by_neighborhood`, `split_wide_neighborhoods`
-#include "usearch/utilities/ram_tables.hpp"        // `keyed_nodes` - every node's key and every key's nodes
+#include "usearch/utilities/types.hpp"       // `status_t`, `phase_t`, `expected` - what the verbs & plans answer
+#include "usearch/utilities/ram_buffers.hpp" // `growing_buffer` - the source and the plans' host columns
+#include "usearch/utilities/ram_device.hpp"  // `forkunion_allocator_t` - the host keys' placement
+#include "usearch/utilities/ram_sorts.hpp"   // `order_by_neighborhood`, `split_wide_neighborhoods` - a round's barriers
+#include "usearch/utilities/ram_tables.hpp"  // `keyed_nodes` - every node's key and every key's nodes
 #include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_saved_columns` - a load's saved columns
-#include "usearch/utilities/vram_apple_device.hpp" // `metal_traversal_context`, `metal_launch_t`
+#include "usearch/utilities/vram_apple_device.hpp" // `metal_traversal_context`, `metal_launch_t` - the command buffers
 #include "usearch/utilities/vram_device.hpp"       // `vram_kernel_t` - the kernels a rung names
-#include "usearch/utilities/vram_walks.hpp"        // `gpu_arena_shape_t`, `gpu_candidate_slots`
+#include "usearch/utilities/vram_walks.hpp"        // `gpu_arena_shape_t`, `gpu_candidate_slots` - a walk's sizes
 #include "usearch/utilities/vram_apple_shared.hpp" // `metal_counter_t`, `metal_extent_t` - read first
-#include "usearch/basic/vram_apple_index.metal"    // `metal_basic_arguments_t` & the launch words alone, on a host
-#include "usearch/basic/ram_index.hpp"             // `columns`, `columns_extents_t`, `refine_report_t`
+#include "usearch/basic/vram_apple_index.metal"    // `metal_basic_arguments_t` - the launch words alone, on a host
+#include "usearch/basic/ram_index.hpp"             // `columns`, `refine_report_t` - stored values & a round's report
 
 namespace unum::usearch::basic {
 using namespace unum::usearch::utilities;
@@ -243,7 +243,7 @@ struct metal_ragged_storage {
  */
 template <typename node_id_type_>
 struct metal_load_step {
-    using traversal_context_t = metal_traversal_context<metal_shared_allocator_t>;
+    using traversal_context_t = metal_traversal_context<metal_unified_allocator_t>;
 
     /** The scalars the kits' load kernels read: @c first_id and @c count name the run. */
     metal_basic_arguments_t arguments {};
@@ -331,7 +331,7 @@ struct metal_load_step {
  *  rows of their own, as the kits' sketch kernel reads them. */
 template <typename node_id_type_>
 struct metal_sketch_step {
-    using traversal_context_t = metal_traversal_context<metal_shared_allocator_t>;
+    using traversal_context_t = metal_traversal_context<metal_unified_allocator_t>;
 
     /** The scalars the kits' sketch kernel reads: @c first_id and @c count name the batch, the
      *  bytes of every sketch, and a search's @c queries_count, zero for an insert. */
@@ -441,7 +441,7 @@ concept a_kit_set_with_block_warps = requires { kits_type_::block_warps_k; };
 template <typename node_id_type_, typename kits_type_, typename key_type_ = uuid128_t,
           typename key_hash_type_ = std::hash<key_type_>>
 struct vram_apple_graph {
-    using traversal_context_t = metal_traversal_context<metal_shared_allocator_t>;
+    using traversal_context_t = metal_traversal_context<metal_unified_allocator_t>;
     using node_id_t = node_id_type_;
 
     /** Neighbor rows another graph hands @ref adopt_links, in memory host and device share. */
@@ -487,7 +487,7 @@ struct vram_apple_graph {
     /** Pins the graph to the storage allocator's device, its kits scoring under @p kernel where
      *  they cover several metrics, and keeps its host keys and key map on @p keys_allocator; the
      *  first @c reserve freezes the rest. */
-    explicit vram_apple_graph(nk_kernel_kind_t kernel, metal_shared_allocator_t const& allocator = {},
+    explicit vram_apple_graph(nk_kernel_kind_t kernel, metal_unified_allocator_t const& allocator = {},
                               forkunion_allocator_t const& keys_allocator = {}) noexcept
         : allocator_ {allocator}, kernel_ {kernel}, keyed_(keys_allocator) {
         device_.ordinal = allocator.device();
@@ -2640,7 +2640,7 @@ struct vram_apple_graph {
         load_plan_t() noexcept = default;
 
         /** A plan whose kits' load kernels ride a context of its own over @p allocator 's queue. */
-        explicit load_plan_t(metal_shared_allocator_t const& allocator) noexcept : context_(allocator) {}
+        explicit load_plan_t(metal_unified_allocator_t const& allocator) noexcept : context_(allocator) {}
         load_plan_t(load_plan_t&& other) noexcept
             : base(other.base), entries(std::exchange(other.entries, 0)), saved_(other.saved_),
               stored_offsets_(std::move(other.stored_offsets_)), context_(std::move(other.context_)),
@@ -4239,7 +4239,7 @@ struct vram_apple_graph {
 
     /** The storage backend and the pinned device: its ordinal from the allocator at construction,
      *  the remaining specs at the first @c reserve. */
-    metal_shared_allocator_t allocator_;
+    [[no_unique_address]] metal_unified_allocator_t allocator_;
     metal_device_specs_t device_;
 
     /** The metric the kits score under, fixed at construction. */

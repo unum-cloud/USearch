@@ -13,7 +13,7 @@
  *  submits it there and answers a @c Deferred. A verb fills one call record and opens its result
  *  as the slot the library writes into, so the same body serves every completion.
  */
-#include "lib.h"
+#include "lib.h" // `usearch_py_call_open`, `usearch_py_size_from_object` - calls & their arguments
 
 #pragma region Handles
 
@@ -684,7 +684,8 @@ static PyObject* SequenceIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* SequenceIndex_get_counter(SequenceIndex* self, void* closure) {
     usearch_sequence_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    return PyLong_FromSize_t(*(size_t const*)((char const*)&description + (size_t)closure));
+    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    return PyLong_FromSize_t(*counter);
 }
 
 static PyObject* SequenceIndex_get_cpu_class(SequenceIndex* self, void* closure) {

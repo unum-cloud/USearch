@@ -21,19 +21,19 @@
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the scan totals
 
-#include "usearch/sequence/ram_index.hpp"
+#include "usearch/sequence/ram_index.hpp" // `ram_index` - the index on CPUs
 #if USEARCH_ARCH_CUDA_
-#include "usearch/sequence/vram_nvidia_metric.cuh"
+#include "usearch/sequence/vram_nvidia_metric.cuh" // `alignment_ladder` - the NVIDIA kits
 #endif
 #if USEARCH_ARCH_METAL_
-#include "usearch/sequence/vram_apple_index.hpp"
+#include "usearch/sequence/vram_apple_index.hpp" // `vram_apple_index` - the index on Apple GPUs
 #endif
 #if USEARCH_ARCH_ROCM_
-#include "usearch/sequence/vram_amd_metric.hip"
+#include "usearch/sequence/vram_amd_metric.hip" // `alignment_ladder` - the AMD kits
 #endif
 
-#include "sequence_kits.hpp"         // `sequence_vram_kit`, `sequence_nvidia_fatbin`, `sequence_amd_code_object`
-#include "basic_specializations.cuh" // the basic variants, `lib.hpp` under them
+#include "sequence_kits.hpp" // `sequence_vram_kit`, `sequence_nvidia_fatbin`, `sequence_amd_code_object` - what a build compiles
+#include "basic_specializations.cuh" // `basic_sample_inputs_t` - the basic variants, `lib.hpp` under them
 
 #pragma region Sequence Variants
 
@@ -855,7 +855,7 @@ struct sequence_vram_apple_build {
         if (!context) return {};
         util::allocated_pointer<face_t, util::forkunion_allocator_t> face = util::allocate_unique<face_t>(
             util::forkunion_allocator_t {},
-            util::metal_shared_allocator_t {*context, device, gpu_runtime().metal_kernels});
+            util::metal_unified_allocator_t {*context, device, gpu_runtime().metal_kernels});
         auto const [parameters, parameters_status] = parameters_of(
             std::type_identity<typename face_t::canonical_parameters_t> {}, *geometry, *costs);
         if (face && (failed(parameters_status) || failed(face->canonical_parameters(parameters)) ||

@@ -20,7 +20,7 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 #include <cstring> // `std::memcpy` - the parameters and the sketch tables into their buffers
 
 #include <limits>      // `std::numeric_limits` - a length no `u32_t` states
@@ -32,13 +32,13 @@
 #include <stringzilla/metal.h>        // `sz_metal_prelude_source` - the prelude every StringZilla Metal source requires
 #include <stringzilla/ngrams/metal.h> // `sz_ngrams_source_metal` - the n-gram helpers the kits call
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"       // `status_t`, `expected`, `score_role_t` - what every verb answers
 #include "usearch/utilities/ram_buffers.hpp" // `growing_buffer` - the widths the host members read
-#include "usearch/sequence/ram_metric.hpp"   // `alignment_costs_t`, `window_parameters_t`, `spectrum_view_t`
+#include "usearch/sequence/ram_metric.hpp"   // `alignment_costs_t`, `window_parameters_t` - what a metric reads
 #include "usearch/sequence/ram_index.hpp"    // `vram_stored_bytes`, `vram_stored_sequence` - a tape value's layout
-#include "usearch/utilities/vram_apple_shared.hpp"
-#include "usearch/sequence/vram_apple_metric.metal" // the kits' rungs and alignment stripes alone, on a host
-#include "usearch/basic/vram_apple_index.hpp"
+#include "usearch/utilities/vram_apple_shared.hpp"  // `metal_simdgroup_width_k` - a warp's lanes
+#include "usearch/sequence/vram_apple_metric.metal" // `metal_window_table_bytes` - the sizes alone, on a host
+#include "usearch/basic/vram_apple_index.hpp"       // `vram_apple_graph` - the graph under the values
 
 namespace unum::usearch::sequence {
 using namespace unum::usearch::utilities;
@@ -515,7 +515,7 @@ struct vram_apple_index {
     inline static constexpr synchronization_t synchronization_ceiling_k = graph_t::synchronization_ceiling_k;
 
     /** Pins the index to the allocator's device; no sequence kind has a NumKong kind. */
-    explicit vram_apple_index(metal_shared_allocator_t const& allocator = {}) noexcept
+    explicit vram_apple_index(metal_unified_allocator_t const& allocator = {}) noexcept
         : graph_(nk_kernel_unknown_k, allocator) {}
 
     /**

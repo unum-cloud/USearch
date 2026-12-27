@@ -6,13 +6,14 @@
  *      rung cases and the attend case over the Apple index and the basic modalities' cases.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
-#include <fmt/format.h>
+
+#include <fmt/format.h> // `fmt::println` - what a case measured
 
 #include <usearch_features.h> // `sequence_metrics_compiled_k` & kin - the members a build keeps
 
-#include "vram_index.cuh"
-#include "vram_indexes.cuh"
-#include "verb_shapes.hpp"
+#include "vram_index.cuh"   // `dense_expect_vram_attend` - one shard's scenarios
+#include "vram_indexes.cuh" // `run_vram_indexes_cases` - the sharded scenarios
+#include "verb_shapes.hpp"  // `a_dense_shard_searcher` - the verbs' shapes
 
 namespace unum::usearch::test::dense {
 
@@ -37,7 +38,7 @@ void test_dense_vram_attend(u64_t seed, metal_executor_t& executor) {
     auto make_index = [&](allocation_ledger_t& ledger, nk_kernel_kind_t kernel, typename index_t::geometry_t geometry) {
         counting_metal_allocator_t const allocator {
             ledger,
-            metal_shared_allocator_t {*stream.handle.context(), static_cast<int>(stream.ordinal), *stream.kernels}};
+            metal_unified_allocator_t {*stream.handle.context(), static_cast<int>(stream.ordinal), *stream.kernels}};
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(kernel, geometry, allocator, allocator));
     };
     typename index_t::traversal_context_t context = cell_t {stream}.context();

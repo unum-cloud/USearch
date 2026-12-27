@@ -17,7 +17,7 @@
  *  the thread state; the predicate, progress and value-lookup callbacks re-enter Python from the
  *  library's own threads, so their trampolines take the GIL back for each report.
  */
-#include "lib.h"
+#include "lib.h" // `usearch_py_call_open`, `usearch_py_size_from_object` - calls & their arguments
 
 #pragma region Handles
 
@@ -770,7 +770,8 @@ static PyObject* DenseIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* DenseIndex_get_counter(DenseIndex* self, void* closure) {
     usearch_dense_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    return PyLong_FromSize_t(*(size_t const*)((char const*)&description + (size_t)closure));
+    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    return PyLong_FromSize_t(*counter);
 }
 
 static char const doc_DenseIndex_capacity[] =

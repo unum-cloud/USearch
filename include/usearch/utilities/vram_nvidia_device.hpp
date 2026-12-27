@@ -28,25 +28,25 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
-#include <cstdint> // `std::uintptr_t` for device-pointer casts
+#include <cstddef> // `std::size_t` - byte counts
+#include <cstdint> // `std::uintptr_t` - device pointers as integers
 
 #include <bitset>      // `std::bitset` - the devices a range maps its slabs for
-#include <memory>      // `std::unique_ptr` for owned device allocations
+#include <memory>      // `std::unique_ptr` - owned device allocations
 #include <mutex>       // `std::lock_guard` - the pinned slots' hold
 #include <span>        // `std::span` - the device list an executor opens over, a fatbin's bytes
 #include <type_traits> // `std::is_trivially_copyable_v` - a launch's arguments travel as bytes
-#include <utility>     // `std::move`, `std::exchange`, `std::swap`
+#include <utility>     // `std::move`, `std::exchange`, `std::swap` - moved owners
 
 #include <forkunion/atomics.hpp>  // `fu::standard_atomic_ref` - the mapped and committed byte counts
 #include <forkunion/locks.hpp>    // `fu::spin_mutex_t`, `fu::fair_mutex_t` - the pinned slots, the kernel tables
-#include <forkunion/topology.hpp> // `fu::volume_ram` - the managed storage's host-memory budget
-#include <forkunion/types.hpp>    // `fu::round_up_to_multiple`
+#include <forkunion/topology.hpp> // `fu::volume_ram` - the unified storage's host-memory budget
+#include <forkunion/types.hpp>    // `fu::round_up_to_multiple` - an arena's growth
 
 #include "usearch/utilities/blocking_files.hpp" // `shared_library_t` - the driver opened at load
 #include "usearch/utilities/ram_buffers.hpp"    // `growing_buffer` - an executor's table of contexts
 #include "usearch/utilities/ram_device.hpp" // `forkunion_allocator_t`, `fu_memory_domain_id_of_pci` - pinned placement
-#include "usearch/utilities/types.hpp"      // `gpu_device_t`, `gpu_devices_capacity_k`
+#include "usearch/utilities/types.hpp"      // `gpu_device_t`, `gpu_devices_capacity_k` - the GPUs a machine lists
 
 namespace unum::usearch::utilities {
 
@@ -87,7 +87,7 @@ enum cuda_device_attribute_t : int {
  *  for. */
 inline constexpr int cuda_function_dynamic_shared_bytes_k = 8;
 
-/** The @c CUmem_advise values USearch gives managed memory. */
+/** The @c CUmem_advise values USearch gives unified memory. */
 enum cuda_memory_advice_t : int {
     cuda_advise_read_mostly_k = 1,
     cuda_advise_preferred_location_k = 3,
@@ -803,7 +803,7 @@ enum class cuda_address_space_t : u32_t {
     device_k,
 
     /** Unified memory; migratable, host- and device-visible. */
-    managed_k,
+    unified_k,
 
     /** Page-locked host memory; the DMA source & sink for staging. */
     host_pinned_k,
@@ -1027,12 +1027,12 @@ struct cuda_virtual_memory_allocator {
 /** Unified-memory flat storage backend: one @c cuMemAllocManaged reservation for the whole ceiling,
  *  preferring the device and oversubscribable past VRAM. */
 template <typename value_type_ = byte_t>
-struct cuda_managed_allocator {
+struct cuda_unified_allocator {
     using value_type = value_type_;
-    inline static constexpr cuda_address_space_t address_space_k = cuda_address_space_t::managed_k;
+    inline static constexpr cuda_address_space_t address_space_k = cuda_address_space_t::unified_k;
     template <typename other_>
     struct rebind {
-        using other = cuda_managed_allocator<other_>;
+        using other = cuda_unified_allocator<other_>;
     };
 
     cuda_api_t const* api_ = nullptr;
@@ -1041,21 +1041,21 @@ struct cuda_managed_allocator {
     std::size_t committed_bytes_ = 0; // ? Released by the one grower, acquired by any reader
     int device_ = 0;
 
-    cuda_managed_allocator() = default;
+    cuda_unified_allocator() = default;
 
     /** Names the GPU the future reservation prefers, through @p api - placement only, no driver
      *  call. */
-    explicit cuda_managed_allocator(cuda_api_t const& api, int device) noexcept : api_(&api), device_(device) {}
+    explicit cuda_unified_allocator(cuda_api_t const& api, int device) noexcept : api_(&api), device_(device) {}
 
     /** Copies the placement configuration only, never a live reservation. */
-    cuda_managed_allocator(cuda_managed_allocator const& other) noexcept : api_(other.api_), device_(other.device_) {}
+    cuda_unified_allocator(cuda_unified_allocator const& other) noexcept : api_(other.api_), device_(other.device_) {}
     template <typename other_>
-    cuda_managed_allocator(cuda_managed_allocator<other_> const& other) noexcept
+    cuda_unified_allocator(cuda_unified_allocator<other_> const& other) noexcept
         : api_(other.api_), device_(other.device_) {}
-    cuda_managed_allocator& operator=(cuda_managed_allocator const&) = delete;
-    ~cuda_managed_allocator() noexcept { release(); }
+    cuda_unified_allocator& operator=(cuda_unified_allocator const&) = delete;
+    ~cuda_unified_allocator() noexcept { release(); }
 
-    /** Reserves @p virtual_address_bytes of managed memory, advised to prefer the device named at
+    /** Reserves @p virtual_address_bytes of unified memory, advised to prefer the device named at
      *  construction and to stay reachable from the host. */
     status_t reserve_range(std::size_t virtual_address_bytes) noexcept {
         virtual_address_bytes_ = virtual_address_bytes;
@@ -1072,7 +1072,7 @@ struct cuda_managed_allocator {
     }
 
     /**
-     *  Zeroes managed pages until at least @p bytes are usable, which also commits their residency.
+     *  @brief Zeroes unified pages until at least @p bytes are usable, committing their residency.
      *
      *  @par Statuses:
      *  - @c overflow_k The @p bytes pass the reserved range.
@@ -1080,7 +1080,7 @@ struct cuda_managed_allocator {
     status_t commit(std::size_t bytes) noexcept {
         if (bytes > virtual_address_bytes_) return status_code_t::overflow_k;
         if (bytes <= committed_bytes_) return status_code_t::success_k;
-        // Managed pages arrive unzeroed, unlike slabs; zeroing the fresh range also commits its
+        // Unified pages arrive unzeroed, unlike slabs; zeroing the fresh range also commits its
         // residency.
         if (api_->fill(cuda_address(reinterpret_cast<byte_t*>(base_) + committed_bytes_), 0,
                        bytes - committed_bytes_) != cuda_success_k)
@@ -1097,7 +1097,7 @@ struct cuda_managed_allocator {
     int device() const noexcept { return device_; }
     cuda_api_t const& api() const noexcept { return *api_; }
 
-    /** The reservation ceiling: half the host RAM, since managed reservations are real
+    /** The reservation ceiling: half the host RAM, since unified reservations are real
      *  allocations; only this backend consults the topology. */
     static std::size_t budget_bytes() noexcept { return fu::volume_ram() / 2; }
 
@@ -2041,8 +2041,8 @@ struct cuda_traversal_context {
     }
 };
 
-static_assert(a_cuda_reservable_allocator<cuda_managed_allocator<byte_t>>,
-              "Managed memory backs flat matrices where VRAM cannot be reserved");
+static_assert(a_cuda_reservable_allocator<cuda_unified_allocator<byte_t>>,
+              "Unified memory backs flat matrices where VRAM cannot be reserved");
 static_assert(a_cuda_allocator<cuda_device_allocator_t>, "Device buffers place their bytes through this allocator");
 static_assert(a_cuda_allocator<cuda_arena_allocator_t>, "Stream scratch carves its bytes through this allocator");
 static_assert(a_cuda_allocator<cuda_pinned_allocator_t>,

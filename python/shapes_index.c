@@ -16,7 +16,7 @@
  *  submits it there and answers a @c Deferred. A verb fills one call record and opens its result
  *  as the slot the library writes into, so the same body serves every completion.
  */
-#include "lib.h"
+#include "lib.h" // `usearch_py_call_open`, `usearch_py_size_from_object` - calls & their arguments
 
 #pragma region Handles
 
@@ -166,7 +166,8 @@ static int shapes_from_object(PyObject* object, usearch_executor_t executor, use
             goto failed;
         }
         for (size_t row = 0; row != points.rows; ++row)
-            memcpy(bytes + (begin + row) * row_bytes, (uint8_t const*)points.data + row * points.stride, row_bytes);
+            memcpy(bytes + (begin + row) * row_bytes, usearch_advance_bytes_const_(points.data, row * points.stride),
+                   row_bytes);
         offsets[position + 1] = begin + points.rows;
         usearch_py_buffer_release(&backing);
     }
@@ -620,7 +621,8 @@ static PyObject* ShapesIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* ShapesIndex_get_counter(ShapesIndex* self, void* closure) {
     usearch_shapes_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    return PyLong_FromSize_t(*(size_t const*)((char const*)&description + (size_t)closure));
+    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    return PyLong_FromSize_t(*counter);
 }
 
 static PyObject* ShapesIndex_get_cpu_class(ShapesIndex* self, void* closure) {

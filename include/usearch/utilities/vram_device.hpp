@@ -18,7 +18,7 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - byte counts & ordinals
 #include <cstdint> // `std::uintptr_t` - a stream's addresses
 #include <cstdio>  // `std::snprintf` - a kernel symbol's digits
 #include <cstring> // `std::strlen` - a name's length prefix in a kernel symbol
@@ -32,10 +32,10 @@
 
 #include <numkong/types.h> // `nk_dtype_t` - a kernel symbol's dtype argument
 
-#include "usearch/utilities/types.hpp"              // `gpu_device_t`
-#include "usearch/utilities/vram_amd_device.hpp"    // `list_amd_gpu_devices`, `hip_executor_t`
-#include "usearch/utilities/vram_apple_device.hpp"  // `list_apple_gpu_devices`, `metal_executor_t`
-#include "usearch/utilities/vram_nvidia_device.hpp" // `list_nvidia_gpu_devices`, `cuda_executor_t`
+#include "usearch/utilities/types.hpp"              // `gpu_device_t` - one listed GPU
+#include "usearch/utilities/vram_amd_device.hpp"    // `hip_executor_t`, `hip_device_arena_t` - the AMD alternatives
+#include "usearch/utilities/vram_apple_device.hpp"  // `metal_executor_t`, `metal_unified_arena_t` - Apple's
+#include "usearch/utilities/vram_nvidia_device.hpp" // `cuda_executor_t`, `cuda_device_arena_t` - NVIDIA's
 
 namespace unum::usearch::utilities {
 
@@ -189,25 +189,25 @@ std::size_t stream_on(executor_type_ const& executor, std::size_t ordinal) noexc
 
 /** The device arena each vendor's executor places a C-layer call's outputs in. */
 template <a_gpu_executor executor_type_>
-struct gpu_device_arena_of;
+struct gpu_arena_of;
 template <>
-struct gpu_device_arena_of<cuda_executor_t> {
+struct gpu_arena_of<cuda_executor_t> {
     using type = cuda_device_arena_t;
 };
 template <>
-struct gpu_device_arena_of<hip_executor_t> {
+struct gpu_arena_of<hip_executor_t> {
     using type = hip_device_arena_t;
 };
 template <>
-struct gpu_device_arena_of<metal_executor_t> {
-    using type = metal_device_arena_t;
+struct gpu_arena_of<metal_executor_t> {
+    using type = metal_unified_arena_t;
 };
 
 /** Device memory a C-layer call writes its outputs to, on the vendor and first stream of the
  *  executor it was made for, or none for host-resident calls; it serves calls on that executor
  *  alone, and dies before it. */
 struct gpu_arena_t {
-    std::variant<std::monostate, cuda_device_arena_t, hip_device_arena_t, metal_device_arena_t> arena;
+    std::variant<std::monostate, cuda_device_arena_t, hip_device_arena_t, metal_unified_arena_t> arena;
 
     /** Places the arena on @p executor 's vendor and first stream; none for no GPU. */
     static gpu_arena_t on(gpu_executor_t& executor) noexcept {
@@ -215,7 +215,7 @@ struct gpu_arena_t {
         std::visit(
             [&]<typename executor_type_>(executor_type_& typed) noexcept {
                 if constexpr (!std::is_same_v<executor_type_, std::monostate>)
-                    placed.arena.template emplace<typename gpu_device_arena_of<executor_type_>::type>(typed.stream(0));
+                    placed.arena.template emplace<typename gpu_arena_of<executor_type_>::type>(typed.stream(0));
             },
             executor);
         return placed;

@@ -15,10 +15,10 @@
  *  an index without a NumPy round-trip. The fallback synthesizes a @c Py_buffer over storage the
  *  caller already owns, so neither path allocates.
  */
-#include "lib.h"
+#include "lib.h" // `usearch_py_raise`, `usearch_py_size_getter` - errors & the reports' fields
 
-#include "dlpack.h"            // the official header, vendored byte-identical in every engine
-#include "usearch/arrow_abi.h" // Arrow's C data, device and stream interfaces, vendored alike
+#include "dlpack.h" // `DLManagedTensorVersioned` - the official header, vendored byte-identical in every engine
+#include "usearch/arrow_abi.h" // `ArrowArray`, `ArrowDeviceArray` - Arrow's C interfaces, vendored alike
 
 #pragma region Failures
 
@@ -1133,7 +1133,7 @@ static int buffer_via_dlpack(PyObject* object, usearch_executor_t executor, usea
 
     Py_buffer* const buffer = &backing->buffer;
     memset(buffer, 0, sizeof(*buffer));
-    buffer->buf = (char*)tensor->data + tensor->byte_offset;
+    buffer->buf = usearch_advance_bytes_(tensor->data, tensor->byte_offset);
     buffer->readonly = (flags & DLPACK_FLAG_BITMASK_READ_ONLY) != 0;
     buffer->itemsize = item_bytes;
     buffer->format = kind != usearch_scalar_unknown_k ? (char*)usearch_scalar_name(kind) : NULL;
@@ -1608,7 +1608,7 @@ static int keys_from_arrow_integers(struct ArrowArray const* chunk, char const* 
     Py_ssize_t shape = (Py_ssize_t)chunk->length;
     Py_buffer buffer = {0};
     buffer.itemsize = (Py_ssize_t)(1u << (kind / 2));
-    buffer.buf = (char*)chunk->buffers[1] + chunk->offset * buffer.itemsize;
+    buffer.buf = usearch_advance_bytes_((void*)chunk->buffers[1], chunk->offset * buffer.itemsize);
     buffer.ndim = 1;
     buffer.shape = &shape;
     buffer.format = (char*)spelled;
@@ -1791,10 +1791,6 @@ PyObject* usearch_py_struct_sequence_steal(PyTypeObject* type, PyObject** fields
     }
     for (Py_ssize_t field = 0; field != count; ++field) PyStructSequence_SET_ITEM(result, field, fields[field]);
     return result;
-}
-
-PyObject* usearch_py_size_getter(PyObject* self, void* closure) {
-    return PyLong_FromSize_t(*(size_t const*)((char const*)self + (size_t)closure));
 }
 
 static char const doc_DenseReachability[] = //
@@ -2075,6 +2071,11 @@ int usearch_py_class_from_object(PyObject* object, char const* field, usearch_py
 
 PyObject* usearch_py_class_to_object(usearch_py_enum_t const* classes, int value) {
     return value ? usearch_py_enum_to_object(classes, value) : Py_NewRef(Py_None);
+}
+
+PyObject* usearch_py_size_getter(PyObject* self, void* closure) {
+    size_t const* const field = usearch_advance_bytes_const_(self, (size_t)closure);
+    return PyLong_FromSize_t(*field);
 }
 
 int usearch_py_checkpoint_from_object(PyObject* object, usearch_py_buffer_backing_t* backing) {

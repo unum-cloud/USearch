@@ -16,7 +16,7 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 
 #include <limits>      // `std::numeric_limits` - a scratch size past 64 bits saturates
 #include <span>        // `std::span` - a batch's offsets and a reshard's sources and targets
@@ -24,13 +24,13 @@
 
 #include <numkong/capabilities.h> // `nk_kernel_chamfers_packed_k` & kin - the metric the kit scores under
 #include <numkong/types.hpp>      // `nk::a_shapes_dtype` - the scalars a kit stores
-#include <numkong/shapes/metal.h> // `nk_shapes_source_metal_` and every family's simdgroup scratch bytes
+#include <numkong/shapes/metal.h> // `nk_shapes_source_metal_` - every family's kernels & scratch bytes
 
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"            // `status_t`, `expected`, `score_role_t` - what every verb answers
 #include "usearch/shapes/ram_metric.hpp"          // `shapes_ladder` - the serial kit packing a load's clouds
 #include "usearch/shapes/ram_index.hpp"           // `codec` - a pack's cloud in and out
-#include "usearch/shapes/vram_apple_metric.metal" // the widest chain and a superposition's scratch alone, on a host
-#include "usearch/basic/vram_apple_index.hpp"
+#include "usearch/shapes/vram_apple_metric.metal" // `metal_superposition_scratch_bytes` - the sizes alone, on a host
+#include "usearch/basic/vram_apple_index.hpp"     // `vram_apple_graph` - the graph under the values
 
 namespace unum::usearch::shapes {
 using namespace unum::usearch::utilities;
@@ -258,7 +258,7 @@ struct vram_apple_index {
      *  by: @c nk_kernel_chamfers_packed_k or @c nk_kernel_hausdorffs_packed_k for Chamfer's, else
      *  @c nk_kernel_wassersteinprocrustes_packed_k, @c nk_kernel_gromovwassersteins_packed_k or
      *  @c nk_kernel_warpingprocrustes_packed_k, or @c nk_kernel_superposition_k under a scale. */
-    explicit vram_apple_index(nk_kernel_kind_t kernel, metal_shared_allocator_t const& allocator = {}) noexcept
+    explicit vram_apple_index(nk_kernel_kind_t kernel, metal_unified_allocator_t const& allocator = {}) noexcept
         : graph_(kernel, allocator) {
         graph_.kits().kernel_ = kernel;
     }

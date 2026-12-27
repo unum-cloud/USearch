@@ -64,21 +64,21 @@
  *  that encoding of a number below @c 2^64, so it parks in the low eight bytes with the rest
  *  zeroed, exactly as the ABI describes.
  */
-#include <math.h>   // `NAN`
-#include <stdlib.h> // `malloc`, `realloc`, `free`
-#include <string.h> // `memcpy`, `memset`, `strlen`, `strcmp`
+#include <math.h>   // `NAN` - a missing value
+#include <stdlib.h> // `malloc`, `realloc`, `free` - a call's records
+#include <string.h> // `memcpy`, `memset`, `strlen` - copied rows & names
 
-#include <stdint.h> // `int32_t`, `intptr_t`, `uint8_t`
+#include <stdint.h> // `int32_t`, `intptr_t`, `uint8_t` - keys & bytes
 
-#include <WolframIOLibraryFunctions.h>
-#include <WolframLibrary.h>
-#include <WolframNumericArrayLibrary.h>
+#include <WolframIOLibraryFunctions.h>  // `DataStore` - what an answer returns in
+#include <WolframLibrary.h>             // `WolframLibraryData`, `mint` - the kernel's callbacks & integers
+#include <WolframNumericArrayLibrary.h> // `MNumericArray` - packed arrays of any scalar
 
-#include "usearch/dense_index.h"
-#include "usearch/geospatial_index.h"
-#include "usearch/sequence_index.h"
-#include "usearch/shapes_index.h"
-#include "usearch/types.h"
+#include "usearch/dense_index.h"      // `usearch_dense_init_ram` - the dense verbs
+#include "usearch/geospatial_index.h" // `usearch_geospatial_init_ram` - the geospatial verbs
+#include "usearch/sequence_index.h"   // `usearch_sequence_init_ram` - the sequence verbs
+#include "usearch/shapes_index.h"     // `usearch_shapes_init_ram` - the shapes verbs
+#include "usearch/types.h"            // `usearch_arena_describe`, `usearch_outcome_wait` - arenas & outcomes
 
 _Static_assert(sizeof(size_t) == sizeof(mint), "counts land in integer tensors cell for cell");
 
@@ -1697,7 +1697,7 @@ static int answer_get(WolframLibraryData library_data, call_t* call, DataStore s
     if (library_data->MTensor_new(MType_Real, 2, extents, &tensor) != LIBRARY_NO_ERROR) return LIBRARY_MEMORY_ERROR;
     double* const cells = library_data->MTensor_getRealData(tensor);
     for (size_t row = 0; row != call->written; ++row)
-        memcpy(cells + row * vectors.columns, (uint8_t const*)vectors.data + row * vectors.stride,
+        memcpy(cells + row * vectors.columns, usearch_advance_bytes_const_(vectors.data, row * vectors.stride),
                vectors.columns * sizeof(double));
     library_data->ioLibraryFunctions->DataStore_addNamedMTensor(store, "Vectors", tensor);
     return LIBRARY_NO_ERROR;
@@ -2276,7 +2276,8 @@ static int answer_sequences(WolframLibraryData library_data, call_t* call, DataS
     size_t const first = call->written ? tape_offset(tape, 0) : 0;
     size_t const last = call->written ? tape_offset(tape, call->written) : 0;
     mint const extents[1] = {(mint)(last - first)};
-    int const status = store_bytes(library_data, store, "Sequences", (uint8_t const*)tape->data + first, 1, extents);
+    int const status = store_bytes(library_data, store, "Sequences", usearch_advance_bytes_const_(tape->data, first), 1,
+                                   extents);
     return status == LIBRARY_NO_ERROR ? store_lengths(library_data, store, tape, call->written) : status;
 }
 

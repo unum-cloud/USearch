@@ -21,19 +21,19 @@
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the scan totals
 
-#include "usearch/shapes/ram_index.hpp"
+#include "usearch/shapes/ram_index.hpp" // `ram_index` - the index on CPUs
 #if USEARCH_ARCH_CUDA_
-#include "usearch/shapes/vram_nvidia_metric.cuh"
+#include "usearch/shapes/vram_nvidia_metric.cuh" // `shapes_ladder` - the NVIDIA kits
 #endif
 #if USEARCH_ARCH_METAL_
-#include "usearch/shapes/vram_apple_index.hpp"
+#include "usearch/shapes/vram_apple_index.hpp" // `vram_apple_index` - the index on Apple GPUs
 #endif
 #if USEARCH_ARCH_ROCM_
-#include "usearch/shapes/vram_amd_metric.hip"
+#include "usearch/shapes/vram_amd_metric.hip" // `shapes_ladder` - the AMD kits
 #endif
 
-#include "shapes_kits.hpp"           // `shapes_vram_kit`, `shapes_nvidia_fatbin`, `shapes_amd_code_object`
-#include "basic_specializations.cuh" // the basic variants, `lib.hpp` under them
+#include "shapes_kits.hpp" // `shapes_vram_kit`, `shapes_nvidia_fatbin`, `shapes_amd_code_object` - what a build compiles
+#include "basic_specializations.cuh" // `basic_sample_inputs_t` - the basic variants, `lib.hpp` under them
 
 #pragma region Shapes Variants
 
@@ -689,7 +689,7 @@ struct shapes_vram_apple_build {
         if (!context) return {};
         return util::allocate_unique<face_t>(
             util::forkunion_allocator_t {}, kernel,
-            util::metal_shared_allocator_t {*context, device, gpu_runtime().metal_kernels});
+            util::metal_unified_allocator_t {*context, device, gpu_runtime().metal_kernels});
     }
 };
 

@@ -8,11 +8,11 @@
  *  streams every fanned-out verb runs on, the @c Arena every scaling output lands in, and the
  *  @c CompiledDeferred a deferred call answers.
  */
-#include <stdio.h>  // `snprintf`
-#include <stdlib.h> // `malloc`, `calloc`, `free`
-#include <string.h> // `memset`, `strcmp`, `strlen`
+#include <stdio.h>  // `snprintf` - a refusal's words
+#include <stdlib.h> // `malloc`, `calloc`, `free` - a call's records
+#include <string.h> // `memset`, `strlen` - cleared records & names
 
-#include "lib.h"
+#include "lib.h" // `usearch_js_throw`, `usearch_js_call_t` - errors & calls in flight
 
 #pragma region Naming
 
@@ -379,7 +379,7 @@ bool usearch_js_paths_from_value(napi_env env, napi_value value, char const* fie
         return usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the residency arm");
     }
 
-    char* spelling = (char*)arena->views + views_bytes;
+    char* spelling = usearch_advance_bytes_(arena->views, views_bytes);
     for (uint32_t position = 0; position != length; ++position) {
         napi_value entry = NULL;
         size_t written = 0;

@@ -4368,11 +4368,11 @@ struct vram_shard_core {
         bool const normed = kernel_ != nk_kernel_dot_k;
         std::size_t const bytes_per_row = row_bytes() + (normed ? sizeof(norms_t) : 0) + sizeof(key_t) +
                                           connectivity() * sizeof(u32_t);
-        // Device storage budgets against VRAM; managed storage oversubscribes it and budgets
+        // Device storage budgets against VRAM; unified storage oversubscribes it and budgets
         // against host memory through their own backend, which keeps the topology symbols out of
         // device instantiations.
         std::size_t budget_bytes = device_.vram_bytes;
-        if constexpr (vectors_allocator_t::address_space_k == vendor_t::address_space_t::managed_k)
+        if constexpr (vectors_allocator_t::address_space_k == vendor_t::address_space_t::unified_k)
             budget_bytes = vectors_allocator_t::budget_bytes();
         std::size_t const ceiling_rows = min_of(min_of(ceiling, max_node_count_k),
                                                 max_of<std::size_t>(rows, budget_bytes / bytes_per_row));

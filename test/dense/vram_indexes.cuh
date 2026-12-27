@@ -324,7 +324,7 @@ void test_dense_vram_indexes_scan_nans(typename indexes_type_::executor_t& place
 
     // Apple merges every ranking on the host, so its two merges are one path.
     if constexpr (indexes_type_::vendor_k != gpu_vendor_t::apple_k) {
-        typename gpu_device_arena_of<typename indexes_type_::executor_t>::type arena {driver.executor.stream(0)};
+        typename gpu_arena_of<typename indexes_type_::executor_t>::type arena {driver.executor.stream(0)};
         key_t* const device_keys = arena.template allocate<key_t>(rows_count);
         distance_t* const device_distances = arena.template allocate<distance_t>(rows_count);
         std::size_t* const device_counts = arena.template allocate<std::size_t>(1);
@@ -376,7 +376,7 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
     for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(1 + row);
     expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), {}, driver.executor).status));
 
-    typename gpu_device_arena_of<typename indexes_type_::executor_t>::type arena {driver.executor.stream(0)};
+    typename gpu_arena_of<typename indexes_type_::executor_t>::type arena {driver.executor.stream(0)};
     key_t* const device_keys = arena.template allocate<key_t>(ranks_count);
     distance_t* const device_distances = arena.template allocate<distance_t>(ranks_count);
     std::size_t* const device_counts = arena.template allocate<std::size_t>(queries_count);
@@ -1186,7 +1186,7 @@ struct us::test::dense_indexes_executor<indexes_type_> {
     template <typename key_type_, typename score_type_, typename verb_type_>
     expected<typename indexes_type_::search_result_t> on_device(us::dense::products_tape<key_type_, score_type_> tape,
                                                                 verb_type_&& verb) noexcept {
-        typename gpu_device_arena_of<executor_t>::type arena {executor.stream(0)};
+        typename gpu_arena_of<executor_t>::type arena {executor.stream(0)};
         key_type_* const keys = arena.template allocate<key_type_>(tape.keys.size());
         score_type_* const scores = arena.template allocate<score_type_>(tape.scores.size());
         std::size_t* const offsets = arena.template allocate<std::size_t>(tape.offsets.size());

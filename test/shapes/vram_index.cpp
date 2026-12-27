@@ -22,30 +22,30 @@
 #include <cmath>   // `std::sqrt`, `std::fmin`, `std::fmax`, `std::fabs`, `std::isfinite` - the bounds
 #include <cstring> // `std::memcpy` - coincident points, prototypes and each query's exact row
 
-#include <algorithm> // `std::nth_element`
+#include <algorithm> // `std::nth_element` - the oracle's nearest
 #include <array>     // `std::array` - the prototypes' point counts, one cloud a pack takes
 #include <limits>    // `std::numeric_limits` - the node-ID type's sentinel
-#include <span>      // `std::span`
+#include <span>      // `std::span` - a cloud's coordinates
 #include <string>    // `std::string` - the cases' labels
 #include <vector>    // `std::vector` - the tape and its offsets
 
 #include <usearch_features.h> // `shapes_dtype_compiled` - the widths the class units define bundles for
 
-#include "usearch/shapes_index.h"
-#include "usearch/shapes/ram_index.hpp"
+#include "usearch/shapes_index.h"       // `usearch_shapes_init_vram` - the C verbs over the same index
+#include "usearch/shapes/ram_index.hpp" // `ram_index` - the index on CPUs
 #if USEARCH_ARCH_CUDA_
-#include "usearch/shapes/vram_nvidia_metric.cuh"
+#include "usearch/shapes/vram_nvidia_metric.cuh" // `shapes_ladder` - the NVIDIA kits
 #endif
 #if USEARCH_ARCH_ROCM_
-#include "usearch/shapes/vram_amd_metric.hip"
+#include "usearch/shapes/vram_amd_metric.hip" // `shapes_ladder` - the AMD kits
 #endif
 #if USEARCH_ARCH_METAL_
-#include "usearch/shapes/vram_apple_index.hpp"
+#include "usearch/shapes/vram_apple_index.hpp" // `vram_apple_index` - the index on Apple GPUs
 #endif
 
-#include "harness.hpp"
+#include "harness.hpp"     // `run_test_case`, `expect_equal` - the cases & their checks
 #include "classes.hpp"     // `gpu_class_t`, `gpu_class_compiled` - the classes the build carries kits for
-#include "shapes_kits.hpp" // `shapes_vram_kit`, `shapes_nvidia_fatbin`, `shapes_amd_code_object`
+#include "shapes_kits.hpp" // `shapes_vram_kit`, `shapes_nvidia_fatbin`, `shapes_amd_code_object` - what a build compiles
 
 namespace unum::usearch::test::shapes {
 using namespace unum::usearch::shapes;
@@ -188,12 +188,12 @@ using cell_vendor_t = amd_cells_t;
 struct apple_cells_t {
     using executor_t = metal_executor_t;
 
-    static metal_shared_allocator_t storage(executor_t& executor, int) noexcept {
-        return metal_shared_allocator_t {*executor.stream(0).handle.context(),
-                                         static_cast<int>(executor.stream(0).ordinal), *executor.stream(0).kernels};
+    static metal_unified_allocator_t storage(executor_t& executor, int) noexcept {
+        return metal_unified_allocator_t {*executor.stream(0).handle.context(),
+                                          static_cast<int>(executor.stream(0).ordinal), *executor.stream(0).kernels};
     }
-    static metal_shared_allocator_t arena(executor_t& executor) noexcept {
-        return metal_shared_allocator_t {executor.stream(0)};
+    static metal_unified_allocator_t arena(executor_t& executor) noexcept {
+        return metal_unified_allocator_t {executor.stream(0)};
     }
 };
 using cell_vendor_t = apple_cells_t;
