@@ -2114,11 +2114,8 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
         return byte_ref_t(column[node]).load(std::memory_order_relaxed);
     };
     auto count_parent = [&](std::size_t node) noexcept {
-        byte_ref_t const shallower_in_links {columns.shallower_in_links[node]};
-        u8_t observed = shallower_in_links.load(std::memory_order_relaxed);
-        while (observed != unknown_depth_k &&
-               !shallower_in_links.compare_exchange_weak(observed, static_cast<u8_t>(observed + 1),
-                                                         std::memory_order_relaxed, std::memory_order_relaxed)) {}
+        fu::atomic_fetch_add_if_at_most(byte_ref_t(columns.shallower_in_links[node]), u8_t {1}, unknown_depth_k,
+                                        std::memory_order_relaxed);
     };
     auto count_in_link = [&](std::size_t node) noexcept {
         return fu::atomic_fetch_add_if_at_most(byte_ref_t(columns.in_links[node]), u8_t {1}, unknown_depth_k,

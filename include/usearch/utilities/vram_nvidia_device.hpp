@@ -2420,9 +2420,7 @@ struct cuda_executor_t {
      *  - @c contended_k Another call holds the executor.
      */
     expected<claim_t> claim() noexcept {
-        u32_t idle = 0;
-        if (!fu::standard_atomic_ref<u32_t>(held_).compare_exchange_strong(idle, 1, std::memory_order_acquire,
-                                                                           std::memory_order_relaxed))
+        if (fu::standard_atomic_ref<u32_t>(held_).exchange(1, std::memory_order_acquire))
             return {{}, {status_code_t::contended_k, "Another call holds the executor"}};
         return {claim_t {held_}, status_code_t::success_k};
     }

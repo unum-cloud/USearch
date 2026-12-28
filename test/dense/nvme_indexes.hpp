@@ -2170,10 +2170,12 @@ void test_nvme_load_refine(u64_t seed) {
         nvme_type_ untouched = fixture.view(saved);
         expect_equal(fixture.recall(untouched, fixture.driver.executor), before);
 
-        // Between its tasks and across both publishes, a second writer stays refused.
+        // Between its tasks and across both publishes, a second writer or rewrite stays refused.
         std::size_t admitted = 0;
         auto const probe = [&](std::size_t, std::size_t) noexcept {
             admitted += second.load(saved) != status_code_t::contended_k;
+            admitted += plan_refine(loaded, refine_config_t {}, fixture.driver.executor).status !=
+                        status_code_t::contended_k;
             return continuation_t::continue_k;
         };
         auto const [refined, refined_status] = refine(loaded, refine_config_t {}, fixture.driver.executor, probe);

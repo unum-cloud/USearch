@@ -29,7 +29,7 @@
  */
 #define thread_count 5
 #define location_count 7
-#define history_depth 6
+#define history_depth 9
 #include <weak_memory.pml>
 #include <monitor_wait.pml>
 
@@ -175,7 +175,7 @@ inline submit(t, call, outcome, seen, taken) {
         :: seen != 0 -> release_arena(t, call); assert(advances[call] == 0); outcome = refused
         :: else ->
             seen = 0;
-            atomic { compare_exchange(t, holding, order_acquire, seen, 1, taken); assert(!executor_freed) };
+            atomic { read_modify_write(t, holding, order_acquire, seen, 1); taken = !seen; assert(!executor_freed) };
             if
             :: !taken -> release_arena(t, call); assert(advances[call] == 0); outcome = refused
             :: else ->
@@ -319,7 +319,7 @@ proctype executor(byte t) {
     arena_freed;
     do
     :: seen = 0;
-       compare_exchange(t, holding, order_acquire, seen, 1, taken);
+       atomic { read_modify_write(t, holding, order_acquire, seen, 1); taken = !seen };
        if
        :: taken -> break
        :: else -> wait_on(t, holding, 1, false)

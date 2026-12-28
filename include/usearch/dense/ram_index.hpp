@@ -2093,12 +2093,8 @@ struct ram_index {
          *  the last shallower in-link it is reached through. A count saturated at 255 refuses
          *  early, never late. */
         bool take_shallower_in_link_if_spare(node_id_t node_id) noexcept {
-            atomic_ref<u8_t> const shallower_in_links {shallower_in_links_[node_id]};
-            u8_t observed = shallower_in_links.load(std::memory_order_relaxed);
-            while (observed > 1 &&
-                   !shallower_in_links.compare_exchange_weak(observed, static_cast<u8_t>(observed - 1),
-                                                             std::memory_order_relaxed, std::memory_order_relaxed)) {}
-            return observed > 1;
+            return fu::atomic_fetch_sub_if_at_least(atomic_ref<u8_t>(shallower_in_links_[node_id]), u8_t {1}, u8_t {1},
+                                                    std::memory_order_relaxed) > 1;
         }
 
         /** Takes the link from @p owner to @p resident for a swap: one not from the depth before
@@ -2302,11 +2298,8 @@ struct ram_index {
 
         /** Counts one more link into @p node_id from the depth before it, saturating. */
         void count_shallower_in_link_(node_id_t node_id) noexcept {
-            atomic_ref<u8_t> const shallower_in_links {shallower_in_links_[node_id]};
-            u8_t observed = shallower_in_links.load(std::memory_order_relaxed);
-            while (observed != (std::numeric_limits<u8_t>::max)() &&
-                   !shallower_in_links.compare_exchange_weak(observed, static_cast<u8_t>(observed + 1),
-                                                             std::memory_order_relaxed, std::memory_order_relaxed)) {}
+            fu::atomic_fetch_add_if_at_most(atomic_ref<u8_t>(shallower_in_links_[node_id]), u8_t {1},
+                                            (std::numeric_limits<u8_t>::max)(), std::memory_order_relaxed);
         }
 
         /** Counts one more reached link into @p node_id, saturating; answers how many it had. */

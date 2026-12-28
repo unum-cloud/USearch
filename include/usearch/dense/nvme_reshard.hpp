@@ -1690,12 +1690,8 @@ struct [[nodiscard]] nvme_reshard_plan {
 
     /** Takes one of @p node 's links from the depth before it, answering whether one remains. */
     bool take_shallower_in_link_if_spare_(std::size_t node) noexcept {
-        atomic_ref<u8_t> const shallower_in_links {audit_.shallower_in_links[node]};
-        u8_t observed = shallower_in_links.load(std::memory_order_relaxed);
-        while (observed > 1 &&
-               !shallower_in_links.compare_exchange_weak(observed, static_cast<u8_t>(observed - 1),
-                                                         std::memory_order_relaxed, std::memory_order_relaxed)) {}
-        return observed > 1;
+        return fu::atomic_fetch_sub_if_at_least(atomic_ref<u8_t>(audit_.shallower_in_links[node]), u8_t {1}, u8_t {1},
+                                                std::memory_order_relaxed) > 1;
     }
 
     /** The child depth of an entry at @p depth, none past the saturated one. */

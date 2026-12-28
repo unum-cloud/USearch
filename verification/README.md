@@ -29,6 +29,7 @@ One line per model, and a folder holds the variants of one protocol.
 - `dense_vram_index_merge.pml`: the Apple refine merging a re-selected row into the live one.
 - `dense_vram_indexes/`: the sharded CUDA index's batches, load and save, and the await of a search across its shards' streams.
 - `arena_lifetime.pml`: an arena's calls, generation and exports, its free and its executor's free, the same file in every engine.
+- `claims_and_counts.cpp`: the one-exchange claims of a GPU executor and an NVMe index's writer, and the one-byte counts of links a refine takes from.
 - `plan_lifetime.pml`: a refine or reshard plan's deferred call, opening or continuing it, its finishes, its free, and its index's close.
 - `nvme_ring.pml`: the io_uring words of `linux_uring_ring_t` behind the ring engines.
 - `ram_tables.pml`, `ram_tables_growth.pml`: `chunked_multimap`'s probes and its chunk growth.
@@ -109,7 +110,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - The far-memory results are Spin's alone: GenMC has no posted add.
 - `chunked_multimap` has no client: `chunked_column` zeroes each fresh chunk with a `std::memset` of runtime length into heap memory, which GenMC 0.20 refuses to run, and its first chunk holds 2048 slots, more turns than `--unroll` gives a zeroing loop.
 - The rows model has no client either: the row lock sits inside `basic::ram_index`.
-- The executors' holds are plain try-locks around the per-thread arenas and are not modeled.
+- The RAM executors' holds are plain try-locks around the per-thread arenas and are not modeled.
 - The NVMe plans' `nvme_drive_` and Apple's deferred outputs are not modeled: one caller drives a plan's barriers and its task counter, a task's threads meet only inside the executor's fan-out, and an Apple context holds one call, copied back at its `wait`.
 - IMM may admit more than real Arm and POWER chips do, and nothing here runs on silicon.
 - A dying load plan's wait on its stream before the shards reopen is not modeled; `load_plan_t`'s destructor holds it.

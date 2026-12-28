@@ -135,13 +135,6 @@ concept a_gpu_executor = a_gpu_stream<typename executor_type_::stream_t> &&
                              { executor.wait() } -> std::same_as<status_t>;
                          };
 
-static_assert(a_gpu_executor<cuda_executor_t>,
-              "The shared GPU dispatch drives every vendor's executor through one concept");
-static_assert(a_gpu_executor<hip_executor_t>,
-              "The shared GPU dispatch drives every vendor's executor through one concept");
-static_assert(a_gpu_executor<metal_executor_t>,
-              "The shared GPU dispatch drives every vendor's executor through one concept");
-
 /** Whichever vendor's executor a VRAM call runs on, or none. */
 using gpu_executor_t = std::variant<std::monostate, cuda_executor_t, hip_executor_t, metal_executor_t>;
 
@@ -182,7 +175,7 @@ expected<gpu_executor_t> spawn_gpu_executor(gpu_drivers_t& drivers, std::span<gp
     }
     gpu_executor_t executor;
     status_t spawning {status_code_t::device_k, "The build drives no executor of the vendor"};
-    auto const spawn = [&]<typename executor_type_>(std::type_identity<executor_type_> vendor) noexcept {
+    auto const spawn = [&]<a_gpu_executor executor_type_>(std::type_identity<executor_type_> vendor) noexcept {
         if (executor_type_::vendor_k != devices[0].vendor) return false;
         auto [spawned, status] = executor_type_::spawn(
             driver_of(drivers, vendor), std::span<int const> {ordinals, ordinals_count}, streams, memory_arguments...);

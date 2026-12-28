@@ -327,9 +327,7 @@ struct nvme_indexes {
      */
     status_t begin_rewrite() noexcept {
         if (!writer_) return status_code_t::read_only_k;
-        u64_t idle = 0;
-        if (!atomic_ref<u64_t>(writer_->rewriting)
-                 .compare_exchange_strong(idle, 1, std::memory_order_acquire, std::memory_order_relaxed))
+        if (atomic_ref<u64_t>(writer_->rewriting).exchange(1, std::memory_order_acquire))
             return {status_code_t::contended_k, "Another rewrite holds the writer"};
         if (writer_->lock.file) return status_code_t::success_k;
         end_rewrite();
