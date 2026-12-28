@@ -1093,7 +1093,8 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
             if (!staging || !host_offsets || (tape_bytes && !host_tape))
                 return {0, util::status_code_t::out_of_memory_k};
             node_id_t* const device_listed = reinterpret_cast<node_id_t*>(staging);
-            util::u64_t* const device_offsets = reinterpret_cast<util::u64_t*>(staging + listed_bytes);
+            util::u64_t* const device_offsets = static_cast<util::u64_t*>(
+                usearch_advance_bytes_(staging, listed_bytes));
             util::byte_t* const device_tape = staging + listed_bytes + offsets_bytes;
             host_offsets[0] = 0;
             if (cuda_copy(api, device_listed, listed + first, count * sizeof(node_id_t)) != util::cuda_success_k ||
@@ -1294,7 +1295,7 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
         util::byte_t* const host_tape = carve<util::byte_t>(memory, tape_bytes);
         if (!staging || !host_offsets || (tape_bytes && !host_tape)) return {0, util::status_code_t::out_of_memory_k};
         node_id_t* const device_listed = reinterpret_cast<node_id_t*>(staging);
-        util::u64_t* const device_offsets = reinterpret_cast<util::u64_t*>(staging + listed_bytes);
+        util::u64_t* const device_offsets = static_cast<util::u64_t*>(usearch_advance_bytes_(staging, listed_bytes));
         util::byte_t* const device_tape = staging + listed_bytes + offsets_bytes;
         host_offsets[0] = 0;
         if (api.copy(device_listed, listed + first, count * sizeof(node_id_t), util::hip_copy_default_k) !=

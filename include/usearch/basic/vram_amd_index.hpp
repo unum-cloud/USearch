@@ -1049,7 +1049,7 @@ struct vram_amd_ragged_graph {
         build.telemetry = context.telemetry_.get();
         build.assigned_nodes = context.assigned_nodes_.get();
         // Every chain starts empty, and each back-link launch empties the ones it merged.
-        build.link_heads = reinterpret_cast<node_id_t*>(staging + offsets_bytes_(entries));
+        build.link_heads = static_cast<node_id_t*>(usearch_advance_bytes_(staging, offsets_bytes_(entries)));
         build.link_next = build.link_heads + total_nodes;
         build.touched_ids = build.link_next + entries * connectivity();
         build.touched_count = reinterpret_cast<u32_t*>(build.touched_ids + entries * connectivity());
@@ -1232,7 +1232,7 @@ struct vram_amd_ragged_graph {
         byte_t* const arena = context.arena_.get();
         byte_t* const staging = context.staging_.get();
         std::size_t const tape_bytes = round_up_to_multiple<std::size_t>(batch_bytes + tape_margin_k, sizeof(u64_t));
-        u64_t* const staged_offsets = reinterpret_cast<u64_t*>(staging + tape_bytes);
+        u64_t* const staged_offsets = static_cast<u64_t*>(usearch_advance_bytes_(staging, tape_bytes));
         distance_t* const device_distances = reinterpret_cast<distance_t*>(staged_offsets + queries_count + 1);
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(device_distances + results_count);
         std::size_t const seeds_count = scanning ? 0 : seeds_count_(config);
@@ -1241,8 +1241,8 @@ struct vram_amd_ragged_graph {
         byte_t* const range_matches = staging +
                                       round_up_to_multiple<std::size_t>(
                                           search_staging_bytes_(queries_count, batch_bytes, config, 0), sizeof(u64_t));
-        u32_t* const finished_ranges = reinterpret_cast<u32_t*>(
-            range_matches + queries_count * ranges * config.count * gpu_scored_node_bytes<node_id_t, distance_t>);
+        u32_t* const finished_ranges = static_cast<u32_t*>(usearch_advance_bytes_(
+            range_matches, queries_count * ranges * config.count * gpu_scored_node_bytes<node_id_t, distance_t>));
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
         auto const [epoch_base, epochs_status] = context.take_epochs(
             (seeds_count ? 2 : 1) * queries_count, searching.arena_shape.template slice_bytes<node_id_t, distance_t>(),
@@ -2243,8 +2243,9 @@ struct vram_amd_ragged_graph {
             std::size_t const entries = split_.entries, parts = targets_.size();
             split_layout_t const layout = split_layout_(entries, parts);
             u32_t* const slots = reinterpret_cast<u32_t*>(split_.host_bytes);
-            u64_t* const offsets = reinterpret_cast<u64_t*>(split_.host_bytes + layout.host_offsets);
-            u64_t const* const starts = reinterpret_cast<u64_t const*>(split_.host_bytes + layout.host_starts);
+            u64_t* const offsets = static_cast<u64_t*>(usearch_advance_bytes_(split_.host_bytes, layout.host_offsets));
+            u64_t const* const starts = static_cast<u64_t const*>(
+                usearch_advance_bytes_const_(split_.host_bytes, layout.host_starts));
             for (std::size_t part = 0; part != parts; ++part) split_.parts[part] = {};
             for (std::size_t node = 0; node != entries; ++node) ++split_.parts[slots[node]].entries;
             for (std::size_t part = 0, first = 0; part != parts; ++part) {
@@ -3922,39 +3923,39 @@ struct vram_amd_ragged_graph {
         if (scratch) {
             vram_health_t& health = scratch->health;
             scratch->words = words;
-            health.counters = reinterpret_cast<round_counters_t*>(device + counters);
-            health.depth_entries = reinterpret_cast<u32_t*>(device + depth_entries);
-            health.reached.words = reinterpret_cast<u32_t*>(device + bitsets);
+            health.counters = static_cast<round_counters_t*>(usearch_advance_bytes_(device, counters));
+            health.depth_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, depth_entries));
+            health.reached.words = static_cast<u32_t*>(usearch_advance_bytes_(device, bitsets));
             health.reaches_root.words = health.reached.words + words;
             health.two_ways_to_root.words = health.reaches_root.words + words;
             health.changed.words = health.two_ways_to_root.words + words;
             health.depths_from_root = reinterpret_cast<u8_t*>(device + depths);
             health.depths_to_root = health.depths_from_root + entries;
-            health.in_links = reinterpret_cast<u32_t*>(device + links);
+            health.in_links = static_cast<u32_t*>(usearch_advance_bytes_(device, links));
             health.shallower_in_links = health.in_links + entries;
-            health.island_entries = reinterpret_cast<u64_t*>(device + island_entries);
-            health.island_nodes = reinterpret_cast<u32_t*>(device + island_columns);
+            health.island_entries = static_cast<u64_t*>(usearch_advance_bytes_(device, island_entries));
+            health.island_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, island_columns));
             health.island_components = health.island_nodes + entries;
             health.island_parents = health.island_components + entries;
             health.island_roles = health.island_parents + entries;
-            health.island_labels = reinterpret_cast<u32_t*>(device + island_labels);
-            scratch->neighborhood_entries = reinterpret_cast<u32_t*>(device + round_columns[0]);
-            scratch->neighborhood_offsets = reinterpret_cast<u32_t*>(device + round_columns[1]);
-            scratch->hub_nodes = reinterpret_cast<u32_t*>(device + round_columns[2]);
-            scratch->runs = reinterpret_cast<vram_neighborhood_run_t*>(device + round_columns[3]);
-            scratch->run_items = reinterpret_cast<u32_t*>(device + round_columns[4]);
-            scratch->entry_neighborhoods = reinterpret_cast<u16_t*>(device + round_columns[5]);
+            health.island_labels = static_cast<u32_t*>(usearch_advance_bytes_(device, island_labels));
+            scratch->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[0]));
+            scratch->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[1]));
+            scratch->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[2]));
+            scratch->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(device, round_columns[3]));
+            scratch->run_items = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[4]));
+            scratch->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(device, round_columns[5]));
         }
         cursor = 0;
         std::array<std::size_t, 6> const mirrored = take_round_columns();
         layout.host_bytes = cursor;
         if (mirrors) {
-            mirrors->neighborhood_entries = reinterpret_cast<u32_t*>(host + mirrored[0]);
-            mirrors->neighborhood_offsets = reinterpret_cast<u32_t*>(host + mirrored[1]);
-            mirrors->hub_nodes = reinterpret_cast<u32_t*>(host + mirrored[2]);
-            mirrors->runs = reinterpret_cast<vram_neighborhood_run_t*>(host + mirrored[3]);
-            mirrors->run_entries = reinterpret_cast<u32_t*>(host + mirrored[4]);
-            mirrors->entry_neighborhoods = reinterpret_cast<u16_t*>(host + mirrored[5]);
+            mirrors->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[0]));
+            mirrors->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[1]));
+            mirrors->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[2]));
+            mirrors->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(host, mirrored[3]));
+            mirrors->run_entries = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[4]));
+            mirrors->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(host, mirrored[5]));
         }
         return layout;
     }
@@ -3998,10 +3999,10 @@ struct vram_amd_ragged_graph {
         std::size_t const touched_ids = take(min_of(entries, picks) * sizeof(node_id_t));
         std::size_t const touched_count = take(sizeof(u32_t));
         if (build) {
-            build->link_heads = reinterpret_cast<node_id_t*>(bytes + link_heads);
-            build->link_next = reinterpret_cast<node_id_t*>(bytes + link_next);
-            build->touched_ids = reinterpret_cast<node_id_t*>(bytes + touched_ids);
-            build->touched_count = reinterpret_cast<u32_t*>(bytes + touched_count);
+            build->link_heads = static_cast<node_id_t*>(usearch_advance_bytes_(bytes, link_heads));
+            build->link_next = static_cast<node_id_t*>(usearch_advance_bytes_(bytes, link_next));
+            build->touched_ids = static_cast<node_id_t*>(usearch_advance_bytes_(bytes, touched_ids));
+            build->touched_count = static_cast<u32_t*>(usearch_advance_bytes_(bytes, touched_count));
         }
         return cursor;
     }
@@ -4578,8 +4579,8 @@ struct vram_amd_ragged_graph {
         carved.round_counts = carved.part_sizes + parts;
         carved.placed = carved.round_counts + parts;
         carved.roots = carved.placed + 2;
-        carved.part_bases = reinterpret_cast<byte_t**>(split.device_bytes.get() +
-                                                       split_layout_(entries, parts).device_bases);
+        carved.part_bases = static_cast<byte_t**>(
+            usearch_advance_bytes_(split.device_bytes.get(), split_layout_(entries, parts).device_bases));
         return carved;
     }
 
@@ -4598,8 +4599,8 @@ struct vram_amd_ragged_graph {
             return status_code_t::out_of_memory_k;
         split.host_bytes = bytes_of(pinned.data(), pinned.size()).data();
         split_scratch_t const carved = split_scratch_(split, parts);
-        byte_t** const bases = reinterpret_cast<byte_t**>(split.host_bytes + layout.host_bases);
-        u32_t* const roots = reinterpret_cast<u32_t*>(split.host_bytes + layout.host_roots);
+        byte_t** const bases = static_cast<byte_t**>(usearch_advance_bytes_(split.host_bytes, layout.host_bases));
+        u32_t* const roots = static_cast<u32_t*>(usearch_advance_bytes_(split.host_bytes, layout.host_roots));
         for (std::size_t part = 0; part != parts; ++part) {
             vram_amd_ragged_graph& target = *targets[part];
             bases[part] = target.neighbors_matrix_.base();
@@ -4704,7 +4705,7 @@ struct vram_amd_ragged_graph {
      *  follow. */
     static bool placing_(split_t const& split, std::size_t parts) noexcept {
         std::size_t const host_assigned = split_layout_(split.entries, parts).host_assigned;
-        return *reinterpret_cast<u32_t const*>(split.host_bytes + host_assigned) != 0;
+        return *static_cast<u32_t const*>(usearch_advance_bytes_const_(split.host_bytes, host_assigned)) != 0;
     }
 
     /** Queues the end of @p split 's partition once no round places anything: the nodes no round
@@ -4728,8 +4729,8 @@ struct vram_amd_ragged_graph {
                             std::span<vram_amd_ragged_graph* const> targets, hip_stream_handle_t stream) noexcept {
         byte_t const* const host_bytes = split.host_bytes;
         std::size_t const parts = targets.size();
-        u64_t const* const offsets = reinterpret_cast<u64_t const*>(host_bytes +
-                                                                    split_layout_(split.entries, parts).host_offsets);
+        u64_t const* const offsets = static_cast<u64_t const*>(
+            usearch_advance_bytes_const_(host_bytes, split_layout_(split.entries, parts).host_offsets));
         if (failed(hip_vendor_t::copy(api(), split_scratch_(split, parts).node_parts, host_bytes,
                                       split.entries * sizeof(u32_t), stream)))
             return status_code_t::device_k;

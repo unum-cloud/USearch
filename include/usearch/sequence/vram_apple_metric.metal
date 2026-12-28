@@ -173,8 +173,9 @@ inline metal_spectrum_view_t metal_spectrum_view_of(device uchar const* tables) 
     device metal_spectrum_head_t const* const head = (device metal_spectrum_head_t const*)tables;
     metal_spectrum_view_t view;
     view.head = head;
-    view.steps = (device ushort const*)(tables + metal_spectrum_steps_offset_k);
-    view.phases = (device ushort const*)(tables + metal_spectrum_phases_offset(head->columns));
+    view.steps = (device ushort const*)usearch_advance_bytes_const_metal_(tables, metal_spectrum_steps_offset_k);
+    view.phases = (device ushort const*)usearch_advance_bytes_const_metal_(tables,
+                                                                           metal_spectrum_phases_offset(head->columns));
     return view;
 }
 
@@ -362,7 +363,8 @@ struct metal_containment_kit_t {
         canonical_query_t query;
         query.table.distinct = simd_sum(
             sz_ngrams_query_prepare_metal(data, bytes, windows.widths, windows.widths_count, span, query.table, lane));
-        query.hit_words = (device atomic_uint*)(span + metal_window_table_bytes(query.table));
+        query.hit_words = (device atomic_uint*)usearch_advance_bytes_metal_(span,
+                                                                            metal_window_table_bytes(query.table));
         ulong const words_count = canonical_groups_k * ((query.table.ngrams + 31) / 32);
         for (ulong word = lane; word < words_count; word += metal_simdgroup_width_k)
             atomic_store_explicit(query.hit_words + word, 0u, memory_order_relaxed);
@@ -619,7 +621,8 @@ struct metal_banded_overlap_kit_t {
             query.complement_symbols = image, counters = complement_span + table_bytes;
         }
         query.votes = (device uint*)counters;
-        query.cells = (device uint*)(counters + (ulong(metal_simdgroup_width_k) * bytes * 4 + 15) / 16 * 16);
+        query.cells = (device uint*)usearch_advance_bytes_metal_(
+            counters, (ulong(metal_simdgroup_width_k) * bytes * 4 + 15) / 16 * 16);
         return query;
     }
 

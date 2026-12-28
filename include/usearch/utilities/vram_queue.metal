@@ -15,6 +15,17 @@
 #include <metal_stdlib>
 using namespace metal;
 
+/** The address @p bytes past @p address , as @c usearch_advance_bytes_ steps in the C header, which
+ *  MSL cannot include. */
+inline device void* usearch_advance_bytes_metal_(device void* address, ulong bytes) {
+    return (device uchar*)address + bytes;
+}
+
+/** The same as @c usearch_advance_bytes_metal_ over memory the kernel only reads. */
+inline device void const* usearch_advance_bytes_const_metal_(device void const* address, ulong bytes) {
+    return (device uchar const*)address + bytes;
+}
+
 namespace unum::usearch::utilities {
 
 /**

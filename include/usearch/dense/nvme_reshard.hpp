@@ -1957,8 +1957,9 @@ struct [[nodiscard]] nvme_reshard_plan {
         auto refuse = [&](status_t status) noexcept { keep_first_failure<atomic_ref>(refusal, status); };
         // One row per task, as a RAM group inserts, so the threads interleave from the first row.
         auto insert = [&](std::size_t row, std::size_t thread, std::size_t) noexcept {
-            vectors_view_t const inserted_row {reinterpret_cast<scalar_t const*>(values + row * value_row_bytes_()),
-                                               std::size_t {1}, dimensions_()};
+            vectors_view_t const inserted_row {
+                static_cast<scalar_t const*>(usearch_advance_bytes_const_(values, row * value_row_bytes_())),
+                std::size_t {1}, dimensions_()};
             node_id_t const block_row = static_cast<node_id_t>(row);
             refuse(index
                        .insert(typename ram_index_t::keys_view_t {&block_row, std::size_t {1}}, inserted_row,

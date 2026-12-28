@@ -3217,7 +3217,7 @@ struct vram_shard_core {
         if (failed(context.reserve_staging(links_offset + insert_links_bytes_(rows, total_nodes))))
             return {{}, {status_code_t::out_of_memory_k, "No room for the staging buffer"}};
         byte_t* const staging = context.staging_.get();
-        u32_t* const link_heads = reinterpret_cast<u32_t*>(staging + links_offset);
+        u32_t* const link_heads = static_cast<u32_t*>(usearch_advance_bytes_(staging, links_offset));
         if (failed(vendor_t::fill(api(), link_heads, 0xFF, total_nodes * sizeof(u32_t), stream)))
             return {{}, {status_code_t::device_k, "Link heads fill failed"}};
         if ((import_bytes || packed_row_bytes() != row_bytes()) &&
@@ -3647,40 +3647,40 @@ struct vram_shard_core {
         if (scratch) {
             vram_health_t& health = scratch->health;
             scratch->words = words;
-            health.counters = reinterpret_cast<round_counters_t*>(device + counters);
-            health.depth_entries = reinterpret_cast<u32_t*>(device + depth_entries);
-            health.reached.words = reinterpret_cast<u32_t*>(device + bitsets);
+            health.counters = static_cast<round_counters_t*>(usearch_advance_bytes_(device, counters));
+            health.depth_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, depth_entries));
+            health.reached.words = static_cast<u32_t*>(usearch_advance_bytes_(device, bitsets));
             health.reaches_root.words = health.reached.words + words;
             health.two_ways_to_root.words = health.reaches_root.words + words;
             health.changed.words = health.two_ways_to_root.words + words;
             health.depths_from_root = reinterpret_cast<u8_t*>(device + depths);
             health.depths_to_root = health.depths_from_root + entries;
-            health.in_links = reinterpret_cast<u32_t*>(device + links);
+            health.in_links = static_cast<u32_t*>(usearch_advance_bytes_(device, links));
             health.shallower_in_links = health.in_links + entries;
-            health.island_entries = reinterpret_cast<u64_t*>(device + island_entries);
-            health.island_nodes = reinterpret_cast<u32_t*>(device + island_columns);
+            health.island_entries = static_cast<u64_t*>(usearch_advance_bytes_(device, island_entries));
+            health.island_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, island_columns));
             health.island_components = health.island_nodes + entries;
             health.island_parents = health.island_components + entries;
             health.island_roles = health.island_parents + entries;
-            health.island_labels = reinterpret_cast<u32_t*>(device + island_labels);
-            scratch->neighborhood_entries = reinterpret_cast<u32_t*>(device + round_columns[0]);
-            scratch->neighborhood_offsets = reinterpret_cast<u32_t*>(device + round_columns[1]);
-            scratch->hub_nodes = reinterpret_cast<u32_t*>(device + round_columns[2]);
-            scratch->runs = reinterpret_cast<vram_neighborhood_run_t*>(device + round_columns[3]);
-            scratch->run_items = reinterpret_cast<u32_t*>(device + round_columns[4]);
-            scratch->entry_neighborhoods = reinterpret_cast<u16_t*>(device + round_columns[5]);
+            health.island_labels = static_cast<u32_t*>(usearch_advance_bytes_(device, island_labels));
+            scratch->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[0]));
+            scratch->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[1]));
+            scratch->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[2]));
+            scratch->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(device, round_columns[3]));
+            scratch->run_items = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[4]));
+            scratch->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(device, round_columns[5]));
             scratch->mates = device + mates;
         }
         cursor = 0;
         std::array<std::size_t, 6> const mirrored = take_round_columns();
         layout.host_bytes = cursor;
         if (mirrors) {
-            mirrors->neighborhood_entries = reinterpret_cast<u32_t*>(host + mirrored[0]);
-            mirrors->neighborhood_offsets = reinterpret_cast<u32_t*>(host + mirrored[1]);
-            mirrors->hub_nodes = reinterpret_cast<u32_t*>(host + mirrored[2]);
-            mirrors->runs = reinterpret_cast<vram_neighborhood_run_t*>(host + mirrored[3]);
-            mirrors->run_items = reinterpret_cast<u32_t*>(host + mirrored[4]);
-            mirrors->entry_neighborhoods = reinterpret_cast<u16_t*>(host + mirrored[5]);
+            mirrors->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[0]));
+            mirrors->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[1]));
+            mirrors->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[2]));
+            mirrors->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(host, mirrored[3]));
+            mirrors->run_items = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[4]));
+            mirrors->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(host, mirrored[5]));
         }
         return layout;
     }
@@ -4016,8 +4016,8 @@ struct vram_shard_core {
         carved.round_counts = carved.part_sizes + parts;
         carved.placed = carved.round_counts + parts;
         carved.roots = carved.placed + 2;
-        carved.part_columns = reinterpret_cast<u32_t**>(split.device_bytes.get() +
-                                                        split_layout_(entries, parts).device_columns);
+        carved.part_columns = static_cast<u32_t**>(
+            usearch_advance_bytes_(split.device_bytes.get(), split_layout_(entries, parts).device_columns));
         return carved;
     }
 
@@ -4036,8 +4036,8 @@ struct vram_shard_core {
         if (pinned.size() * sizeof(scored_node_t) < bytes.host_bytes)
             return {status_code_t::out_of_memory_k, "Pinned results too small for the split"};
         split.host_bytes = bytes_of(pinned.data(), pinned.size()).data();
-        u32_t** const columns = reinterpret_cast<u32_t**>(split.host_bytes + bytes.host_columns);
-        u32_t* const roots = reinterpret_cast<u32_t*>(split.host_bytes + bytes.host_roots);
+        u32_t** const columns = static_cast<u32_t**>(usearch_advance_bytes_(split.host_bytes, bytes.host_columns));
+        u32_t* const roots = static_cast<u32_t*>(usearch_advance_bytes_(split.host_bytes, bytes.host_roots));
         for (std::size_t part = 0; part != parts; ++part) {
             vram_shard_core const& target = *split.targets[part];
             columns[part] = target.neighbor_rows_();
@@ -4141,8 +4141,8 @@ struct vram_shard_core {
                 return launched;
         }
         split.next_round = 2 * first_round;
-        u32_t* const assigned_count = reinterpret_cast<u32_t*>(
-            split.host_bytes + split_layout_(split.entries, split.targets.size()).host_assigned);
+        u32_t* const assigned_count = static_cast<u32_t*>(
+            usearch_advance_bytes_(split.host_bytes, split_layout_(split.entries, split.targets.size()).host_assigned));
         return failed(vendor_t::copy(api(), assigned_count, carved.placed + ((2 * first_round - 1) & 1u), sizeof(u32_t),
                                      stream))
                    ? status_code_t::device_k
@@ -4152,7 +4152,7 @@ struct vram_shard_core {
     /** Whether the last growth round of @p split placed anything, so more rounds follow. */
     static bool placing_(split_t const& split) noexcept {
         std::size_t const host_assigned = split_layout_(split.entries, split.targets.size()).host_assigned;
-        return *reinterpret_cast<u32_t const*>(split.host_bytes + host_assigned) != 0;
+        return *static_cast<u32_t const*>(usearch_advance_bytes_const_(split.host_bytes, host_assigned)) != 0;
     }
 
     /** Queues the end of @p split 's partition once no round places anything: the nodes no round

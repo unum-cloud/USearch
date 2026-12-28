@@ -2001,11 +2001,19 @@ USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void);
  */
 USEARCH_EXPORT char const* usearch_capabilities_available(void);
 
-/** The address @p bytes past @p address , which every C file here steps through by bytes. */
-static inline void* usearch_advance_bytes_(void* address, size_t bytes) { return (usearch_byte_t*)address + bytes; }
+/** The address @p bytes past @p address , the one step by bytes in C, C++ and GPU kernels. */
+#if defined(__CUDACC__) || defined(__HIP__)
+__host__ __device__
+#endif
+    static inline void* usearch_advance_bytes_(void* address, size_t bytes) {
+    return (usearch_byte_t*)address + bytes;
+}
 
 /** The same as @c usearch_advance_bytes_ over memory the caller only reads. */
-static inline void const* usearch_advance_bytes_const_(void const* address, size_t bytes) {
+#if defined(__CUDACC__) || defined(__HIP__)
+__host__ __device__
+#endif
+    static inline void const* usearch_advance_bytes_const_(void const* address, size_t bytes) {
     return (usearch_byte_t const*)address + bytes;
 }
 

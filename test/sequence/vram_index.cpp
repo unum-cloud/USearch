@@ -1359,9 +1359,11 @@ static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor
                 nk_u32_t sketched = 0;
                 [[maybe_unused]] nk_status_t const measured =
                     sequence_kit<usearch_sequence_metric_protein_alignment_k, sz_cap_serial_k>::sketch_distance(
-                        reinterpret_cast<nk_i8_t const*>(sketches.data() + 3 * task * sketch_bytes_k),
-                        reinterpret_cast<nk_i8_t const*>(sketches.data() + slot * sketch_bytes_k), sketch_bytes_k,
-                        &sketched, nullptr);
+                        static_cast<nk_i8_t const*>(
+                            usearch_advance_bytes_const_(sketches.data(), 3 * task * sketch_bytes_k)),
+                        static_cast<nk_i8_t const*>(
+                            usearch_advance_bytes_const_(sketches.data(), slot * sketch_bytes_k)),
+                        sketch_bytes_k, &sketched, nullptr);
                 expect_true(sketched > (u32_t {1} << 24));
                 expect_equal(distances[6 * task + 4 + candidate], sketched, "gap {}, task {}, candidate {}", gap, task,
                              candidate);

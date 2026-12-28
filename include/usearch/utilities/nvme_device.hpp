@@ -1924,7 +1924,7 @@ struct linux_uring_mapping_t {
         if (base) ::munmap(base, bytes);
         base = nullptr, bytes = 0;
     }
-    u32_t* word(u32_t offset) const noexcept { return reinterpret_cast<u32_t*>(static_cast<byte_t*>(base) + offset); }
+    u32_t* word(u32_t offset) const noexcept { return static_cast<u32_t*>(usearch_advance_bytes_(base, offset)); }
 };
 
 /** Everything the submission side of one ring needs: the kernel-shared head &
@@ -2148,7 +2148,8 @@ class linux_uring_ring_t {
         submissions_.order[index] = index;
         pending_tail_++;
         ++outstanding_;
-        return reinterpret_cast<linux_uring_sqe_t*>(submissions_.entries + index * submissions_.stride);
+        return static_cast<linux_uring_sqe_t*>(
+            usearch_advance_bytes_(submissions_.entries, index * submissions_.stride));
     }
 
     /** The full submit-and-wait discipline shared by every ring queue: nonblocking submits &
@@ -2173,8 +2174,8 @@ class linux_uring_ring_t {
         u32_t const tail = completion_tail_();
         std::size_t polled = 0;
         for (; reaped != tail && polled != completions.size(); ++reaped, ++polled) {
-            linux_uring_cqe_t const* const entry = reinterpret_cast<linux_uring_cqe_t const*>(
-                completions_.entries + (reaped & completions_.mask) * completions_.stride);
+            linux_uring_cqe_t const* const entry = static_cast<linux_uring_cqe_t const*>(
+                usearch_advance_bytes_const_(completions_.entries, (reaped & completions_.mask) * completions_.stride));
             io_buffer_id_t const buffer = static_cast<io_buffer_id_t>(entry->user_data);
             completions[polled] = io_completion_t {buffer, entry->res, request_contexts[buffer]};
         }

@@ -300,11 +300,12 @@ struct vram_shard_fanout {
         };
         auto shard_ids = [&](std::size_t shard) noexcept { return reinterpret_cast<node_id_t*>(staged(shard)); };
         auto shard_scores = [&](std::size_t shard) noexcept {
-            return reinterpret_cast<shard_score_t*>(staged(shard) + shard_entries * sizeof(u64_t));
+            return static_cast<shard_score_t*>(usearch_advance_bytes_(staged(shard), shard_entries * sizeof(u64_t)));
         };
         auto shard_counts = [&](std::size_t shard) noexcept {
             return std::span<std::size_t>(
-                reinterpret_cast<std::size_t*>(staged(shard) + 2 * shard_entries * sizeof(u64_t)), queries_count);
+                static_cast<std::size_t*>(usearch_advance_bytes_(staged(shard), 2 * shard_entries * sizeof(u64_t))),
+                queries_count);
         };
         auto submit_shard = [&](std::size_t shard, traversal_context_t& traversal,
                                 std::size_t visible) noexcept -> status_t {

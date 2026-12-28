@@ -2442,7 +2442,8 @@ struct vram_amd_indexes {
                 // that stream before writing into it.
                 else if (failed(fanout.follow_first(shard))) return status_code_t::device_k;
                 if (!count) return status_code_t::success_k;
-                vram_gathered_row_t* const list = reinterpret_cast<vram_gathered_row_t*>(outputs + own_hosted_bytes);
+                vram_gathered_row_t* const list = static_cast<vram_gathered_row_t*>(
+                    usearch_advance_bytes_(outputs, own_hosted_bytes));
                 std::span<vram_gathered_row_t const> const shard_list {list, count};
                 if (in_place)
                     return fanout_t::vendor_t::copy(api, list, listed.data() + first,
@@ -2922,9 +2923,10 @@ struct vram_amd_indexes {
             if (!outputs) return status_code_t::out_of_memory_k;
             if (!shard) first_outputs = outputs;
             nk::matrix_span<node_id_t> const ids {reinterpret_cast<node_id_t*>(outputs), rows_count, wanted};
-            nk::matrix_span<dot_result_t> const products {reinterpret_cast<dot_result_t*>(outputs + ids_bytes),
-                                                          rows_count, wanted};
-            std::span<u32_t> const counts {reinterpret_cast<u32_t*>(outputs + ids_bytes + products_bytes), rows_count};
+            nk::matrix_span<dot_result_t> const products {
+                static_cast<dot_result_t*>(usearch_advance_bytes_(outputs, ids_bytes)), rows_count, wanted};
+            std::span<u32_t> const counts {
+                static_cast<u32_t*>(usearch_advance_bytes_(outputs, ids_bytes + products_bytes)), rows_count};
             auto const [submitted, submitted_status] = shards_[shard].index->submit_multiply_(
                 left, ids, products, counts, traversal, config, visible);
             if (failed(submitted_status)) return submitted_status;
@@ -2943,9 +2945,10 @@ struct vram_amd_indexes {
         // compaction reads every ranking.
         auto merge = [&](traversal_context_t& first) noexcept {
             std::span<std::size_t> const scored_on_device {
-                reinterpret_cast<std::size_t*>(first_outputs + walked_bytes + shards * block_bytes), rows_count};
-            std::size_t* const total = reinterpret_cast<std::size_t*>(first_outputs + walked_bytes +
-                                                                      shards * block_bytes + scored_bytes);
+                static_cast<std::size_t*>(usearch_advance_bytes_(first_outputs, walked_bytes + shards * block_bytes)),
+                rows_count};
+            std::size_t* const total = static_cast<std::size_t*>(
+                usearch_advance_bytes_(first_outputs, walked_bytes + shards * block_bytes + scored_bytes));
             vram_products_tape_t const tape {products.offsets.data(), reinterpret_cast<byte_t*>(products.keys.data()),
                                              reinterpret_cast<byte_t*>(products.scores.data())};
             if (status_t const compacted = shards_[0].index->launch_compact_products_(
@@ -3022,7 +3025,7 @@ struct vram_amd_indexes {
             if (!outputs) return status_code_t::out_of_memory_k;
             if (!shard) first_outputs = outputs;
             node_id_t* const ids = reinterpret_cast<node_id_t*>(outputs);
-            distance_t* const distances = reinterpret_cast<distance_t*>(outputs + ids_bytes);
+            distance_t* const distances = static_cast<distance_t*>(usearch_advance_bytes_(outputs, ids_bytes));
             auto const [found, found_status] = shards_[shard].index->submit_search_(
                 queries, nk::matrix_span<node_id_t> {ids, rows, width},
                 nk::matrix_span<distance_t> {distances, rows, width}, traversal, search, visible);
@@ -3171,11 +3174,12 @@ struct vram_amd_indexes {
             byte_t* const partials = device_nominee_offsets + nominee_offsets_bytes +
                                      aligned(entries_ends[0] * sizeof(vram_gathered_row_t));
             byte_t* const keys = partials + shards * partials_bytes;
-            f64_t* const scores = reinterpret_cast<f64_t*>(keys + keys_bytes);
+            f64_t* const scores = static_cast<f64_t*>(usearch_advance_bytes_(keys, keys_bytes));
             std::span<std::size_t> const scored_on_device {
-                reinterpret_cast<std::size_t*>(keys + keys_bytes + scores_bytes_of_nominees), queries_count};
-            std::size_t* const total = reinterpret_cast<std::size_t*>(keys + keys_bytes + scores_bytes_of_nominees +
-                                                                      scored_bytes);
+                static_cast<std::size_t*>(usearch_advance_bytes_(keys, keys_bytes + scores_bytes_of_nominees)),
+                queries_count};
+            std::size_t* const total = static_cast<std::size_t*>(
+                usearch_advance_bytes_(keys, keys_bytes + scores_bytes_of_nominees + scored_bytes));
             std::span<u32_t const> const offsets_of_rows {reinterpret_cast<u32_t const*>(device_row_offsets),
                                                           row_offsets.size()};
             // The nominee offsets stay writable: the top-k tape takes them as its own.
@@ -3293,7 +3297,7 @@ struct vram_amd_indexes {
             if (!outputs) return status_code_t::out_of_memory_k;
             if (!shard) first_outputs = outputs;
             node_id_t* const ids = reinterpret_cast<node_id_t*>(outputs);
-            distance_t* const walked_distances = reinterpret_cast<distance_t*>(outputs + ids_bytes);
+            distance_t* const walked_distances = static_cast<distance_t*>(usearch_advance_bytes_(outputs, ids_bytes));
             auto const [found, found_status] = shards_[shard].index->submit_search_(
                 queries, nk::matrix_span<node_id_t> {ids, queries_count, width},
                 nk::matrix_span<distance_t> {walked_distances, queries_count, width}, traversal, config, visible,
@@ -3324,8 +3328,8 @@ struct vram_amd_indexes {
                         static_cast<u32_t>(queries_count), first);
                     failed(merging))
                     return merging;
-            std::size_t* const total = reinterpret_cast<std::size_t*>(first_outputs + walked_bytes +
-                                                                      first_blocks * block_bytes);
+            std::size_t* const total = static_cast<std::size_t*>(
+                usearch_advance_bytes_(first_outputs, walked_bytes + first_blocks * block_bytes));
             if (status_t const summed = shards_[0].index->launch_sum_counts_(counts, total, first); failed(summed))
                 return summed;
             return first.copy_matched(total);

@@ -925,7 +925,7 @@ class superposition_pair {
     /** The buffer at @p offset bytes into the round's @p slice . */
     template <typename value_type_>
     static value_type_* at_(byte_t* slice, u64_t offset) noexcept {
-        return reinterpret_cast<value_type_*>(slice + offset);
+        return static_cast<value_type_*>(usearch_advance_bytes_(slice, offset));
     }
 
     /**

@@ -492,7 +492,7 @@ struct [[nodiscard]] vram_amd_reshard_plan {
                 if (failed(buffer.reserve_range(bytes)) || failed(buffer.commit(bytes)))
                     return status_code_t::out_of_memory_k;
                 vram_flat_storage_t const storage = index.core().storage();
-                u32_t* const neighbors = reinterpret_cast<u32_t*>(buffer.base() + table_bytes);
+                u32_t* const neighbors = static_cast<u32_t*>(usearch_advance_bytes_(buffer.base(), table_bytes));
                 bin_tables_[state] = {storage.vectors, storage.norms, neighbors, static_cast<u32_t>(first),
                                       static_cast<u32_t>(own_rows)};
                 fold_tables_[state] = {storage.neighbors, neighbors + row_words, neighbors + 2 * row_words,

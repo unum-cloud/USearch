@@ -1145,9 +1145,9 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         device uint4 const* const token_heads = metal_row(queries, token, arguments.queries_stride);
         norms_t const query_norms = metal_stage_query(walk, token_heads);
         frontier.clear(walk);
-        metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane), token_heads, head_dots,
-                                       arguments.heads_count, metal_attend_folding_t(arguments.folding),
-                                       arguments.wanted};
+        metal_attend_fold<sink_> fold {
+            caller.open(token, memory, sink_scratch, lane), token_heads,     head_dots, arguments.heads_count,
+            metal_attend_folding_t(arguments.folding),      arguments.wanted};
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
         // Ranks ascend, so a batch's live lanes lead it; each batch scores again for its dots.
         bool sated = false;
@@ -2277,10 +2277,10 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
                                           arguments.slice_bytes);
     metal_stitch_t stitch;
     stitch.sorted = (device ulong*)slice;
-    stitch.mates = (device ulong*)(slice + 16 * connectivity);
-    stitch.ids = (device uint*)(slice + 24 * connectivity);
-    stitch.distances = (device float*)(slice + 32 * connectivity);
-    stitch.kept = (device uint*)(slice + 40 * connectivity);
+    stitch.mates = (device ulong*)usearch_advance_bytes_metal_(slice, 16 * connectivity);
+    stitch.ids = (device uint*)usearch_advance_bytes_metal_(slice, 24 * connectivity);
+    stitch.distances = (device float*)usearch_advance_bytes_metal_(slice, 32 * connectivity);
+    stitch.kept = (device uint*)usearch_advance_bytes_metal_(slice, 40 * connectivity);
     uint added = 0, dropped = 0, changed_rows = 0;
     for (;;) {
         if (thread_index == 0) claimed = warp_t::fetch_add_relaxed(counters + metal_round_claimed_k, 1u);

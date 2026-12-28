@@ -2908,7 +2908,7 @@ struct ram_indexes {
         std::size_t staged_bytes(std::size_t queries) const noexcept { return dots_bytes() + queries * slot_bytes(); }
 
         u32_t& kept_count_(std::size_t column, byte_t* staged) const noexcept {
-            return *reinterpret_cast<u32_t*>(staged + dots_bytes() + column * slot_bytes());
+            return *static_cast<u32_t*>(usearch_advance_bytes_(staged, dots_bytes() + column * slot_bytes()));
         }
         std::span<node_id_t> kept_ids_(std::size_t column, byte_t* staged) const noexcept {
             return {reinterpret_cast<node_id_t*>(&kept_count_(column, staged) + 1), wanted()};

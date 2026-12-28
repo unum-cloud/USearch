@@ -498,7 +498,7 @@ struct sample_plan {
         std::size_t const first = carved_bytes_;
         carved_bytes_ += round_up_to_multiple<std::size_t>(count * sizeof(element_type_), default_alignment_k);
         if (carved_bytes_ > reserved_scratch_.size()) return {};
-        return {reinterpret_cast<element_type_*>(reserved_scratch_.data() + first), count};
+        return {static_cast<element_type_*>(usearch_advance_bytes_(reserved_scratch_.data(), first)), count};
     }
 
     /** Lays every buffer out over the scratch, or only measures them without one. */

@@ -397,8 +397,8 @@ __device__ __forceinline__ bool hip_admits_over_terrain(hip_admit_arguments<node
                                                         line_of_sight_t line_of_sight, earth_observation_t const& query,
                                                         f32_t const* query_point, node_id_type_ node_id,
                                                         i64_t& chord) noexcept {
-    earth_observation_t const entry = *reinterpret_cast<earth_observation_t const*>(arguments.storage.values +
-                                                                                    arguments.storage.offsets[node_id]);
+    earth_observation_t const entry = *static_cast<earth_observation_t const*>(
+        usearch_advance_bytes_const_(arguments.storage.values, arguments.storage.offsets[node_id]));
     chord = chord_squared(query.position, entry.position);
     if (!hip_admits(arguments.relation, arguments.radius_metres, arguments.slack_milliseconds, query, entry, chord))
         return false;

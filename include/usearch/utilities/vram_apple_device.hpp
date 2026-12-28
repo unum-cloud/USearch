@@ -1447,7 +1447,7 @@ struct metal_unified_bytes_allocator {
         if (!opened) return nullptr;
         byte_t* const header = opened.host;
         new (header) metal_buffer_t {std::move(opened)};
-        return reinterpret_cast<value_type*>(header + header_bytes_k);
+        return static_cast<value_type*>(usearch_advance_bytes_(header, header_bytes_k));
     }
     void deallocate(value_type* pointer, std::size_t) noexcept {
         if (!pointer) return;

@@ -1411,8 +1411,8 @@ status_t spectrum_tables<allocator_type_>::derive(alignment_costs_t const& costs
         return grown;
     byte_t* const bytes = bytes_.data();
     spectrum_head_t& head = *reinterpret_cast<spectrum_head_t*>(bytes);
-    u16_t* const steps = reinterpret_cast<u16_t*>(bytes + spectrum_steps_offset_k);
-    u16_t* const phases = reinterpret_cast<u16_t*>(bytes + spectrum_phases_offset(columns));
+    u16_t* const steps = static_cast<u16_t*>(usearch_advance_bytes_(bytes, spectrum_steps_offset_k));
+    u16_t* const phases = static_cast<u16_t*>(usearch_advance_bytes_(bytes, spectrum_phases_offset(columns)));
 
     // Gaussian features of variance 1/s per axis, and a uniform offset folded into the first place,
     // every draw counted from its column first.

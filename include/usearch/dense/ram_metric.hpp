@@ -2669,8 +2669,7 @@ nk_status_t rmscast_f32_to_integer(nk_f32_t const* x, nk_f32_t const*, typename 
     constexpr nk_size_t block_k = 256;
     nk_f32_t scaled[block_k];
     for (nk_size_t row = 0; row != rows; ++row) {
-        nk_f32_t const* const from = reinterpret_cast<nk_f32_t const*>(reinterpret_cast<byte_t const*>(x) +
-                                                                       row * x_stride);
+        nk_f32_t const* const from = static_cast<nk_f32_t const*>(usearch_advance_bytes_const_(x, row * x_stride));
         byte_t* const to = reinterpret_cast<byte_t*>(y) + row * y_stride;
         nk_f32_t min_value = 0, max_value = 0;
         nk_size_t min_index = 0, max_index = 0;

@@ -522,12 +522,12 @@ struct vram_amd_kernels {
                                         outputs_bytes, visible);
         if (!staged) return {{}, staged.status};
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged.value.outputs);
-        distance_t* const device_distances = wants_distances
-                                                 ? reinterpret_cast<distance_t*>(staged.value.outputs + ids_bytes)
-                                                 : nullptr;
-        u32_t* const device_counts = counts.empty()
-                                         ? nullptr
-                                         : reinterpret_cast<u32_t*>(staged.value.outputs + ids_bytes + distances_bytes);
+        distance_t* const device_distances = wants_distances ? static_cast<distance_t*>(usearch_advance_bytes_(
+                                                                   staged.value.outputs, ids_bytes))
+                                                             : nullptr;
+        u32_t* const device_counts = counts.empty() ? nullptr
+                                                    : static_cast<u32_t*>(usearch_advance_bytes_(
+                                                          staged.value.outputs, ids_bytes + distances_bytes));
         hip_stream_handle_t const stream = context.stream();
         vram_search_sink_t const sink {device_ids, device_distances, device_counts, config.count, core.kernel_};
         status_t const launched = scans ? launch_scan_(core, *kernels, staged.value,
@@ -583,7 +583,8 @@ struct vram_amd_kernels {
         if (!staged) return {{}, staged.status};
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged.value.outputs);
         byte_t* const device_products = staged.value.outputs + ids_bytes;
-        u32_t* const device_counts = reinterpret_cast<u32_t*>(staged.value.outputs + ids_bytes + products_bytes);
+        u32_t* const device_counts = static_cast<u32_t*>(
+            usearch_advance_bytes_(staged.value.outputs, ids_bytes + products_bytes));
         hip_stream_handle_t const stream = context.stream();
         vram_multiply_sink_t const sink {device_ids, device_products, device_counts, static_cast<u32_t>(wanted)};
         if (status_t const launched = launch_walk_(core, *kernels, staged.value, sink, stream); failed(launched))

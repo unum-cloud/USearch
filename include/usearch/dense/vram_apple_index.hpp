@@ -1485,12 +1485,14 @@ struct vram_apple_index {
 
         /** The counter words the passes count into, read over unified memory once a pass
          *  finished. */
-        u32_t* counters() const noexcept { return reinterpret_cast<u32_t*>(columns_ + layout.counters); }
+        u32_t* counters() const noexcept {
+            return static_cast<u32_t*>(usearch_advance_bytes_(columns_, layout.counters));
+        }
 
         /** The column at @p offset of the round buffer as @p value_type_ values. */
         template <typename value_type_>
         value_type_* column(std::size_t offset) const noexcept {
-            return reinterpret_cast<value_type_*>(columns_ + offset);
+            return static_cast<value_type_*>(usearch_advance_bytes_(columns_, offset));
         }
 
       private:
@@ -2078,7 +2080,8 @@ struct vram_apple_index {
         /** Turns every source node's part into its slot in place, in ID order within each part. */
         void assign_slots_() noexcept {
             split_layout_t const layout = split_layout_(split_.entries, split_.targets.size());
-            u32_t* const slots = reinterpret_cast<u32_t*>(split_.device_bytes.host + layout.node_parts);
+            u32_t* const slots = static_cast<u32_t*>(
+                usearch_advance_bytes_(split_.device_bytes.host, layout.node_parts));
             for (split_part_t& part : split_.parts) part = {};
             for (std::size_t node = 0; node != split_.entries; ++node) {
                 std::size_t const part = slots[node];
@@ -2092,7 +2095,8 @@ struct vram_apple_index {
         void publish_parts_() noexcept {
             vram_apple_index& source = *std::exchange(split_.source, nullptr);
             split_layout_t const layout = split_layout_(split_.entries, split_.targets.size());
-            u32_t const* const slots = reinterpret_cast<u32_t const*>(split_.device_bytes.host + layout.node_parts);
+            u32_t const* const slots = static_cast<u32_t const*>(
+                usearch_advance_bytes_const_(split_.device_bytes.host, layout.node_parts));
             for (std::size_t node = 0; node != split_.entries; ++node)
                 split_.targets[slots[node] / split_.part_capacity]->keyed_.assign(
                     static_cast<node_id_t>(slots[node] % split_.part_capacity),
@@ -2857,7 +2861,8 @@ struct vram_apple_index {
         std::size_t const waves_bytes = insert_waves_(batch.first_id, batch.new_size) * 2 * counters_bytes_k;
         u32_t* const counters = metal_words(counters_);
         for (std::size_t offset = rows_bytes; offset != rows_bytes + waves_bytes; offset += counters_bytes_k) {
-            u32_t const* const wave = reinterpret_cast<u32_t const*>(context.staging_.host + offset);
+            u32_t const* const wave = static_cast<u32_t const*>(
+                usearch_advance_bytes_const_(context.staging_.host, offset));
             counters[metal_published_k] += wave[metal_published_k];
             for (u32_t word = metal_hops_k; word + 1 < metal_counter_words_k; word += 2) {
                 u64_t const total = metal_tally(counters, word) + metal_tally(wave, word);
@@ -3332,7 +3337,8 @@ struct vram_apple_index {
             return {{}, status_code_t::success_k};
         }
         if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
-        u32_t const* const counts = reinterpret_cast<u32_t const*>(context.staging_.host + counts_offset);
+        u32_t const* const counts = static_cast<u32_t const*>(
+            usearch_advance_bytes_const_(context.staging_.host, counts_offset));
         std::size_t total = 0;
         for (std::size_t row = 0; row != rows; ++row) total += counts[row];
         return {spent_(context, total), status_code_t::success_k};
@@ -3463,7 +3469,7 @@ struct vram_apple_index {
      *  staging is a sentinel, and every row's count at @p counts_offset is zero. */
     static status_t answer_empty_(traversal_context_t& context, metal_arguments_t const& arguments,
                                   std::size_t ids_offset, std::size_t counts_offset) noexcept {
-        auto* const ids = reinterpret_cast<node_id_t*>(context.staging_.host + ids_offset);
+        auto* const ids = static_cast<node_id_t*>(usearch_advance_bytes_(context.staging_.host, ids_offset));
         for (std::size_t slot = 0; slot != std::size_t {arguments.queries_count} * arguments.wanted; ++slot)
             ids[slot] = node_id_unknown_k;
         std::memset(context.staging_.host + counts_offset, 0, arguments.queries_count * sizeof(u32_t));
@@ -3685,9 +3691,9 @@ struct vram_apple_index {
         byte_t* const scratch = split.device_bytes.host;
         std::memset(scratch, 0xFF, layout.frontier);
         std::memset(scratch + layout.frontier, 0, layout.device_bytes - layout.frontier);
-        u32_t* const node_parts = reinterpret_cast<u32_t*>(scratch + layout.node_parts);
-        u32_t* const frontier = reinterpret_cast<u32_t*>(scratch + layout.frontier);
-        u32_t* const part_sizes = reinterpret_cast<u32_t*>(scratch + layout.part_sizes);
+        u32_t* const node_parts = static_cast<u32_t*>(usearch_advance_bytes_(scratch, layout.node_parts));
+        u32_t* const frontier = static_cast<u32_t*>(usearch_advance_bytes_(scratch, layout.frontier));
+        u32_t* const part_sizes = static_cast<u32_t*>(usearch_advance_bytes_(scratch, layout.part_sizes));
         for (std::size_t part = 0; part != min_of(parts, entries); ++part) {
             std::size_t const root = seeded_bijection(part, entries, seed);
             node_parts[root] = static_cast<u32_t>(part);
@@ -3745,7 +3751,8 @@ struct vram_apple_index {
      *  its batch finished. */
     static bool placing_(split_t const& split) noexcept {
         split_layout_t const layout = split_layout_(split.entries, split.targets.size());
-        u32_t const* const placed = reinterpret_cast<u32_t const*>(split.device_bytes.host + layout.placed);
+        u32_t const* const placed = static_cast<u32_t const*>(
+            usearch_advance_bytes_const_(split.device_bytes.host, layout.placed));
         return placed[(split.next_round - 1) & 1u] != 0;
     }
 
@@ -3753,8 +3760,10 @@ struct vram_apple_index {
      *  smallest at its turn, the lowest-indexed among equals, as the CUDA pass does on a block. */
     static void place_islands_(split_t& split) noexcept {
         split_layout_t const layout = split_layout_(split.entries, split.targets.size());
-        u32_t* const node_parts = reinterpret_cast<u32_t*>(split.device_bytes.host + layout.node_parts);
-        u32_t* const part_sizes = reinterpret_cast<u32_t*>(split.device_bytes.host + layout.part_sizes);
+        u32_t* const node_parts = static_cast<u32_t*>(
+            usearch_advance_bytes_(split.device_bytes.host, layout.node_parts));
+        u32_t* const part_sizes = static_cast<u32_t*>(
+            usearch_advance_bytes_(split.device_bytes.host, layout.part_sizes));
         std::size_t const parts = split.targets.size();
         for (std::size_t node = 0; node != split.entries; ++node) {
             if (node_parts[node] != node_id_unknown_k) continue;
@@ -3772,7 +3781,8 @@ struct vram_apple_index {
      *  and a node nothing survived in pointing at itself. */
     void scatter_(split_t const& split) noexcept {
         split_layout_t const layout = split_layout_(split.entries, split.targets.size());
-        u32_t const* const slots = reinterpret_cast<u32_t const*>(split.device_bytes.host + layout.node_parts);
+        u32_t const* const slots = static_cast<u32_t const*>(
+            usearch_advance_bytes_const_(split.device_bytes.host, layout.node_parts));
         std::size_t const capacity = split.part_capacity, connectivity = this->connectivity();
         shared_lock_t storage {storage_};
         for (std::size_t node = 0; node != split.entries; ++node) {
