@@ -7,6 +7,8 @@
 #
 # The cases judge throwaway repositories under $TMPDIR, while the `hooks` revision reads this checkout.
 set -u
+# A caller's GIT_DIR would aim every commit below at its own repository
+unset $(git rev-parse --local-env-vars)
 hooks_directory=$(cd "$(dirname "$0")" && pwd -P)
 export HOOKS_SOURCE_REPO="${HOOKS_SOURCE_REPO:-$(cd "$hooks_directory/.." && pwd -P)}"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/selftest.XXXXXX")
