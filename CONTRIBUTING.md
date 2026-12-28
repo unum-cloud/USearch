@@ -1058,7 +1058,7 @@ One behaviour holds one name in every language: the Rust test's, which C, C++, P
 
 The benchmarks under `bench/` keep their own harness, `bench/harness.hpp`, which reads its settings through the same pinned readers, so `USEARCH_SEED`, `USEARCH_FILTER`, `USEARCH_DEVICES` and `USEARCH_NVME_PATHS` mean there what they mean here, and the same flags override them.
 Their rows take the label grammar of the tests, and they print the same header, while their timing tables keep their own layout.
-`bench/dense.py` reads the same names, and [bench/README.md](bench/README.md) covers building, running and the datasets.
+[bench/README.md](bench/README.md) covers building, running and the datasets.
 
 ### Devices
 
