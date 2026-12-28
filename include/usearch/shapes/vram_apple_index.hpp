@@ -135,9 +135,10 @@ struct vram_apple_kits {
         if (!walks(kernel_)) return canonical_rungs_count_k;
         if constexpr (scale_ == nullptr) return 0;
         else {
-            nk_workspace_t widest {};
-            bool const fits = pack_kit_t::pack_size(metal_superposition_widest_points_k, &widest) == nk_success_k &&
-                              longest <= widest.device.fastest_bytes;
+            nk_size_t widest_bytes = 0;
+            bool const fits = pack_kit_t::pack_size(metal_superposition_widest_points_k, &widest_bytes) ==
+                                  nk_success_k &&
+                              longest <= widest_bytes;
             return fits ? 0 : canonical_rungs_count_k;
         }
     }
@@ -157,11 +158,7 @@ struct vram_apple_kits {
     /** Bytes the @p stored pack saves into: its cloud unpacked, @b [points,3] scalars, as the RAM
      *  codec saves a cloud. */
     static expected<std::size_t> saved_bytes_(bytes_view_t stored) noexcept {
-        nk_size_t points = 0;
-        if (status_t const read = status_of(
-                pack_kit_t::packed_shape(stored.data(), &points, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
-            failed(read))
-            return {0, read};
+        std::size_t const points = cloud_pose<typename pack_kit_t::scalar_t>(stored.data()).points;
         return {points * 3 * sizeof(typename scalar_::raw_t), status_code_t::success_k};
     }
 
@@ -180,10 +177,10 @@ struct vram_apple_kits {
     static expected<std::size_t> stored_bytes_(std::size_t saved) noexcept {
         constexpr std::size_t point_bytes_k = 3 * sizeof(typename scalar_::raw_t);
         if (saved % point_bytes_k) return {0, status_code_t::malformed_k};
-        nk_workspace_t pack {};
-        if (status_t const sized = status_of(pack_kit_t::pack_size(saved / point_bytes_k, &pack)); failed(sized))
+        nk_size_t pack_bytes = 0;
+        if (status_t const sized = status_of(pack_kit_t::pack_size(saved / point_bytes_k, &pack_bytes)); failed(sized))
             return {0, sized};
-        return {pack.device.fastest_bytes, status_code_t::success_k};
+        return {pack_bytes, status_code_t::success_k};
     }
 
     /** Packs a step's clouds on the host, straight into their planned starts in the unified tape:

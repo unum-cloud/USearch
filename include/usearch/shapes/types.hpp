@@ -6,11 +6,11 @@
  *
  *  One block holds the table of pack pointers, then the packs back to back, each on an
  *  @c nk_default_alignment_k boundary, so @c data() passes straight to every shape kernel. Each
- *  pack keeps its own point count, which a kit's @c packed_shape reads.
+ *  pack keeps its own point count, which @c cloud_pose reads.
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`, `std::nullptr_t`
+#include <cstddef> // `std::size_t`
 
 #include <concepts> // `std::invocable` - the pack functions a kit binds
 #include <memory>   // `std::allocator_traits`, `std::construct_at` - the block's allocator, a moved pack
@@ -81,8 +81,8 @@ class shapes_packed_matrix {
 
     /**
      *  @brief Packs every cloud of @p clouds, each @b [points,3] interleaved, through one kit's
-     *      @p pack_size and @p pack, as <tt>pack_size(points, &workspace)</tt> and
-     *      <tt>pack(raw_points, points, packed, stream)</tt> with a null stream.
+     *      @p pack_size and @p pack, as <tt>pack_size(points, &bytes)</tt> and
+     *      <tt>pack(raw_points, points, packed)</tt>.
      *
      *  @par Statuses:
      *  - @c unexpected_dimensions_k A cloud's length is not a multiple of 3.
@@ -90,8 +90,8 @@ class shapes_packed_matrix {
      *  - The failure @p pack_size or @p pack reports.
      */
     template <typename pack_size_type_, typename pack_type_>
-        requires std::invocable<pack_size_type_&, nk_size_t, nk_workspace_t*> &&
-                 std::invocable<pack_type_&, typename value_type_::raw_t const*, nk_size_t, byte_t*, std::nullptr_t>
+        requires std::invocable<pack_size_type_&, nk_size_t, nk_size_t*> &&
+                 std::invocable<pack_type_&, typename value_type_::raw_t const*, nk_size_t, byte_t*>
     static nk::expected<shapes_packed_matrix> make(std::span<std::span<value_type_ const> const> clouds,
                                                    allocator_type_ const& allocator, pack_size_type_ pack_size,
                                                    pack_type_ pack) noexcept {
@@ -101,11 +101,11 @@ class shapes_packed_matrix {
         std::size_t total = table_bytes;
         for (std::span<value_type_ const> cloud : clouds) {
             if (cloud.size() % 3) return {shapes_packed_matrix(allocator), nk::status_t::unexpected_dimensions_k};
-            nk_workspace_t workspace {};
-            if (nk::status_t const sized = static_cast<nk::status_t>(pack_size(cloud.size() / 3, &workspace));
+            nk_size_t pack_bytes = 0;
+            if (nk::status_t const sized = static_cast<nk::status_t>(pack_size(cloud.size() / 3, &pack_bytes));
                 nk::failed(sized))
                 return {shapes_packed_matrix(allocator), sized};
-            total += round_up_to_multiple<std::size_t>(workspace.device.fastest_bytes, nk_default_alignment_k);
+            total += round_up_to_multiple<std::size_t>(pack_bytes, nk_default_alignment_k);
             packed.max_points_ = max_of(packed.max_points_, cloud.size() / 3);
         }
         if (clouds.empty()) return {std::move(packed), nk::status_t::success_k};
@@ -119,13 +119,12 @@ class shapes_packed_matrix {
             std::size_t const points = clouds[index].size() / 3;
             auto const* cloud = reinterpret_cast<typename value_type_::raw_t const*>(clouds[index].data());
             table[index] = packed.packs_ + offset;
-            if (nk::status_t const status = static_cast<nk::status_t>(
-                    pack(cloud, points, packed.packs_ + offset, nullptr));
+            if (nk::status_t const status = static_cast<nk::status_t>(pack(cloud, points, packed.packs_ + offset));
                 nk::failed(status))
                 return {shapes_packed_matrix(allocator), status};
-            nk_workspace_t workspace {};
-            static_cast<void>(pack_size(points, &workspace));
-            offset += round_up_to_multiple<std::size_t>(workspace.device.fastest_bytes, nk_default_alignment_k);
+            nk_size_t pack_bytes = 0;
+            static_cast<void>(pack_size(points, &pack_bytes));
+            offset += round_up_to_multiple<std::size_t>(pack_bytes, nk_default_alignment_k);
         }
         return {std::move(packed), nk::status_t::success_k};
     }

@@ -200,41 +200,32 @@ using cell_vendor_t = apple_cells_t;
 
 #endif
 
-/** Scores the packs @p first and @p second under @p kernel by the serial kit into @p distance ,
- *  sizing @p workspace for it; superposition, which no kit function scores, answers unsupported. */
+/** Scores the packs @p first and @p second under @p kernel by the serial kit into @p distance over
+ *  @p arena ; superposition, which no pair scores, answers unsupported. */
 template <typename scalar_type_>
-static nk_status_t score_serially(nk_kernel_kind_t kernel, void const* first, void const* second,
-                                  std::vector<byte_t, nk::aligned_allocator<byte_t>>& workspace,
-                                  typename shapes_ladder<scalar_type_, nk_cap_serial_k>::kit_t::distance_t& distance) {
+static status_t score_serially(nk_kernel_kind_t kernel, void const* first, void const* second,
+                               growing_arena<forkunion_allocator_t>& arena,
+                               typename shapes_ladder<scalar_type_, nk_cap_serial_k>::kit_t::distance_t& distance) {
     using kit_t = typename shapes_ladder<scalar_type_, nk_cap_serial_k>::kit_t;
-    constexpr std::size_t points_k = shapes_max_points_k, stride_k = sizeof(distance);
-    auto const infinity = std::numeric_limits<typename kit_t::distance_t>::infinity();
-    if (kernel == nk_kernel_hausdorffs_packed_k)
-        return kit_t::hausdorffs(&first, 1, &second, 1, points_k, points_k, &distance, stride_k, nullptr, &infinity,
-                                 nullptr);
-    auto const sized_by = [&](auto workspace_of) {
-        nk_workspace_t needs {};
-        nk_status_t const sized = workspace_of(points_k, points_k, &needs, nullptr);
-        if (sized == nk_success_k) workspace.resize(needs.device.fastest_bytes);
-        return sized;
-    };
-    auto const scored_by = [&](auto score, nk_status_t sized) {
-        return sized != nk_success_k ? sized
-                                     : score(&first, 1, &second, 1, points_k, points_k, &distance, stride_k, nullptr,
-                                             workspace.data(), workspace.size(), nullptr);
+    auto const score = [&]<nk_kernel_kind_t kernel_>(std::integral_constant<nk_kernel_kind_t, kernel_>) {
+        shapes_pair<kit_t, kernel_> pair;
+        arena.clear();
+        if (status_t const opened = pair.open(arena, shapes_max_points_k); failed(opened)) return opened;
+        distance = pair.distance(first, second, std::numeric_limits<typename kit_t::distance_t>::infinity());
+        return status_t {status_code_t::success_k};
     };
     switch (kernel) {
+    case nk_kernel_hausdorffs_packed_k:
+        return score(std::integral_constant<nk_kernel_kind_t, nk_kernel_hausdorffs_packed_k> {});
     case nk_kernel_chamfers_packed_k:
-        if (nk_status_t const sized = sized_by(kit_t::chamfers_workspace); sized != nk_success_k) return sized;
-        return kit_t::chamfers(&first, 1, &second, 1, points_k, points_k, &distance, stride_k, nullptr, &infinity,
-                               workspace.data(), workspace.size(), nullptr);
+        return score(std::integral_constant<nk_kernel_kind_t, nk_kernel_chamfers_packed_k> {});
     case nk_kernel_wassersteinprocrustes_packed_k:
-        return scored_by(kit_t::wassersteinprocrustes, sized_by(kit_t::wassersteinprocrustes_workspace));
+        return score(std::integral_constant<nk_kernel_kind_t, nk_kernel_wassersteinprocrustes_packed_k> {});
     case nk_kernel_gromovwassersteins_packed_k:
-        return scored_by(kit_t::gromovwassersteins, sized_by(kit_t::gromovwassersteins_workspace));
+        return score(std::integral_constant<nk_kernel_kind_t, nk_kernel_gromovwassersteins_packed_k> {});
     case nk_kernel_warpingprocrustes_packed_k:
-        return scored_by(kit_t::warpingprocrustes, sized_by(kit_t::warpingprocrustes_workspace));
-    default: return nk_unsupported_k;
+        return score(std::integral_constant<nk_kernel_kind_t, nk_kernel_warpingprocrustes_packed_k> {});
+    default: return status_code_t::unsupported_k;
     }
 }
 
@@ -275,9 +266,9 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
         for (std::size_t coordinate = 0; coordinate != points[entry] * 3; ++coordinate)
             stored[entry, coordinate] = narrowed_value<scalar_type_>(clouds[entry, coordinate]);
-        nk_workspace_t pack {};
-        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack) == nk_success_k)) return;
-        offsets.push_back(offsets.back() + pack.device.fastest_bytes);
+        nk_size_t pack_bytes = 0;
+        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack_bytes) == nk_success_k)) return;
+        offsets.push_back(offsets.back() + pack_bytes);
     }
     auto stored_cloud = [&](std::size_t entry) noexcept {
         return to_span(stored.view().row(entry).as_vector()).first(points[entry] * 3);
@@ -287,16 +278,13 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
         expect_true(
             serial_kit_t::pack(reinterpret_cast<typename scalar_type_::raw_t const*>(stored_cloud(entry).data()),
-                               points[entry], tape.data() + offsets[entry], nullptr) == nk_success_k);
-        distance_t radius = 0;
-        nk_size_t packed_points = 0;
-        if (!expect_true(serial_kit_t::packed_shape(tape.data() + offsets[entry], &packed_points, nullptr, nullptr,
-                                                    nullptr, nullptr, &radius, nullptr) == nk_success_k))
-            return;
-        radii[entry] = radius;
+                               points[entry], tape.data() + offsets[entry]) == nk_success_k);
+        auto const& pose = cloud_pose<scalar_type_>(tape.data() + offsets[entry]);
+        // A plain pack's scale is 1, or a power of two its points were divided by.
+        radii[entry] = pose.max_radius * pose.scale;
     }
 
-    std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace;
+    growing_arena<forkunion_allocator_t> workspace {forkunion_allocator_t {no_memory_domain_k}};
 
     // The serial distances of every query to every stored cloud, over the packs the GPU stores, and
     // the `wanted_k`-th of each query's, which bounds a match.
@@ -305,10 +293,10 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     nk::vector<distance_t> reaches = make_vector<distance_t>(queries_count);
     for (std::size_t query = 0; query != queries_count; ++query) {
         for (std::size_t entry = 0; entry != count; ++entry) {
-            nk_status_t const status = score_serially<scalar_type_>(kernel, tape.data() + offsets[count + query],
-                                                                    tape.data() + offsets[entry], workspace,
-                                                                    exact[query, entry]);
-            if (!expect_true(status == nk_success_k && std::isfinite(exact[query, entry]))) return;
+            status_t const status = score_serially<scalar_type_>(kernel, tape.data() + offsets[count + query],
+                                                                 tape.data() + offsets[entry], workspace,
+                                                                 exact[query, entry]);
+            if (!expect_true(succeeded(status) && std::isfinite(exact[query, entry]))) return;
         }
         std::span<distance_t> const nearest = to_writable_span(ranked);
         std::memcpy(nearest.data(), exact.view().row(query).data(), count * sizeof(distance_t));
@@ -492,9 +480,9 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
 
     std::vector<std::size_t> offsets {nk_default_alignment_k};
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
-        nk_workspace_t pack {};
-        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack) == nk_success_k)) return;
-        offsets.push_back(offsets.back() + pack.device.fastest_bytes);
+        nk_size_t pack_bytes = 0;
+        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack_bytes) == nk_success_k)) return;
+        offsets.push_back(offsets.back() + pack_bytes);
     }
     std::vector<byte_t, nk::aligned_allocator<byte_t>> tape(offsets.back());
     nk::vector<scalar_type_> stored = make_vector<scalar_type_>(shapes_max_points_k * 3);
@@ -502,7 +490,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
         for (std::size_t coordinate = 0; coordinate != points[entry] * 3; ++coordinate)
             stored[coordinate] = narrowed_value<scalar_type_>(clouds[entry, coordinate]);
         expect_true(serial_kit_t::pack(reinterpret_cast<typename scalar_type_::raw_t const*>(stored.data()),
-                                       points[entry], tape.data() + offsets[entry], nullptr) == nk_success_k);
+                                       points[entry], tape.data() + offsets[entry]) == nk_success_k);
     }
 
     int const device = static_cast<int>(executor.stream(0).ordinal);
@@ -558,11 +546,11 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
         // The box's f64 distance passes the largest finite f32 and stays finite, where a
         // superposition's never passes one.
         if (kernel != nk_kernel_superposition_k) {
-            std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace;
+            growing_arena<forkunion_allocator_t> workspace {forkunion_allocator_t {no_memory_domain_k}};
             distance_t serial = 0;
-            nk_status_t const scored = score_serially<scalar_type_>(kernel, tape.data() + offsets[clouds_count - 1],
-                                                                    tape.data() + offsets[drawn_k], workspace, serial);
-            expect_true(scored == nk_success_k && std::isfinite(serial) && serial > largest_k,
+            status_t const scored = score_serially<scalar_type_>(kernel, tape.data() + offsets[clouds_count - 1],
+                                                                 tape.data() + offsets[drawn_k], workspace, serial);
+            expect_true(succeeded(scored) && std::isfinite(serial) && serial > largest_k,
                         "the box lies {} from its center serially", serial);
         }
         expect_true(box_distance != 0, "the walk reports no distance to the box");
@@ -598,16 +586,15 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
 
     if (kernel != nk_kernel_gromovwassersteins_packed_k || !held()) return;
     constexpr std::size_t vast_points_k = 12000;
-    nk_workspace_t vast_pack {};
-    if (!expect_true(serial_kit_t::pack_size(vast_points_k, &vast_pack) == nk_success_k)) return;
-    std::size_t const vast_bytes = vast_pack.device.fastest_bytes;
+    nk_size_t vast_bytes = 0;
+    if (!expect_true(serial_kit_t::pack_size(vast_points_k, &vast_bytes) == nk_success_k)) return;
     nk::vector<scalar_type_> vast = make_vector<scalar_type_>(vast_points_k * 3);
     for (std::size_t coordinate = 0; coordinate != vast_points_k * 3; ++coordinate)
         vast[coordinate] = narrowed_value<scalar_type_>(static_cast<f64_t>(coordinate % 97) / 8);
     std::size_t const vast_offsets[] = {nk_default_alignment_k, nk_default_alignment_k + vast_bytes};
     std::vector<byte_t, nk::aligned_allocator<byte_t>> vast_tape(vast_offsets[1]);
     expect_true(serial_kit_t::pack(reinterpret_cast<typename scalar_type_::raw_t const*>(vast.data()), vast_points_k,
-                                   vast_tape.data() + vast_offsets[0], nullptr) == nk_success_k);
+                                   vast_tape.data() + vast_offsets[0]) == nk_success_k);
     vram_index_t vast_index {kernel, cell_vendor_t::storage(executor, device)};
     expect_equal(vast_index.reserve({1, connectivity_32_k, vast_bytes}).status, status_code_t::success_k);
     uuid128_t const vast_key = uuid_of(0);

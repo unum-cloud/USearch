@@ -278,13 +278,11 @@ util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::export_poi
     if (value.empty()) return util::status_code_t::success_k;
     std::size_t const elements = value.max_points() * 3;
     if (dtype == dtype_k)
-        return us::shapes::status_of(
-            kit_t::unpack(value[0], static_cast<typename scalar_type_::raw_t*>(output), nullptr));
+        return kit_t::unpack(value[0], static_cast<typename scalar_type_::raw_t*>(output)),
+               util::status_code_t::success_k;
     util::growing_buffer<typename scalar_type_::raw_t, thread_allocator_t> unpacked {scratch};
     if (failed(unpacked.resize_uninitialized(elements))) return util::status_code_t::out_of_memory_k;
-    if (util::status_t const opened = us::shapes::status_of(kit_t::unpack(value[0], unpacked.data(), nullptr));
-        failed(opened))
-        return opened;
+    kit_t::unpack(value[0], unpacked.data());
     return us::shapes::status_of(kit_t::cast(unpacked.data(), dtype_k, output, dtype, elements, nullptr));
 }
 
@@ -514,10 +512,10 @@ struct shapes_vram_nvidia_variant {
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
-        nk_workspace_t header {};
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header)); failed(sized))
+        nk_size_t header_bytes = 0;
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header_bytes)); failed(sized))
             return sized;
-        std::size_t const pack_overhead = header.device.fastest_bytes + 3 * nk_default_alignment_k;
+        std::size_t const pack_overhead = header_bytes + 3 * nk_default_alignment_k;
         std::size_t const bytes = capacity.entries * pack_overhead +
                                   capacity.points * 3 * sizeof(typename scalar_type_::raw_t);
         return vram_nvidia_reserve(index, capacity.entries, geometry.connectivity, bytes);
@@ -588,10 +586,11 @@ shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::pack_(
         std::size_t const cloud = tape.offsets[offset + 1] - tape.offsets[offset];
         if (geometry.points && cloud != geometry.points) return {{}, util::status_code_t::shape_mismatch_k};
         largest = util::max_of(largest, cloud);
-        nk_workspace_t pack {};
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack)); failed(sized))
+        nk_size_t pack_bytes = 0;
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack_bytes));
+            failed(sized))
             return {{}, sized};
-        offsets[offset + 1] = offsets[offset] + pack.device.fastest_bytes;
+        offsets[offset + 1] = offsets[offset] + pack_bytes;
     }
     util::byte_t* const packed = carve<util::byte_t>(pages, offsets[count]);
     raw_t* const converted = from == dtype_k ? nullptr : carve<raw_t>(pages, largest * 3);
@@ -609,7 +608,7 @@ shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::pack_(
             cloud_points = converted;
         }
         if (util::status_t const made = us::shapes::status_of(
-                pack_kit_t::pack(cloud_points, cloud, packed + offsets[offset], nullptr));
+                pack_kit_t::pack(cloud_points, cloud, packed + offsets[offset]));
             failed(made))
             return {{}, made};
     }
@@ -727,10 +726,10 @@ struct shapes_vram_apple_variant {
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
-        nk_workspace_t header {};
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header)); failed(sized))
+        nk_size_t header_bytes = 0;
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header_bytes)); failed(sized))
             return sized;
-        std::size_t const pack_overhead = header.device.fastest_bytes + 3 * nk_default_alignment_k;
+        std::size_t const pack_overhead = header_bytes + 3 * nk_default_alignment_k;
         std::size_t const bytes = capacity.entries * pack_overhead +
                                   capacity.points * 3 * sizeof(typename scalar_type_::raw_t);
         return vram_apple_reserve(index, capacity.entries, geometry.connectivity, bytes);
@@ -827,10 +826,11 @@ struct shapes_vram_apple_variant {
             std::size_t const cloud = tape.offsets[offset + 1] - tape.offsets[offset];
             if (geometry.points && cloud != geometry.points) return {{}, util::status_code_t::shape_mismatch_k};
             largest = util::max_of(largest, cloud);
-            nk_workspace_t pack {};
-            if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack)); failed(sized))
+            nk_size_t pack_bytes = 0;
+            if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack_bytes));
+                failed(sized))
                 return {{}, sized};
-            offsets[offset + 1] = offsets[offset] + pack.device.fastest_bytes;
+            offsets[offset + 1] = offsets[offset] + pack_bytes;
         }
         util::byte_t* const packed = carve<util::byte_t>(pages, offsets[count]);
         raw_t* const converted = from == dtype_k ? nullptr : carve<raw_t>(pages, largest * 3);
@@ -848,7 +848,7 @@ struct shapes_vram_apple_variant {
                 cloud_points = converted;
             }
             if (util::status_t const made = us::shapes::status_of(
-                    pack_kit_t::pack(cloud_points, cloud, packed + offsets[offset], nullptr));
+                    pack_kit_t::pack(cloud_points, cloud, packed + offsets[offset]));
                 failed(made))
                 return {{}, made};
         }
@@ -917,10 +917,10 @@ struct shapes_vram_amd_variant {
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
-        nk_workspace_t header {};
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header)); failed(sized))
+        nk_size_t header_bytes = 0;
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header_bytes)); failed(sized))
             return sized;
-        std::size_t const pack_overhead = header.device.fastest_bytes + 3 * nk_default_alignment_k;
+        std::size_t const pack_overhead = header_bytes + 3 * nk_default_alignment_k;
         std::size_t const bytes = capacity.entries * pack_overhead +
                                   capacity.points * 3 * sizeof(typename scalar_type_::raw_t);
         return vram_amd_reserve(index, capacity.entries, geometry.connectivity, bytes);
@@ -990,10 +990,11 @@ util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<metr
         std::size_t const cloud = tape.offsets[offset + 1] - tape.offsets[offset];
         if (geometry.points && cloud != geometry.points) return {{}, util::status_code_t::shape_mismatch_k};
         largest = util::max_of(largest, cloud);
-        nk_workspace_t pack {};
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack)); failed(sized))
+        nk_size_t pack_bytes = 0;
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack_bytes));
+            failed(sized))
             return {{}, sized};
-        offsets[offset + 1] = offsets[offset] + pack.device.fastest_bytes;
+        offsets[offset + 1] = offsets[offset] + pack_bytes;
     }
     util::byte_t* const packed = carve<util::byte_t>(pages, offsets[count]);
     raw_t* const converted = from == dtype_k ? nullptr : carve<raw_t>(pages, largest * 3);
@@ -1011,7 +1012,7 @@ util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<metr
             cloud_points = converted;
         }
         if (util::status_t const made = us::shapes::status_of(
-                pack_kit_t::pack(cloud_points, cloud, packed + offsets[offset], nullptr));
+                pack_kit_t::pack(cloud_points, cloud, packed + offsets[offset]));
             failed(made))
             return {{}, made};
     }

@@ -270,7 +270,7 @@ struct utf8_serial_containment_kit_t {
     static constexpr auto sketch_distance = nk_hamming_u8_serial;
 };
 
-#if STRINGZILLA_TARGET_HASWELL
+#if STRINGZILLA_TARGET_HASWELL && NUMKONG_TARGET_HASWELL
 
 /** Intel Haswell AVX2: four positions per hashing step, eight keys per sort and probe step. */
 struct utf8_haswell_containment_kit_t {
@@ -313,7 +313,7 @@ struct utf8_haswell_containment_kit_t {
 using utf8_haswell_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_HASWELL
 
-#if STRINGZILLA_TARGET_SKYLAKE
+#if STRINGZILLA_TARGET_SKYLAKE && NUMKONG_TARGET_HASWELL
 
 /** Intel Skylake AVX-512: eight positions per hashing step, sixteen keys per sort and probe
  *  step; Haswell's fold and sketch distance, neither having a Skylake form. */
@@ -357,7 +357,7 @@ struct utf8_skylake_containment_kit_t {
 using utf8_skylake_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_SKYLAKE
 
-#if STRINGZILLA_TARGET_ICELAKE
+#if STRINGZILLA_TARGET_ICELAKE && NUMKONG_TARGET_ICELAKE
 
 /** Intel Ice Lake: Skylake's engine and sketch producer under its own fold and sketch distance. */
 struct utf8_icelake_containment_kit_t {
@@ -400,7 +400,7 @@ struct utf8_icelake_containment_kit_t {
 using utf8_icelake_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_ICELAKE
 
-#if STRINGZILLA_TARGET_NEON
+#if STRINGZILLA_TARGET_NEON && NUMKONG_TARGET_NEON
 
 /** Arm NEON: two positions per hashing step, four keys per sort and probe step. */
 struct utf8_neon_containment_kit_t {
@@ -443,7 +443,7 @@ struct utf8_neon_containment_kit_t {
 using utf8_neon_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_NEON
 
-#if STRINGZILLA_TARGET_POWERVSX
+#if STRINGZILLA_TARGET_POWERVSX && NUMKONG_TARGET_POWERVSX
 
 /** IBM Power VSX: two positions per hashing step, four keys per sort and probe step. */
 struct utf8_powervsx_containment_kit_t {
@@ -1572,7 +1572,7 @@ struct packed_serial_alignment_kit_t {
     }
 };
 
-#if STRINGZILLA_TARGET_SKYLAKE
+#if STRINGZILLA_TARGET_SKYLAKE && NUMKONG_TARGET_HASWELL
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target("avx512f,avx512bw"))), apply_to = function)
 #elif defined(__GNUC__)
@@ -1768,7 +1768,7 @@ struct packed_skylake_alignment_kit_t {
 using packed_skylake_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_SKYLAKE
 
-#if STRINGZILLA_TARGET_ICELAKE
+#if STRINGZILLA_TARGET_ICELAKE && STRINGZILLA_TARGET_SKYLAKE && NUMKONG_TARGET_ICELAKE && NUMKONG_TARGET_HASWELL
 
 /** Intel Ice Lake: Skylake's sweep and window steps under its own sketch distance. */
 struct packed_icelake_alignment_kit_t {
@@ -1799,7 +1799,7 @@ struct packed_icelake_alignment_kit_t {
 using packed_icelake_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_ICELAKE
 
-#if STRINGZILLA_TARGET_HASWELL
+#if STRINGZILLA_TARGET_HASWELL && NUMKONG_TARGET_HASWELL
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target("avx2"))), apply_to = function)
 #elif defined(__GNUC__)
@@ -2217,7 +2217,7 @@ struct packed_neon_alignment_kit_t {
 using packed_neon_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_NEON
 
-#if STRINGZILLA_TARGET_POWERVSX
+#if STRINGZILLA_TARGET_POWERVSX && NUMKONG_TARGET_POWERVSX
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target("power9-vector"))), apply_to = function)
 #elif defined(__GNUC__)
@@ -2976,7 +2976,7 @@ struct u8_skylake_banded_overlap_kit_t {
 using u8_skylake_banded_overlap_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_SKYLAKE
 
-#if STRINGZILLA_TARGET_ICELAKE
+#if STRINGZILLA_TARGET_ICELAKE && STRINGZILLA_TARGET_SKYLAKE
 
 /** Intel Ice Lake: Skylake's residues, vote and band. */
 struct u8_icelake_banded_overlap_kit_t {

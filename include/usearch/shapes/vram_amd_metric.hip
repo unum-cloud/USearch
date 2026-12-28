@@ -85,8 +85,8 @@ __device__ __forceinline__ void hip_shapes_load_values(basic::vram_load<node_id_
                                            (load.saved_offsets[node] - first);
         nk_size_t const count = static_cast<nk_size_t>(load.saved_offsets[node + 1] - load.saved_offsets[node]) / 3;
         void* const packed = load.tape + load.stored_offsets[node];
-        if constexpr (std::is_same_v<scalar_type_, nk_f32_t>) nk_shapes_pack_f32_rocm_(points, count, packed);
-        else nk_shapes_pack_f16_rocm_(points, count, packed);
+        if constexpr (std::is_same_v<scalar_type_, nk_f32_t>) nk_shapes_pack_f32_rocm_(points, count, packed, false);
+        else nk_shapes_pack_f16_rocm_(points, count, packed, false);
     }
 }
 
@@ -1001,11 +1001,7 @@ template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 expected<std::size_t> vram_amd_kits<kit_type_, node_id_type_, kernels_type_>::saved_bytes_(
     bytes_view_t stored) noexcept {
     using pack_kit_t = typename shapes_ladder<typename kit_type_::scalar_t, nk_cap_serial_k>::kit_t;
-    nk_size_t points = 0;
-    if (status_t const read = status_of(
-            pack_kit_t::packed_shape(stored.data(), &points, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
-        failed(read))
-        return {0, read};
+    std::size_t const points = cloud_pose<typename pack_kit_t::scalar_t>(stored.data()).points;
     return {points * 3 * sizeof(typename kit_type_::scalar_t::raw_t), status_code_t::success_k};
 }
 
@@ -1022,10 +1018,10 @@ expected<std::size_t> vram_amd_kits<kit_type_, node_id_type_, kernels_type_>::st
     using pack_kit_t = typename shapes_ladder<typename kit_type_::scalar_t, nk_cap_serial_k>::kit_t;
     constexpr std::size_t point_bytes_k = 3 * sizeof(typename kit_type_::scalar_t::raw_t);
     if (saved % point_bytes_k) return {0, status_code_t::malformed_k};
-    nk_workspace_t pack {};
-    if (status_t const sized = status_of(pack_kit_t::pack_size(saved / point_bytes_k, &pack)); failed(sized))
+    nk_size_t pack_bytes = 0;
+    if (status_t const sized = status_of(pack_kit_t::pack_size(saved / point_bytes_k, &pack_bytes)); failed(sized))
         return {0, sized};
-    return {pack.device.fastest_bytes, status_code_t::success_k};
+    return {pack_bytes, status_code_t::success_k};
 }
 
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>

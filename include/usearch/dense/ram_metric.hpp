@@ -311,7 +311,7 @@ struct bf16_v128_quads_kit_t {
 using bf16_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
-#if NUMKONG_TARGET_V128RELAXED
+#if NUMKONG_TARGET_V128RELAXED && NUMKONG_TARGET_V128
 
 /** bf16 inner-product distance kit - WebAssembly relaxed SIMD. */
 struct bf16_v128relaxed_quads_kit_t {
@@ -452,7 +452,7 @@ struct f16_neon_quads_kit_t {
 using f16_neon_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
-#if NUMKONG_TARGET_NEONFHM
+#if NUMKONG_TARGET_NEONFHM && NUMKONG_TARGET_NEON
 
 /** f16 inner-product distance kit - Arm FP16 FML, with the norms of the NEON f16 moments kernel. */
 struct f16_neonfhm_quads_kit_t {
@@ -592,7 +592,7 @@ struct e5m2_skylake_quads_kit_t {
 using e5m2_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
-#if NUMKONG_TARGET_DIAMOND
+#if NUMKONG_TARGET_DIAMOND && NUMKONG_TARGET_SKYLAKE
 
 /** e5m2 inner-product distance kit - Intel Diamond Rapids AVX10.2. The loaders
  *  widen each step to f16 with a native FP8 convert, so the dot rides the FP16
@@ -665,7 +665,7 @@ struct e5m2_neonfhm_quads_kit_t {
 using e5m2_neonfhm_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFHM
 
-#if NUMKONG_TARGET_NEONFP8
+#if NUMKONG_TARGET_NEONFP8 && NUMKONG_TARGET_NEON
 
 /** e5m2 inner-product distance kit - Arm FP8 DOT, with the norms of the NEON moments kernel. */
 struct e5m2_neonfp8_quads_kit_t {
@@ -776,7 +776,7 @@ struct e4m3_skylake_quads_kit_t {
 using e4m3_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
-#if NUMKONG_TARGET_DIAMOND
+#if NUMKONG_TARGET_DIAMOND && NUMKONG_TARGET_SKYLAKE
 
 /** e4m3 inner-product distance kit - Intel Diamond Rapids AVX10.2. The loaders
  *  widen each step to f16 with a native FP8 convert, so the dot rides the FP16
@@ -849,7 +849,7 @@ struct e4m3_neonfhm_quads_kit_t {
 using e4m3_neonfhm_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFHM
 
-#if NUMKONG_TARGET_NEONFP8
+#if NUMKONG_TARGET_NEONFP8 && NUMKONG_TARGET_NEON
 
 /** e4m3 inner-product distance kit - Arm FP8 DOT, with the norms of the NEON moments kernel. */
 struct e4m3_neonfp8_quads_kit_t {
@@ -966,7 +966,7 @@ struct e3m2_skylake_quads_kit_t {
 using e3m2_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
-#if NUMKONG_TARGET_NEONSDOT
+#if NUMKONG_TARGET_NEONSDOT && NUMKONG_TARGET_NEON
 
 /** e3m2 inner-product distance kit - Arm SDOT, with the norms of the NEON moments kernel. */
 struct e3m2_neonsdot_quads_kit_t {
@@ -989,7 +989,7 @@ struct e3m2_neonsdot_quads_kit_t {
 using e3m2_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
-#if NUMKONG_TARGET_NEONFP8
+#if NUMKONG_TARGET_NEONFP8 && NUMKONG_TARGET_NEON
 
 /** e3m2 inner-product distance kit - Arm FP8 DOT, with the norms of the NEON moments kernel. */
 struct e3m2_neonfp8_quads_kit_t {
@@ -1168,7 +1168,7 @@ struct e2m3_neonsdot_quads_kit_t {
 using e2m3_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
-#if NUMKONG_TARGET_NEONFP8
+#if NUMKONG_TARGET_NEONFP8 && NUMKONG_TARGET_NEONSDOT
 
 /** e2m3 inner-product distance kit - Arm FP8 DOT. */
 struct e2m3_neonfp8_quads_kit_t {
@@ -1255,7 +1255,7 @@ struct nvfp4_neon_quads_kit_t {
 using nvfp4_neon_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
-#if NUMKONG_TARGET_NEONSDOT
+#if NUMKONG_TARGET_NEONSDOT && NUMKONG_TARGET_NEON
 
 /** nvfp4 inner-product distance kit on Arm NEON SDOT: i8 codes at twice their value, f32 blocks. */
 struct nvfp4_neonsdot_quads_kit_t {
@@ -1301,7 +1301,7 @@ struct nvfp4_haswell_quads_kit_t {
 using nvfp4_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
-#if NUMKONG_TARGET_SIERRA
+#if NUMKONG_TARGET_SIERRA && NUMKONG_TARGET_HASWELL
 
 /** nvfp4 inner-product distance kit on Sierra Forest, multiplying codes in AVX-VNNI-INT8. */
 struct nvfp4_sierra_quads_kit_t {
@@ -1347,7 +1347,7 @@ struct nvfp4_skylake_quads_kit_t {
 using nvfp4_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
-#if NUMKONG_TARGET_ICELAKE
+#if NUMKONG_TARGET_ICELAKE && NUMKONG_TARGET_SKYLAKE
 
 /** nvfp4 inner-product distance kit on Ice Lake, multiplying codes through VNNI VPDPBUSD. */
 struct nvfp4_icelake_quads_kit_t {
@@ -1370,7 +1370,7 @@ struct nvfp4_icelake_quads_kit_t {
 using nvfp4_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
-#if NUMKONG_TARGET_DIAMOND
+#if NUMKONG_TARGET_DIAMOND && NUMKONG_TARGET_SKYLAKE
 
 /** nvfp4 inner-product distance kit on Diamond Rapids, multiplying through AVX10.2 VPDPBSSD. */
 struct nvfp4_diamond_quads_kit_t {
@@ -1503,7 +1503,7 @@ struct i8_icelake_quads_kit_t {
 using i8_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
-#if NUMKONG_TARGET_ALDER
+#if NUMKONG_TARGET_ALDER && NUMKONG_TARGET_HASWELL
 
 /** i8 inner-product distance kit - Intel Alder Lake AVX-VNNI. NumKong has no
  *  signed-i8 moments kernel for this tier, so the norms come from the AVX2 one,
@@ -1597,7 +1597,7 @@ struct i8_v128_quads_kit_t {
 using i8_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
-#if NUMKONG_TARGET_V128RELAXED
+#if NUMKONG_TARGET_V128RELAXED && NUMKONG_TARGET_V128
 
 /** i8 inner-product distance kit - WebAssembly relaxed SIMD. */
 struct i8_v128relaxed_quads_kit_t {
@@ -1684,7 +1684,7 @@ struct i4x2_haswell_quads_kit_t {
 using i4x2_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
-#if NUMKONG_TARGET_ICELAKE
+#if NUMKONG_TARGET_ICELAKE && NUMKONG_TARGET_SKYLAKE
 
 /** i4 inner-product distance kit - Ice Lake VNNI. */
 struct i4x2_icelake_quads_kit_t {
@@ -1910,7 +1910,7 @@ struct u8_v128_quads_kit_t {
 using u8_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
-#if NUMKONG_TARGET_V128RELAXED
+#if NUMKONG_TARGET_V128RELAXED && NUMKONG_TARGET_V128
 
 /** u8 inner-product distance kit - WebAssembly relaxed SIMD. */
 struct u8_v128relaxed_quads_kit_t {
@@ -1999,7 +1999,7 @@ struct u4x2_haswell_quads_kit_t {
 using u4x2_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
-#if NUMKONG_TARGET_ICELAKE
+#if NUMKONG_TARGET_ICELAKE && NUMKONG_TARGET_SKYLAKE
 
 /** u4x2 inner-product distance kit - Ice Lake VNNI. */
 struct u4x2_icelake_quads_kit_t {
@@ -2109,7 +2109,7 @@ struct u1x8_haswell_quads_kit_t {
 using u1x8_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
-#if NUMKONG_TARGET_ICELAKE
+#if NUMKONG_TARGET_ICELAKE && NUMKONG_TARGET_SKYLAKE
 
 /** u1x8 inner-product distance kit - Intel Ice Lake AVX-512 + VPOPCNTQ. */
 struct u1x8_icelake_quads_kit_t {

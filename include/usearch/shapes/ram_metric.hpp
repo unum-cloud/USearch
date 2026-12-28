@@ -42,7 +42,7 @@
 #include <array>       // `std::array` - a superposition's fits and level sizes
 #include <limits>      // `std::numeric_limits` - the distance a failed round reports
 #include <span>        // `std::span`
-#include <type_traits> // `std::is_same_v` - the dtype of a superposition's math
+#include <type_traits> // `std::is_same_v`, `std::conditional_t` - the dtype of a superposition's math, a pack's pose
 #include <utility>     // `std::swap` - the median's partitions, `std::in_range`
 
 #include <numkong/cast.h>       // `nk_cast_serial` & kin - the kits' scalar casts
@@ -67,7 +67,6 @@ using namespace unum::usearch::utilities;
  *  - @c device_k NumKong found device code or memory of another device.
  *  - @c unsupported_k NumKong is missing the kernel or its library.
  *  - @c unsupported_layout_k NumKong found misaligned memory.
- *  - @c malformed_k NumKong found a pack of another layout.
  */
 inline status_t status_of(nk_status_t status) noexcept {
     switch (status) {
@@ -80,7 +79,6 @@ inline status_t status_of(nk_status_t status) noexcept {
     case nk_missing_kernel_k:
     case nk_missing_library_k: return status_code_t::unsupported_k;
     case nk_misaligned_k: return status_code_t::unsupported_layout_k;
-    case nk_pack_mismatch_k: return status_code_t::malformed_k;
     default: return status_code_t::internal_k;
     }
 }
@@ -93,31 +91,108 @@ inline status_t status_of(nk_status_t status) noexcept {
  *  - @c device_k NumKong found device code or memory of another device.
  *  - @c unsupported_k NumKong is missing the kernel or its library.
  *  - @c unsupported_layout_k NumKong found misaligned memory.
- *  - @c malformed_k NumKong found a pack of another layout.
  */
 inline status_t status_of(nk::status_t status) noexcept { return status_of(static_cast<nk_status_t>(status)); }
 
+/** What one stored cloud's pack opens with: its points, centroid and principal frame. */
+template <nk::a_shapes_dtype scalar_type_>
+using cloud_pose_t = std::conditional_t<std::is_same_v<scalar_type_, nk::f16_t>, nk_shapes_packed_header_f32_t,
+                                        nk_shapes_packed_header_f64_t>;
+
+template <nk::a_shapes_dtype scalar_type_>
+cloud_pose_t<scalar_type_> const& cloud_pose(void const* pack) noexcept {
+    return *static_cast<cloud_pose_t<scalar_type_> const*>(pack);
+}
+
 #pragma region Kits
+
+/** The steps around a pair's f32 kernel, which NumKong writes once for every CPU. */
+struct f32_shapes_steps_t {
+    using scalar_t = nk::f32_t;
+    using distance_t = nk_f64_t;
+    static constexpr auto finite = nk_shapes_packs_finite_f64_serial_;
+    static constexpr auto best_flip = nk_shapes_best_flip_f64_serial_;
+    static constexpr auto square_root = nk_sqrt_f64_serial_;
+
+    using mutual_t = nk_shapes_mutual_f32_t;
+    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
+    static constexpr auto open_mutual = nk_shapes_mutual_begin_f32_serial_;
+
+    using transport_t = nk_shapes_workspace_f64_serial_t;
+    using transport_pair_t = nk_shapes_pair_f64_serial_t;
+    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
+    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto carve_transport = nk_shapes_workspace_f64_serial_;
+    static constexpr auto open_transport = nk_shapes_pair_open_f32_serial_;
+
+    using warping_t = nk_warpingprocrustes_views_f64_serial_t;
+    using warping_pair_t = nk_warpingprocrustes_pair_f64_serial_t;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto carve_warping = nk_warpingprocrustes_views_f64_serial_;
+    static constexpr auto open_warping = nk_warpingprocrustes_pair_open_f32_serial_;
+    static constexpr auto close_warping = nk_warpingprocrustes_pair_close_f64_serial_;
+
+    /** The loss @p kernel reaches for an opened pair, from both clouds' distance matrices. */
+    template <typename kernel_type_>
+    static distance_t gromov_loss(kernel_type_ kernel, transport_t const& views, transport_pair_t& pair) noexcept {
+        distance_t* const row_distances = views.matrices + 3 * views.matrix_stride;
+        distance_t* const column_distances = row_distances + pair.rows * pair.rows;
+        nk_shapes_distances_f64_serial_(views.row_points, pair.rows, views.points_stride, row_distances);
+        nk_shapes_distances_f64_serial_(views.column_points, pair.columns, views.points_stride, column_distances);
+        return kernel(&views, pair.rows, pair.columns, pair.tolerance, row_distances, column_distances, pair.inner);
+    }
+};
+
+/** The steps around a pair's f16 kernel, which NumKong writes once for every CPU. */
+struct f16_shapes_steps_t {
+    using scalar_t = nk::f16_t;
+    using distance_t = nk_f32_t;
+    static constexpr auto finite = nk_shapes_packs_finite_f32_serial_;
+    static constexpr auto best_flip = nk_shapes_best_flip_f32_serial_;
+    static constexpr auto square_root = nk_sqrt_f32_serial_;
+
+    using mutual_t = nk_shapes_mutual_f16_t;
+    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
+    static constexpr auto open_mutual = nk_shapes_mutual_begin_f16_serial_;
+
+    using transport_t = nk_shapes_workspace_f16_serial_t;
+    using transport_pair_t = nk_shapes_pair_f16_serial_t;
+    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
+    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto carve_transport = nk_shapes_workspace_f16_serial_;
+    static constexpr auto open_transport = nk_shapes_pair_open_f16_serial_;
+
+    using warping_t = nk_warpingprocrustes_views_f32_serial_t;
+    using warping_pair_t = nk_warpingprocrustes_pair_f32_serial_t;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto carve_warping = nk_warpingprocrustes_views_f32_serial_;
+    static constexpr auto open_warping = nk_warpingprocrustes_pair_open_f16_serial_;
+    static constexpr auto close_warping = nk_warpingprocrustes_pair_close_f32_serial_;
+
+    /** The loss @p kernel reaches for an opened pair, in fixed point scaled by both radii. */
+    template <typename kernel_type_>
+    static distance_t gromov_loss(kernel_type_ kernel, transport_t const& views, transport_pair_t& pair) noexcept {
+        return kernel(&views, pair.rows, pair.columns, pair.tolerance,
+                      cloud_pose<scalar_t>(pair.row_packed).max_radius * pair.factors[0],
+                      cloud_pose<scalar_t>(pair.column_packed).max_radius * pair.factors[1], pair.inner);
+    }
+};
 
 /** The f32 shape kernels for any CPU. */
 struct f32_serial_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_serial;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_serial;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_serial;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_serial;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_serial;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_serial;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_serial;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_serial_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_serial_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_serial_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_serial_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_serial_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_serial_;
     static constexpr auto superposition = nk_superposition_f64_serial;
 };
 
@@ -128,20 +203,16 @@ struct f32_neon_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_neon;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_neon;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_neon;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_neon;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_neon;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_neon;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_neon;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_neon_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_neon_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_neon_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_neon_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_neon_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_neon_;
     static constexpr auto superposition = nk_superposition_f64_neon;
 };
 #else
@@ -155,20 +226,16 @@ struct f32_haswell_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_haswell;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_haswell;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_haswell;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_haswell;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_haswell;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_haswell;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_haswell;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_haswell_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_haswell_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_haswell_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_haswell_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_haswell_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_haswell_;
     static constexpr auto superposition = nk_superposition_f64_haswell;
 };
 #else
@@ -182,20 +249,16 @@ struct f32_skylake_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_skylake;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_skylake;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_skylake;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_skylake;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_skylake;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_skylake;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_skylake;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_skylake_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_skylake_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_skylake_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_skylake_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_skylake_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_skylake_;
     static constexpr auto superposition = nk_superposition_f64_skylake;
 };
 #else
@@ -209,20 +272,16 @@ struct f32_rvv_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_rvv;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_rvv;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_rvv;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_rvv;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_rvv;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_rvv;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_rvv;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_rvv_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_rvv_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_rvv_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_rvv_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_rvv_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_rvv_;
     static constexpr auto superposition = nk_superposition_f64_rvv;
 };
 #else
@@ -236,20 +295,16 @@ struct f32_powervsx_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_powervsx;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_powervsx;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_powervsx;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_powervsx;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_powervsx;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_powervsx;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_powervsx;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_powervsx_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_powervsx_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_powervsx_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_powervsx_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_powervsx_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_powervsx_;
     static constexpr auto superposition = nk_superposition_f64_powervsx;
 };
 #else
@@ -263,20 +318,16 @@ struct f32_v128relaxed_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::f32_t;
     using distance_t = nk_f64_t;
+    using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_v128relaxed;
-    static constexpr auto pack_size = nk_shapes_pack_size_f32_serial;
-    static constexpr auto pack = nk_shapes_pack_f32_v128relaxed;
-    static constexpr auto unpack = nk_shapes_unpack_f32_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f32_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f32_v128relaxed;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f32_v128relaxed;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_v128relaxed;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_v128relaxed;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_v128relaxed;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f32_v128relaxed_;
+    static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_v128relaxed_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_v128relaxed_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_v128relaxed_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_v128relaxed_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_v128relaxed_;
     static constexpr auto superposition = nk_superposition_f64_v128relaxed;
 };
 #else
@@ -288,20 +339,16 @@ struct f16_serial_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_serial;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_serial;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_serial;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_serial;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_serial;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_serial;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_serial;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_serial_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_serial_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_serial_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_serial_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_serial_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_serial_;
     static constexpr auto superposition = nk_superposition_f32_serial;
 };
 
@@ -312,27 +359,23 @@ struct f16_neon_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_neon;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_neon;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_neon;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_neon;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_neon;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_neon;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_neon;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_neon_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_neon_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_neon_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_neon_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_neon_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_neon_;
     static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
 using f16_neon_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
-#if NUMKONG_TARGET_NEONFHM
+#if NUMKONG_TARGET_NEONFHM && NUMKONG_TARGET_NEON
 
 /** The f16 shape kernels for Arm NEON with FP16 multiply-accumulate: its own nearest-point kinds
  *  beside NEON's transport kinds. */
@@ -340,20 +383,16 @@ struct f16_neonfhm_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_neon;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_neon;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_neonfhm;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_neonfhm;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_neon;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_neon;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_neon;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_neon_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_neonfhm_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_neonfhm_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_neon_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_neon_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_neon_;
     static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
@@ -367,20 +406,16 @@ struct f16_haswell_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_haswell;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_haswell;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_haswell;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_haswell;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_haswell;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_haswell;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_haswell;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_haswell_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_haswell_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_haswell_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_haswell_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_haswell_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_haswell_;
     static constexpr auto superposition = nk_superposition_f32_haswell;
 };
 #else
@@ -394,20 +429,16 @@ struct f16_skylake_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_skylake;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_skylake;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_skylake;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_skylake;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_skylake;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_skylake;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_skylake;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_skylake_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_skylake_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_skylake_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_skylake_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_skylake_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_skylake_;
     static constexpr auto superposition = nk_superposition_f32_skylake;
 };
 #else
@@ -421,20 +452,16 @@ struct f16_rvv_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_rvv;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_rvv;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_rvv;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_rvv;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_rvv;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_rvv;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_rvv;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_rvv_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_rvv_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_rvv_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_rvv_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_rvv_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_rvv_;
     static constexpr auto superposition = nk_superposition_f32_rvv;
 };
 #else
@@ -448,20 +475,16 @@ struct f16_powervsx_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_powervsx;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_powervsx;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_powervsx;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_powervsx;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_powervsx;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_powervsx;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_powervsx;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_powervsx_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_powervsx_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_powervsx_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_powervsx_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_powervsx_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_powervsx_;
     static constexpr auto superposition = nk_superposition_f32_powervsx;
 };
 #else
@@ -475,20 +498,16 @@ struct f16_v128relaxed_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::f16_t;
     using distance_t = nk_f32_t;
+    using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_v128relaxed;
-    static constexpr auto pack_size = nk_shapes_pack_size_f16_serial;
-    static constexpr auto pack = nk_shapes_pack_f16_v128relaxed;
-    static constexpr auto unpack = nk_shapes_unpack_f16_serial;
-    static constexpr auto packed_shape = nk_shapes_packed_shape_f16_serial;
-    static constexpr auto chamfers = nk_chamfers_packed_f16_v128relaxed;
-    static constexpr auto hausdorffs = nk_hausdorffs_packed_f16_v128relaxed;
-    static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_v128relaxed;
-    static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_v128relaxed;
-    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_v128relaxed;
-    static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
-    static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
-    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
+    static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
+    static constexpr auto pack = nk_shapes_pack_cloud_f16_v128relaxed_;
+    static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
+    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_v128relaxed_;
+    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_v128relaxed_;
+    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_v128relaxed_;
+    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_v128relaxed_;
+    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_v128relaxed_;
     static constexpr auto superposition = nk_superposition_f32_v128relaxed;
 };
 #else
@@ -552,6 +571,133 @@ struct shapes_ladder<nk::f32_t, caps_> {
 };
 
 #pragma endregion Kits
+
+#pragma region Pairs
+
+/** One pair of clouds under the shape kind @p kernel_ , scored by the kernels of one kit over a
+ *  workspace opened for the round's widest cloud. */
+template <typename kit_type_, nk_kernel_kind_t kernel_>
+class shapes_pair {
+  public:
+    using kit_t = kit_type_;
+    using steps_t = typename kit_t::steps_t;
+    using distance_t = typename kit_t::distance_t;
+
+    static constexpr bool chamfers_k = kernel_ == nk_kernel_chamfers_packed_k;
+    static constexpr bool hausdorffs_k = kernel_ == nk_kernel_hausdorffs_packed_k;
+    static constexpr bool warps_k = kernel_ == nk_kernel_warpingprocrustes_packed_k;
+    static constexpr bool matches_metrics_k = kernel_ == nk_kernel_gromovwassersteins_packed_k;
+    static constexpr bool transports_k = kernel_ == nk_kernel_wassersteinprocrustes_packed_k || matches_metrics_k;
+    static constexpr bool flips_k = chamfers_k || hausdorffs_k;
+    static_assert(flips_k || warps_k || transports_k, "a pair scores one of five kinds");
+
+    /**
+     *  @brief Carves what the kind needs for clouds of up to @p points points from @p arena .
+     *
+     *  @par Statuses:
+     *  - @c shape_mismatch_k The clouds pass what the kind can size.
+     *  - @c out_of_memory_k The arena cannot hold the workspace.
+     */
+    template <typename arena_type_>
+    status_t open(arena_type_& arena, std::size_t points) noexcept {
+        nk_workspace_t needs {};
+        if (nk_status_t const sized = size_(points, needs); sized != nk_success_k) return status_of(sized);
+        workspace_bytes_ = needs.device.fastest_bytes;
+        if (!workspace_bytes_) return status_code_t::success_k;
+        workspace_ = reinterpret_cast<byte_t*>(arena.allocate(workspace_bytes_, nk_default_alignment_k));
+        if (!workspace_) return status_code_t::out_of_memory_k;
+        carve_(points);
+        return status_code_t::success_k;
+    }
+
+    /** The distance between the clouds @p first and @p second pack. Chamfer's and Hausdorff's are
+     *  exact up to @p radius , and past it any value past it. */
+    distance_t distance(void const* first, void const* second, distance_t radius) noexcept
+        requires flips_k
+    {
+        distance_t result = 0;
+        if (!steps_t::finite(first, second, &result, nullptr)) return result;
+        std::array<distance_t, 8> flips {};
+        flips_(first, second, radius, flips.data());
+        steps_t::best_flip(flips.data(), first, second, &result, nullptr);
+        return result;
+    }
+    distance_t distance(void const* first, void const* second, distance_t) noexcept
+        requires transports_k
+    {
+        distance_t result = 0;
+        if (!steps_t::finite(first, second, &result, nullptr)) return result;
+        typename steps_t::transport_pair_t pair;
+        if (!steps_t::open_transport(&pair, first, second, &views_))
+            return pair.rows == pair.columns ? 0 : std::numeric_limits<distance_t>::infinity();
+        return pair.unit * transported_(pair);
+    }
+    distance_t distance(void const* first, void const* second, distance_t) noexcept
+        requires warps_k
+    {
+        distance_t result = 0;
+        typename steps_t::warping_pair_t pair;
+        if (!steps_t::open_warping(first, second, &views_, &result, nullptr, &pair)) return result;
+        kit_t::warping_search(&views_, &pair);
+        steps_t::close_warping(&pair, &result, nullptr);
+        return result;
+    }
+
+  private:
+    byte_t* workspace_ = nullptr;
+    nk_size_t workspace_bytes_ = 0;
+
+    /** The workspace as the transport or warping kernels read it. */
+    std::conditional_t<warps_k, typename steps_t::warping_t, typename steps_t::transport_t> views_ {};
+
+    static nk_status_t size_(std::size_t points, nk_workspace_t& needs) noexcept {
+        if constexpr (hausdorffs_k) return nk_success_k;
+        else if constexpr (chamfers_k) return steps_t::chamfers_workspace(points, points, &needs, nullptr);
+        else if constexpr (warps_k) return steps_t::warpingprocrustes_workspace(points, points, &needs, nullptr);
+        else if constexpr (matches_metrics_k)
+            return steps_t::gromovwassersteins_workspace(points, points, &needs, nullptr);
+        else return steps_t::wassersteinprocrustes_workspace(points, points, &needs, nullptr);
+    }
+
+    void carve_(std::size_t points) noexcept {
+        if constexpr (transports_k)
+            steps_t::carve_transport(points, points, reinterpret_cast<nk_u8_t*>(workspace_), &views_);
+        else if constexpr (warps_k) steps_t::carve_warping(points, workspace_, &views_);
+    }
+
+    /** The distance under each of the 8 flips of the principal axes. */
+    void flips_(void const* first, void const* second, distance_t radius, distance_t* flips) noexcept {
+        if constexpr (hausdorffs_k) kit_t::hausdorff_flips(first, second, radius, flips);
+        else chamfer_flips_(kit_t::chamfer_flips, first, second, radius, flips);
+    }
+
+    /** The serial Chamfer kernel takes the packs. */
+    void chamfer_flips_(void (*kernel)(void const*, void const*, distance_t, distance_t*), void const* first,
+                        void const* second, distance_t radius, distance_t* flips) noexcept {
+        kernel(first, second, radius, flips);
+    }
+
+    /** Every other one takes the pair opened over the shorter cloud's running minima. */
+    void chamfer_flips_(void (*kernel)(typename steps_t::mutual_t const*, distance_t, distance_t*), void const* first,
+                        void const* second, distance_t radius, distance_t* flips) noexcept {
+        typename steps_t::mutual_t mutual;
+        nk_status_t const opened = steps_t::open_mutual(first, second, workspace_, workspace_bytes_, flips, &mutual);
+        if (opened == nk_success_k && mutual.outer_count) kernel(&mutual, radius, flips);
+    }
+
+    /** The root of the plan's cost, or half the root of Gromov-Wasserstein's loss. */
+    distance_t transported_(typename steps_t::transport_pair_t& pair) noexcept {
+        if constexpr (matches_metrics_k)
+            return steps_t::square_root(
+                       max_of(steps_t::gromov_loss(kit_t::gromov_wasserstein, views_, pair), distance_t(0))) /
+                   2;
+        else
+            return steps_t::square_root(
+                kit_t::wasserstein_procrustes(&views_, pair.rows, pair.columns, pair.tolerance, pair.inner));
+    }
+};
+
+#pragma endregion Pairs
 
 #pragma region Superposition
 
@@ -740,13 +886,9 @@ class superposition_pair {
         return 1 - best_ / length;
     }
 
-    /** The point count of @p pack , or zero with its NumKong failure recorded. */
-    std::size_t points(void const* pack) noexcept {
-        nk_size_t count = 0;
-        nk_status_t const read = kit_t::packed_shape(pack, &count, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                                     nullptr);
-        record_(read);
-        return read == nk_success_k ? static_cast<std::size_t>(count) : 0;
+    /** The point count of @p pack . */
+    static std::size_t points(void const* pack) noexcept {
+        return static_cast<std::size_t>(cloud_pose<scalar_t>(pack).points);
     }
 
     /** The first NumKong failure of any pair, if any. */
@@ -794,19 +936,14 @@ class superposition_pair {
      *  so it takes the largest finite value, within one storage step of the cloud's own.
      */
     nk_size_t widen_(void const* pack, math_t* points) noexcept {
-        nk_size_t count = 0;
-        std::array<math_t, 3> centroid {};
-        std::array<math_t, 4> frame {};
-        nk_status_t const read = kit_t::packed_shape(pack, &count, centroid.data(), frame.data(), nullptr, nullptr,
-                                                     nullptr, nullptr);
-        record_(read);
-        if (read != nk_success_k || !count) return 0;
-        nk_status_t const unpacked = kit_t::unpack(pack, reinterpret_cast<typename scalar_t::raw_t*>(unpacked_),
-                                                   nullptr);
+        cloud_pose_t<scalar_t> const& pose = cloud_pose<scalar_t>(pack);
+        nk_size_t const count = pose.points;
+        if (!count) return 0;
+        kit_t::unpack(pack, reinterpret_cast<typename scalar_t::raw_t*>(unpacked_));
         nk_status_t const widened = kit_t::cast(unpacked_, scalar_t::dtype(), moved_, math_dtype_k, 3 * count, nullptr);
-        record_(unpacked), record_(widened);
-        if (unpacked != nk_success_k || widened != nk_success_k) return 0;
-        math_t const x = frame[0], y = frame[1], z = frame[2], w = frame[3];
+        record_(widened);
+        if (widened != nk_success_k) return 0;
+        math_t const x = pose.frame[0], y = pose.frame[1], z = pose.frame[2], w = pose.frame[3];
         std::array<math_t, 9> const axes {1 - 2 * (y * y + z * z), 2 * (x * y - w * z),     2 * (x * z + w * y),
                                           2 * (x * y + w * z),     1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
                                           2 * (x * z - w * y),     2 * (y * z + w * x),     1 - 2 * (x * x + y * y)};
@@ -815,9 +952,9 @@ class superposition_pair {
         for (nk_size_t point = 0; point != count; ++point) {
             math_t const* restored = moved_ + 3 * point;
             for (int axis = 0; axis != 3; ++axis)
-                points[3 * point + axis] = axes[axis * 3] * (restored[0] - centroid[0]) +
-                                           axes[axis * 3 + 1] * (restored[1] - centroid[1]) +
-                                           axes[axis * 3 + 2] * (restored[2] - centroid[2]);
+                points[3 * point + axis] = axes[axis * 3] * (restored[0] - pose.centroid[0]) +
+                                           axes[axis * 3 + 1] * (restored[1] - pose.centroid[1]) +
+                                           axes[axis * 3 + 2] * (restored[2] - pose.centroid[2]);
         }
         return count;
     }
@@ -1217,7 +1354,7 @@ class shapes_metric {
 
   private:
 
-    /** The query packs of the last @c reset, one or a batch, in the one table the kernels read. */
+    /** The query packs of the last @c reset, one or a batch. */
     growing_buffer<void const*, allocator_t> queries_;
 
     /** The quad's candidate packs in push order. */
@@ -1277,13 +1414,12 @@ class shapes_metric {
     basic::metric_staging_t push(nk::matrix_view<scalar_t> cloud) noexcept {
         if (staged_count_ == staged_packs_.size()) return basic::metric_staging_t::refused_k;
         std::size_t const points = cloud.extent(0);
-        nk_workspace_t pack_shape {};
-        if (nk_status_t const sized = kit_t::pack_size(points, &pack_shape); sized != nk_success_k)
+        nk_size_t pack_bytes = 0;
+        if (nk_status_t const sized = kit_t::pack_size(points, &pack_bytes); sized != nk_success_k)
             return last_status_ = status_of(sized), basic::metric_staging_t::refused_k;
-        void* const pack = round_arena_.allocate(pack_shape.device.fastest_bytes, nk_default_alignment_k);
+        void* const pack = round_arena_.allocate(pack_bytes, nk_default_alignment_k);
         if (!pack) return last_status_ = status_code_t::out_of_memory_k, basic::metric_staging_t::refused_k;
-        if (status_t const packed = status_of(kit_t::pack(cloud.raw_values_data(), points, pack, nullptr));
-            failed(packed))
+        if (status_t const packed = status_of(kit_t::pack(cloud.raw_values_data(), points, pack)); failed(packed))
             last_status_ = packed;
         staged_packs_[staged_count_++] = pack;
         widest_points_ = max_of(widest_points_, points);
@@ -1310,7 +1446,7 @@ class shapes_metric {
 
   private:
 
-    /** Gathers the pack of every query @p queries holds into the table the kernels read. */
+    /** Gathers the pack of every query @p queries holds. */
     template <typename query_type_>
     void open_batch_(std::span<query_type_ const> queries) noexcept {
         staged_count_ = 0, round_arena_.clear(), queries_.clear(), widest_points_ = 0;
@@ -1332,31 +1468,16 @@ class shapes_metric {
         }
     }
 
-    /** Fills @p needs with the workspace the metric's kind needs for the widest clouds seen. */
-    nk_status_t workspace_(nk_workspace_t* needs) const noexcept
-        requires(kernel_ != nk_kernel_hausdorffs_packed_k && kernel_ != nk_kernel_superposition_k)
-    {
-        if constexpr (kernel_ == nk_kernel_chamfers_packed_k)
-            return kit_t::chamfers_workspace(widest_points_, widest_points_, needs, nullptr);
-        else if constexpr (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
-            return kit_t::wassersteinprocrustes_workspace(widest_points_, widest_points_, needs, nullptr);
-        else if constexpr (kernel_ == nk_kernel_gromovwassersteins_packed_k)
-            return kit_t::gromovwassersteins_workspace(widest_points_, widest_points_, needs, nullptr);
-        else {
-            static_assert(kernel_ == nk_kernel_warpingprocrustes_packed_k, "a shapes metric scores one of five kinds");
-            return kit_t::warpingprocrustes_workspace(widest_points_, widest_points_, needs, nullptr);
-        }
-    }
-
-    /** Scores every query against the quad in one call into @p results, @b [queries,candidates],
-     *  with Hausdorff's kernel, which needs no workspace. */
+    /** Scores every query against the quad into @p results , @b [queries,candidates], by pairs. */
     status_t score_(distance_t* results, distance_t radius) noexcept
-        requires(kernel_ == nk_kernel_hausdorffs_packed_k)
+        requires(kernel_ != nk_kernel_superposition_k)
     {
-        std::size_t const count = staged_count_;
-        return status_of(kit_t::hausdorffs(queries_.data(), queries_.size(), staged_packs_.data(), count,
-                                           widest_points_, widest_points_, results, count * sizeof(distance_t), nullptr,
-                                           &radius, nullptr));
+        shapes_pair<kit_t, kernel_> pair;
+        if (status_t const opened = pair.open(round_arena_, widest_points_); failed(opened)) return opened;
+        for (std::size_t query = 0; query != queries_.size(); ++query)
+            for (std::size_t candidate = 0; candidate != staged_count_; ++candidate)
+                *results++ = pair.distance(queries_[query], staged_packs_[candidate], radius);
+        return status_code_t::success_k;
     }
 
     /**
@@ -1382,46 +1503,16 @@ class shapes_metric {
             for (std::size_t candidate = 0; candidate != count; ++candidate) {
                 void const *first = queries_[query], *second = staged_packs_[candidate];
                 std::size_t const first_points = pair.points(first), second_points = pair.points(second);
-                nk_workspace_t pack {};
-                nk_status_t const sized = first_points == second_points ? kit_t::pack_size(first_points, &pack)
+                nk_size_t pack_bytes = 0;
+                nk_status_t const sized = first_points == second_points ? kit_t::pack_size(first_points, &pack_bytes)
                                                                         : nk_success_k;
                 if (sized != nk_success_k) return status_of(sized);
                 bool const swapped = second_points < first_points ||
-                                     (first_points == second_points &&
-                                      std::memcmp(second, first, pack.device.fastest_bytes) < 0);
+                                     (first_points == second_points && std::memcmp(second, first, pack_bytes) < 0);
                 results[query * count + candidate] = pair.distance(swapped ? second : first, swapped ? first : second,
                                                                    scale_);
             }
         return status_of(pair.failure());
-    }
-
-    /** Scores every query against the quad in one call into @p results, @b [queries,candidates],
-     *  with the kernel of the metric's one kind, in a workspace sized for the widest clouds. */
-    status_t score_(distance_t* results, distance_t radius) noexcept
-        requires(kernel_ != nk_kernel_hausdorffs_packed_k && kernel_ != nk_kernel_superposition_k)
-    {
-        void const* const* const queries = queries_.data();
-        void const* const* const candidates = staged_packs_.data();
-        std::size_t const queries_count = queries_.size(), count = staged_count_;
-        std::size_t const stride = count * sizeof(distance_t);
-        nk_workspace_t needs {};
-        if (nk_status_t const sized = workspace_(&needs); sized != nk_success_k) return status_of(sized);
-        nk_size_t const bytes = needs.device.fastest_bytes;
-        void* const workspace = round_arena_.allocate(bytes, nk_default_alignment_k);
-        if (!workspace) return status_code_t::out_of_memory_k;
-        nk_size_t const widest = widest_points_;
-        if constexpr (kernel_ == nk_kernel_chamfers_packed_k)
-            return status_of(kit_t::chamfers(queries, queries_count, candidates, count, widest, widest, results, stride,
-                                             nullptr, &radius, workspace, bytes, nullptr));
-        else if constexpr (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
-            return status_of(kit_t::wassersteinprocrustes(queries, queries_count, candidates, count, widest, widest,
-                                                          results, stride, nullptr, workspace, bytes, nullptr));
-        else if constexpr (kernel_ == nk_kernel_gromovwassersteins_packed_k)
-            return status_of(kit_t::gromovwassersteins(queries, queries_count, candidates, count, widest, widest,
-                                                       results, stride, nullptr, workspace, bytes, nullptr));
-        else
-            return status_of(kit_t::warpingprocrustes(queries, queries_count, candidates, count, widest, widest,
-                                                      results, stride, nullptr, workspace, bytes, nullptr));
     }
 };
 

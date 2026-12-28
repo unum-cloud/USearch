@@ -74,14 +74,10 @@ struct codec {
      *  - @c config_mismatch_k @p pose holds other than the pack's points.
      */
     static status_t save_pack(bytes_view_t pack, bytes_span_t pose) noexcept {
-        nk_size_t points = 0;
-        if (status_t const read = status_of(
-                kit_type_::packed_shape(pack.data(), &points, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
-            failed(read))
-            return read;
+        std::size_t const points = cloud_pose<scalar_t>(pack.data()).points;
         if (pose.size() != points * 3 * sizeof(raw_t)) return status_code_t::config_mismatch_k;
-        if (pose.empty()) return status_code_t::success_k;
-        return status_of(kit_type_::unpack(pack.data(), reinterpret_cast<raw_t*>(pose.data()), nullptr));
+        kit_type_::unpack(pack.data(), reinterpret_cast<raw_t*>(pose.data()));
+        return status_code_t::success_k;
     }
 
     /**
@@ -93,8 +89,8 @@ struct codec {
     static status_t load_pack(bytes_view_t pose, bytes_span_t pack) noexcept {
         constexpr std::size_t point_bytes_k = 3 * sizeof(raw_t);
         if (pose.size() % point_bytes_k) return status_code_t::malformed_k;
-        return status_of(kit_type_::pack(reinterpret_cast<raw_t const*>(pose.data()), pose.size() / point_bytes_k,
-                                         pack.data(), nullptr));
+        return status_of(
+            kit_type_::pack(reinterpret_cast<raw_t const*>(pose.data()), pose.size() / point_bytes_k, pack.data()));
     }
 
     /**
@@ -109,10 +105,10 @@ struct codec {
         std::size_t const pose_bytes = storage_requirements(value);
         if (output.size() < pose_bytes) return status_code_t::overflow_k;
         if (value.empty()) return status_code_t::success_k;
-        nk_workspace_t pack {};
-        if (status_t const sized = status_of(kit_type_::pack_size(value.max_points(), &pack)); failed(sized))
+        nk_size_t pack_bytes = 0;
+        if (status_t const sized = status_of(kit_type_::pack_size(value.max_points(), &pack_bytes)); failed(sized))
             return sized;
-        return save_pack({static_cast<byte_t const*>(value[0]), pack.device.fastest_bytes}, output.first(pose_bytes));
+        return save_pack({static_cast<byte_t const*>(value[0]), pack_bytes}, output.first(pose_bytes));
     }
 
     /**

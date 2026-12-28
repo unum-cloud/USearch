@@ -28,12 +28,13 @@ Every core verb has two entry points on every residency, and the caller picks th
 The latency form walks one query on the caller's own context and writes the caller's spans, so an application's own threads, each with its own context, search one index at once with nothing claimed and no view to build:
 
 ```cpp
-threads.for_threads([&](std::size_t thread) noexcept {
+auto const dispatched = threads.for_threads([&](std::size_t thread) noexcept {
     auto& context = contexts[thread]; // made once per thread, warm after the first call
     us::dense::node_id_t ids[10];
     us::util::distance_t distances[10];
     auto const [found, status] = index.search(query_of(thread), ids, distances, {}, context);
 });
+if (fu::failed(fu::dispatched_status(dispatched))) return EXIT_FAILURE; // a busy pool runs nothing
 ```
 
 The batch form takes `rows_view_t` rows of any castable dtype and fills one output matrix per batch, for throughput: a single shard walks them on its context, and a sharded index fans them over its executor.

@@ -979,10 +979,9 @@ void test_shapes_packing(u64_t seed) {
             value_t first(allocator), second(allocator);
             expect_equal(shapes_codec.load(std::as_bytes(std::span {cloud}), first), status_code_t::success_k);
             expect_equal(shapes_codec.load(std::as_bytes(std::span {cloud}), second), status_code_t::success_k);
-            nk_workspace_t pack {};
-            nk_status_t const pack_size_status = fixture_type_::kit_t::pack_size(cloud.size() / 3, &pack);
-            expect_true(pack_size_status == nk_success_k &&
-                        std::memcmp(first[0], second[0], pack.device.fastest_bytes) == 0);
+            nk_size_t pack_bytes = 0;
+            nk_status_t const pack_size_status = fixture_type_::kit_t::pack_size(cloud.size() / 3, &pack_bytes);
+            expect_true(pack_size_status == nk_success_k && std::memcmp(first[0], second[0], pack_bytes) == 0);
 
             // The query comes from another allocator, as a call builds one in its arena.
             std::array<std::span<scalar_t const>, 1> const clouds {cloud};

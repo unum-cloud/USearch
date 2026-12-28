@@ -220,7 +220,7 @@ int bench_nvme_device_reads(int argc, char const* const* argv) {
 
     fu_topology_t topology = nullptr;
     if (fu_topology_new(&topology) != fu_success_k) return fmt::println(stderr, "Topology discovery failed"), 1;
-    std::unique_ptr<void, void (*)(fu_topology_t)> const topology_owner {topology, &fu_topology_delete};
+    std::unique_ptr<fu_topology_handle_t, void (*)(fu_topology_t)> const topology_owner {topology, &fu_topology_delete};
     // Zero threads takes the default count over the machine's cores.
     std::size_t threads_count = settings.threads.value;
     if (!threads_count && fu_logical_cores_count(topology, &threads_count) == fu_success_k)

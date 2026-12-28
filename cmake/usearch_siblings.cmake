@@ -57,19 +57,19 @@ set(SMASHTABLE_CUDA_ARCH "${USEARCH_CUDA_ARCH}")
 # directories of the NVMe indexes.
 usearch_sibling(
     numkong FETCHCONTENT_SOURCE_DIR_NUMKONG https://github.com/ashvardanian/NumKong
-    cdbf18b0ed4918bad38c239d3da3b3616ed36034 # 8.0.0-rc.1
+    59c6dd5184d00883bc2da6612acac6e80bffbb75 # 8.0.0-rc.1
 )
 usearch_sibling(
     forkunion FETCHCONTENT_SOURCE_DIR_FORKUNION https://github.com/ashvardanian/ForkUnion
-    27c08e7e2ec63025e30452a573ce3b022955f67b # 4.0.0-rc.1
+    85d1f08b8345d6bbfc374c7d688cc3896a71acf2 # 4.0.0-rc.1
 )
 usearch_sibling(
     stringzilla FETCHCONTENT_SOURCE_DIR_STRINGZILLA https://github.com/ashvardanian/StringZilla
-    79c52b5d760f7124d06998ed1e73cffa89bc16e3 # 6.0.0-rc.1
+    d898e2e4d03bb4cda6eb44f85fdbe2988dd6250d # 6.0.0-rc.1
 )
 usearch_sibling(
     smashtable FETCHCONTENT_SOURCE_DIR_SMASHTABLE https://github.com/ashvardanian/SmashTable
-    6e956bd68ed64a2cbf7f81e691f068d53b5bbb99 # 1.0.0-rc.1
+    ce3c412932374495f9ba8c0be0d27609e0928836 # 1.0.0-rc.1
 )
 
 # The siblings are what `dense/`, the NVMe and VRAM tiers and the modalities are written against, while the RAM tier of
