@@ -18,7 +18,7 @@
 #include <utility>     // `std::to_underlying` - the connectivity checked
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the default over plain counters
-#include <forkunion/types.hpp>   // `fu::wait_capped_t` - a wait for rows still growing
+#include <forkunion/types.hpp>   // `fu::wait_capped_t`, `fu::wait_uncapped_t` - waits for rows still growing
 #include <numkong/tensor.hpp>    // `nk::matrix_view`, `nk::matrix_span` - row batches & their outputs
 
 #include "usearch/utilities/types.hpp"       // `status_t`, `expected` - what every verb answers & scores
@@ -1183,15 +1183,15 @@ struct ram_index {
     /** A row's chunk and its offset within that chunk. */
     using location_t = typename chunk_schedule_t::location_t;
 
-    /** Ceiling on dispensable node IDs: the all-ones ID is the sentinel and marks a closed
-     *  dispenser, so no count reaches it and the final chunk holds two rows that stay forever
-     *  unclaimed. @ref dense_ram_index_growth */
-    inline static constexpr std::size_t max_node_count_k = (u64_t(1) << 32) - 2u;
-
     /** Upper bound on chunks: every chunk before the one holding the first undispensable ID.
      *  @ref dense_ram_index_growth */
     inline static constexpr candidates_count_t max_chunks_k = static_cast<candidates_count_t>(
-        chunk_schedule_t::locate(max_node_count_k).chunk);
+        chunk_schedule_t::locate(node_capacity_k).chunk);
+
+    /** Rows all those chunks host, short of the all-ones ID, the sentinel that marks a closed
+     *  dispenser. @ref dense_ram_index_growth */
+    inline static constexpr std::size_t max_node_count_k = chunk_schedule_t::nodes_before(max_chunks_k);
+    static_assert(max_node_count_k <= node_capacity_k, "No hosted row takes the sentinel's ID");
 
     /** Every node's key in a column beside the rows, and every key's nodes in a map placed by node,
      *  growing in the rows' chunks. */
@@ -1271,15 +1271,13 @@ struct ram_index {
     /** Scalar dimensions per stored vector. */
     std::size_t dimensions() const noexcept { return geometry_.dimensions; }
 
-    /** Rows hosted without growing again - unclaimed plus claimed. The release is read first:
-     *  @ref release_capacity deflates the claim before it releases, so the sum can only dip, which
-     *  is the conservative side @c reserve compares against. */
+    /** Rows hosted without growing again - unclaimed plus claimed, a hint beside running claims.
+     *  The release is read first: @ref release_capacity deflates the claim before it releases. */
     std::size_t capacity() const noexcept {
-        std::ptrdiff_t const unclaimed_rows =
-            atomic_ref<std::ptrdiff_t const>(remaining_capacity_).load(std::memory_order_acquire);
+        i64_t const unclaimed_rows = free_entries_.count();
         std::size_t const claimed_entries =
             atomic_ref<node_id_t const>(last_allocated_id_).load(std::memory_order_acquire);
-        return claimed_entries + static_cast<std::size_t>(unclaimed_rows > 0 ? unclaimed_rows : 0);
+        return claimed_entries + static_cast<std::size_t>(max_of(unclaimed_rows, i64_t {0}));
     }
 
     /** Bytes the materialized chunks span - vectors, norms & neighbors derived from the hosted
@@ -1467,20 +1465,16 @@ struct ram_index {
         // Racing reservations keep the lowest ceiling any of them asked for.
         atomic_ref<std::size_t>(ceiling_nodes_).store_min(config.ceiling, std::memory_order_relaxed);
 
-        while (true) {
-            std::size_t const total_nodes = capacity();
-            if (total_nodes >= config.capacity) return {total_nodes, status_code_t::success_k};
+        if (config.capacity > atomic_ref<std::size_t>(ceiling_nodes_).load(std::memory_order_relaxed))
+            return {capacity(), status_code_t::overflow_k};
 
-            // Claim from the claimed rows up to the request, not the deficit alone: a deficit that
-            // fits in the free rows is granted without a growth and released, forever. Only a claim
-            // crossing the free rows elects a grower, and one growth covers it.
-            std::size_t const claimed_entries =
-                atomic_ref<node_id_t>(last_allocated_id_).load(std::memory_order_acquire);
-            std::size_t const claim_rows = config.capacity - claimed_entries;
-            auto const [first_row, status] = claim_capacity(claim_rows);
-            if (failed(status)) return {capacity(), status};
-            release_capacity(claim_rows);
-        }
+        free_entries_.hold();
+        std::size_t const hosted_rows = hosted_rows_();
+        expected<std::size_t> grown {0, status_code_t::success_k};
+        if (config.capacity > hosted_rows) grown = create_next_chunk(config.capacity - hosted_rows);
+        std::size_t const reached_rows = hosted_rows_();
+        free_entries_.release(grown.value);
+        return {reached_rows, grown.status};
     }
 
     /** The five queue reservations a walk starts from, for one expansion factor and
@@ -1773,22 +1767,12 @@ struct ram_index {
      *  Deflating the claim watermark before releasing the capacity is load-bearing: a reader taking
      *  the release with its acquire sees the deflation too, so the physical-rows sum it forms stays
      *  conservative. The deflation releases as well - a posted, order-free subtract could arrive
-     *  after the release. The release applies only on a non-negative counter: a negative one has a
-     *  grower inside, and lifting it back across zero would elect a second. The floor is the count
-     *  itself, so <tt>observed + count &gt;= count</tt> admits exactly the non-negative counters and rejects
-     *  every negative one.
+     *  after the release. The rows go back beside a growth too, and a refused grower waits for all
+     *  that its peers hold.
      */
     void release_capacity(std::size_t count) noexcept {
         atomic_ref<node_id_t>(last_allocated_id_).store_sub(static_cast<node_id_t>(count), std::memory_order_release);
-        atomic_ref<std::ptrdiff_t> const remaining {remaining_capacity_};
-        std::ptrdiff_t const released = static_cast<std::ptrdiff_t>(count);
-        std::ptrdiff_t observed = remaining.load(std::memory_order_acquire);
-        while (true) {
-            for (; observed < 0; observed = remaining.load(std::memory_order_acquire))
-                wait_type_ {}(&remaining_capacity_, observed, 0u, fu::wait_capped_t {});
-            observed = remaining.fetch_add_if_at_least(released, released, std::memory_order_release);
-            if (observed >= 0) return;
-        }
+        free_entries_.give_back(count);
     }
 
 #pragma endregion Insertion
@@ -5282,9 +5266,11 @@ struct ram_index {
 
         // The tasks write every byte of their rows and fill the rest of the last chunk, so the
         // claim's growth finds these chunks published and leaves them unfilled.
+        free_entries_.hold();
         status_t covered = vectors_.cover_uninitialized(loaded_rows, padded_row_values(geometry_));
         if (succeeded(covered) && stores_norms()) covered = norms_.cover_uninitialized(loaded_rows);
         if (succeeded(covered)) covered = neighbors_.cover_uninitialized(loaded_rows, geometry_.connectivity);
+        free_entries_.release(0);
         auto [capacity_claim, status] = succeeded(covered) ? claim(rows) : expected<capacity_claim_t> {{}, covered};
         if (succeeded(status) && capacity_claim.base() == visible)
             return {load_plan_t {*this, visible, run_rows, std::move(capacity_claim)}, status_code_t::success_k};
@@ -5530,12 +5516,12 @@ struct ram_index {
      *  @brief Allocates & publishes chunks until at least @p minimal_capacity fresh rows are added,
      *      following the growth schedule of @ref dense_ram_index_malloc.
      *  @return The number of added rows - possibly non-zero even when the status is a failure,
-     *      in which case the caller must still release them back into @c remaining_capacity_.
+     *      in which case the caller must still add them to @c free_entries_.
      *
-     *  Only one thread may run this at a time - the one that dropped @c remaining_capacity_ below
-     *  zero. Successive growers are ordered by the acquire/release pair on that counter, which is
-     *  also what publishes the non-atomic @c chunks_count_. Readers reach a chunk only once a node
-     *  inside it becomes visible, which chains through the same atomics.
+     *  Only one thread may run this at a time - the one that holds @c free_entries_. Successive
+     *  growers are ordered by the acquire/release pair on that word, which is also what publishes
+     *  the non-atomic @c chunks_count_. Readers reach a chunk only once a node inside it becomes
+     *  visible, which chains through the same atomics.
      */
     expected<std::size_t> create_next_chunk(std::size_t minimal_capacity) noexcept {
         if (status_t const vetted = vet_growth_(); failed(vetted)) return {0, vetted};
@@ -5544,8 +5530,7 @@ struct ram_index {
         std::size_t added_capacity = 0;
         while (added_capacity < minimal_capacity) {
             std::size_t const hosted_rows = chunk_schedule_t::nodes_before(chunks_count_);
-            if (chunks_count_ == max_chunks_k || hosted_rows >= ceiling_rows)
-                return {added_capacity, status_code_t::overflow_k};
+            if (hosted_rows >= ceiling_rows) return {added_capacity, status_code_t::overflow_k};
 
             std::size_t const covered_rows = chunk_schedule_t::nodes_before(chunks_count_ + 1u);
             // Norms exist only when the finalize reads them, which a dot does on compensated kits
@@ -5563,11 +5548,14 @@ struct ram_index {
             // A chunk crossing the ceiling hosts only the rows below it.
             added_capacity += min_of(chunk_schedule_t::nodes_in(chunks_count_), ceiling_rows - hosted_rows);
             ++chunks_count_;
-            // The all-ones ID is the sentinel: account one row less in the final chunk, so no
-            // claim can dispense it and the dispenser never wraps.
-            if (chunks_count_ == max_chunks_k) added_capacity -= 1;
         }
         return {added_capacity, status_code_t::success_k};
+    }
+
+    /** Rows the chunks host below the ceiling, for the thread that holds the growth. */
+    std::size_t hosted_rows_() const noexcept {
+        return min_of(chunk_schedule_t::nodes_before(chunks_count_),
+                      atomic_ref<std::size_t const>(ceiling_nodes_).load(std::memory_order_relaxed));
     }
 
     /** Refuses what every growth refuses, before any chunk is allocated: constructors allocate
@@ -5634,61 +5622,27 @@ struct ram_index {
      *  @return The first row of the claim - only meaningful on @c success_k, and rarely needed:
      *      identity is dispensed separately.
      *
-     *  Spins while other threads are mid-growth, covering all interleavings of the capacity state
-     *  machine. Claims @b storage only, never identity: node IDs are dispensed per batch from
-     *  @c next_dispensed_id_ by @c dispense_. On success, enough sentinel-filled rows exist for
-     *  @p count dispenses, and the caller must roll forward to wiring & publishing them all -
-     *  claimed capacity cannot be released once IDs are dispensed against it, or the
-     *  visibility watermark would stall forever. @ref dense_ram_index_concurrency
+     *  One subtract takes the rows, and a claim short of them grows the storage or sleeps until its
+     *  peer has, as @c free_entries describes. Claims @b storage only, never identity: node IDs are
+     *  dispensed per batch from @c next_dispensed_id_ by @c dispense_. On success, enough
+     *  sentinel-filled rows exist for @p count dispenses, and the caller must roll forward to
+     *  wiring & publishing them all - claimed capacity cannot be released once IDs are dispensed
+     *  against it, or the visibility watermark would stall forever.
+     *  @ref dense_ram_index_concurrency
      */
     expected<node_id_t> claim_capacity(std::size_t count) noexcept {
-        // Rejected before the counter dance, so it neither grows the index in vain nor overflows
-        // the signed capacity arithmetic below.
+        // Rejected before it touches the counter, so it never grows the index in vain.
         if (count > atomic_ref<std::size_t const>(ceiling_nodes_).load(std::memory_order_relaxed))
             return {node_id_unknown_k, status_code_t::overflow_k};
-        while (true) {
-            // One unconditional subtract, and its sign says what happened; the deficit it can
-            // leave behind is exactly the signal the waiters below watch.
-            std::ptrdiff_t const old_remaining_capacity = atomic_ref<std::ptrdiff_t>(remaining_capacity_)
-                                                              .fetch_sub( //
-                                                                  count, std::memory_order_acquire);
-            std::ptrdiff_t const new_remaining_capacity = old_remaining_capacity - static_cast<std::ptrdiff_t>(count);
-
-            // The thread that moved the counter from non-negative to negative grows next.
-            // Accepting `old == 0` is load-bearing - capacity may rest at exactly zero, and
-            // `old > 0` would elect nobody; only this thread's release lifts a negative counter.
-            if (old_remaining_capacity >= 0 && new_remaining_capacity < 0) {
-                // Only the deficit grows, so a claim the ceiling's truncated chunk fits succeeds.
-                auto [added_capacity,
-                      chunk_status] = create_next_chunk(static_cast<std::size_t>(-new_remaining_capacity));
-                if (chunk_status != status_code_t::success_k) {
-                    // Revert the claim, releasing any partially added chunks along the way.
-                    atomic_ref<std::ptrdiff_t>(remaining_capacity_)
-                        .store_add(count + added_capacity, std::memory_order_release);
-                    return {node_id_unknown_k, chunk_status};
-                }
-                // The take releases too: a claimer that fit on the counter before the growth but whose rows this
-                // take pushes into the new chunk reaches its pointer through this word alone.
-                node_id_t const first_id =
-                    atomic_ref<node_id_t>(last_allocated_id_).fetch_add(count, std::memory_order_acq_rel);
-                atomic_ref<std::ptrdiff_t>(remaining_capacity_).store_add(added_capacity, std::memory_order_release);
-                return {first_id, status_code_t::success_k};
-            }
-            // We may be lucky and the space is already reserved for the whole batch.
-            else if (new_remaining_capacity >= 0) {
-                return {atomic_ref<node_id_t>(last_allocated_id_).fetch_add(count, std::memory_order_acquire),
-                        status_code_t::success_k};
-            }
-            // Even freshly added capacity may fall short of our own batch.
-            else {
-                // Revert the counter, then wait for it to move - any release or claim wakes the
-                // capped monitored wait, and we re-poll regardless once the cap expires.
-                std::ptrdiff_t const reverted_capacity =
-                    atomic_ref<std::ptrdiff_t>(remaining_capacity_).fetch_add(count, std::memory_order_release) +
-                    static_cast<std::ptrdiff_t>(count);
-                wait_type_ {}(&remaining_capacity_, reverted_capacity, 0u, fu::wait_capped_t {});
-            }
-        }
+        status_t const taken = free_entries_.claim(
+            count, [this](std::size_t lacking) noexcept { return create_next_chunk(lacking); },
+            [this](std::size_t rows) noexcept { return claimed_() + rows > hosted_rows_(); });
+        if (failed(taken)) return {node_id_unknown_k, taken};
+        // Releases too: a claim that fit before a growth may land in its chunk, whose pointer it
+        // then reaches through this word alone.
+        return {atomic_ref<node_id_t>(last_allocated_id_)
+                    .fetch_add(static_cast<node_id_t>(count), std::memory_order_acq_rel),
+                status_code_t::success_k};
     }
 
 #pragma endregion Storage
@@ -7274,13 +7228,12 @@ struct ram_index {
     keyed_t keyed_;
 
     /**
-     *  @brief Signed integer describing "unsigned capacity", so concurrent under- and overflow stay
-     *      detectable. @b Never assign to it - increment and decrement only.
+     *  @brief The free rows and the bit of the thread changing the storage.
      *
      *  This and every RMW'd counter below sits on its own @c default_alignment_k line, so a
      *  dispenser RMW never invalidates the line every concurrent search snapshots.
      */
-    alignas(default_alignment_k) std::ptrdiff_t remaining_capacity_ {0};
+    alignas(default_alignment_k) free_entries<wait_type_, atomic_ref_template_, fu::wait_uncapped_t> free_entries_;
 
     /** Identifier of the last allocated node - the lower bound on initialized or empty rows across
      *  the chunks; typically incremented in batches. */
@@ -7309,9 +7262,9 @@ struct ram_index {
     /** Streams the rows a walk or a scan reaches next toward the core. */
     prefetcher_t prefetcher_;
 
-    /** Chunks every column covers. Deliberately non-atomic: only the elected grower mutates it,
-     *  and successive growers are ordered by the acquire/release pair on @c remaining_capacity_,
-     *  which no release lifts while one is inside. @c create_next_chunk */
+    /** Chunks every column covers. Deliberately non-atomic: only the elected grower touches it,
+     *  and successive growers are ordered by the acquire/release pair on @c free_entries_.
+     *  @c create_next_chunk */
     candidates_count_t chunks_count_ = 0;
 };
 

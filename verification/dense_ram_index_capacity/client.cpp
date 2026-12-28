@@ -2,23 +2,24 @@
  *  @file verification/dense_ram_index_capacity/client.cpp
  *  @author Ash Vardanian
  *  @date September 9, 2026
- *  @brief GenMC client for the dense index's capacity protocol in
- *      `include/usearch/dense/ram_index.hpp`.
+ *  @brief GenMC client for the dense index's capacity protocol: @c claim_capacity in
+ *      @c include/usearch/dense/ram_index.hpp over @c free_entries in @c utilities/types.hpp.
  *
- *  `claim_capacity` electing one grower, `release_capacity` releasing rows onto a non-negative
- *  counter only, and a claim that fits, spelled line for line over the ForkUnion reference the
- *  index binds. The header itself runs under GenMC, but its first chunk is a thousand rows of
- *  sentinel stores, more events than the execution graph can hold, so the counters stand alone
- *  here. The same scenario is @c growth.pml, which also runs it under far memory.
+ *  Both are spelled line for line over the ForkUnion reference the index binds, with the chunk
+ *  count a plain word, so a second grower is a data race.
  *
  *  - Every claim's rows lie inside the chunks the claimer sees.
  *
- *  @verify pass sc,rc11,imm growth
- *  @verify fail rc11,imm growth_return_order_relaxed: relaxed, the directory read in the fitting
- *      claim races it
- *  @verify pass sc growth_return_order_relaxed
+ *  @verify pass sc,rc11 claimers
+ *  @verify pass sc,rc11,imm releases_beside_growth
+ *  @verify fail sc,rc11 claimers_held_elects_false: the crossing alone elects, and a revert lifts
+ *      the count across zero during a growth, so two threads write the chunk count
+ *  @verify fail rc11,imm claimers_return_order_relaxed: the next grower's read races the last one
+ *  @verify fail rc11,imm claimers_take_order_acquire: a claimer pushed into the new chunk has no
+ *      edge to it
  */
-#include <cstddef> // `std::size_t`, `std::ptrdiff_t` - the signed capacity word
+#include <cstddef> // `std::size_t`
+#include <cstdint> // `std::int64_t` - the signed count of free rows
 
 #include <atomic> // `std::memory_order`
 
@@ -26,71 +27,73 @@
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the reference the index binds
 
-#include "usearch/utilities/types.hpp" // `u32_t` - the claim dispenser
+#include "usearch/utilities/types.hpp" // `u32_t`, `u64_t`, `claim_held_k` - the take and the word
 
 namespace fu = ashvardanian::forkunion;
 namespace us = unum::usearch;
-using us::utilities::u32_t;
+using us::utilities::claim_held_bit_k, us::utilities::claim_held_k;
+using us::utilities::u32_t, us::utilities::u64_t;
 template <typename value_type_>
 using atomic_ref = fu::standard_atomic_ref<value_type_>;
 
 /** The header's choices; each mutant entry changes one. */
 struct knobs_t {
+    bool held_elects = true;
     std::memory_order return_order = std::memory_order_release;
+    std::memory_order take_order = std::memory_order_acq_rel;
 };
 
 constexpr knobs_t header_k {};
+constexpr knobs_t held_elects_false_k {.held_elects = false};
 constexpr knobs_t return_order_relaxed_k {.return_order = std::memory_order_relaxed};
+constexpr knobs_t take_order_acquire_k {.take_order = std::memory_order_acquire};
 
-constexpr std::size_t rows_per_chunk_k = 2;
+constexpr std::int64_t rows_per_chunk_k = 2;
 
-/** The signed counter whose crossing elects one grower. */
-std::ptrdiff_t remaining_capacity = 0;
+/** Claims one thread makes before it gives up, in place of the header's wait, which GenMC would
+ *  fold into a loop without effects and so drop the revert under test. */
+constexpr int attempts_k = 2;
+constexpr u64_t none_k = u64_t {1} << 62;
+
+/** Free rows less the claims in flight, under the bit of the thread that grows. */
+u64_t free_entries = none_k;
+
+std::int64_t rows_in(u64_t word) noexcept { return static_cast<std::int64_t>((word & ~claim_held_k) - none_k); }
+
 /** The take: the first row of every claim. */
 u32_t last_allocated_id = 0;
-/** Plain, as in the index: the release ordering alone publishes it. */
-std::size_t chunks_count = 0;
+
+/** Plain, as in the index: the release ordering alone publishes them. */
+std::int64_t chunks_count = 0;
+bool chunks[4] = {};
+
+/** Reads the directory entry of every row in the claim, as a dispense does. */
+void check_covered(u32_t first, std::int64_t claimed) noexcept {
+    for (std::int64_t row = first; row != first + claimed; ++row) verify(chunks[row / rows_per_chunk_k]);
+}
 
 template <knobs_t const& knobs_>
-u32_t claim_capacity(std::size_t count) noexcept {
-    while (true) {
-        std::ptrdiff_t const old_remaining =
-            atomic_ref<std::ptrdiff_t>(remaining_capacity).fetch_sub(count, std::memory_order_acquire);
-        std::ptrdiff_t const new_remaining = old_remaining - static_cast<std::ptrdiff_t>(count);
-        if (old_remaining >= 0 && new_remaining < 0) {
-            // Elected: the one grower until its release arrives.
-            chunks_count += 1;
-            u32_t const first = atomic_ref<u32_t>(last_allocated_id).fetch_add(count, std::memory_order_acq_rel);
-            verify(first + count <= chunks_count * rows_per_chunk_k);
-            atomic_ref<std::ptrdiff_t>(remaining_capacity).store_add(rows_per_chunk_k, knobs_.return_order);
-            return first;
+void claim_capacity(std::int64_t claimed) noexcept {
+    atomic_ref<u64_t> const claims {free_entries};
+    atomic_ref<u32_t> const allocated {last_allocated_id};
+    u64_t const rows = static_cast<u64_t>(claimed);
+    for (int attempts = 0; attempts != attempts_k; ++attempts) {
+        std::int64_t const unclaimed = rows_in(claims.fetch_sub(rows, std::memory_order_acquire));
+        bool const fits = unclaimed >= claimed;
+        bool const elected = !fits && (knobs_.held_elects
+                                           ? !claims.fetch_test_and_set_bit(claim_held_bit_k, std::memory_order_acquire)
+                                           : unclaimed >= 0);
+        if (elected) {
+            std::int64_t const lacking = -rows_in(claims.load(std::memory_order_acquire));
+            std::int64_t added = 0;
+            // Peers' rows are in the count too; this claim lacks its own at most.
+            for (; added < lacking && added < claimed; added += rows_per_chunk_k) chunks[chunks_count++] = true;
+            claims.store_sub((knobs_.held_elects ? claim_held_k : 0) - static_cast<u64_t>(added), knobs_.return_order);
         }
-        if (new_remaining >= 0) {
-            u32_t const first = atomic_ref<u32_t>(last_allocated_id).fetch_add(count, std::memory_order_acquire);
-            verify(first + count <= chunks_count * rows_per_chunk_k);
-            return first;
-        }
-        // A deficit someone else is filling: release the subtract and retry.
-        atomic_ref<std::ptrdiff_t>(remaining_capacity).fetch_add(count, std::memory_order_release);
+        if (fits || elected)
+            return check_covered(allocated.fetch_add(static_cast<u32_t>(claimed), knobs_.take_order), claimed);
+        claims.store_add(rows, std::memory_order_release);
     }
-}
-
-/** Returns rows onto a non-negative counter only, so a grower inside is never lifted across zero. */
-template <knobs_t const& knobs_>
-void release_capacity(std::size_t count) noexcept {
-    atomic_ref<u32_t>(last_allocated_id).store_sub(static_cast<u32_t>(count), std::memory_order_release);
-    std::ptrdiff_t observed = atomic_ref<std::ptrdiff_t>(remaining_capacity).load(std::memory_order_acquire);
-    while (observed < 0 || !atomic_ref<std::ptrdiff_t>(remaining_capacity)
-                                .compare_exchange_weak(observed, observed + static_cast<std::ptrdiff_t>(count),
-                                                       knobs_.return_order, std::memory_order_acquire))
-        if (observed < 0) observed = atomic_ref<std::ptrdiff_t>(remaining_capacity).load(std::memory_order_acquire);
-}
-
-template <knobs_t const& knobs_>
-void* grow(void*) noexcept {
-    claim_capacity<knobs_>(2);
-    release_capacity<knobs_>(2);
-    return nullptr;
 }
 
 template <knobs_t const& knobs_>
@@ -100,13 +103,37 @@ void* claim(void*) noexcept {
 }
 
 template <knobs_t const& knobs_>
-int grow_and_claim() noexcept {
-    thread_t const grower = spawn(grow<knobs_>);
-    thread_t const claimer = spawn(claim<knobs_>);
-    join(grower);
-    join(claimer);
+int three_claims() noexcept {
+    thread_t const first = spawn(claim<knobs_>);
+    thread_t const second = spawn(claim<knobs_>);
+    thread_t const third = spawn(claim<knobs_>);
+    join(first);
+    join(second);
+    join(third);
     return 0;
 }
 
-extern "C" int growth() { return grow_and_claim<header_k>(); }
-extern "C" int growth_return_order_relaxed() { return grow_and_claim<return_order_relaxed_k>(); }
+/** @c release_capacity of the first chunk's rows. */
+void* release(void*) noexcept {
+    atomic_ref<u32_t>(last_allocated_id).store_sub(rows_per_chunk_k, std::memory_order_release);
+    atomic_ref<u64_t>(free_entries).store_add(rows_per_chunk_k, std::memory_order_release);
+    return nullptr;
+}
+
+/** One full chunk, given back while two claims contend for the growth. */
+extern "C" int releases_beside_growth() {
+    chunks[chunks_count++] = true;
+    last_allocated_id = rows_per_chunk_k;
+    thread_t const releaser = spawn(release);
+    thread_t const first = spawn(claim<header_k>);
+    thread_t const second = spawn(claim<header_k>);
+    join(releaser);
+    join(first);
+    join(second);
+    return 0;
+}
+
+extern "C" int claimers() { return three_claims<header_k>(); }
+extern "C" int claimers_held_elects_false() { return three_claims<held_elects_false_k>(); }
+extern "C" int claimers_return_order_relaxed() { return three_claims<return_order_relaxed_k>(); }
+extern "C" int claimers_take_order_acquire() { return three_claims<take_order_acquire_k>(); }

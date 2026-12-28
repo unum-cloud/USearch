@@ -21,7 +21,7 @@
 #include <compare>     // `std::strong_ordering` - a `shard_node`'s order, shard first
 #include <concepts>    // `std::convertible_to` - the string-view conversion's constraint, `std::unsigned_integral`
 #include <functional>  // `std::hash` - specialized for `uuid128_t` below, `std::less`
-#include <limits>      // `std::numeric_limits` - the claim word's closed sentinel
+#include <limits>      // `std::numeric_limits` - where a saturating sum stops
 #include <memory>      // `std::unique_ptr`, `std::allocator_traits`, `std::construct_at` - `allocate_unique`
 #include <optional>    // `std::optional` - the identity a `uuid128_t` may render
 #include <span>        // `std::span` - the byte views
@@ -2453,79 +2453,179 @@ struct vram_telemetry_block_t {
     u64_t sketched;
 };
 
+/** The bit of every claim word one thread sets to change the storage; the bits below it count
+ *  entries. Setting it twice changes nothing, so losers leave the word as it was. */
+inline constexpr unsigned claim_held_bit_k = 63;
+inline constexpr u64_t claim_held_k = u64_t {1} << claim_held_bit_k;
+
 /**
- *  @brief An index's claim word: past the watermark by the entries of the one batch or load in
- *      flight, claimed from the watermark by one compare-exchange, or the sentinel while a caller
- *      holds it closed, so a second claimant refuses rather than waits.
+ *  @brief The claim word of an index in RAM: its free entries under the held bit, where many claims
+ *      run at once, and one short of entries grows the storage or sleeps until its peer has.
  *
- *  The watermark, the entries visible, is the index's own, and every call takes it as @p visible.
+ *  The count sits 2^62 above zero, so claims waiting for entries never borrow from the bit: 2^30
+ *  threads may claim 2^32 entries each. Its callers keep each claim within their own ceiling.
+ *
+ *  @tparam wait_bound_types_ The tag of an uncapped sleep, as the holder's release always wakes it;
+ *      none takes the waiter's default.
  */
-struct claim_word_t {
+template <typename wait_type_, template <typename> class atomic_ref_template_, typename... wait_bound_types_>
+struct free_entries {
+    template <typename word_type_>
+    using atomic_ref = atomic_ref_template_<word_type_>;
 
-    /** The word's value while a caller holds it closed, past any entry count. */
-    static constexpr std::size_t closed_k = (std::numeric_limits<std::size_t>::max)();
+    /** The count of an index with no free entries. */
+    static constexpr u64_t none_k = u64_t {1} << 62;
 
-    std::size_t claimed_entries = 0;
+    /** Never assign to it: only add, subtract and set the bit. */
+    u64_t word = none_k;
 
-    /** Whether a caller holds the word closed. */
-    bool closed() const noexcept {
-        return standard_atomic_ref<std::size_t const>(claimed_entries).load(std::memory_order_acquire) == closed_k;
+    /** Entries free, less the claims in flight; negative while those claims lack some. */
+    i64_t count() const noexcept { return count_in_(atomic_ref<u64_t const>(word).load(std::memory_order_acquire)); }
+
+    /**
+     *  @brief Takes @p entries, growing the storage when too few are free.
+     *
+     *  @param[in] grow Adds storage for at least the entries it is given, and answers how many it
+     *      added and its status; only the thread holding the bit runs it.
+     *  @param[in] lacks Whether the storage has no place for the entries it is given, whatever the
+     *      claims in flight do.
+     *  @return The status of @p grow, unless entries other claims gave back suffice.
+     */
+    template <typename grow_type_, typename lacks_type_>
+    status_t claim(std::size_t entries, grow_type_&& grow, lacks_type_&& lacks) noexcept {
+        atomic_ref<u64_t> const claims {word};
+        i64_t const claimed = static_cast<i64_t>(entries);
+        while (count_in_(claims.fetch_sub(entries, std::memory_order_acquire)) < claimed) {
+            if (!claims.fetch_test_and_set_bit(claim_held_bit_k, std::memory_order_acquire))
+                return grow_and_claim_(claimed, grow, lacks);
+            claims.store_add(entries, std::memory_order_release);
+            wait_out_holder_();
+        }
+        return status_code_t::success_k;
     }
 
-    /** Entries claimed by batches and loads, visible or not; a closed word holds none past
-     *  @p visible. */
+    /** Takes @p entries the caller knows are free. */
+    void take(std::size_t entries) noexcept { atomic_ref<u64_t>(word).store_sub(entries, std::memory_order_relaxed); }
+
+    /** Gives back @p entries, also beside a growth. */
+    void give_back(std::size_t entries) noexcept {
+        atomic_ref<u64_t>(word).store_add(entries, std::memory_order_release);
+    }
+
+    /** Sleeps until no thread holds the storage, then holds it; claims that fit go on. */
+    void hold() noexcept {
+        while (atomic_ref<u64_t>(word).fetch_test_and_set_bit(claim_held_bit_k, std::memory_order_acquire))
+            wait_out_holder_();
+    }
+
+    /** Ends the hold, adding the @p entries the storage gained. */
+    void release(std::size_t entries) noexcept {
+        atomic_ref<u64_t>(word).store_sub(claim_held_k - entries, std::memory_order_release);
+    }
+
+  private:
+    static i64_t count_in_(u64_t observed) noexcept { return static_cast<i64_t>((observed & ~claim_held_k) - none_k); }
+
+    /** Ends @ref claim for the thread that set the bit. */
+    template <typename grow_type_, typename lacks_type_>
+    status_t grow_and_claim_(i64_t claimed, grow_type_& grow, lacks_type_& lacks) noexcept {
+        // The count lacks the entries of peers in flight too, but this claim lacks its own at most.
+        std::size_t const lacking = static_cast<std::size_t>(min_of(max_of(-count(), i64_t {0}), claimed));
+        auto [added, status] = grow(lacking);
+        // A refusal stands only once the peers in flight settle.
+        while (failed(status)) {
+            u64_t const observed = atomic_ref<u64_t>(word).load(std::memory_order_acquire);
+            if (count_in_(observed) + static_cast<i64_t>(added) >= 0) status = status_code_t::success_k;
+            else if (lacks(static_cast<std::size_t>(claimed))) break;
+            else wait_type_ {}(&word, observed, 0u);
+        }
+        release(added + (failed(status) ? static_cast<std::size_t>(claimed) : 0));
+        return status;
+    }
+
+    void wait_out_holder_() const noexcept {
+        atomic_ref<u64_t const> const claims {word};
+        for (u64_t observed = claims.load(std::memory_order_relaxed); observed & claim_held_k;
+             observed = claims.load(std::memory_order_relaxed))
+            wait_type_ {}(&word, observed, 0u, wait_bound_types_ {}...);
+    }
+};
+
+/**
+ *  @brief The claim word of an index on a GPU: the entries claimed under the held bit, where one
+ *      batch, load, reserve or plan runs at a time, and any other is refused rather than waits.
+ *
+ *  A batch adds its entries to the count and holds the word until they are visible. A caller that
+ *  closes the word leaves the count at the watermark, the entries every reader sees, which these
+ *  calls take as @p visible.
+ */
+struct claim_word_t {
+    u64_t word = 0;
+
+    /** Whether a caller holds the word with no batch or load in flight. */
+    bool closed(std::size_t visible) const noexcept {
+        u64_t const observed = standard_atomic_ref<u64_t const>(word).load(std::memory_order_acquire);
+        return observed >= claim_held_k && (observed & ~claim_held_k) <= visible;
+    }
+
+    /** Entries claimed by batches and loads, visible or not. */
     std::size_t claimed(std::size_t visible) const noexcept {
-        std::size_t const claimed =
-            standard_atomic_ref<std::size_t const>(claimed_entries).load(std::memory_order_acquire);
-        return claimed == closed_k ? visible : claimed;
+        u64_t const observed = standard_atomic_ref<u64_t const>(word).load(std::memory_order_acquire);
+        return max_of<std::size_t>(observed & ~claim_held_k, visible);
     }
 
     /**
-     *  Claims @p entries from @p visible: one compare-exchange that succeeds only on an open word
-     *  with no batch or load in flight, so its holder alone grows, launches and publishes them.
+     *  @brief Holds the word and claims the next @p entries, so the caller alone grows, launches
+     *      and publishes them; answers the first.
      *
      *  @par Statuses:
+     *  - @c contended_k Another call holds the word.
      *  - @c overflow_k The entries pass @p max_entries.
-     *  - @c contended_k The word is closed, or a batch or load is in flight.
      */
-    expected<std::size_t> claim(std::size_t visible, std::size_t entries, std::size_t max_entries) noexcept {
-        std::size_t first = visible;
-        if (entries > max_entries - first) return {{}, status_code_t::overflow_k};
-        if (!standard_atomic_ref<std::size_t>(claimed_entries)
-                 .compare_exchange_strong(first, first + entries, std::memory_order_acq_rel, std::memory_order_relaxed))
-            return {{}, {status_code_t::contended_k, "The claim word is closed or claimed"}};
+    expected<std::size_t> claim(std::size_t entries, std::size_t max_entries) noexcept {
+        if (status_t const held = close(); failed(held)) return {{}, held};
+        standard_atomic_ref<u64_t> const claims {word};
+        std::size_t const first = claims.load(std::memory_order_relaxed) & ~claim_held_k;
+        if (entries > max_entries - first) {
+            claims.store_sub(claim_held_k, std::memory_order_release);
+            return {{}, status_code_t::overflow_k};
+        }
+        claims.store_add(entries, std::memory_order_relaxed);
         return {first, status_code_t::success_k};
     }
 
-    /** Gives back the claim over @p entries from @p first, which launched nothing; a word that
-     *  moved on, closed by a caller around a load, stays as it is. */
-    void unclaim(std::size_t first, std::size_t entries) noexcept {
-        std::size_t claimed = first + entries;
-        standard_atomic_ref<std::size_t>(claimed_entries)
-            .compare_exchange_strong(claimed, first, std::memory_order_release, std::memory_order_relaxed);
+    /** Ends a claim whose entries are visible. */
+    void release() noexcept { standard_atomic_ref<u64_t>(word).store_sub(claim_held_k, std::memory_order_release); }
+
+    /** Ends a claim over @p entries that launched nothing, giving them back. */
+    void unclaim(std::size_t entries) noexcept {
+        standard_atomic_ref<u64_t>(word).store_sub(claim_held_k + entries, std::memory_order_release);
     }
 
     /**
-     *  Closes the word at @p visible, so every claim refuses until @ref reopen.
+     *  @brief Holds the word, so every other call refuses until @ref reopen.
      *
      *  @par Statuses:
-     *  - @c contended_k A batch or load is in flight.
+     *  - @c contended_k Another call holds the word.
      */
-    status_t close(std::size_t visible) noexcept {
-        return standard_atomic_ref<std::size_t>(claimed_entries)
-                       .compare_exchange_strong(visible, closed_k, std::memory_order_acq_rel, std::memory_order_relaxed)
-                   ? status_t {status_code_t::success_k}
-                   : status_t {status_code_t::contended_k, "A batch or load holds the claim word"};
+    status_t close() noexcept {
+        if (standard_atomic_ref<u64_t>(word).fetch_test_and_set_bit(claim_held_bit_k, std::memory_order_acquire))
+            return {status_code_t::contended_k, "Another call holds the claim word"};
+        return status_code_t::success_k;
     }
 
-    /** Reopens a closed word at @p visible, past every entry a load published meanwhile; an open
-     *  one stays as it is. */
+    /** Drops the count of a held word to zero, with the watermark. */
+    void forget() noexcept { standard_atomic_ref<u64_t>(word).store(claim_held_k, std::memory_order_relaxed); }
+
+    /** Ends a hold at @p visible, past every entry a load published meanwhile. */
     void reopen(std::size_t visible) noexcept {
-        std::size_t closed = closed_k;
-        standard_atomic_ref<std::size_t>(claimed_entries)
-            .compare_exchange_strong(closed, visible, std::memory_order_acq_rel, std::memory_order_relaxed);
+        standard_atomic_ref<u64_t>(word).store(visible, std::memory_order_release);
     }
 };
+
+/** Who holds the claim word through a load: the plan, whose end releases it, or its caller, who
+ *  closed it around the load. */
+enum class claim_holder_t : u8_t { plan_k, caller_k };
 
 #pragma region Gates
 

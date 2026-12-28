@@ -2,15 +2,16 @@
  *  @file verification/dense_vram_index_claims.pml
  *  @author Ash Vardanian
  *  @date September 11, 2026
- *  @brief The CUDA index's host side: the claim as one compare-exchange from the watermark, the flat
- *      matrices grown by the claim holder alone, the watermark each batch turns after its drain as a
- *      search's bound, the closed dispenser, and the admission ramp.
+ *  @brief The CUDA index's host side: the claim as one held bit in the claim word, the flat
+ *      matrices grown by the bit's holder alone, the watermark each batch turns after its drain as
+ *      a search's bound, the closed word, and the admission ramp.
  *
  *  From @c include/usearch/dense/vram_index.hpp: @c claims_, a @c claim_word_t, holds the rows
- *  claimed, or @c claim_word_t::closed_k while closed, and a claim is one compare-exchange of it
- *  from the watermark to the watermark past the batch, so it succeeds only when no batch is in
- *  flight and the dispenser is open. Two inserters each submit one batch of two rows. @c far is not
- *  run: the posted add is x86's, and the ramp's add runs on the GPU.
+ *  claimed under a held bit. A claim sets the bit and adds its rows, which is one step here, since
+ *  nobody changes a held word; its turn clears the bit. A reserve and the sharded index's closer
+ *  set the bit alone and store the watermark back. Whoever finds the bit set is refused. Two
+ *  inserters each submit one batch of two rows. @c far is not run: the posted add is x86's, and the
+ *  ramp's add runs on the GPU.
  *
  *  - The bound a searcher acquired lies inside the flat matrices it sees mapped.
  *  - Every row below the bound is written, and a row the walk reads was written in a batch that turned.
@@ -23,8 +24,12 @@
  *      extent
  *  @verify fail rc11 size_order=order_relaxed: relaxed, the searcher reads a bound past the flat
  *      matrices' extent
- *  @verify fail sc quiescent_claim=false: compared against the claim it last read, two batches claim
- *      side by side and grow the flat matrices at once
+ *  @verify fail rc11 release_order=order_relaxed: relaxed, the next holder grows the
+ *      flat matrices from a stale extent
+ *  @verify fail sc held_claim=false: added without the bit, two batches claim side by side and grow
+ *      the flat matrices at once
+ *  @verify fail sc closer_holds=false: a reserve that trusts the word to be closed for it grows the
+ *      flat matrices beside a batch
  *  @verify fail sc unclaim_on_rejection=false: kept, the claim stays past the watermark for good,
  *      and every later batch, load and closer is refused
  *  @verify fail sc unclaim_on_abandon=false: kept, the claim stays past the watermark for good
@@ -33,7 +38,7 @@
  */
 #define thread_count 5
 #define location_count 6
-#define history_depth 7
+#define history_depth 9
 #define device_thread 4 // the thread every launch hands the host's view to
 #include <weak_memory.pml>
 
@@ -50,12 +55,13 @@
 #define success 0
 #define device_error 1
 
-// The sizes, and the closed claim: the all-ones ID in silicon, past every count here.
+/** The sizes, and the held bit, above every count here. */
 #define rows_per_batch 2
 #define rows_per_load 2
 #define ramp_floor 1
 #define claimable_rows 6
-#define closed_rows 15
+#define held_bit 16
+#define held(word) ((word) >= held_bit)
 
 // The knobs: the header's choices, each overridden by a `@verify` line that replays its counterexample.
 #ifndef watermark_order
@@ -64,8 +70,14 @@
 #ifndef size_order
 #define size_order order_acquire
 #endif
-#ifndef quiescent_claim
-#define quiescent_claim true
+#ifndef release_order
+#define release_order order_release
+#endif
+#ifndef held_claim
+#define held_claim true
+#endif
+#ifndef closer_holds
+#define closer_holds true
 #endif
 #ifndef unclaim_on_rejection
 #define unclaim_on_rejection true
@@ -82,7 +94,7 @@
 
 byte done;          // the inserters and the loader, once finished
 byte growing;       // threads inside grow_rows_
-byte holders;       // threads holding a claim or the closed dispenser
+byte holders;       // threads holding the claim word
 bool claimed[3];    // per inserter and the loader, whether it holds a range
 int range_first[3]; // per inserter and the loader, its range's first ID
 bool pending[2];    // per inserter, an accepted batch the device has rows left to serve
@@ -96,7 +108,8 @@ inline grow(t, rows, mapped) {
     atomic {
         growing++;
         assert(memory != sc || growing == 1);
-        load(t, mapped_rows, order_acquire, mapped)
+        load(t, mapped_rows, order_acquire, mapped);
+        assert(mapped == newest_value(mapped_rows))
     };
     atomic {
         if
@@ -124,10 +137,16 @@ inline drop_range(who) {
     claimed[who] = false
 }
 
-// publish_: a wait until the watermark reaches `from`, then the release store of `to`, which gives
-// the range of `who` back; a failure an earlier batch kept ends the wait first, since that batch
-// never turns
-inline publish(t, who, from, to, watermark, kept) {
+/** The bit set, with @c rows claimed beside it by a batch or a load and none by a closer; @c seen
+ *  is the word before, whose bit refuses the caller. */
+inline hold(t, rows, seen) {
+    read_modify_write(t, claimed_rows, order_acquire, seen, seen + (1 - held(seen)) * (held_bit + rows))
+}
+
+/** The turn, @c publish_ : a wait until the watermark reaches @c from , then the release store of
+ *  @c to , which gives the range of @c who back, and the bit cleared unless a closer holds it; a
+ *  failure an earlier batch kept ends the wait first, since that batch never turns. */
+inline publish(t, who, from, to, releases_word, watermark, kept) {
     do
     :: load(t, last_visible_id, order_acquire, watermark);
         if
@@ -136,6 +155,10 @@ inline publish(t, who, from, to, watermark, kept) {
                 store(t, last_visible_id, watermark_order, to);
                 drop_range(who)
             };
+            if
+            :: releases_word -> add_no_return(t, claimed_rows, release_order, 0 - held_bit)
+            :: else
+            fi;
             break
         :: else ->
             load(t, status, order_acquire, kept);
@@ -149,20 +172,15 @@ inline publish(t, who, from, to, watermark, kept) {
 
 proctype inserter(byte t) {
     bool accepted, succeeded;
-    int expected, first_id, total, mapped, watermark, kept;
-    // the claim: from the watermark acquired, or from the claim as last read, never from a closed one
-    if
-    :: quiescent_claim -> load(t, last_visible_id, order_acquire, first_id)
-    :: else -> load(t, claimed_rows, order_relaxed, first_id)
-    fi;
-    if
-    :: first_id == closed_rows -> goto finished
-    :: else
-    fi;
-    total = first_id + rows_per_batch;
-    expected = first_id;
+    int seen, first_id, total, mapped, watermark, kept;
+    // the claim: refused where the bit is already set
     atomic {
-        compare_exchange(t, claimed_rows, order_acq_rel, expected, total, succeeded);
+        if
+        :: held_claim -> hold(t, rows_per_batch, seen); succeeded = !held(seen)
+        :: else -> read_modify_write(t, claimed_rows, order_acquire, seen, seen + rows_per_batch); succeeded = true
+        fi;
+        first_id = seen % held_bit;
+        total = first_id + rows_per_batch;
         if
         :: succeeded -> take_range(t, first_id, rows_per_batch)
         :: else
@@ -178,7 +196,7 @@ proctype inserter(byte t) {
         assert(newest_value(mapped_rows) >= total);
         merge_view(t, device_thread)
     };
-    // the launch's verdict: accepted, the grid publishes; rejected, the claim is stored back
+    // the launch's verdict: accepted, the grid publishes; rejected, the claim is subtracted
     if
     :: true ->
         atomic {
@@ -190,7 +208,7 @@ proctype inserter(byte t) {
         if
         :: unclaim_on_rejection ->
             atomic {
-                store(t, claimed_rows, order_release, first_id);
+                add_no_return(t, claimed_rows, release_order, 0 - held_claim * held_bit - rows_per_batch);
                 drop_range(t)
             }
         :: else
@@ -202,11 +220,11 @@ proctype inserter(byte t) {
     :: accepted && drain_before_turn ->
         (!pending[t]);
         if
-        :: true -> publish(t, t + 0, first_id, total, watermark, kept)
+        :: true -> publish(t, t + 0, first_id, total, held_claim, watermark, kept)
         :: t == 0 -> read_modify_write(t, status, order_acq_rel, kept, device_error)
         fi
     :: accepted && !drain_before_turn ->
-        publish(t, t + 0, first_id, total, watermark, kept);
+        publish(t, t + 0, first_id, total, held_claim, watermark, kept);
         (!pending[t])
     :: else
     fi;
@@ -214,20 +232,24 @@ finished:
     done++
 }
 
-// plan_load and finish: on an open dispenser the rows claimed like a batch, or the dispenser closed
-// as the sharded index does; then the growth, the rows written, the restored count, the turn, and the
-// reopening of a closed dispenser; or the plan dies before `finish` and gives back what it took
+/** A load or a reserve: the rows claimed like a batch, or the word closed alone as a reserve and
+ *  the sharded index do; then the growth, the rows written, the restored count, the turn, and the
+ *  reopening of a closed word at the watermark; or the plan dies before its @c finish , as a
+ *  reserve ends, and gives back what it took. */
 proctype loader(byte t) {
-    bool closing, succeeded, reopened;
-    int expected, base, total, mapped, watermark, kept;
-    load(t, last_visible_id, order_acquire, base);
-    total = base + rows_per_load;
-    expected = base;
+    bool closing, succeeded;
+    int seen, base, total, mapped, watermark, kept;
     atomic {
         if
-        :: closing = false; compare_exchange(t, claimed_rows, order_acq_rel, expected, total, succeeded)
-        :: closing = true; compare_exchange(t, claimed_rows, order_acq_rel, expected, closed_rows, succeeded)
+        :: closing = false; hold(t, rows_per_load, seen); succeeded = !held(seen)
+        :: closing = true;
+            if
+            :: closer_holds -> hold(t, 0, seen); succeeded = !held(seen)
+            :: else -> load(t, claimed_rows, order_acquire, seen); succeeded = true
+            fi
         fi;
+        base = seen % held_bit;
+        total = base + rows_per_load;
         if
         :: succeeded -> take_range(2, base, rows_per_load)
         :: else
@@ -245,11 +267,11 @@ proctype loader(byte t) {
             filled[base + 1] = true
         };
         store(t, published_rows, order_relaxed, total);
-        publish(t, 2, base, total, watermark, kept)
+        publish(t, 2, base, total, !closing, watermark, kept)
     :: closing -> drop_range(2)
     :: !closing && unclaim_on_abandon ->
         atomic {
-            store(t, claimed_rows, order_release, base);
+            add_no_return(t, claimed_rows, release_order, 0 - held_bit - rows_per_load);
             drop_range(2)
         }
     :: !closing && !unclaim_on_abandon -> goto finished
@@ -257,8 +279,7 @@ proctype loader(byte t) {
     if
     :: closing ->
         load(t, last_visible_id, order_acquire, watermark);
-        expected = closed_rows;
-        compare_exchange(t, claimed_rows, order_acq_rel, expected, watermark, reopened)
+        store(t, claimed_rows, release_order, watermark)
     :: else
     fi;
 finished:

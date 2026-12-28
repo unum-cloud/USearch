@@ -2,10 +2,11 @@
  *  @file verification/dense_vram_indexes/saving.pml
  *  @author Ash Vardanian
  *  @date October 15, 2026
- *  @brief A save beside one batch: the save closes every shard's dispenser in shard order, refused
- *      while the batch is in flight on either, copies every key below each shard's watermark, and
- *      drains each shard's columns off the device through its pinned double-buffered bounce, the
- *      last half in `finish`.
+ *  @brief A save beside one batch: the save closes every shard's claim word in shard order, refused
+ *      while the batch is in flight on either, and copies every key below each shard's watermark.
+ *
+ *  It drains each shard's columns off the device through its pinned double-buffered bounce, the
+ *  last half in @c finish .
  *
  *  `plan_save` holds the closure until the plan dies, since the device storage cannot be
  *  settlement-probed, and a batch meeting a closed shard is refused. The key copy stands for the
@@ -27,8 +28,8 @@
  *      the caller reads a checkpoint whose last half has not arrived
  */
 #define thread_count 4
-#define location_count 22
-#define history_depth 3
+#define location_count 24
+#define history_depth 5
 #define mutators 1
 #define first_stream 2
 #include <dense_vram_indexes/protocol.pml>
@@ -52,10 +53,10 @@ end:
 // reads it, and the reopening
 proctype saver(byte t) {
     byte shard, count, id;
-    int seen, visible, watermarks[shards];
+    int seen, watermarks[shards];
     if
     :: save_closes ->
-        close_shards(t, count, visible);
+        close_shards(t, count, seen);
         if
         :: count != shards -> goto contended
         :: else
@@ -91,7 +92,7 @@ proctype saver(byte t) {
         assert(seen == copied_value)
     };
     if
-    :: save_closes -> count = shards; reopen_shards(count)
+    :: save_closes -> count = shards; reopen_shards(t, count, seen)
     :: else
     fi;
 contended:

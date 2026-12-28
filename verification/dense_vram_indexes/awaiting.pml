@@ -27,7 +27,7 @@
  *      outputs the first merge still reads
  */
 #define thread_count 3
-#define location_count 18
+#define location_count 20
 #define history_depth 5
 #define mutators 1
 #define first_stream 1

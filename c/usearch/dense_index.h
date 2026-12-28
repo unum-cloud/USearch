@@ -884,6 +884,7 @@ typedef struct usearch_dense_reserve_t {
  *    walk fits the device.
  *  - @c usearch_status_overflow_k @c capacity passes a shard's ceiling, its ID space, its chunk
  *    directory or its key column.
+ *  - @c usearch_status_contended_k On VRAM, a batch or a load is in flight on a shard.
  */
 USEARCH_EXPORT void usearch_dense_reserve(usearch_dense_reserve_t* arguments);
 

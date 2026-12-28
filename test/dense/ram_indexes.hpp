@@ -3,13 +3,12 @@
  *  @author Ash Vardanian
  *  @date August 31, 2026
  *  @brief The CPU-side suite composer for @c dense::ram_indexes - the sharded index over one
- *      shard per memory domain - shared by its translation unit.
+ *      shard per memory domain - and the cases every dtype unit runs.
  *
- *  The scenarios live in @c dense.cuh, templated over the sharded-index type; this composer names a
- *  curated handful of cells rather than the per-dtype grid, since the routing, keys, and executor
- *  logic under test are dtype-independent. The counting-allocator ledger stays with the
- *  single-index suite: the sharded index bakes its own placement allocators, so its leak discipline
- *  is the sanitizers' job rather than the ledger's.
+ *  The scenarios live in @c dense.cuh, templated over the sharded-index type. Every unit runs
+ *  @c run_ram_dtype_cases and adds only the cells its dtype alone has. The counting-allocator
+ *  ledger stays with the single-index suite: the sharded index bakes its own placement allocators,
+ *  so its leak discipline is the sanitizers' job rather than the ledger's.
  */
 #pragma once
 
@@ -28,6 +27,8 @@
 
 #include "dense.cuh"
 #include "dense_specializations.cuh" // `quads_kit_of` & kin - the kits a CPU class runs a dtype on
+#include "ram_index.hpp"
+#include "ram_metric.hpp"
 
 namespace unum::usearch::test::dense {
 
@@ -1260,6 +1261,70 @@ case_result_t test_ram_scan_configuration(u64_t seed) {
         }
         return {};
     }
+}
+
+/** What a case's label calls a waiter or class past the defaults. */
+template <typename waiter_type_, cpu_class_t cpu_class_>
+static std::string ram_cell_options() {
+    std::string options = std::is_same_v<waiter_type_, flaky_waiter_t> ? ", flaky_waiter_t" : "";
+    if (cpu_class_ != cpu_class_t::serial_k)
+        options += fmt::format(", {}", constant_of(static_cast<usearch_cpu_class_t>(cpu_class_)));
+    return options;
+}
+
+/** Runs the single-index suite on the kits of @p cpu_class_. */
+template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_, cpu_class_t cpu_class_ = cpu_class_t::serial_k,
+          typename waiter_type_ = fu::standard_yield_t>
+static void run_ram_index_case() {
+    run_test_case(fmt::format("test_ram_index_configuration<{}, {}{}>", nk_dtype_name(dtype_), nk_kernel_name(kernel_),
+                              ram_cell_options<waiter_type_, cpu_class_>())
+                      .c_str(),
+                  test_ram_index_configuration<dtype_, kernel_, waiter_type_, numkong_capabilities_of(cpu_class_)>,
+                  test_run.settings.seed);
+}
+
+/** Runs the sharded suite on the kits of @p cpu_class_. */
+template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_, cpu_class_t cpu_class_ = cpu_class_t::serial_k,
+          typename waiter_type_ = fu::standard_yield_t>
+static void run_ram_indexes_case() {
+    run_test_case(fmt::format("test_ram_indexes_configuration<{}, {}{}>", nk_dtype_name(dtype_),
+                              nk_kernel_name(kernel_), ram_cell_options<waiter_type_, cpu_class_>())
+                      .c_str(),
+                  test_ram_indexes_configuration<dtype_, kernel_, waiter_type_, cpu_class_>, test_run.settings.seed);
+}
+
+/** Runs the exact scans on the kits of @p cpu_class_. */
+template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_, cpu_class_t cpu_class_>
+static void run_ram_scan_case() {
+    run_test_case(fmt::format("test_ram_scan_configuration<{}, {}{}>", nk_dtype_name(dtype_), nk_kernel_name(kernel_),
+                              ram_cell_options<fu::standard_yield_t, cpu_class_>())
+                      .c_str(),
+                  test_ram_scan_configuration<dtype_, kernel_, cpu_class_>, test_run.settings.seed);
+}
+
+/** The cases every dtype runs, under its own distance: hamming for bits, angular for the rest. The
+ *  last three need norms a hundredfold apart, NaN or infinity, which few dtypes hold. */
+template <typename scalar_type_>
+static void run_ram_dtype_cases() {
+    constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
+    constexpr nk_kernel_kind_t kernel_k = dtype_k == nk_u1_k ? nk_kernel_hamming_k : nk_kernel_angular_k;
+    using indexes_t = ram_indexes_for<dtype_k, cpu_class_t::serial_k>;
+    u64_t const seed = test_run.settings.seed;
+    auto const label = [](char const* test) { return fmt::format("{}<{}>", test, nk_dtype_name(dtype_k)); };
+    run_test_case(label("test_ram_metric").c_str(), test_ram_metric<scalar_type_>);
+    run_test_case(label("test_ram_index_claims_grow_alone").c_str(), test_ram_index_claims_grow_alone<dtype_k>);
+    run_test_case(label("test_starved_configuration").c_str(), test_starved_configuration<dtype_k, kernel_k>, seed);
+    run_ram_index_case<dtype_k, kernel_k>();
+    run_ram_index_case<dtype_k, kernel_k, cpu_class_t::serial_k, flaky_waiter_t>();
+    run_ram_indexes_case<dtype_k, kernel_k>();
+    run_ram_indexes_case<dtype_k, kernel_k, cpu_class_t::serial_k, flaky_waiter_t>();
+    if constexpr (requires { make_spread_vectors<scalar_type_>(1, 1, seed); })
+        run_test_case(label("test_ram_recut_spread_configuration").c_str(),
+                      test_ram_recut_spread_configuration<dtype_k, nk_kernel_dot_k>, seed);
+    if constexpr (scalar_type_::has_nan())
+        run_test_case(label("test_ram_scan_order").c_str(), test_ram_scan_order<indexes_t>);
+    if constexpr (scalar_type_::has_infinity())
+        run_test_case(label("test_ram_product_order").c_str(), test_ram_product_order<indexes_t>);
 }
 
 } // namespace unum::usearch::test::dense

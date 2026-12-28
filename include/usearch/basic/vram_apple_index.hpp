@@ -7,7 +7,7 @@
  *  The host graph the Apple basic faces share, the twin of @c vram_nvidia_index.hpp run as the
  *  dense Apple index runs: every column is a shared buffer the host reads and writes in place, the
  *  kernels compile from the embedded MSL at the first @c reserve, once per face's kits on each
- *  device, and a batch's claim is one compare-exchange that refuses a second batch with
+ *  device, and a batch holds one bit of the claim word, which refuses a second batch with
  *  @c contended_k. A modality's face owns one over its kits, which name their MSL sources and kit
  *  type, the rung a launch's longest value needs, the lanes that rung scores a node with and the
  *  span one value prepares into, so dispatch never names a kit.
@@ -631,17 +631,14 @@ struct vram_apple_graph {
      *    tape.
      *  - @c device_k The device is not listed, or the source would not compile.
      *  - @c out_of_memory_k A column could not be allocated.
+     *  - @c contended_k A batch, a load or a plan is in flight.
      */
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
-        if (!std::has_single_bit(static_cast<u32_t>(config.connectivity))) return {0, status_code_t::config_mismatch_k};
-        if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
-        std::size_t const frozen = connectivity();
-        if (frozen && frozen != config.connectivity) return {capacity(), status_code_t::config_mismatch_k};
-        if (!frozen)
-            if (status_t const bound = bind_(config); failed(bound)) return {0, bound};
-        if (status_t const mapped = map_nodes_(config.capacity); failed(mapped)) return {capacity(), mapped};
-        status_t const mapped_bytes = map_bytes_(config.bytes + tape_margin_k);
-        return {capacity(), mapped_bytes};
+        // Held like a batch's claim, so the growth has one writer.
+        if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
+        auto const [capacity, status] = reserve_held_(config);
+        reopen_();
+        return {capacity, status};
     }
 
 #pragma endregion Reservation
@@ -713,7 +710,7 @@ struct vram_apple_graph {
         insert_plan_t(insert_plan_t const&) = delete;
         insert_plan_t& operator=(insert_plan_t const&) = delete;
         ~insert_plan_t() noexcept {
-            if (index_ && entries) index_->unclaim_(first_id, entries);
+            if (index_ && entries) index_->unclaim_(entries);
         }
 
         /**
@@ -804,10 +801,10 @@ struct vram_apple_graph {
 
     /** Closes the claim word at the watermark, so every claim refuses until @ref reopen_; refused
      *  while a batch or load is in flight. */
-    status_t close_() noexcept { return claims_.close(size()); }
+    status_t close_() noexcept { return claims_.close(); }
 
-    /** Reopens a closed claim word at the watermark, past every node a load published meanwhile; an
-     *  open one stays as it is. */
+    /** Reopens the claim word its caller closed, at the watermark past every node a gather or a
+     *  split published meanwhile. */
     void reopen_() noexcept { claims_.reopen(size()); }
 
     /** Drops the watermark to zero and touches no node, key or claim: what a sharded index makes of
@@ -867,10 +864,11 @@ struct vram_apple_graph {
      *  or the closer of the word, is the map's one writer. */
     void publish_keys_(iota_view<node_id_t> range) noexcept { keyed_.publish(range); }
 
-    /** Turns every node below @p nodes visible, the end of a batch @c launch_ drained, which also
-     *  frees the claim word for the next batch. */
+    /** Turns every node below @p nodes visible, the end of a drained batch or load, and releases
+     *  the claim word for the next. */
     void publish_(std::size_t nodes) noexcept {
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(nodes, std::memory_order_release);
+        claims_.release();
     }
 
     /** Empties a graph whose nodes moved out under its closed claim word: the tape's extent, the
@@ -879,6 +877,7 @@ struct vram_apple_graph {
         tape_bytes_ = 0, span_bytes_ = 0, filled_nodes_ = 0;
         fu::standard_atomic_ref<std::size_t>(longest_value_).store(0, std::memory_order_relaxed);
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(0, std::memory_order_release);
+        claims_.forget();
         keyed_.forget();
     }
 
@@ -889,7 +888,7 @@ struct vram_apple_graph {
                                               insert_config_t config) noexcept {
         std::size_t const entries = tape.size();
         auto const refuse = [&](status_t failure) noexcept -> expected<insert_result_t> {
-            unclaim_(first_id, entries);
+            unclaim_(entries);
             return {{}, failure};
         };
         if (!connectivity()) return refuse(status_code_t::uninitialized_k);
@@ -2250,7 +2249,8 @@ struct vram_apple_graph {
                     .store(part.longest, std::memory_order_relaxed);
                 target.span_bytes_ = source.span_bytes_;
                 target.publish_keys_({0, static_cast<node_id_t>(part.entries)});
-                target.publish_(part.entries);
+                fu::standard_atomic_ref<std::size_t>(target.last_visible_id_)
+                    .store(part.entries, std::memory_order_release);
             }
             source.forget_();
             source.reopen_();
@@ -2654,7 +2654,7 @@ struct vram_apple_graph {
         ~load_plan_t() noexcept {
             if (!index_) return;
             index_->filled_nodes_ = min_of(index_->filled_nodes_, static_cast<std::size_t>(base));
-            index_->unclaim_(base, entries);
+            index_->unclaim_(entries);
         }
 
         /**
@@ -3377,16 +3377,15 @@ struct vram_apple_graph {
         return failure;
     }
 
-    /** Claims @p nodes from the watermark: one compare-exchange that succeeds only on an open word
-     *  with no batch or load in flight, so its holder alone grows, launches and publishes them. */
+    /** Holds the claim word and claims @p nodes from the watermark, which succeeds only with no
+     *  batch or load in flight, so its holder alone grows, launches and publishes them. */
     expected<node_id_t> claim_(std::size_t nodes) noexcept {
-        auto const [first_id, claim_status] = claims_.claim(size(), nodes, ceiling_nodes_);
+        auto const [first_id, claim_status] = claims_.claim(nodes, ceiling_nodes_);
         return {static_cast<node_id_t>(first_id), claim_status};
     }
 
-    /** Gives back the claim over @p nodes from @p first, which launched nothing; a word that moved
-     *  on, closed by a caller around a load, stays as it is. */
-    void unclaim_(std::size_t first, std::size_t nodes) noexcept { claims_.unclaim(first, nodes); }
+    /** Gives back the claim over @p nodes, which launched nothing. */
+    void unclaim_(std::size_t nodes) noexcept { claims_.unclaim(nodes); }
 
     /**
      *  @brief Binds the graph at its first @c reserve: checks the node-ID width, uploads the kits'
@@ -3477,6 +3476,19 @@ struct vram_apple_graph {
         return status_code_t::success_k;
     }
 
+    /** @ref reserve for a caller holding the claim word, such as a split sizing its targets. */
+    expected<std::size_t> reserve_held_(reserve_capacity_t config) noexcept {
+        if (!std::has_single_bit(static_cast<u32_t>(config.connectivity))) return {0, status_code_t::config_mismatch_k};
+        if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
+        std::size_t const frozen = connectivity();
+        if (frozen && frozen != config.connectivity) return {capacity(), status_code_t::config_mismatch_k};
+        if (!frozen)
+            if (status_t const bound = bind_(config); failed(bound)) return {0, bound};
+        if (status_t const mapped = map_nodes_(config.capacity); failed(mapped)) return {capacity(), mapped};
+        status_t const mapped_bytes = map_bytes_(config.bytes + tape_margin_k);
+        return {capacity(), mapped_bytes};
+    }
+
     /**
      *  @brief Covers the host keys and maps the columns up to @p nodes, host work alone, leaving
      *      the fresh neighbor rows for @c grow_nodes_ to fill.
@@ -3487,10 +3499,8 @@ struct vram_apple_graph {
     status_t map_nodes_(std::size_t nodes) noexcept {
         if (nodes > ceiling_nodes_) return status_code_t::overflow_k;
         if (status_t const covered = keyed_.cover(nodes); failed(covered)) return covered;
-        std::size_t mapped = capacity();
-        while (mapped < nodes &&
-               !fu::standard_atomic_ref<std::size_t>(mapped_nodes_)
-                    .compare_exchange_weak(mapped, nodes, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+        if (nodes > capacity())
+            fu::standard_atomic_ref<std::size_t>(mapped_nodes_).store(nodes, std::memory_order_release);
         return status_code_t::success_k;
     }
 
@@ -3502,10 +3512,8 @@ struct vram_apple_graph {
      */
     status_t map_bytes_(std::size_t bytes) noexcept {
         if (bytes > values_tape_.bytes) return status_code_t::overflow_k;
-        std::size_t mapped = fu::standard_atomic_ref<std::size_t>(mapped_bytes_).load(std::memory_order_acquire);
-        while (mapped < bytes &&
-               !fu::standard_atomic_ref<std::size_t>(mapped_bytes_)
-                    .compare_exchange_weak(mapped, bytes, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+        fu::standard_atomic_ref<std::size_t> const mapped {mapped_bytes_};
+        if (bytes > mapped.load(std::memory_order_relaxed)) mapped.store(bytes, std::memory_order_release);
         return status_code_t::success_k;
     }
 
@@ -4010,7 +4018,7 @@ struct vram_apple_graph {
         tape_bytes_ = tape_bytes;
         fu::standard_atomic_ref<std::size_t>(longest_value_).store(longest, std::memory_order_relaxed);
         publish_keys_({static_cast<node_id_t>(base), static_cast<node_id_t>(entries)});
-        publish_(entries);
+        fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(entries, std::memory_order_release);
         plan.rounds_.shape_ = shape;
         plan.round_layout_ = layout, plan.round_columns_ = context.round_.host;
         plan.rounds_.bind_(*this, layout, context.round_.host);
@@ -4067,8 +4075,8 @@ struct vram_apple_graph {
         // can take, before the partition commits.
         std::size_t const part_bytes = min_of(tape_bytes_, split.part_capacity * longest_value_);
         for (vram_apple_graph* const part : plan.targets_) {
-            if (status_t const reserved = part->reserve({split.part_capacity,
-                                                         static_cast<connectivity_t>(connectivity()), part_bytes})
+            if (status_t const reserved = part->reserve_held_({split.part_capacity,
+                                                               static_cast<connectivity_t>(connectivity()), part_bytes})
                                               .status;
                 failed(reserved))
                 return reserved;

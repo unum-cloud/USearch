@@ -696,39 +696,14 @@ struct vram_amd_ragged_graph {
      *    one; or the kits' sketch scratch of a block passes the device's widest shared grant.
      *  - @c overflow_k The capacity passes the ID space or the reserved range, or the value bytes
      *    pass the reserved tape.
+     *  - @c contended_k A batch, a load or a plan is in flight.
      */
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
-        if (!std::has_single_bit(std::to_underlying(config.connectivity))) return {0, status_code_t::config_mismatch_k};
-        if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
-        std::size_t const frozen = connectivity();
-        if (frozen && frozen != config.connectivity) return {capacity(), status_code_t::config_mismatch_k};
-        if (!frozen) {
-            if (hip_set_device(api(), device_.ordinal) != hip_success_k) return {0, status_code_t::device_k};
-            auto const [specs, status] = hip_device_specs_t::query(api(), device_.ordinal);
-            if (failed(status)) return {0, status};
-            device_ = specs;
-            if (status_t const uploaded = kits_.upload_parameters_(api()); failed(uploaded)) return {0, uploaded};
-            if constexpr (warp_scratch_k)
-                if (vram_warps_per_block_k * kits_.warp_scratch_bytes_() > device_.shared_memory_per_block_bytes)
-                    return {0, status_code_t::config_mismatch_k};
-            // No column maps more than the device's memory, whatever the first capacity.
-            std::size_t const budget_bytes = device_.vram_bytes;
-            std::size_t const row_bytes = config.connectivity * sizeof(node_id_t) + sizeof(u64_t);
-            std::size_t const ceiling_nodes = min_of(min_of(config.ceiling, max_node_count_k),
-                                                     max_of<std::size_t>(config.capacity, budget_bytes / row_bytes));
-            // The offsets column holds one start past the last node.
-            if (offsets_column_.reserve_range((ceiling_nodes + 1) * sizeof(u64_t)) != status_code_t::success_k ||
-                neighbors_matrix_.reserve_range(ceiling_nodes * config.connectivity * sizeof(node_id_t)) !=
-                    status_code_t::success_k ||
-                values_tape_.reserve_range(max_of(config.bytes, budget_bytes) + tape_margin_k) !=
-                    status_code_t::success_k)
-                return {0, status_code_t::out_of_memory_k};
-            ceiling_nodes_ = ceiling_nodes;
-            fu::standard_atomic_ref<std::size_t>(connectivity_).store(config.connectivity, std::memory_order_release);
-        }
-        if (status_t const mapped = map_nodes_(config.capacity); failed(mapped)) return {capacity(), mapped};
-        status_t const mapped_bytes = values_tape_.commit(config.bytes + tape_margin_k);
-        return {capacity(), mapped_bytes};
+        // Held like a batch's claim, so the growth has one writer.
+        if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
+        auto const [capacity, status] = reserve_held_(config);
+        reopen_();
+        return {capacity, status};
     }
 
 #pragma endregion Reservation
@@ -810,7 +785,7 @@ struct vram_amd_ragged_graph {
         insert_plan_t(insert_plan_t const&) = delete;
         insert_plan_t& operator=(insert_plan_t const&) = delete;
         ~insert_plan_t() noexcept {
-            if (index_ && entries) index_->unclaim_(first_id, entries);
+            if (index_ && entries) index_->unclaim_(entries);
         }
 
         /**
@@ -899,10 +874,10 @@ struct vram_amd_ragged_graph {
 
     /** Closes the claim word at the watermark, so every claim refuses until @ref reopen_; refused
      *  while a batch or load is in flight. */
-    status_t close_() noexcept { return claims_.close(size()); }
+    status_t close_() noexcept { return claims_.close(); }
 
-    /** Reopens a closed claim word at the watermark, past every node a load published meanwhile; an
-     *  open one stays as it is. */
+    /** Reopens the claim word its caller closed, at the watermark past every node a gather or a
+     *  split published meanwhile. */
     void reopen_() noexcept { claims_.reopen(size()); }
 
     /** Drops the watermark to zero and touches no node, key or claim: what a sharded index makes of
@@ -986,10 +961,11 @@ struct vram_amd_ragged_graph {
      *  node, no read-modify-write. */
     void publish_keys_(iota_view<node_id_t> range) noexcept { keyed_.publish(range); }
 
-    /** Turns every node below @p nodes visible, the end of a batch @c launch_ drained, which also
-     *  frees the claim word for the next batch. */
+    /** Turns every node below @p nodes visible, the end of a drained batch or load, and releases
+     *  the claim word for the next. */
     void publish_(std::size_t nodes) noexcept {
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(nodes, std::memory_order_release);
+        claims_.release();
     }
 
     /** Empties a graph whose nodes moved out under its closed claim word: the tape's extent, the
@@ -997,6 +973,7 @@ struct vram_amd_ragged_graph {
     void forget_() noexcept {
         tape_bytes_ = 0, longest_value_ = 0, span_bytes_ = 0, filled_nodes_ = 0;
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(0, std::memory_order_release);
+        claims_.forget();
         keyed_.forget();
     }
 
@@ -1007,7 +984,7 @@ struct vram_amd_ragged_graph {
                                               insert_config_t config) noexcept {
         std::size_t const entries = tape.size();
         auto const refuse = [&](status_t failure) noexcept -> expected<insert_result_t> {
-            unclaim_(first_id, entries);
+            unclaim_(entries);
             return {{}, failure};
         };
         if (!connectivity()) return refuse(status_code_t::uninitialized_k);
@@ -2849,7 +2826,7 @@ struct vram_amd_ragged_graph {
                 [[maybe_unused]] status_t const second_drained = drained_[1].wait();
             }
             index_->filled_nodes_ = min_of(index_->filled_nodes_, static_cast<std::size_t>(base));
-            index_->unclaim_(base, entries);
+            index_->unclaim_(entries);
         }
 
         /**
@@ -2968,8 +2945,7 @@ struct vram_amd_ragged_graph {
                 .store(max_of(index.longest_value_, longest_), std::memory_order_relaxed);
             index.span_bytes_ = max_of(index.span_bytes_, span_bytes_);
             index.publish_keys_({base, static_cast<node_id_t>(base + entries)});
-            fu::standard_atomic_ref<std::size_t>(index.last_visible_id_)
-                .store(base + entries, std::memory_order_release);
+            index.publish_(base + entries);
             return status_code_t::success_k;
         }
 
@@ -3527,16 +3503,50 @@ struct vram_amd_ragged_graph {
         return failure;
     }
 
-    /** Claims @p nodes from the watermark: one compare-exchange that succeeds only on an open word
-     *  with no batch or load in flight, so its holder alone grows, launches and publishes them. */
+    /** Holds the claim word and claims @p nodes from the watermark, which succeeds only with no
+     *  batch or load in flight, so its holder alone grows, launches and publishes them. */
     expected<node_id_t> claim_(std::size_t nodes) noexcept {
-        auto const [first_id, claim_status] = claims_.claim(size(), nodes, ceiling_nodes_);
+        auto const [first_id, claim_status] = claims_.claim(nodes, ceiling_nodes_);
         return {static_cast<node_id_t>(first_id), claim_status};
     }
 
-    /** Gives back the claim over @p nodes from @p first, which launched nothing; a word that moved
-     *  on, closed by a caller around a load, stays as it is. */
-    void unclaim_(std::size_t first, std::size_t nodes) noexcept { claims_.unclaim(first, nodes); }
+    /** Gives back the claim over @p nodes, which launched nothing. */
+    void unclaim_(std::size_t nodes) noexcept { claims_.unclaim(nodes); }
+
+    /** @ref reserve for a caller holding the claim word, such as a split sizing its targets. */
+    expected<std::size_t> reserve_held_(reserve_capacity_t config) noexcept {
+        if (!std::has_single_bit(std::to_underlying(config.connectivity))) return {0, status_code_t::config_mismatch_k};
+        if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
+        std::size_t const frozen = connectivity();
+        if (frozen && frozen != config.connectivity) return {capacity(), status_code_t::config_mismatch_k};
+        if (!frozen) {
+            if (hip_set_device(api(), device_.ordinal) != hip_success_k) return {0, status_code_t::device_k};
+            auto const [specs, status] = hip_device_specs_t::query(api(), device_.ordinal);
+            if (failed(status)) return {0, status};
+            device_ = specs;
+            if (status_t const uploaded = kits_.upload_parameters_(api()); failed(uploaded)) return {0, uploaded};
+            if constexpr (warp_scratch_k)
+                if (vram_warps_per_block_k * kits_.warp_scratch_bytes_() > device_.shared_memory_per_block_bytes)
+                    return {0, status_code_t::config_mismatch_k};
+            // No column maps more than the device's memory, whatever the first capacity.
+            std::size_t const budget_bytes = device_.vram_bytes;
+            std::size_t const row_bytes = config.connectivity * sizeof(node_id_t) + sizeof(u64_t);
+            std::size_t const ceiling_nodes = min_of(min_of(config.ceiling, max_node_count_k),
+                                                     max_of<std::size_t>(config.capacity, budget_bytes / row_bytes));
+            // The offsets column holds one start past the last node.
+            if (offsets_column_.reserve_range((ceiling_nodes + 1) * sizeof(u64_t)) != status_code_t::success_k ||
+                neighbors_matrix_.reserve_range(ceiling_nodes * config.connectivity * sizeof(node_id_t)) !=
+                    status_code_t::success_k ||
+                values_tape_.reserve_range(max_of(config.bytes, budget_bytes) + tape_margin_k) !=
+                    status_code_t::success_k)
+                return {0, status_code_t::out_of_memory_k};
+            ceiling_nodes_ = ceiling_nodes;
+            fu::standard_atomic_ref<std::size_t>(connectivity_).store(config.connectivity, std::memory_order_release);
+        }
+        if (status_t const mapped = map_nodes_(config.capacity); failed(mapped)) return {capacity(), mapped};
+        status_t const mapped_bytes = values_tape_.commit(config.bytes + tape_margin_k);
+        return {capacity(), mapped_bytes};
+    }
 
     /**
      *  @brief Covers the host keys and maps the offsets column and the neighbors matrix up to
@@ -4487,7 +4497,7 @@ struct vram_amd_ragged_graph {
         std::size_t const part_bytes = min_of(tape_bytes_, split.part_capacity * longest_value_);
         for (vram_amd_ragged_graph* const part : plan.targets_) {
             if (status_t const reserved =
-                    part->reserve({split.part_capacity, static_cast<connectivity_t>(connectivity()), 0}).status;
+                    part->reserve_held_({split.part_capacity, static_cast<connectivity_t>(connectivity()), 0}).status;
                 failed(reserved))
                 return reserved;
             if (status_t const grown = part->grow_nodes_(split.part_capacity, stream); failed(grown)) return grown;

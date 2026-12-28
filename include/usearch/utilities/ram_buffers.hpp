@@ -1111,10 +1111,10 @@ using chunk_schedule_spanning = chunk_schedule<10, max_of<std::size_t>(std::bit_
 
 /**
  *  @brief Values addressed by node ID that never move: chunks on @p schedule_type_, a missing one
- *      allocated, zeroed and published by whichever thread asks for it first, so readers index
- *      while writers grow the column.
+ *      allocated, zeroed and published by the one thread growing the column, so readers index
+ *      while it grows.
  *
- *  @ref cover is the only fallible call, and it may run on any thread. Covers publish chunks in
+ *  @ref cover is the only fallible call, and its owner runs one at a time. Covers publish chunks in
  *  order, so the published ones are always a prefix. A reader indexes only values some cover
  *  already reached, and learns of them through the owner's own publication, which orders the chunk
  *  before the read. The directory entries are plain pointers owned through @p atomic_ref_template_.
@@ -1155,8 +1155,8 @@ class chunked_column {
     ~chunked_column() noexcept { reset(); }
 
     /**
-     *  Allocates, zeroes or builds, and publishes every chunk the first @p nodes nodes need and is
-     *  missing - safe on any thread.
+     *  @brief Allocates, zeroes or builds, and publishes every chunk the first @p nodes nodes need
+     *      and is missing - one cover at a time, beside any readers.
      *
      *  @par Statuses:
      *  - @c overflow_k @p nodes passes the directory's @c max_nodes_.
@@ -1248,7 +1248,7 @@ class chunked_column {
   private:
 
     /** Allocates, readies through @p prepare, and publishes every chunk the first @p nodes nodes
-     *  need and is missing; a chunk a peer published first goes back. */
+     *  need and is missing. */
     template <typename prepare_type_>
     status_t cover_(std::size_t nodes, prepare_type_&& prepare) noexcept {
         if (nodes > max_nodes_) return status_code_t::overflow_k;
@@ -1258,10 +1258,7 @@ class chunked_column {
             value_t* const fresh = allocator_.allocate(schedule_t::nodes_in(chunk));
             if (!fresh) return status_code_t::out_of_memory_k;
             prepare(std::span<value_t> {fresh, schedule_t::nodes_in(chunk)});
-            value_t* expected_empty = nullptr;
-            if (!slot.compare_exchange_strong(expected_empty, fresh, std::memory_order_release,
-                                              std::memory_order_acquire))
-                release_(fresh, schedule_t::nodes_in(chunk));
+            slot.store(fresh, std::memory_order_release);
         }
         return status_code_t::success_k;
     }
@@ -1308,11 +1305,12 @@ class chunked_matrix {
     ~chunked_matrix() noexcept { reset(); }
 
     /**
-     *  Allocates every chunk the first @p rows rows of @p columns values need and is missing, sets
-     *  each of its bytes to @p fill, and publishes it - safe on any thread.
+     *  @brief Allocates every chunk the first @p nodes nodes of @p columns values need and is
+     *      missing, sets each of its bytes to @p fill, and publishes it - one cover at a time,
+     *      beside any readers.
      *
      *  @par Statuses:
-     *  - @c overflow_k @p rows passes the directory's @c max_nodes_.
+     *  - @c overflow_k @p nodes passes the directory's @c max_nodes_.
      */
     status_t cover(std::size_t nodes, std::size_t columns, std::uint8_t fill = 0) noexcept {
         return cover_(nodes, columns, [fill](std::span<value_t> fresh) noexcept {
@@ -1359,7 +1357,7 @@ class chunked_matrix {
   private:
 
     /** Allocates, readies through @p prepare, and publishes every chunk the first @p nodes nodes
-     *  of @p columns values need and is missing; a chunk a peer published first goes back. */
+     *  of @p columns values need and is missing. */
     template <typename prepare_type_>
     status_t cover_(std::size_t nodes, std::size_t columns, prepare_type_&& prepare) noexcept {
         if (nodes > max_nodes_) return status_code_t::overflow_k;
@@ -1371,10 +1369,7 @@ class chunked_matrix {
             value_t* const fresh = allocator_.allocate(values);
             if (!fresh) return status_code_t::out_of_memory_k;
             prepare(std::span<value_t> {fresh, values});
-            value_t* expected_empty = nullptr;
-            if (!slot.compare_exchange_strong(expected_empty, fresh, std::memory_order_release,
-                                              std::memory_order_acquire))
-                allocator_.deallocate(fresh, values);
+            slot.store(fresh, std::memory_order_release);
         }
         return status_code_t::success_k;
     }

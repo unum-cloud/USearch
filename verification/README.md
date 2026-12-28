@@ -42,7 +42,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 ## What the Models Found
 
 - `basic::shared_mutex::lock_shared` ends in a release fence, or a certified search certifies a torn pair of rows: [`basic_shared_mutex.pml`](basic_shared_mutex.pml), [`basic_shared_mutex.cpp`](basic_shared_mutex.cpp).
-- The gate's back-off wait and the deficit wait in `claim_capacity` are capped: [`basic_shared_mutex.pml`](basic_shared_mutex.pml).
+- The gate's back-off wait is capped: [`basic_shared_mutex.pml`](basic_shared_mutex.pml).
 - The gate's generation wrap is priced at days of churn: [`basic_shared_mutex.pml`](basic_shared_mutex.pml).
 - `unlock_shared`'s release and `try_lock`'s acquire publish the shared side's edits to the unique side: [`basic_shared_mutex.pml`](basic_shared_mutex.pml).
 - The basic index's rows publish their edits through the row lock's acquire and the unlock's release: [`basic_ram_index_rows.pml`](basic_ram_index_rows.pml).
@@ -62,7 +62,13 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - A walk admits a row past its snapshot only by an acquire of its slot zero: [`dense_ram_index_batches.pml`](dense_ram_index_batches.pml).
 - A turn's waiters re-read the watermark after arming, and the store that ends a turn wakes them: [`dense_ram_index_batches.pml`](dense_ram_index_batches.pml).
 - `release_capacity`'s subtract releases: [`dense_ram_index_capacity/`](dense_ram_index_capacity/).
-- A release applies only on a whole counter and the grower's take releases: [`dense_ram_index_capacity/reservers.pml`](dense_ram_index_capacity/reservers.pml).
+- The counter's sign alone can elect two growers, so one bit of the counter's word elects one: [`dense_ram_index_capacity/claimers.pml`](dense_ram_index_capacity/claimers.pml).
+- Any claim short of rows may bid to grow, or those that lost may retry forever: [`dense_ram_index_capacity/retries.pml`](dense_ram_index_capacity/retries.pml).
+- A refused grower waits for the rows its peers hold in flight, or a claim that fits is refused: [`dense_ram_index_capacity/beside.pml`](dense_ram_index_capacity/beside.pml).
+- A refused grower keeps the bit meanwhile, or two rivals may retry forever: [`dense_ram_index_capacity/rivals.pml`](dense_ram_index_capacity/rivals.pml).
+- A release never waits, or it and a refused grower wait for each other: [`dense_ram_index_capacity/releasing.pml`](dense_ram_index_capacity/releasing.pml).
+- A refused growth releases the chunks it added to a claim that fit before them: [`dense_ram_index_capacity/refusals.pml`](dense_ram_index_capacity/refusals.pml).
+- A reservation bids without claiming rows, and its peers never overflow for it: [`dense_ram_index_capacity/reservers.pml`](dense_ram_index_capacity/reservers.pml).
 - A second `reserve` above the physical rows claims up to its request: [`test/dense.cuh`](../test/dense.cuh).
 - A planned batch claims every shard before it dispenses: [`dense_ram_indexes_claims.pml`](dense_ram_indexes_claims.pml).
 - The monolith save holds every batch on all of its shards or on none: [`dense_ram_indexes_plans/`](dense_ram_indexes_plans/).
@@ -79,7 +85,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - A destructive window makes the epoch odd with a relaxed add and a release fence: [`dense_ram_indexes_gate/epoch.pml`](dense_ram_indexes_gate/epoch.pml).
 - A cursor's read re-checks the epoch it recorded at construction: [`dense_ram_indexes_gate/cursor.pml`](dense_ram_indexes_gate/cursor.pml).
 - An in-place compaction moves an entry's key between the shards' `keyed_nodes` inside one epoch window, its `finish` and `forget_moved_` both, so a count of the key stays exact: [`dense_ram_indexes_gate/compacting.pml`](dense_ram_indexes_gate/compacting.pml).
-- The CUDA index's host side claims by one compare-exchange from the watermark: [`dense_vram_index_claims.pml`](dense_vram_index_claims.pml).
+- The CUDA index's host side claims and reserves by setting one bit of the claim word: [`dense_vram_index_claims.pml`](dense_vram_index_claims.pml).
 - The CUDA rows need a `__syncwarp()` after each shuffle and one release fence per lock hold: [`dense_vram_index_locks.pml`](dense_vram_index_locks.pml).
 - The sharded CUDA index closes every shard around its load and its save: [`dense_vram_indexes/`](dense_vram_indexes/).
 - A load's column copies are awaited through the shard stream's event before its turn, after a short shard is refused: [`dense_vram_indexes/loading.pml`](dense_vram_indexes/loading.pml).

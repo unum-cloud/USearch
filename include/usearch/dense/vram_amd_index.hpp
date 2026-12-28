@@ -1380,8 +1380,9 @@ struct vram_amd_index {
      *  - @c cancelled_k, @c config_mismatch_k, @c unsupported_k or @c unsupported_layout_k
      *    The index keeps it, as @c status says.
      */
-    expected<load_plan_t> plan_load(std::size_t rows, typename executor_t::stream_t const& stream) noexcept {
-        return core_.plan_load(rows, stream);
+    expected<load_plan_t> plan_load(std::size_t rows, typename executor_t::stream_t const& stream,
+                                    claim_holder_t holder = claim_holder_t::plan_k) noexcept {
+        return core_.plan_load(rows, stream, holder);
     }
 
     /**
@@ -1420,7 +1421,7 @@ struct vram_amd_index {
 
     expected<node_id_t> claim_(std::size_t rows) noexcept { return core_.claim_(rows); }
     std::size_t claimed_() const noexcept { return core_.claimed_(); }
-    void unclaim_(std::size_t first, std::size_t rows) noexcept { core_.unclaim_(first, rows); }
+    void unclaim_(std::size_t rows) noexcept { core_.unclaim_(rows); }
     status_t publish_(std::size_t first, std::size_t rows) noexcept { return core_.publish_(first, rows); }
     status_t fail_(status_t failure) noexcept { return core_.fail_(failure); }
     status_t zero_telemetry_(traversal_context_t& context) const noexcept { return core_.zero_telemetry_(context); }

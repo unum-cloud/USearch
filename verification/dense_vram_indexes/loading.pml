@@ -2,7 +2,7 @@
  *  @file verification/dense_vram_indexes/loading.pml
  *  @author Ash Vardanian
  *  @date October 10, 2026
- *  @brief A load beside one batch and a searcher: the load closes every shard's dispenser first,
+ *  @brief A load beside one batch and a searcher: the load closes every shard's claim word first,
  *      checks under the closure that no row is visible, files each shard's keys, and in each shard
  *      plan's `finish` refuses a short shard before it awaits the column copy and turns.
  *
@@ -30,8 +30,8 @@
  *      turn after the wait publishes the row with its columns stale
  */
 #define thread_count 5
-#define location_count 15
-#define history_depth 3
+#define location_count 17
+#define history_depth 5
 #define mutators 1
 #define loader_thread 2
 #define first_stream 3
@@ -63,11 +63,11 @@ end:
 // the short shard's refusal, the wait on each copy's event and the turn; then the reopening
 proctype loader(byte t) {
     byte shard, count, position;
-    int seen, total, watermark, visible;
+    int seen, total, watermark;
     bool whole;
     if
     :: load_closes ->
-        close_shards(t, count, visible);
+        close_shards(t, count, seen);
         if
         :: count != shards -> goto contended
         :: else
@@ -121,7 +121,7 @@ proctype loader(byte t) {
     };
 refused:
     if
-    :: load_closes -> count = shards; reopen_shards(count)
+    :: load_closes -> count = shards; reopen_shards(t, count, seen)
     :: else
     fi;
 contended:

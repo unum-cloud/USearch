@@ -804,10 +804,8 @@ struct ram_index {
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
         atomic_ref<std::size_t>(ceiling_nodes_)
             .store(min_of(config.ceiling, max_node_count_k), std::memory_order_relaxed);
-        if (status_t const covered = nodes_.cover(config.capacity); failed(covered))
-            return {nodes_.capacity(), covered};
-        if (status_t const keyed = key_map_.reserve(config.capacity); failed(keyed)) return {nodes_.capacity(), keyed};
-        return {nodes_.capacity(), status_code_t::success_k};
+        status_t const covered = cover_nodes_(config.capacity);
+        return {nodes_.capacity(), covered};
     }
 
     /**
@@ -3355,6 +3353,7 @@ struct ram_index {
             node_id_t const copied = static_cast<node_id_t>(source.size());
             node_id_t const base = static_cast<node_id_t>(target.size());
             if (copied) {
+                target.free_entries_.take(copied);
                 target.publish_keys_({base, static_cast<node_id_t>(base + copied)});
                 atomic_ref<node_id_t>(target.next_dispensed_id_).store(base + copied, std::memory_order_relaxed);
                 atomic_ref<node_id_t>(target.last_visible_id_).store(base + copied, std::memory_order_release);
@@ -3440,6 +3439,7 @@ struct ram_index {
                 ram_index& into = *targets_[part];
                 node_id_t const nodes = part_extents_[part].nodes;
                 if (!nodes) continue;
+                into.free_entries_.take(nodes);
                 into.publish_keys_({0, nodes});
                 atomic_ref<node_id_t>(into.next_dispensed_id_).store(nodes, std::memory_order_relaxed);
                 atomic_ref<node_id_t>(into.last_visible_id_).store(nodes, std::memory_order_release);
@@ -4439,6 +4439,7 @@ struct ram_index {
             std::size_t const node_count = columns.keys.size();
             if (atomic_ref<std::size_t>(covered).load(std::memory_order_acquire) != node_count)
                 return status_code_t::config_mismatch_k;
+            index_->free_entries_.take(node_count);
             index_->publish_keys_({0, static_cast<node_id_t>(node_count)});
             atomic_ref<std::size_t>(index_->claimed_count_).store(node_count, std::memory_order_relaxed);
             atomic_ref<node_id_t>(index_->next_dispensed_id_)
@@ -4489,13 +4490,12 @@ struct ram_index {
         if (status_t const vetted = vetted_columns_(columns); failed(vetted)) return {{}, vetted};
         // Vetted first, so hostile columns never allocate.
         std::size_t const node_count = columns.keys.size();
-        if (status_t const covered = nodes_.cover(node_count); failed(covered)) return {{}, covered};
+        if (status_t const covered = cover_nodes_(node_count); failed(covered)) return {{}, covered};
         for (std::size_t node = 0; node != node_count; ++node)
             if (status_t const grown = nodes_[node].neighbors.reserve(columns.neighbor_offsets[node + 1] -
                                                                       columns.neighbor_offsets[node]);
                 failed(grown))
                 return {{}, grown};
-        if (status_t const keyed = key_map_.reserve(node_count); failed(keyed)) return {{}, keyed};
         return {load_plan_t {this, columns, std::move(hold)}, status_code_t::success_k};
     }
 
@@ -4559,9 +4559,10 @@ struct ram_index {
         }
         key_map_.clear();
         atomic_ref<std::size_t>(widest_list_).store(0, std::memory_order_relaxed);
-        std::size_t open = visible;
-        atomic_ref<std::size_t>(claimed_count_)
-            .compare_exchange_strong(open, 0, std::memory_order_release, std::memory_order_relaxed);
+        // No claim runs beside this, and a split's source gathered nodes past those it claimed.
+        atomic_ref<std::size_t> const claims {claimed_count_};
+        if (claims.load(std::memory_order_relaxed) != closed_claims_k) claims.store(0, std::memory_order_release);
+        free_entries_.give_back(visible);
         atomic_ref<node_id_t>(next_dispensed_id_).store(0, std::memory_order_relaxed);
         atomic_ref<node_id_t>(last_visible_id_).store(0, std::memory_order_release);
     }
@@ -4617,8 +4618,7 @@ struct ram_index {
         capacity_claim_t(capacity_claim_t const&) = delete;
         capacity_claim_t& operator=(capacity_claim_t const&) = delete;
         ~capacity_claim_t() noexcept {
-            if (index_ && entries_)
-                atomic_ref<std::size_t>(index_->claimed_count_).store_sub(entries_, std::memory_order_release);
+            if (index_ && entries_) index_->release_claim_(entries_);
         }
 
       private:
@@ -4641,28 +4641,58 @@ struct ram_index {
         // sits on committed capacity, spuriously overflowing its peers.
         shared_lock_t hold {shared_mutex_};
         if (!count) return {capacity_claim_t {this, 0, std::move(hold)}, status_code_t::success_k};
-        if (atomic_ref<std::size_t>(claimed_count_).load(std::memory_order_relaxed) == closed_claims_k)
-            return {{}, status_code_t::contended_k};
-
-        // Claims convert one-to-one into dispensed IDs once covered, and commit only within the
-        // ceiling, so peers never observe an overshoot. Covering to this claim's end suffices:
-        // of the batches dispensed up to this one, the last to claim covered past this range, and
-        // the dispenser's acquire-release holds its cover along.
         std::size_t const ceiling = atomic_ref<std::size_t>(ceiling_nodes_).load(std::memory_order_relaxed);
-        std::size_t const claimed =
-            atomic_ref<std::size_t>(claimed_count_).fetch_add_if_at_most(count, ceiling, std::memory_order_acq_rel);
-        if (claimed == closed_claims_k) return {{}, status_code_t::contended_k};
+        atomic_ref<std::size_t> const claims {claimed_count_};
         // A ceiling lowered under the claims refuses every batch rather than wrapping.
-        if (claimed > ceiling || ceiling - claimed < count) return {{}, status_code_t::overflow_k};
-        // The key map first, so a refused one leaves the node chunks, and the capacity, as they
-        // were.
-        status_t covered = key_map_.reserve(claimed + count);
-        if (succeeded(covered)) covered = nodes_.cover(claimed + count);
-        if (failed(covered)) {
-            atomic_ref<std::size_t>(claimed_count_).store_sub(count, std::memory_order_release);
-            return {{}, covered};
+        auto const refusal = [&](std::size_t claimed) noexcept -> status_t {
+            if (claimed == closed_claims_k) return status_code_t::contended_k;
+            return claimed > ceiling || ceiling - claimed < count ? status_code_t::overflow_k
+                                                                  : status_code_t::success_k;
+        };
+        // Refused before it takes a row, so it never grows the index in vain.
+        if (status_t const refused = refusal(claims.load(std::memory_order_relaxed)); failed(refused))
+            return {{}, refused};
+
+        // Free rows first, so every counted claim converts one-to-one into dispensed IDs.
+        status_t const taken = free_entries_.claim(
+            count, [this](std::size_t lacking) noexcept { return grow_(lacking); },
+            [this](std::size_t rows) noexcept { return claimed_() + rows > nodes_.capacity(); });
+        if (failed(taken)) return {{}, taken};
+        // The bounded add commits only within the ceiling, so peers never observe an overshoot.
+        if (status_t const refused = refusal(claims.fetch_add_if_at_most(count, ceiling, std::memory_order_acq_rel));
+            failed(refused)) {
+            free_entries_.give_back(count);
+            return {{}, refused};
         }
         return {capacity_claim_t {this, count, std::move(hold)}, status_code_t::success_k};
+    }
+
+    /** Returns @p count claimed entries no ID was dispensed against, the claim before its rows, so
+     *  no peer finds more of both than the storage holds. */
+    void release_claim_(std::size_t count) noexcept {
+        atomic_ref<std::size_t>(claimed_count_).store_sub(count, std::memory_order_release);
+        free_entries_.give_back(count);
+    }
+
+    /** Covers at least @p lacking more records and their key map chunks, and answers the rows that
+     *  adds, for the thread that holds @c free_entries_. */
+    expected<std::size_t> grow_(std::size_t lacking) noexcept {
+        std::size_t const hosted = nodes_.capacity();
+        if (lacking > max_node_count_k || hosted > max_node_count_k - lacking) return {0, status_code_t::overflow_k};
+        std::size_t const nodes = nodes_schedule_t::nodes_before(nodes_schedule_t::chunks_for(hosted + lacking));
+        // The key map first, so its refusal leaves the node chunks and the capacity as they were.
+        status_t covered = key_map_.reserve(min_of(nodes, max_node_count_k));
+        if (succeeded(covered)) covered = nodes_.cover(hosted + lacking);
+        return {nodes_.capacity() - hosted, covered};
+    }
+
+    /** Covers the records and the key map of @p entries nodes, as the one thread growing them. */
+    status_t cover_nodes_(std::size_t entries) noexcept {
+        free_entries_.hold();
+        std::size_t const hosted = nodes_.capacity();
+        auto const [added, status] = grow_(entries > hosted ? entries - hosted : 0);
+        free_entries_.release(added);
+        return status;
     }
 
     /** The half of @ref plan_insert that cannot fail: one add dispenses the entries of @p claim as
@@ -4709,8 +4739,7 @@ struct ram_index {
                           traversal_context_t& context, std::size_t connectivity, refine_config_t config,
                           codec_type_ const& codec) noexcept {
         node_id_t const visible = static_cast<node_id_t>(size());
-        if (status_t const covered = nodes_.cover(entries); failed(covered)) return covered;
-        if (status_t const keyed = key_map_.reserve(entries); failed(keyed)) return keyed;
+        if (status_t const covered = cover_nodes_(entries); failed(covered)) return covered;
         auto [health, health_status] = plan_audit_(static_cast<node_id_t>(entries), context.allocator);
         if (failed(health_status)) return health_status;
         plan.health = std::move(health);
@@ -4792,10 +4821,8 @@ struct ram_index {
             if (entries + static_cast<std::size_t>(from_entries) > ceiling) return refuse(status_code_t::overflow_k);
             entries += from_entries;
         }
-        if (!gathered.empty()) {
-            if (status_t const covered = nodes_.cover(entries); failed(covered)) return refuse(covered);
-            if (status_t const keyed = key_map_.reserve(entries); failed(keyed)) return refuse(keyed);
-        }
+        if (!gathered.empty())
+            if (status_t const covered = cover_nodes_(entries); failed(covered)) return refuse(covered);
         for (ram_index* into : targets) plan.targets_.push_back_reserved(into);
         std::size_t const capacity = divide_round_up<std::size_t>(entries, parts);
         if (parts * capacity > static_cast<std::size_t>(missing_k)) return refuse(status_code_t::overflow_k);
@@ -4828,10 +4855,8 @@ struct ram_index {
             if (capacity > atomic_ref<std::size_t>(into->ceiling_nodes_).load(std::memory_order_relaxed))
                 return refuse(status_code_t::overflow_k);
         }
-        for (ram_index* into : targets) {
-            if (status_t const covered = into->nodes_.cover(capacity); failed(covered)) return refuse(covered);
-            if (status_t const keyed = into->key_map_.reserve(capacity); failed(keyed)) return refuse(keyed);
-        }
+        for (ram_index* into : targets)
+            if (status_t const covered = into->cover_nodes_(capacity); failed(covered)) return refuse(covered);
         // Neighbor lists last; each moves its buffer into a target, where re-stitching allocates
         // nothing, with a slot past the budget for a heal.
         for (ram_index* from : plan.sources_)
@@ -5652,9 +5677,13 @@ struct ram_index {
     /** The node records, covered by each claim and by @c reserve, addresses stable forever. */
     nodes_column_t nodes_;
 
+    /** The free rows and the bit of the thread growing the records and the key map, on a line of
+     *  its own, as every claim writes it. */
+    alignas(default_alignment_k) free_entries<wait_t, atomic_ref_template_> free_entries_;
+
     /** Batch capacity claims - the all-or-nothing admission, separate from identity: claims
-     *  convert one-to-one into dispensed IDs, so dispensing never overflows, and a refused cover
-     *  gives its claim back before anything is dispensed. The bounded add commits only within
+     *  convert one-to-one into dispensed IDs, so dispensing never overflows, and each holds its
+     *  rows of @c free_entries_ before it is counted. The bounded add commits only within
      *  @c ceiling_nodes_, so a rejected batch never writes and the count never overshoots. */
     alignas(default_alignment_k) std::size_t claimed_count_ {0};
 

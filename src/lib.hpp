@@ -541,11 +541,12 @@ struct joined_type_lists<type_list<first_types_...>, type_list<second_types_...>
 
 #pragma region CPU Classes
 
-/** The wait instruction one CPU class pairs: x86 spins PAUSE, the WAITPKG Xeons and the monitored
- *  Arm & RISC-V classes arm TPAUSE, WFE & WRS, WebAssembly threads sleep in @c memory.atomic.wait,
- *  everything else yields - as does any class whose @c FORKUNION_TARGET_<BIT> is off in the probe
- *  list. WFE sleeps on uncapped waits and yields on capped ones, so it needs no bit to confirm; the
- *  timed WFET only a monoversioned build reaches, where a preset vouches for it. */
+/** The wait instruction one CPU class pairs: x86 spins PAUSE, the WAITPKG Xeons, Arm and the
+ *  monitored RISC-V classes arm TPAUSE, WFE & WRS, WebAssembly threads sleep in
+ *  @c memory.atomic.wait, everything else yields - as does any class whose
+ *  @c FORKUNION_TARGET_<BIT> is off in the probe list. WFE sleeps on uncapped waits and yields on
+ *  capped ones, so it needs no bit to confirm; the timed WFET only a monoversioned build reaches,
+ *  where a preset vouches for it. */
 template <cpu_class_t cpu_class_>
 struct waiter_for_cpu_class {
     using type = fu::standard_yield_t;
@@ -586,7 +587,28 @@ struct waiter_for_cpu_class<cpu_class_t::intel_diamond_k> {
     using type = fu::x86_tpause_t;
 };
 #endif
-#if FORKUNION_TARGET_ARM64_YIELD
+#if FORKUNION_TARGET_ARM64_WFE
+template <>
+struct waiter_for_cpu_class<cpu_class_t::aws_g2_k> {
+    using type = fu::arm64_wfe_t;
+};
+template <>
+struct waiter_for_cpu_class<cpu_class_t::apple_m2_k> {
+    using type = fu::arm64_wfe_t;
+};
+template <>
+struct waiter_for_cpu_class<cpu_class_t::apple_m4_k> {
+    using type = fu::arm64_wfe_t;
+};
+template <>
+struct waiter_for_cpu_class<cpu_class_t::aws_g5_k> {
+    using type = fu::arm64_wfe_t;
+};
+template <>
+struct waiter_for_cpu_class<cpu_class_t::nvidia_vera_k> {
+    using type = fu::arm64_wfe_t;
+};
+#elif FORKUNION_TARGET_ARM64_YIELD
 template <>
 struct waiter_for_cpu_class<cpu_class_t::aws_g2_k> {
     using type = fu::arm64_yield_t;
@@ -598,16 +620,6 @@ struct waiter_for_cpu_class<cpu_class_t::apple_m2_k> {
 template <>
 struct waiter_for_cpu_class<cpu_class_t::apple_m4_k> {
     using type = fu::arm64_yield_t;
-};
-#endif
-#if FORKUNION_TARGET_ARM64_WFE
-template <>
-struct waiter_for_cpu_class<cpu_class_t::aws_g5_k> {
-    using type = fu::arm64_wfe_t;
-};
-template <>
-struct waiter_for_cpu_class<cpu_class_t::nvidia_vera_k> {
-    using type = fu::arm64_wfe_t;
 };
 #endif
 #if FORKUNION_TARGET_RISCV64_WRS

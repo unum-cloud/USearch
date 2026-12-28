@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date July 17, 2026
  *  @brief The cells of the CPU-resident @c dense::ram_index the per-dtype units compose: the full
- *      suite over the allocation ledger, and the starved cell over ledgered scratch.
+ *      suite over the allocation ledger, claims racing to grow, and the starved cell.
  *
  *  The scenarios live in @c dense.cuh, templated over the index type. Cells are gated by a
  *  compile-time concept, so a kit absent from the build reports as skipped. The flaky waiter
@@ -16,6 +16,7 @@
 #include <cstring> // `std::memcmp`, `std::memcpy` - a stored row against its source, the copied rows
 
 #include <string_view> // `std::string_view` - the phase a round stands in
+#include <vector>      // `std::vector` - how each thread's growth went
 
 #include <numkong/tensor.hpp> // `nk::matrix`, `nk::range` - the rows & their slices
 
@@ -638,6 +639,18 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** The index over the kits of @p caps_, with the caller's waiter, atomic reference and scratch
+ *  allocator. */
+template <nk_dtype_t dtype_, nk_capability_t caps_, typename waiter_type_, template <typename> class atomic_ref_,
+          typename scratch_allocator_type_ = std::allocator<byte_t>>
+using ram_index_for =
+    ram_index<typename quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+              typename tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+              typename elementwise_ladder<caps_>::kit_t,
+              typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+              typename visits_hash_set_ladder<caps_>::kit_t, waiter_type_, atomic_ref_, dummy_cache_hints_t,
+              counting_allocator_t, counting_allocator_t, scratch_allocator_type_>;
+
 /** The dense cell of one dtype, kernel and capability ceiling, skipped where this target cannot
  *  compile it: its serial kernels are not adapted yet, or the build lacks the requested kit. */
 template <                                        //
@@ -650,13 +663,7 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
         return case_result_t::skipped(needs_serial_kernels_k);
     else if constexpr (!a_compiled_dense_cell<dtype_, caps_>) return case_result_t::skipped(needs_kit_target_k);
     else {
-        using index_t =
-            ram_index<typename quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
-                      typename tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
-                      typename elementwise_ladder<caps_>::kit_t,
-                      typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
-                      typename visits_hash_set_ladder<caps_>::kit_t, waiter_type_, atomic_ref_, dummy_cache_hints_t,
-                      counting_allocator_t, counting_allocator_t, std::allocator<byte_t>>;
+        using index_t = ram_index_for<dtype_, caps_, waiter_type_, atomic_ref_>;
         static_assert(a_dense_shard_searcher<index_t> && a_dense_shard_multiplier<index_t> &&
                           a_dense_shard_attender<index_t, dense_attend_sink<typename index_t::dot_result_t>> &&
                           a_dense_shard_writer<index_t>,
@@ -711,18 +718,88 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
     }
 }
 
+/** Runs @p grow on every thread of @p pool at once, each growing @p index by its share of @p rows
+ *  and answering how that went, then expects the chunks those rows need and no others. */
+template <typename schedule_type_, typename pool_type_, typename index_type_, typename grow_type_>
+static void expect_grown_alone(pool_type_& pool, index_type_ const& index, std::size_t rows, grow_type_&& grow) {
+    std::vector<status_t> outcomes(pool.threads_count());
+    expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept { outcomes[thread] = grow(thread); })));
+    for (status_t const outcome : outcomes) expect_equal(outcome, status_code_t::success_k);
+    expect_equal(index.capacity(), schedule_type_::nodes_before(schedule_type_::chunks_for(rows)));
+}
+
+/** Claims racing for more rows than the index hosts must elect one grower at a time: two would add
+ *  more chunks than the claims need. A yielding waiter hides the race, so the index spins.
+ *  Reservations racing up to one ceiling all succeed. */
+template <nk_dtype_t dtype_>
+static void test_ram_index_claims_grow_alone() {
+    using index_t = ram_index_for<dtype_, nk_cap_serial_k, dummy_waiter_t, fu::standard_atomic_ref>;
+    using scalar_t = typename index_t::scalar_t;
+    using schedule_t = typename index_t::chunk_schedule_t;
+    constexpr std::size_t threads_count = 8, claims_count = 40, claim_rows = 300, rounds_count = 32;
+    fu::topology_t topology;
+    fu::pool_t pool;
+    if (fu::failed(topology.harvest()) || fu::failed(pool.spawn(topology, threads_count, fu::caller_inclusive_k)))
+        return void(expect_true(false));
+    allocation_ledger_t ledger;
+    for (std::size_t round = 0; round != rounds_count; ++round) {
+        std::unique_ptr<index_t> const index_ptr(new (std::nothrow) index_t(
+            nk_kernel_dot_k, {dense_dimensions_for<scalar_t>(dense_dimensions_k), connectivity_16_k},
+            counting_allocator_t(ledger), counting_allocator_t(ledger)));
+        if (!expect_true(bool(index_ptr))) return;
+        index_t& index = *index_ptr;
+        std::array<std::array<typename index_t::capacity_claim_t, claims_count>, threads_count> claims;
+        std::size_t const rows = threads_count * claims_count * claim_rows;
+        expect_grown_alone<schedule_t>(pool, index, rows, [&](std::size_t thread) noexcept {
+            for (typename index_t::capacity_claim_t& held : claims[thread]) {
+                auto [claim, status] = index.claim(claim_rows);
+                if (failed(status)) return status;
+                held = std::move(claim);
+            }
+            return status_t {};
+        });
+        // Rows returned all at once serve the next claim, up to the ceiling, without a growth.
+        claims = {};
+        std::size_t const hosted = index.capacity();
+        reserve_capacity_t full {hosted};
+        full.ceiling = hosted;
+        expect_equal(index.reserve(full).status, status_code_t::success_k);
+        auto [held, status] = index.claim(claim_rows);
+        expect_true(succeeded(status));
+        expect_equal(index.claim(hosted).status, status_code_t::overflow_k);
+        expect_equal(index.claim(hosted - claim_rows).status, status_code_t::success_k);
+        expect_equal(index.capacity(), hosted);
+
+        std::unique_ptr<index_t> const shared_ptr(new (std::nothrow) index_t(
+            nk_kernel_dot_k, {dense_dimensions_for<scalar_t>(dense_dimensions_k), connectivity_16_k},
+            counting_allocator_t(ledger), counting_allocator_t(ledger)));
+        if (!expect_true(bool(shared_ptr))) return;
+        index_t& shared = *shared_ptr;
+        reserve_capacity_t request {schedule_t::nodes_before(1)};
+        request.ceiling = request.capacity;
+        expect_grown_alone<schedule_t>(pool, shared, request.capacity,
+                                       [&](std::size_t) noexcept { return shared.reserve(request).status; });
+        reserve_capacity_t past {request.capacity + 1};
+        past.ceiling = request.capacity;
+        expect_equal(shared.reserve(past).status, status_code_t::overflow_k);
+        // More than the directory ever hosts is refused before a chunk is added for it.
+        std::unique_ptr<index_t> const untouched_ptr(new (std::nothrow) index_t(
+            nk_kernel_dot_k, {dense_dimensions_for<scalar_t>(dense_dimensions_k), connectivity_16_k},
+            counting_allocator_t(ledger), counting_allocator_t(ledger)));
+        if (!expect_true(bool(untouched_ptr))) return;
+        expect_equal(untouched_ptr->reserve({index_t::max_node_count_k + 1}).status, status_code_t::overflow_k);
+        expect_equal(untouched_ptr->capacity(), 0u);
+    }
+    expect_equal(ledger.live_bytes, 0);
+}
+
 /** The starved cell: the same index over ledgered traversal scratch, so a refused re-table
- *  has somewhere to come from, walked by the saturation scenario alone. */
+ *  has somewhere to come from, walked by the saturation and atomic refine scenarios alone. */
 template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_>
     requires a_quads_supported_kernel<kernel_, typename nk::type_for<dtype_>::type, nk_cap_serial_k>
 static void test_starved_configuration(u64_t seed) {
-    using index_t = ram_index<typename quads_ladder<typename nk::type_for<dtype_>::type, nk_cap_serial_k>::kit_t,
-                              typename tiles_ladder<typename nk::type_for<dtype_>::type, nk_cap_serial_k>::kit_t,
-                              typename elementwise_ladder<nk_cap_serial_k>::kit_t,
-                              typename rmscast_ladder<typename nk::type_for<dtype_>::type, nk_cap_serial_k>::kit_t,
-                              typename visits_hash_set_ladder<nk_cap_serial_k>::kit_t, fu::standard_yield_t,
-                              fu::standard_atomic_ref, dummy_cache_hints_t, counting_allocator_t, counting_allocator_t,
-                              counting_allocator_t>;
+    using index_t =
+        ram_index_for<dtype_, nk_cap_serial_k, fu::standard_yield_t, fu::standard_atomic_ref, counting_allocator_t>;
     using geometry_t = typename index_t::geometry_t;
     using scalar_t = typename index_t::scalar_t;
     auto make_index =

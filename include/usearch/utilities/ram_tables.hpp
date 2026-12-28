@@ -327,8 +327,8 @@ class chunked_multimap {
     std::size_t memory_usage() const noexcept { return states_.memory_usage() + slots_.memory_usage(); }
 
     /**
-     *  Publishes the chunks holding the first @p nodes nodes - callable any time, alongside inserts
-     *  and lookups.
+     *  @brief Publishes the chunks holding the first @p nodes nodes - one reserve at a time,
+     *      alongside inserts and lookups.
      *
      *  @par Statuses:
      *  - @c overflow_k @p nodes passes the nodes the chunks can ever hold.
@@ -475,8 +475,8 @@ class keyed_nodes {
     explicit keyed_nodes(allocator_t const& allocator) noexcept : keys_(allocator), nodes_(allocator) {}
 
     /**
-     *  Covers the column and the map for the first @p nodes nodes - safe on any thread, beside
-     *  every other column the grower covers.
+     *  @brief Covers the column and the map for the first @p nodes nodes - one cover at a time, by
+     *      the thread growing the index.
      *
      *  @par Statuses:
      *  - @c overflow_k @p nodes passes @c max_nodes_.

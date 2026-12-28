@@ -5,12 +5,12 @@
  *  @brief `dense::vram_nvidia_indexes` from `include/usearch/dense/vram_nvidia_indexes.hpp`: the
  *      sharded CUDA index.
  *
- *  Batches claim each shard's share in shard order by one compare-exchange of its claim word from
- *  the watermark, so a shard holds one batch in flight and its map one writer. A batch uploads its
- *  keys on the launch stream ahead of the launch, files them after the drain, and turns every
- *  watermark inside one commit of the sequence word; a failed drain keeps its failure on every shard
- *  instead. Loads and saves close every shard first, and reopen them the last first. Their column
- *  copies and a search's merge run on the shards' streams, each closed by an event record.
+ *  Batches claim each shard's share in shard order by setting the held bit of its claim word, so a
+ *  shard holds one batch in flight and its map one writer. A batch uploads its keys on the launch
+ *  stream ahead of the launch, files them after the drain, and turns every watermark inside one
+ *  commit of the sequence word; a failed drain keeps its failure on every shard instead. Loads and
+ *  saves close every shard first, and reopen them the last first. Their column copies and a
+ *  search's merge run on the shards' streams, each closed by an event record.
  *
  *  - Every key a searcher reads is its claimer's, and the map holds every visible row once.
  *  - A snapshot it accepts holds each committed batch on both shards or on neither.
@@ -18,24 +18,25 @@
 #include <weak_memory.pml>
 #include <monitor_wait.pml>
 
-// The words: each shard's watermark, `commit_sequence_`, each shard's keys, host and device as one
-// word the launch stream orders, and each shard's map. A shard's claim, its closed state and its
-// kept failure publish nothing a searcher reads, since the watermark bounds every walk, so they are
-// ghosts here, each step on them one compare-exchange.
+/** The words: each shard's watermark, the index's commit sequence, each shard's keys, host and
+ *  device as one word the launch stream orders, each shard's map, and each shard's claim word,
+ *  which hands the map from one holder to the next. A shard's kept failure publishes nothing a
+ *  searcher reads, since the watermark bounds every walk, so it is a ghost here. */
 #define last_visible_id(shard) (shard)
 #define sequence_word 2
 #define key(shard, id) (3 + (shard) * shard_rows + (id))
 #define map_slot(shard, position) (7 + (shard) * shard_rows + (position))
+#define claim_word(shard) (11 + (shard))
 
 // The streams' words: the bytes a load's column copy writes into the shard's storage; the event
 // each shard's stream records, as the generation of its record; a search's ranking blocks in the
 // first shard's outputs, one per shard, which every call and window reuses; the merged rankings;
 // and the two pinned halves of each shard's save bounce, which its copies off the device fill.
-#define copy_target(shard) (11 + (shard))
-#define recorded(shard) (13 + (shard))
-#define staging(shard) (15 + (shard))
-#define rankings 17
-#define bounce_half(shard, half) (18 + (shard) * 2 + (half))
+#define copy_target(shard) (13 + (shard))
+#define recorded(shard) (15 + (shard))
+#define staging(shard) (17 + (shard))
+#define rankings 19
+#define bounce_half(shard, half) (20 + (shard) * 2 + (half))
 
 // The operations a stream runs in the order the host queued them, each naming a shard and a value:
 // a column copy, a shard's ranking block for a call, an event record of a generation, a wait until
@@ -58,6 +59,10 @@
 #define sequence_unit 4
 #define copied_value 1
 
+/** The bit of a claim word its holder set, above every count. */
+#define held_bit 16
+#define held(word) ((word) >= held_bit)
+
 // A map slot is the key beside its node in one word, published with one release.
 #define empty 0
 #define filed(key, id) ((key) * shard_rows + (id) + 1)
@@ -65,8 +70,8 @@
 #define node_in(slot) (((slot) - 1) % shard_rows)
 
 // The knobs: the header's choices, each overridden by a `@verify` line that replays its counterexample.
-#ifndef quiescent_claim
-#define quiescent_claim true
+#ifndef held_claim
+#define held_claim true
 #endif
 #ifndef key_before_turn
 #define key_before_turn true
@@ -88,6 +93,9 @@
 #endif
 #ifndef claim_order
 #define claim_order order_acquire
+#endif
+#ifndef release_order
+#define release_order order_release
 #endif
 #ifndef keys_after_drain
 #define keys_after_drain true
@@ -111,8 +119,6 @@
 #define block_waits_first_shard true
 #endif
 
-byte claims[shards];          // per shard, its claim word: `claims_`
-bool closed[shards];          // per shard, whether its dispenser holds the closed state
 byte owner[shards * shard_rows];   // one past the thread that took the row; zero while untaken
 #define owner_of(shard, id) owner[(shard) * shard_rows + (id)]
 bool keyed[shards * shard_rows];   // per row, whether the shard's map files it
@@ -131,28 +137,26 @@ inline take_row(t, shard, id) {
     owner_of(shard, id) = (t) + 1
 }
 
-// the shard's claim of one row: the watermark acquired, which carries the map's filings to the
-// claim's holder, then the compare-exchange from it to one past it, refused while a batch is in
-// flight there or the dispenser is closed
-inline claim_row(t, shard, first_id, claimed, visible) {
-    load(t, last_visible_id(shard), claim_order, visible);
+/** The shard's claim of one row: the held bit set and the row counted, in one step since nobody
+ *  changes a held word, refused where the bit was set; its acquire carries the last holder's
+ *  filings into the map. */
+inline claim_row(t, shard, first_id, claimed, seen) {
     atomic {
+        read_modify_write(t, claim_word(shard), claim_order, seen, seen + (1 - held(seen)) * (1 + held_claim * held_bit));
+        claimed = !held(seen);
+        first_id = seen % held_bit;
         if
-        :: !closed[shard] && (claims[shard] == visible || !quiescent_claim) ->
-            first_id = claims[shard];
-            claims[shard]++;
-            take_row(t, shard, first_id);
-            claimed = true
-        :: else -> claimed = false
+        :: claimed -> take_row(t, shard, first_id)
+        :: else
         fi
     }
 }
 
-// a share given back by a refused plan: its row untaken, the claim back at its watermark
-inline unclaim_row(shard, first_id) {
+/** A share given back by a refused plan: its row untaken, its count and the bit subtracted. */
+inline unclaim_row(t, shard, first_id) {
     atomic {
         owner_of(shard, first_id) = 0;
-        claims[shard]--
+        add_no_return(t, claim_word(shard), release_order, 0 - 1 - held_claim * held_bit)
     }
 }
 
@@ -167,39 +171,32 @@ inline take_turn(t, shard, first, watermark) {
     od
 }
 
-// the first `count` shards reopened, the last first, each at its watermark
-inline reopen_shards(count) {
+/** The first @c count shards reopened, the last first, each at its watermark. */
+inline reopen_shards(t, count, visible) {
     do
     :: count == 0 -> break
     :: else ->
-        atomic {
-            count--;
-            claims[count] = newest_value(last_visible_id(count));
-            closed[count] = false
-        }
+        count--;
+        load(t, last_visible_id(count), order_acquire, visible);
+        store(t, claim_word(count), release_order, visible)
     od
 }
 
-// every shard's dispenser closed in shard order, each by one compare-exchange from the watermark
-// acquired, so no batch is in flight there; a refusal reopens the ones closed before it, the last
-// first, and leaves `count` below `shards`
-inline close_shards(t, count, visible) {
+/** Every shard closed in shard order, each by setting its held bit, so no batch is in flight there;
+ *  a refusal reopens the ones closed before it, the last first, and leaves some uncounted. */
+inline close_shards(t, count, seen) {
     count = 0;
     do
     :: count == shards -> break
     :: else ->
-        load(t, last_visible_id(count), order_acquire, visible);
-        atomic {
-            if
-            :: !closed[count] && claims[count] == visible ->
-                closed[count] = true;
-                count++
-            :: else -> break
-            fi
-        }
+        read_modify_write(t, claim_word(count), claim_order, seen, seen + (1 - held(seen)) * held_bit);
+        if
+        :: held(seen) -> break
+        :: else -> count++
+        fi
     od;
     if
-    :: count != shards -> reopen_shards(count)
+    :: count != shards -> reopen_shards(t, count, seen)
     :: else
     fi
 }
@@ -242,7 +239,7 @@ inline insert_batch(t) {
         :: else ->
             do
             :: shard == 0 -> break
-            :: else -> shard--; unclaim_row(shard, part_of(t, shard))
+            :: else -> shard--; unclaim_row(t, shard, part_of(t, shard))
             od;
             goto contended
         fi
@@ -277,7 +274,8 @@ inline insert_batch(t) {
     committing[t] = true;
     read_modify_write(t, sequence_word, order_release, sequence, sequence + 1);
     for (shard : 0 .. shards - 1) {
-        take_turn(t, shard, part_of(t, shard), watermark)
+        take_turn(t, shard, part_of(t, shard), watermark);
+        add_no_return(t, claim_word(shard), release_order, 0 - held_claim * held_bit)
     };
     read_modify_write(t, sequence_word, order_release, sequence, sequence + sequence_unit - 1);
     if

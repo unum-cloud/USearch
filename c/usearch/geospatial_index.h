@@ -772,13 +772,14 @@ typedef struct usearch_geospatial_reserve_t {
 } usearch_geospatial_reserve_t;
 
 /**
- *  Grows the shards ahead of incoming entries - a capacity hint, since insertions grow them on
- *  demand.
+ *  @brief Grows the shards ahead of incoming entries - a capacity hint, since insertions grow
+ *      them on demand.
  *
  *  @par Statuses:
  *  - @c usearch_status_read_only_k The handle is an NVMe view.
  *  - @c usearch_status_overflow_k @c entries passes a shard's ceiling, its ID space or its key
  *    column.
+ *  - @c usearch_status_contended_k On VRAM, a batch or a load is in flight on a shard.
  */
 USEARCH_EXPORT void usearch_geospatial_reserve(usearch_geospatial_reserve_t* arguments);
 

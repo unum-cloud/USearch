@@ -607,7 +607,7 @@ struct vram_amd_indexes {
                         owner_->shards_[batch_split_.open_shard_generation.first + shard].index->fail_(failure);
                 else if (shares_[shard].rows)
                     owner_->shards_[batch_split_.open_shard_generation.first + shard].index->unclaim_(
-                        shares_[shard].first_id, shares_[shard].rows);
+                        shares_[shard].rows);
             owner_ = nullptr;
             return failure;
         }
@@ -694,24 +694,18 @@ struct vram_amd_indexes {
 
         std::size_t const shards = batch_split.shards_spanned();
         if (failed(plan.shares_.reserve_exactly(shards))) return {{}, status_code_t::out_of_memory_k};
+        // A refusal from here on dies with the plan, which gives back every claim it took.
+        plan.owner_ = this;
         for (std::size_t shard = 0; shard != shards; ++shard) {
             std::size_t const taking = batch_split.entries_for_shard(shard);
             node_id_t first_id = 0;
             if (taking) {
                 auto const [claimed_id, shard_claim_status] = shards_[open.first + shard].index->claim_(taking);
-                if (failed(shard_claim_status)) {
-                    for (std::size_t earlier = 0; earlier != shard; ++earlier)
-                        if (plan.shares_[earlier].rows)
-                            shards_[open.first + earlier].index->unclaim_(plan.shares_[earlier].first_id,
-                                                                          plan.shares_[earlier].rows);
-                    return {{}, shard_claim_status};
-                }
+                if (failed(shard_claim_status)) return {{}, shard_claim_status};
                 first_id = claimed_id;
             }
             plan.shares_.push_back_reserved({first_id, taking, 0});
         }
-        // Every claim taken, a refusal from here on dies with the plan, which gives them back.
-        plan.owner_ = this;
         for (std::size_t shard = 0; shard != shards; ++shard) {
             std::size_t const placed = open.first + shard;
             std::size_t const claimed_entries = plan.shares_[shard].first_id + plan.shares_[shard].rows;
@@ -1947,7 +1941,8 @@ struct vram_amd_indexes {
         expected<typename index_t::load_plan_t> open_shard_load(shards_t& shards, std::size_t shard,
                                                                 std::size_t rows) noexcept {
             if (status_t const entered = fanout_t::enter(shards, shard); failed(entered)) return {{}, entered};
-            return shards[shard].index->plan_load(rows, executor->stream(util::stream_of(shards, *executor, shard)));
+            return shards[shard].index->plan_load(rows, executor->stream(util::stream_of(shards, *executor, shard)),
+                                                  claim_holder_t::caller_k);
         }
 
         void end_save(shards_t& shards) noexcept { shards.reopen(); }
@@ -2767,7 +2762,7 @@ struct vram_amd_indexes {
                 if (moves[from].into == into) rows += source.shards_[from].index->size();
             if (status_t const entered = fanout_t::enter(shards_, into); failed(entered)) return entered;
             auto [plan, status] = shards_[into].index->plan_load(
-                rows, executor.stream(util::stream_of(shards_, executor, into)));
+                rows, executor.stream(util::stream_of(shards_, executor, into)), claim_holder_t::caller_k);
             if (failed(status)) return status;
             plans.push_back_reserved(std::move(plan));
         }

@@ -935,10 +935,11 @@ struct vram_shard_core {
     using reserve_capacity_t = dense::reserve_capacity_t;
 
     /**
-     *  Ensures the index can host at least @p config.capacity entries and answers the capacity now
-     *  in effect - a hint, since every claim grows the storage it needs. Holds the claim word for
-     *  the call, or runs under the word its caller closed; the first growth binds the device and
-     *  the virtual-address ceiling, later ones only map slabs.
+     *  @brief Ensures the index can host at least @p config.capacity entries and answers the
+     *      capacity now in effect - a hint, since every claim grows the storage it needs.
+     *
+     *  Holds the claim word for the call. The first growth binds the device and the
+     *  virtual-address ceiling, and later ones only map slabs.
      *
      *  @par Statuses:
      *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
@@ -949,13 +950,10 @@ struct vram_shard_core {
      */
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
         if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
-        // A closed word is the caller's, who grows around its window; an open one is closed here,
-        // so the growth has one writer.
-        bool const closing = !claims_.closed();
-        if (closing)
-            if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
+        // Held like a batch's claim, so the growth has one writer.
+        if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
         status_t const mapped = map_nodes_(config.capacity, config.ceiling);
-        if (closing) reopen_();
+        reopen_();
         return {capacity(), mapped};
     }
 
@@ -1078,7 +1076,7 @@ struct vram_shard_core {
         auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, node_ids, context, config);
         if (failed(insert_status)) {
             drain_failed_(context);
-            unclaim_(first_id, rows_count);
+            unclaim_(rows_count);
             return {inserted, insert_status};
         }
         if (failed(context.record()) || failed(batch_built_.record(context.stream()))) {
@@ -2275,7 +2273,7 @@ struct vram_shard_core {
                 vram_shard_core& target = *split_.targets[index];
                 std::size_t const entries = split_.parts[index].entries;
                 target.publish_keys_({0, static_cast<node_id_t>(entries)});
-                if (status_t const published = target.publish_(0, entries); failed(published))
+                if (status_t const published = target.publish_(0, entries, claim_holder_t::caller_k); failed(published))
                     rounds_.status_ = published;
             }
             source.forget_();
@@ -2369,7 +2367,7 @@ struct vram_shard_core {
             return {std::move(plan), status_code_t::unsupported_k};
         for (owner_type_* const into : targets)
             if (&(into->*core) == this) return {std::move(plan), status_code_t::config_mismatch_k};
-        if (!claims_.closed())
+        if (!claims_.closed(size()))
             return {std::move(plan), {status_code_t::contended_k, "The source's claim word is open"}};
         split_t& split = plan.split_;
         if (failed(split.targets.reserve_exactly(parts)) || failed(split.parts.resize(parts)))
@@ -2379,7 +2377,7 @@ struct vram_shard_core {
             if (part.device_.ordinal != device_.ordinal || part.kernel_ != kernel_ || !(part.geometry_ == geometry_) ||
                 part.size())
                 return {std::move(plan), status_code_t::config_mismatch_k};
-            if (!part.claims_.closed())
+            if (!part.claims_.closed(part.size()))
                 return {std::move(plan), {status_code_t::contended_k, "A target's claim word is open"}};
             split.targets.push_back_reserved(&part);
         }
@@ -2804,14 +2802,14 @@ struct vram_shard_core {
          *  the claim over its rows or a claim word its caller closed; only @ref plan_load calls
          *  it, with the index's device current, where the events are born. */
         load_plan_t(vram_shard_core& index, typename executor_t::stream_t const& stream, kernel_table_t const& kernels,
-                    node_id_t base, std::size_t rows) noexcept
+                    node_id_t base, std::size_t rows, claim_holder_t holder) noexcept
             : stream(stream.handle), base(base), rows(rows), drained_ {event_t {index.api()}, event_t {index.api()}},
-              index_(&index), kernels_(&kernels) {}
+              index_(&index), kernels_(&kernels), holder_(holder) {}
         load_plan_t(load_plan_t&& other) noexcept
             : stream(other.stream), base(other.base), rows(std::exchange(other.rows, 0)), covered(other.covered),
               covered_norms(other.covered_norms), drained_ {std::move(other.drained_[0]), std::move(other.drained_[1])},
               reader_(std::move(other.reader_)), chunks_(other.chunks_), index_(std::exchange(other.index_, nullptr)),
-              kernels_(other.kernels_) {}
+              kernels_(other.kernels_), holder_(other.holder_) {}
         load_plan_t& operator=(load_plan_t&&) = delete;
         // The tallies are this plan's own: a copy would tally into a twin `finish` never reads.
         load_plan_t(load_plan_t const&) = delete;
@@ -2826,7 +2824,7 @@ struct vram_shard_core {
                 status_t const drained = index_->grown_.wait();
             // Under the claim or the closed word, which every reader of the filled extent holds.
             index_->filled_rows_ = min_of(index_->filled_rows_, static_cast<std::size_t>(base));
-            index_->unclaim_(base, rows);
+            if (holder_ == claim_holder_t::plan_k) index_->unclaim_(rows);
         }
 
         /** One task of the plan: one batch of the appended nodes. */
@@ -3057,7 +3055,7 @@ struct vram_shard_core {
                     return index_->fail_(status_code_t::device_k);
             }
             vram_shard_core* const index = std::exchange(index_, nullptr);
-            return rows ? index->publish_(base, rows) : status_code_t::success_k;
+            return rows ? index->publish_(base, rows, holder_) : status_code_t::success_k;
         }
 
       private:
@@ -3081,6 +3079,9 @@ struct vram_shard_core {
         /** The kernels the plan's stream loaded for the index, which outlive the plan there; null
          *  in the empty plan. */
         kernel_table_t const* kernels_ = nullptr;
+
+        /** Who holds the index's claim word until @ref finish or the plan's death. */
+        claim_holder_t holder_ = claim_holder_t::plan_k;
     };
 
     /**
@@ -3095,6 +3096,7 @@ struct vram_shard_core {
      *
      *  @param[in] rows Rows to append.
      *  @param[in] stream The stream every copy and the norms kernel queue on.
+     *  @param[in] holder The caller, when it closed the claim word around the load.
      *  @param[in] sources The mapped parts host columns are read from, empty for a caller's buffer.
      *
      *  @par Statuses:
@@ -3105,25 +3107,23 @@ struct vram_shard_core {
      *    The index keeps it, as @ref status says.
      */
     expected<load_plan_t> plan_load(std::size_t rows, typename executor_t::stream_t const& stream,
+                                    claim_holder_t holder = claim_holder_t::plan_k,
                                     std::span<typename kernels_type_::part_source_t const> sources = {}) noexcept {
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
         if (failed(vendor_t::select(api(), device_.ordinal))) return {{}, status_code_t::device_k};
         auto const [kernels, kernels_status] = kernels_type_::kernel_table_of(stream);
         if (failed(kernels_status)) return {{}, kernels_status};
         if (!rows)
-            return {load_plan_t {*this, stream, *kernels, static_cast<node_id_t>(claimed_()), 0},
+            return {load_plan_t {*this, stream, *kernels, static_cast<node_id_t>(claimed_()), 0, holder},
                     status_code_t::success_k};
-        // A closed word is the caller's, who refines or reshards around the load; an open one is
-        // claimed like a batch's, so no batch goes beside it.
-        bool const claiming = !claims_.closed();
         node_id_t base = static_cast<node_id_t>(size());
-        if (claiming) {
+        if (holder == claim_holder_t::plan_k) {
             auto const [first_id, claim_status] = claim_(rows);
             if (failed(claim_status)) return {{}, claim_status};
             base = first_id;
         }
         else if (rows > ceiling_nodes_ - base) return {{}, status_code_t::overflow_k};
-        load_plan_t plan {*this, stream, *kernels, base, rows};
+        load_plan_t plan {*this, stream, *kernels, base, rows, holder};
         if (status_t const grown = grow_nodes_(base + rows, stream.handle); failed(grown)) return {{}, grown};
         std::size_t const column_row_bytes[] = {packed_row_bytes(), connectivity() * sizeof(node_id_t),
                                                 stores_norms() ? sizeof(norms_t) : 0};
@@ -4211,23 +4211,22 @@ struct vram_shard_core {
      *  watermark. */
     std::size_t claimed_() const noexcept { return claims_.claimed(size()); }
 
-    /** Claims @p rows from the watermark: one compare-exchange that succeeds only on an open word
-     *  with no batch or load in flight, so its holder alone grows, launches and publishes them. */
+    /** Holds the claim word and claims @p rows from the watermark, which succeeds only with no
+     *  batch or load in flight, so its holder alone grows, launches and publishes them. */
     expected<node_id_t> claim_(std::size_t rows) noexcept {
-        auto const [first_id, claim_status] = claims_.claim(size(), rows, ceiling_nodes_);
+        auto const [first_id, claim_status] = claims_.claim(rows, ceiling_nodes_);
         return {static_cast<node_id_t>(first_id), claim_status};
     }
 
-    /** Gives back the claim over @p rows from @p first, which launched nothing; a word that moved
-     *  on, closed by a caller around a load, stays as it is. */
-    void unclaim_(std::size_t first, std::size_t rows) noexcept { claims_.unclaim(first, rows); }
+    /** Gives back the claim over @p rows, which launched nothing. */
+    void unclaim_(std::size_t rows) noexcept { claims_.unclaim(rows); }
 
     /** Closes the claim word at the watermark, so every claim refuses until @ref reopen_; refused
      *  while a batch or load is in flight. */
-    status_t close_() noexcept { return claims_.close(size()); }
+    status_t close_() noexcept { return claims_.close(); }
 
-    /** Reopens a closed claim word at the watermark, past every row a load published meanwhile; an
-     *  open one stays as it is. */
+    /** Reopens the claim word its caller closed at the watermark, past every row a load published
+     *  meanwhile. */
     void reopen_() noexcept { claims_.reopen(size()); }
 
     /** Forgets every row under the closed claim word: the watermark drops to zero, a kept failure
@@ -4239,6 +4238,7 @@ struct vram_shard_core {
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(0, std::memory_order_release);
         fu::standard_atomic_ref<char const*>(status_.note).store(nullptr, std::memory_order_relaxed);
         fu::standard_atomic_ref<status_code_t>(status_.code).store(status_code_t::success_k, std::memory_order_release);
+        claims_.forget();
         keyed_.forget();
         filled_rows_ = 0;
     }
@@ -4278,9 +4278,9 @@ struct vram_shard_core {
     }
 
     /** Turns the watermark from @p first over @p rows drained rows once every batch claimed before
-     *  has turned it, so the visible rows are always whole batches; a failure kept meanwhile
-     *  answers instead, the rows invisible. */
-    status_t publish_(std::size_t first, std::size_t rows) noexcept {
+     *  has turned it, so the visible rows are always whole batches, and releases the claim word
+     *  unless its caller closed it; a failure kept meanwhile answers, the rows invisible. */
+    status_t publish_(std::size_t first, std::size_t rows, claim_holder_t holder = claim_holder_t::plan_k) noexcept {
         for (std::size_t watermark = size(); watermark != first; watermark = size()) {
             // A batch that failed before this one never turns the watermark, so its kept status
             // ends the wait.
@@ -4288,6 +4288,7 @@ struct vram_shard_core {
             wait_t {}(&last_visible_id_, watermark, 0u, fu::wait_capped_t {});
         }
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(first + rows, std::memory_order_release);
+        if (holder == claim_holder_t::plan_k) claims_.release();
         return status_code_t::success_k;
     }
 
