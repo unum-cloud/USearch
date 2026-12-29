@@ -311,9 +311,9 @@ Related applications include [SwiftSemanticSearch](https://github.com/ashvardani
 [gpt4all]: https://github.com/nomic-ai/gpt4all/blob/main/gpt4all-chat/src/database.cpp
 [memmachine]: https://github.com/MemMachine/MemMachine/blob/main/packages/server/src/memmachine_server/common/vector_store/vector_search_engine/usearch_engine.py
 [arm-mcp]: https://github.com/arm/mcp/blob/main/arm_kb_search/loaders.py
-[ente-code]: https://github.com/ente/ente/blob/main/rust/crates/ml/src/vector_db.rs
+[ente-code]: https://github.com/ente/ente/tree/main/rust/crates/ml/src
 [ente-post]: https://ente.com/blog/vector-db/
-[tracy]: https://github.com/wolfpld/tracy/blob/master/profiler/src/profiler/TracyLlmEmbeddings.cpp
+[tracy]: https://github.com/wolfpld/tracy/blob/master/profiler/src/profiler/TracyLlm.hpp
 [copilot-xcode]: https://github.com/intitni/CopilotForXcode/blob/main/Tool/Sources/USearchIndex/UsearchIndex.swift
 [llmunity]: https://github.com/undreamai/LLMUnity/tree/main/Runtime/RAG/usearch
 [llmunity-docs]: https://undream.ai/LLMUnity/
