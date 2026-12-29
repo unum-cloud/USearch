@@ -12,6 +12,7 @@ import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.Reference;
 import java.util.function.Consumer;
 
 import org.jspecify.annotations.Nullable;
@@ -1121,6 +1122,7 @@ public final class SequenceIndex implements AutoCloseable {
     @Override
     public void close() {
         Library.release(FAMILY.close(), handle.address());
+        Reference.reachabilityFence(this);
     }
 
     /** Renders the index as the handle it wraps. */

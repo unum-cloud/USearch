@@ -143,14 +143,14 @@ public static class Tape
 public readonly unsafe struct TapeEntries
 {
     private readonly NativeTapeView _view;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
-    internal TapeEntries(NativeTapeView view, int count, int width, ExportDevice device)
+    internal TapeEntries(NativeTapeView view, int count, int width, Stamp stamp)
     {
         this._view = view;
         this.Count = view.Data == IntPtr.Zero ? 0 : count;
         this.Width = width;
-        this._device = device;
+        this._stamp = stamp;
     }
 
     /// <summary>How many entries the call wrote; zero for an absent key.</summary>
@@ -174,7 +174,7 @@ public readonly unsafe struct TapeEntries
             throw new ArgumentOutOfRangeException(nameof(entry));
         }
 
-        this._device.Host();
+        using ArenaExport read = this._stamp.Open();
         nuint* offsets = (nuint*)this._view.Offsets;
         nuint begin = offsets[entry] * (nuint)this.Width;
         int length = (int)((offsets[entry + 1] * (nuint)this.Width) - begin);

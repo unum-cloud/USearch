@@ -7,7 +7,7 @@
 
 #![allow(dead_code, reason = "the Shared Testing region is the same in every sibling library, used or not")]
 
-use crate::{Error, Executor, Key, Result, Status};
+use crate::{Error, Executor, ExecutorForRAMConfig, Key, Result, Status};
 
 /// The environment variable the run's seed is read from, as in the C and C++ suites.
 const SEED_VARIABLE: &str = "USEARCH_SEED";
@@ -115,7 +115,7 @@ pub(crate) fn block_on<F: core::future::Future>(future: F) -> F::Output {
 
 /// One executor per test, since an executor runs one call at a time.
 pub(crate) fn executor() -> Executor {
-    Executor::for_ram(&[], None, 0, 0).expect("the executor must spawn")
+    Executor::for_ram(ExecutorForRAMConfig::default()).expect("the executor must spawn")
 }
 
 /// `count` consecutive keys from `first`.

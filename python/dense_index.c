@@ -787,7 +787,7 @@ static PyObject* DenseIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* DenseIndex_get_counter(DenseIndex* self, void* closure) {
     usearch_dense_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    size_t const* const counter = usearch_py_advance_bytes_const_(&description, (size_t)closure);
     return PyLong_FromSize_t(*counter);
 }
 

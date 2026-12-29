@@ -1248,7 +1248,7 @@ pub const DenseIndex = extern struct {
     /// be deinitialized first. Calls `usearch_dense_free`.
     pub fn deinit(self: *DenseIndex) void {
         usearch_dense_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 
     /// Reserves room for a total number of entries, the current size included.
@@ -1881,7 +1881,7 @@ pub fn Deferred(comptime Result: type) type {
         /// views stay valid until the arena's next call. Calls `usearch_outcome_wait`.
         pub fn deinit(self: *Self) void {
             _ = usearch_outcome_wait(&self.outcome);
-            self.* = undefined;
+            self.outcome = .{};
         }
     };
 }
@@ -2073,7 +2073,7 @@ pub const DenseCursor = struct {
     /// Releases the cursor, waiting for every deferred pull naming it. Calls `usearch_dense_cursor_free`.
     pub fn deinit(self: *DenseCursor) void {
         usearch_dense_cursor_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 };
 
@@ -2114,9 +2114,19 @@ pub const DenseSearchStream = struct {
     /// Calls `usearch_dense_search_stream_free`.
     pub fn deinit(self: *DenseSearchStream) void {
         usearch_dense_search_stream_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 };
+
+test "a second deinit does nothing, and the freed handle is refused" {
+    var executor: Executor = try .forRam(.{ .threads = 1 });
+    var index: DenseIndex = try .initRam(.{ .dimensions = 2 }, &.{});
+    var walk: DenseCursor = try .init(index, &.{});
+    for (0..2) |_| walk.deinit();
+    for (0..2) |_| index.deinit();
+    for (0..2) |_| executor.deinit();
+    try std.testing.expectError(Error.Uninitialized, index.reserve(1));
+}
 
 test "a slab reads as rows, and one vector as a single row" {
     const slab = [_]f32{ 1, 2, 3, 4, 5, 6 };
@@ -2467,6 +2477,7 @@ test "a deferred call is the same verb, final once waited on" {
     for (&counting, &executors, keys) |*slot, own, key| try index.deferred(own, slot).count(key);
     for (&counting) |*slot| try std.testing.expectEqual(@as(usize, 1), try slot.wait());
     for (&counting) |*slot| slot.deinit();
+    counting[1].deinit(); // a second one finds a final outcome
     try index.deferred(executor, &counting[0]).count(.fromInteger(99));
     defer counting[0].deinit();
     try std.testing.expectEqual(@as(usize, 0), try counting[0].wait());

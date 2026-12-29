@@ -167,7 +167,7 @@ static int shapes_from_object(PyObject* object, usearch_executor_t executor, use
             goto failed;
         }
         for (size_t row = 0; row != points.rows; ++row)
-            memcpy(bytes + (begin + row) * row_bytes, usearch_advance_bytes_const_(points.data, row * points.stride),
+            memcpy(bytes + (begin + row) * row_bytes, usearch_py_advance_bytes_const_(points.data, row * points.stride),
                    row_bytes);
         offsets[position + 1] = begin + points.rows;
         usearch_py_buffer_release(&backing);
@@ -622,7 +622,7 @@ static PyObject* ShapesIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* ShapesIndex_get_counter(ShapesIndex* self, void* closure) {
     usearch_shapes_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    size_t const* const counter = usearch_py_advance_bytes_const_(&description, (size_t)closure);
     return PyLong_FromSize_t(*counter);
 }
 

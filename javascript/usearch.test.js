@@ -43,7 +43,7 @@ const path = require("node:path");
 const v8 = require("node:v8");
 const vm = require("node:vm");
 const { Worker } = require("node:worker_threads");
-const usearch = require("./dist/cjs/usearch.js");
+const usearch = require("usearch");
 
 // A full collection on demand, so the tests can drop a handle and watch what survives it.
 v8.setFlagsFromString("--expose-gc");
@@ -370,6 +370,13 @@ test("Receivers choose where a verb runs, and the verb stays the same", async (t
     assert.throws(() => index.on({}).count(42n), {
       code: Status.InvalidArgument,
     });
+  });
+
+  await t.test("an executor answers where it computes, once closed too", () => {
+    const executor = Executor.forRam({ threads: 1 });
+    assert.equal(executor.residency, usearch.Residency.Ram);
+    executor.close();
+    assert.equal(executor.residency, usearch.Residency.Ram);
   });
 
   await t.test("a freed executor is refused rather than read as the calling thread", () => {
@@ -1062,6 +1069,10 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     assert.deepEqual(later, new Float32Array([0, 1, 0, 0]));
     arena.free();
     assert.equal(later.buffer.detached, true, "a freed arena detaches every view still held");
+    const closing = new Arena();
+    const last = index.get(1n, closing).data;
+    closing.close();
+    assert.equal(last.buffer.detached, true, "a closed arena detaches every view still held");
   });
 
   await t.test("a freed arena is refused by every later call", () => {
@@ -1121,6 +1132,7 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     device.on(gpu).reserve(1);
     device.on(gpu).insert(1n, rows(4, 1, 0, 0, 0));
     const pinned = new Arena(gpu, usearch.Residency.Ram);
+    assert.equal(gpu.residency, usearch.Residency.Vram);
     assert.equal(pinned.residency, usearch.Residency.Ram);
     const landed = device.on(gpu).search(rows(4, 1, 0, 0, 0), 1, pinned);
     assert.deepEqual(landed.get(0).keys, keysFromIntegers(1n));

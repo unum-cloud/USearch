@@ -74,6 +74,11 @@ impl usearch_keys_view_t {
     pub fn of(keys: &[Key]) -> Self {
         usearch_keys_view_t { data: keys.as_ptr(), stride: core::mem::size_of::<usearch_key_t>() }
     }
+
+    /// Views the first `count` keys, or no memory when there are fewer, which the library refuses.
+    pub(crate) fn first(keys: &[Key], count: usize) -> Self {
+        keys.get(..count).map(Self::of).unwrap_or_default()
+    }
 }
 
 impl Default for usearch_keys_view_t {
@@ -426,6 +431,7 @@ unsafe extern "C" {
 
     pub fn usearch_arena_init(arguments: *mut usearch_arena_init_t);
     pub fn usearch_arena_free(arena: usearch_arena_t);
+    pub fn usearch_executor_residency(executor: usearch_executor_t) -> usearch_residency_t;
     pub fn usearch_arena_residency(arena: usearch_arena_t) -> usearch_residency_t;
     pub fn usearch_arena_export_device(arena: usearch_arena_t, device_type: *mut i32, device_id: *mut i64);
 
@@ -512,7 +518,7 @@ unsafe extern "C" {
 
 // endregion: Raw Declarations
 
-pub(crate) use crate::sealed::{Accepts, Calling, Completion, RowsView, Submitting};
+pub(crate) use crate::sealed::{Accepts, Calling, Completion, RowsView};
 
 // region: Errors and Introspection
 
@@ -536,7 +542,7 @@ pub enum Status {
     /// A mutating verb on a handle that serves its checkpoint in place.
     ReadOnly = 6,
     /// A file could not be opened, read, written, or parsed.
-    Io = 7,
+    IO = 7,
     /// A device could not be selected, or its memory could not be claimed.
     Device = 8,
     /// A caller-supplied representation could not be decoded.
@@ -572,7 +578,7 @@ impl Status {
             4 => Status::UnsupportedLayout,
             5 => Status::UnknownKind,
             6 => Status::ReadOnly,
-            7 => Status::Io,
+            7 => Status::IO,
             8 => Status::Device,
             9 => Status::Malformed,
             11 => Status::Overflow,
@@ -1687,7 +1693,7 @@ impl fmt::Display for GPUClass {
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
-pub enum NVMeClass {
+pub enum NVMEClass {
     /// `pread` or `ReadFile` on the calling thread.
     Posix = 1,
     /// Linux AIO over `io_submit` and `io_getevents`, with `O_DIRECT`.
@@ -1702,7 +1708,7 @@ pub enum NVMeClass {
     WindowsIORing = 6,
 }
 
-impl fmt::Display for NVMeClass {
+impl fmt::Display for NVMEClass {
     /// Writes the class's name, as the library spells it.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(spelling(usearch_nvme_class_name, *self as c_int))
@@ -1731,7 +1737,7 @@ pub(crate) fn nvme_options(views: &[usearch_bytes_view_t]) -> usearch_nvme_optio
 
 /// Views a path as the bytes the C interface exchanges, which must be UTF-8.
 pub(crate) fn path_view(path: &Path) -> Result<usearch_bytes_view_t> {
-    let path = path.to_str().ok_or(fail(Status::Io, "the path is not valid UTF-8"))?;
+    let path = path.to_str().ok_or(fail(Status::IO, "the path is not valid UTF-8"))?;
     Ok(path.as_bytes().into())
 }
 
@@ -2048,11 +2054,11 @@ impl FromStr for Mood {
 #[non_exhaustive]
 pub enum Residency {
     /// Volatile memory, traversed by CPU threads.
-    Ram = 1,
+    RAM = 1,
     /// Accelerator memory, traversed by GPU warps on a chosen device.
-    Vram = 2,
+    VRAM = 2,
     /// Persisted storage, traversed through pluggable I/O engines.
-    Nvme = 3,
+    NVME = 3,
 }
 
 impl fmt::Display for Residency {
@@ -2100,6 +2106,64 @@ impl FromStr for Traversal {
     }
 }
 
+/// The host threads an executor for RAM-resident indexes spawns; see [`Executor::for_ram`].
+///
+/// Mirrors `usearch_executor_for_ram_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForRAMConfig<'config> {
+    /// NUMA nodes whose local compute domains the threads interleave across, the same list the
+    /// indexes were initialized with.
+    pub memory_domains: &'config [i32],
+    /// The newest class the threads' waiters and atomics dispatch as, narrowing to what the machine
+    /// runs; `None` sets no ceiling.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Threads to spawn; zero takes 7/8 of the cores those domains hold, since full occupancy
+    /// starves the ordered publication path.
+    pub threads: usize,
+    /// Bytes of scratch per thread, past which a call reports [`Status::OutOfMemory`]; zero takes
+    /// 1 GiB.
+    pub scratch_limit: usize,
+}
+
+/// The host threads and submission rings an executor for NVMe-resident indexes spawns; see
+/// [`Executor::for_nvme`].
+///
+/// Mirrors `usearch_executor_for_nvme_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForNVMEConfig<'config> {
+    /// The devices, or files on them, whose local compute domains the threads sit on.
+    pub paths: &'config [&'config Path],
+    /// NUMA nodes, the first of which holds the threads and their scratch; empty takes the devices'
+    /// domain.
+    pub memory_domains: &'config [i32],
+    /// The newest class the threads' waiters and atomics dispatch as, narrowing to what the machine
+    /// runs; `None` sets no ceiling.
+    pub cpu_class_ceiling: Option<CPUClass>,
+    /// Threads to spawn; zero derives from the devices' queue capabilities.
+    pub threads: usize,
+    /// The I/O engine every ring submits through, opened exactly or refused; `None` tries io_uring,
+    /// then AIO, then blocking reads.
+    pub nvme_class: Option<NVMEClass>,
+    /// Bytes of scratch per thread, past which a call reports [`Status::OutOfMemory`]; zero takes
+    /// 1 GiB.
+    pub scratch_limit: usize,
+}
+
+/// The devices an executor for VRAM-resident indexes drives; see [`Executor::for_vram`].
+///
+/// Mirrors `usearch_executor_for_vram_t`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutorForVRAMConfig<'config> {
+    /// Positions in what [`gpu_devices`] lists, one stream each; empty drives every listed device
+    /// of the first vendor with a known class.
+    pub devices: &'config [i32],
+    /// The newest class dispatch may pick, refused with [`Status::Unsupported`] when a named device
+    /// loads none under it; `None` sets no ceiling.
+    pub gpu_class_ceiling: Option<GPUClass>,
+    /// Bytes of scratch per device; zero lets it grow as geometry asks.
+    pub scratch_limit: usize,
+}
+
 /// The host threads or device streams an [`On`] runs its calls on, and the traversal scratch each
 /// of them walks with.
 ///
@@ -2121,8 +2185,6 @@ impl FromStr for Traversal {
 #[derive(Debug)]
 pub struct Executor {
     pub(crate) handle: usearch_executor_t,
-    /// Whether it drives GPUs, so that its arenas serve its calls alone.
-    drives_gpus: bool,
 }
 
 // Safety: nothing in an executor is tied to the thread that created it, so it may move to another;
@@ -2138,36 +2200,22 @@ impl Default for Executor {
 impl Executor {
     /// Owns the handle a constructor filled, which is null for the executor that owns nothing.
     fn adopt(handle: usearch_executor_t) -> Self {
-        Executor { handle, drives_gpus: false }
+        Executor { handle }
     }
 
     /// Spawns host workers for RAM-resident indexes, interleaved across the compute domains local
-    /// to `memory_domains`, which is the same list the indexes were initialized with.
-    ///
-    /// Zero `threads` takes 7/8 of the cores those domains hold, since full occupancy starves
-    /// the ordered publication path.
-    ///
-    /// A `cpu_class_ceiling` caps the class the threads' waiters and atomics dispatch as,
-    /// narrowing to what the machine runs.
-    ///
-    /// A call carving more than `scratch_limit` bytes of one thread's scratch reports
-    /// [`Status::OutOfMemory`]; zero takes 1 GiB.
-    pub fn for_ram(
-        memory_domains: &[i32],
-        cpu_class_ceiling: Option<CPUClass>,
-        threads: usize,
-        scratch_limit: usize,
-    ) -> Result<Self> {
+    /// to the memory domains `config` names.
+    pub fn for_ram(config: ExecutorForRAMConfig<'_>) -> Result<Self> {
         let mut handle = ptr::null_mut();
         let mut outcome = usearch_outcome_t::default();
         unsafe {
             usearch_executor_for_ram(&mut usearch_executor_for_ram_t {
                 executor: &mut handle,
                 outcome: &mut outcome,
-                ram: ram_options(memory_domains),
-                cpu_class_ceiling: cpu_class_ceiling.map_or(0, |class| class as _),
-                threads,
-                scratch_limit,
+                ram: ram_options(config.memory_domains),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                threads: config.threads,
+                scratch_limit: config.scratch_limit,
             })
         };
         let executor = Executor::adopt(handle);
@@ -2175,28 +2223,9 @@ impl Executor {
     }
 
     /// Spawns host workers for NVMe-resident indexes, one submission ring apiece, across the
-    /// compute domains local to the devices `paths` names.
-    ///
-    /// Zero `threads` derives from those devices' queue capabilities.
-    ///
-    /// A `cpu_class_ceiling` caps the class the threads' waiters and atomics dispatch as,
-    /// narrowing to what the machine runs.
-    ///
-    /// Every ring submits through `nvme_class`, opened exactly or refused, while `None` tries
-    /// io_uring, then AIO, then blocking reads.
-    ///
-    /// The threads and their scratch sit on the first of `memory_domains`, empty taking the
-    /// devices' domain, and a call carving more than `scratch_limit` bytes of one thread's scratch
-    /// reports [`Status::OutOfMemory`]; zero takes 1 GiB.
-    pub fn for_nvme(
-        paths: &[impl AsRef<Path>],
-        cpu_class_ceiling: Option<CPUClass>,
-        threads: usize,
-        nvme_class: Option<NVMeClass>,
-        memory_domains: &[i32],
-        scratch_limit: usize,
-    ) -> Result<Self> {
-        let views = path_views(paths)?;
+    /// compute domains local to the devices `config` names.
+    pub fn for_nvme(config: ExecutorForNVMEConfig<'_>) -> Result<Self> {
+        let views = path_views(config.paths)?;
         let mut handle = ptr::null_mut();
         let mut outcome = usearch_outcome_t::default();
         unsafe {
@@ -2204,26 +2233,22 @@ impl Executor {
                 executor: &mut handle,
                 outcome: &mut outcome,
                 nvme: nvme_options(&views),
-                ram: ram_options(memory_domains),
-                cpu_class_ceiling: cpu_class_ceiling.map_or(0, |class| class as _),
-                threads,
-                nvme_class: nvme_class.map_or(0, |nvme_class| nvme_class as usearch_nvme_class_t),
-                scratch_limit,
+                ram: ram_options(config.memory_domains),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                threads: config.threads,
+                nvme_class: config.nvme_class.map_or(0, |nvme_class| nvme_class as usearch_nvme_class_t),
+                scratch_limit: config.scratch_limit,
             })
         };
         let executor = Executor::adopt(handle);
         check(outcome).map(|()| executor)
     }
 
-    /// Opens one non-blocking stream on every named device, created and destroyed with the
+    /// Opens one non-blocking stream on every device `config` names, created and destroyed with the
     /// executor, all of them driven by the one host thread that calls the verbs - which is why this
-    /// takes no thread count. `devices` are positions in what [`gpu_devices`] lists, and empty ones
-    /// drive every listed device of the first vendor with a known class.
-    ///
-    /// Zero `scratch_limit` lets scratch grow as geometry asks. A `gpu_class_ceiling` no named
-    /// device loads is refused with [`Status::Unsupported`].
-    pub fn for_vram(devices: &[i32], gpu_class_ceiling: Option<GPUClass>, scratch_limit: usize) -> Result<Self> {
-        unsafe { Self::for_vram_on_streams(devices, gpu_class_ceiling, &[], scratch_limit) }
+    /// takes no thread count.
+    pub fn for_vram(config: ExecutorForVRAMConfig<'_>) -> Result<Self> {
+        unsafe { Self::for_vram_adopting(config, &[]) }
     }
 
     /// Adopts the caller's streams, one per device in `devices` order, in place of the ones
@@ -2235,32 +2260,35 @@ impl Executor {
     /// destroys it; a Metal queue is retained, the executor releasing its own reference when
     /// dropped while the caller keeps and releases theirs. On an error every stream stays the
     /// caller's.
-    pub unsafe fn for_vram_on_streams(
-        devices: &[i32],
-        gpu_class_ceiling: Option<GPUClass>,
-        streams: &[*mut c_void],
-        scratch_limit: usize,
-    ) -> Result<Self> {
+    pub unsafe fn for_vram_adopting(config: ExecutorForVRAMConfig<'_>, streams: &[*mut c_void]) -> Result<Self> {
         unsafe {
-            if !streams.is_empty() && streams.len() != devices.len() {
-                return Err(fail(Status::InvalidArgument, "pass no streams or one per device"));
+            if !streams.is_empty() && streams.len() != config.devices.len() {
+                return Err(fail(Status::ShapeMismatch, "pass no streams or one per device"));
             }
             let mut handle = ptr::null_mut();
             let mut outcome = usearch_outcome_t::default();
             usearch_executor_for_vram(&mut usearch_executor_for_vram_t {
                 executor: &mut handle,
                 outcome: &mut outcome,
-                vram: vram_options(devices),
-                gpu_class_ceiling: gpu_class_ceiling.map_or(0, |class| class as _),
+                vram: vram_options(config.devices),
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 // The C side reads one stream per device from any non-null pointer.
                 streams: match streams.is_empty() {
                     true => ptr::null(),
                     false => streams.as_ptr(),
                 },
-                scratch_limit,
+                scratch_limit: config.scratch_limit,
             });
-            let executor = Executor { handle, drives_gpus: true };
+            let executor = Executor::adopt(handle);
             check(outcome).map(|()| executor)
+        }
+    }
+
+    /// Where its calls compute: [`Residency::VRAM`] when it drives GPUs, else [`Residency::RAM`].
+    pub fn residency(&self) -> Residency {
+        match unsafe { usearch_executor_residency(self.handle) } == Residency::VRAM as usearch_residency_t {
+            true => Residency::VRAM,
+            false => Residency::RAM,
         }
     }
 
@@ -2298,7 +2326,7 @@ impl Drop for Executor {
 /// invalidating the previous call's outputs, so a steady loop allocates once.
 /// Every verb, blocking or deferred, takes it as `&mut Arena` and answers outputs that point into
 /// it in turn.
-/// A [`Residency::Vram`] arena holds device memory, which the host accessors of its outputs must
+/// A [`Residency::VRAM`] arena holds device memory, which the host accessors of its outputs must
 /// not read, except on Apple, whose memory is shared. Every arena of a GPU executor grows, fills
 /// and frees on that executor's first stream, so it serves only calls on that executor, any other
 /// refused with [`Status::Device`].
@@ -2309,8 +2337,8 @@ impl Drop for Executor {
 /// ```compile_fail,E0505
 /// use usearch::*;
 /// # fn main() -> Result<()> {
-/// let executor = Executor::for_ram(&[], None, 0, 0)?;
-/// let arena = Arena::new_in(&executor, Residency::Ram)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+/// let arena = Arena::new_in(&executor, Residency::RAM)?;
 /// drop(executor);
 /// drop(arena);
 /// # Ok(())
@@ -2335,13 +2363,13 @@ unsafe impl Sync for Arena<'_> {}
 impl Arena<'static> {
     /// Makes an arena of host pages for calls on the calling thread.
     pub fn new() -> Result<Self> {
-        Arena::made_by(&Executor::default(), Residency::Ram)
+        Arena::made_by(&Executor::default(), Residency::RAM)
     }
 }
 
 impl<'executor> Arena<'executor> {
-    /// Makes an arena for the calls of `executor`: [`Residency::Ram`] for a CPU or NVMe one, and
-    /// either side of a GPU one, whose calls alone it serves. [`Residency::Vram`] of a host
+    /// Makes an arena for the calls of `executor`: [`Residency::RAM`] for a CPU or NVMe one, and
+    /// either side of a GPU one, whose calls alone it serves. [`Residency::VRAM`] of a host
     /// executor is refused with [`Status::Device`].
     pub fn new_in(executor: &'executor Executor, residency: Residency) -> Result<Self> {
         Arena::made_by(executor, residency)
@@ -2351,7 +2379,10 @@ impl<'executor> Arena<'executor> {
         let mut arena = Arena {
             handle: ptr::null_mut(),
             device_type: 0,
-            vram_executor: if executor.drives_gpus { executor.handle } else { ptr::null_mut() },
+            vram_executor: match executor.residency() {
+                Residency::VRAM => executor.handle,
+                _ => ptr::null_mut(),
+            },
             executor: PhantomData,
         };
         let mut outcome = usearch_outcome_t::default();
@@ -2378,12 +2409,12 @@ impl<'executor> Arena<'executor> {
         }
     }
 
-    /// The residency the arena was made with, [`Residency::Ram`] or [`Residency::Vram`].
+    /// The residency the arena was made with, [`Residency::RAM`] or [`Residency::VRAM`].
     pub fn residency(&self) -> Residency {
-        if unsafe { usearch_arena_residency(self.handle) } == Residency::Vram as usearch_residency_t {
-            Residency::Vram
+        if unsafe { usearch_arena_residency(self.handle) } == Residency::VRAM as usearch_residency_t {
+            Residency::VRAM
         } else {
-            Residency::Ram
+            Residency::RAM
         }
     }
 
@@ -2414,9 +2445,9 @@ pub enum GPUVendor {
     /// A vendor this build does not know.
     Unknown = 0,
     /// NVIDIA, through the CUDA driver.
-    Nvidia = 1,
+    NVIDIA = 1,
     /// AMD, through the HIP runtime.
-    Amd = 2,
+    AMD = 2,
     /// Apple, through Metal.
     Apple = 3,
 }
@@ -2425,8 +2456,8 @@ impl GPUVendor {
     /// Reads a vendor this build does not know as unknown.
     fn from_raw(value: usearch_gpu_vendor_t) -> Self {
         match value {
-            1 => GPUVendor::Nvidia,
-            2 => GPUVendor::Amd,
+            1 => GPUVendor::NVIDIA,
+            2 => GPUVendor::AMD,
             3 => GPUVendor::Apple,
             _ => GPUVendor::Unknown,
         }
@@ -2611,7 +2642,7 @@ impl Completion for Blocking {
         // Safety: the arguments point into `verb` and `outcome`, which stay in place until the call
         // returns, and a blocking call is final on return.
         unsafe { Verb::call(&mut arguments) };
-        verb.finish(check(outcome))
+        verb.finish(check(outcome)).0
     }
 }
 
@@ -2635,7 +2666,7 @@ impl Completion for Deferring {
 
 impl Accepts<Vec<Key>> for Deferring {}
 impl<const COUNT: usize> Accepts<[Key; COUNT]> for Deferring {}
-impl<Value, Alloc: Allocator> Accepts<Matrix<Value, Alloc>> for Deferring where Value: StorageElement {}
+impl<Value, Alloc: Allocator + 'static> Accepts<Matrix<Value, Alloc>> for Deferring where Value: StorageElement {}
 impl<Value, Alloc> Accepts<MatrixView<'static, Value, Alloc>> for Deferring {}
 impl Accepts<PathBuf> for Deferring {}
 impl Accepts<String> for Deferring {}
@@ -2671,11 +2702,28 @@ struct Call<Verb: Calling> {
 /// use usearch::*;
 /// # fn main() -> Result<()> {
 /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
-/// let executor = Executor::for_ram(&[], None, 0, 0)?;
-/// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+/// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 /// let slab = vec![0.0f32, 1.0];
 /// let call = index.deferred(&executor).search(rows(&slab, 2)?, 1, &mut arena)?;
 /// call.wait()?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Nor one through the allocator of a matrix it owns, as page-locked memory borrows its stream:
+///
+/// ```compile_fail,E0597
+/// use numkong::{Matrix, Stream, capabilities::{Metal, PinnedAllocator}};
+/// use usearch::*;
+/// # fn main() -> Result<()> {
+/// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+/// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
+/// let stream = Stream::<Metal>::new(0).unwrap();
+/// let pinned = PinnedAllocator::new(&stream).unwrap();
+/// let queries = Matrix::<f32, _>::zeros_in(&[1, 2], pinned).unwrap();
+/// index.deferred(&executor).search(queries, 1, &mut arena)?.wait()?;
 /// # Ok(())
 /// # }
 /// ```
@@ -2687,8 +2735,8 @@ struct Call<Verb: Calling> {
 /// # fn main() -> Result<()> {
 /// static SLAB: [f32; 2] = [0.0, 1.0];
 /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
-/// let executor = Executor::for_ram(&[], None, 0, 0)?;
-/// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+/// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 /// let first = index.deferred(&executor).search(rows(&SLAB, 2)?, 1, &mut arena)?;
 /// let second = index.deferred(&executor).search(rows(&SLAB, 2)?, 1, &mut arena)?;
 /// first.wait()?;
@@ -2711,7 +2759,7 @@ pub struct Deferred<'index, Verb: Calling> {
 // reaches the call.
 unsafe impl<Verb: Calling + Send> Send for Deferred<'_, Verb> {}
 
-impl<Verb: Calling> Deferred<'_, Verb> {
+impl<'index, Verb: Calling> Deferred<'index, Verb> {
     fn new(verb: Verb) -> Self {
         Deferred {
             call: UnsafeCell::new(Call {
@@ -2743,54 +2791,49 @@ impl<Verb: Calling> Deferred<'_, Verb> {
         }
     }
 
-    /// Takes the verb back from a final call, which the library touches no more, beside its status.
-    fn answered(self: Pin<&mut Self>) -> (Result<()>, Verb) {
+    /// Hands back the output of a final call, which the library touches no more, beside its inputs.
+    fn finish(self: Pin<&mut Self>) -> (Result<Verb::Output>, Verb::Inputs) {
         // Safety: the call is final, so nothing reads the verb once it moves out.
         let this = unsafe { self.get_unchecked_mut() };
         this.stage = Stage::Answered;
-        let call = this.call.get();
-        unsafe { (check(ptr::read(ptr::addr_of!((*call).outcome))), ManuallyDrop::take(&mut (*call).verb)) }
+        let status = check(unsafe { ptr::read(this.outcome()) });
+        unsafe { ManuallyDrop::take(&mut (*this.call.get()).verb) }.finish(status)
+    }
+
+    /// Submits the call on the first poll, then reads its status word; a call not yet final asks to
+    /// be polled again, since the library has no wake-up.
+    fn answer(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<(Result<Verb::Output>, Verb::Inputs)> {
+        assert!(self.stage != Stage::Answered, "the call already handed its inputs back");
+        if self.stage == Stage::Unsubmitted {
+            self.as_mut().submit();
+        }
+        // Safety: the outcome lives in the pinned call.
+        if unsafe { usearch_outcome_status(self.outcome()) } == usearch_status_deferred_k {
+            context.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(self.finish())
     }
 
     /// Submits the call, then blocks until it is final and hands back what it produced.
     pub fn wait(self) -> Result<Verb::Output> {
-        let mut this = pin!(self);
-        this.as_mut().submit();
-        unsafe { usearch_outcome_wait(this.outcome()) };
-        let (status, verb) = this.answered();
-        verb.finish(status)
+        self.with_inputs().wait().0
     }
-}
 
-impl<Verb: Submitting> Deferred<'_, Verb> {
-    /// Submits the call, then blocks until it is final and hands back what it produced beside the
-    /// inputs it owned, like a plan a stop left live.
-    pub fn wait_with_inputs(self) -> (Result<Verb::Output>, Verb::Inputs) {
-        let mut this = pin!(self);
-        this.as_mut().submit();
-        unsafe { usearch_outcome_wait(this.outcome()) };
-        let (status, verb) = this.answered();
-        verb.finish_with_inputs(status)
+    /// Hands the inputs the call owns back beside its answer, whether it succeeds or is refused.
+    pub fn with_inputs(self) -> WithInputs<'index, Verb> {
+        WithInputs(self)
     }
 }
 
 impl<Verb: Calling> Future for Deferred<'_, Verb> {
     type Output = Result<Verb::Output>;
 
-    /// Submits the call on the first poll, then reads its status word; a call not yet final asks to
-    /// be polled again, since the library has no wake-up.
-    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.stage {
-            Stage::Answered => return Poll::Ready(Err(fail(Status::InvalidArgument, "the call was already awaited"))),
-            Stage::Unsubmitted => self.as_mut().submit(),
-            Stage::Submitted => {}
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.stage == Stage::Answered {
+            return Poll::Ready(Err(fail(Status::InvalidArgument, "the call was already awaited")));
         }
-        if unsafe { usearch_outcome_status(self.outcome()) } == usearch_status_deferred_k {
-            context.waker().wake_by_ref();
-            return Poll::Pending;
-        }
-        let (status, verb) = self.answered();
-        Poll::Ready(verb.finish(status))
+        self.answer(context).map(|(output, _)| output)
     }
 }
 
@@ -2805,6 +2848,49 @@ impl<Verb: Calling> Drop for Deferred<'_, Verb> {
         }
         // Safety: the call is final or was never submitted, so the library reads the verb no more.
         unsafe { ManuallyDrop::drop(&mut (*self.call.get()).verb) };
+    }
+}
+
+impl<Verb: Calling> fmt::Debug for Deferred<'_, Verb> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Deferred({:?})", self.stage)
+    }
+}
+
+/// A [`Deferred`] that answers its output beside the inputs it owned, in argument order, so a
+/// refused call loses no buffer and an accepted one frees its own for the next.
+///
+/// It is the [`Future`] of that pair, and [`WithInputs::wait`] blocks for it instead. Polling it
+/// again once it answered panics, as the inputs are gone.
+///
+/// Rust-only.
+#[must_use = "a deferred call runs only once awaited or waited on"]
+pub struct WithInputs<'index, Verb: Calling>(Deferred<'index, Verb>);
+
+impl<Verb: Calling> WithInputs<'_, Verb> {
+    /// Submits the call, then blocks until it is final and hands back what it produced beside the
+    /// inputs it owned.
+    pub fn wait(self) -> (Result<Verb::Output>, Verb::Inputs) {
+        let mut this = pin!(self.0);
+        this.as_mut().submit();
+        // Safety: the outcome lives in the pinned call.
+        unsafe { usearch_outcome_wait(this.outcome()) };
+        this.finish()
+    }
+}
+
+impl<Verb: Calling> Future for WithInputs<'_, Verb> {
+    type Output = (Result<Verb::Output>, Verb::Inputs);
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        // Safety: the call is pinned wherever its one owner is, and never moves out of it.
+        unsafe { self.map_unchecked_mut(|this| &mut this.0) }.answer(context)
+    }
+}
+
+impl<Verb: Calling> fmt::Debug for WithInputs<'_, Verb> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "WithInputs({:?})", self.0.stage)
     }
 }
 
@@ -2827,7 +2913,7 @@ mod tests {
         let count = gpu_devices(&mut devices).unwrap();
         for (position, device) in devices.iter().take(count).enumerate() {
             let runtime = match device.vendor() {
-                GPUVendor::Amd => "rocm",
+                GPUVendor::AMD => "rocm",
                 GPUVendor::Apple => "metal",
                 _ => "cuda",
             };
@@ -2874,7 +2960,7 @@ mod tests {
         assert_eq!(CPUClass::Monoversioned.to_string(), "monoversioned");
         assert_eq!(CPUClass::IBMPower10.to_string(), "ibm-power10");
         assert_eq!(GPUClass::AppleMetal10.to_string(), "apple-metal10");
-        assert_eq!(NVMeClass::LinuxUringPassthrough.to_string(), "linux-uring-passthrough");
+        assert_eq!(NVMEClass::LinuxUringPassthrough.to_string(), "linux-uring-passthrough");
     }
 
     #[test]
@@ -2936,7 +3022,7 @@ mod tests {
         assert_eq!("invalid-argument".parse(), Ok(Status::InvalidArgument));
         assert_eq!(Mood::Spinning.to_string(), "spinning");
         assert_eq!("parked".parse(), Ok(Mood::Parked));
-        assert_eq!(Residency::Vram.to_string(), "vram");
+        assert_eq!(Residency::VRAM.to_string(), "vram");
         assert_eq!(Traversal::Scan.to_string(), "scan");
         assert_eq!("walk".parse(), Ok(Traversal::Walk));
         for code in 0..=11 {
@@ -2994,20 +3080,31 @@ mod tests {
     /// An arena lives where the executor that made it computes.
     #[test]
     fn arenas_live_where_their_executor_computes() {
-        assert_eq!(Arena::new().unwrap().residency(), Residency::Ram);
+        assert_eq!(Arena::new().unwrap().residency(), Residency::RAM);
 
-        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
-        assert_eq!(Arena::new_in(&executor, Residency::Ram).unwrap().residency(), Residency::Ram);
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: 1, ..ExecutorForRAMConfig::default() }).unwrap();
+        assert_eq!((executor.residency(), Executor::default().residency()), (Residency::RAM, Residency::RAM));
+        assert_eq!(Arena::new_in(&executor, Residency::RAM).unwrap().residency(), Residency::RAM);
 
-        assert_eq!(Arena::new_in(&executor, Residency::Vram).unwrap_err().status, Status::Device);
-        assert_eq!(Arena::new_in(&executor, Residency::Nvme).unwrap_err().status, Status::InvalidArgument);
+        assert_eq!(Arena::new_in(&executor, Residency::VRAM).unwrap_err().status, Status::Device);
+        assert_eq!(Arena::new_in(&executor, Residency::NVME).unwrap_err().status, Status::InvalidArgument);
+    }
+
+    /// Two devices with one stream between them are refused before either is opened.
+    #[test]
+    fn adopted_streams_match_their_devices() {
+        let config = ExecutorForVRAMConfig { devices: &[0, 1], ..ExecutorForVRAMConfig::default() };
+        let refused = unsafe { Executor::for_vram_adopting(config, &[ptr::null_mut()]) }.unwrap_err();
+        assert_eq!(refused.status, Status::ShapeMismatch);
     }
 
     /// A GPU executor's outputs land on the side its arena names: read here from page-locked
     /// memory, or taken from device memory by the next GPU call of that executor.
     #[test]
     fn gpu_arenas_live_where_their_residency_says() {
-        let Ok(gpu) = Executor::for_vram(&[0], None, 0) else {
+        let Ok(gpu) = Executor::for_vram(ExecutorForVRAMConfig { devices: &[0], ..ExecutorForVRAMConfig::default() })
+        else {
             return skipped("no GPU device");
         };
         let options = crate::DenseOptions { dimensions: 2, ..crate::DenseOptions::default() };
@@ -3018,17 +3115,19 @@ mod tests {
         let keys = [Key::from(7u64), Key::from(8u64)];
         index.on(&gpu).reserve(2).unwrap();
         index.on(&gpu).insert(&keys, &rows(&slab, 2).unwrap()).unwrap();
+        assert_eq!(gpu.residency(), Residency::VRAM);
         let mut devices = [GPUDevice::default()];
         gpu_devices(&mut devices).unwrap();
         let vendor = devices[0].vendor();
-        let stranger = Executor::for_vram(&[0], None, 0).unwrap();
-        for residency in [Residency::Ram, Residency::Vram] {
+        let stranger =
+            Executor::for_vram(ExecutorForVRAMConfig { devices: &[0], ..ExecutorForVRAMConfig::default() }).unwrap();
+        for residency in [Residency::RAM, Residency::VRAM] {
             let mut arena = Arena::new_in(&gpu, residency).unwrap();
             let refused = index.on(&stranger).search(&rows(&slab, 2).unwrap(), 1, &mut arena).err().unwrap();
             assert_eq!(refused.status, Status::Device, "only the executor that made the arena may fill it");
             assert_eq!(arena.residency(), residency);
             let matches = index.on(&gpu).search(&rows(&slab, 2).unwrap(), 1, &mut arena).unwrap();
-            match residency == Residency::Ram || vendor == GPUVendor::Apple {
+            match residency == Residency::RAM || vendor == GPUVendor::Apple {
                 true => assert_eq!(matches.query(1).unwrap().keys, &keys[1..]),
                 false => assert_eq!(matches.query(1).unwrap_err().status, Status::Device),
             }
@@ -3038,7 +3137,12 @@ mod tests {
     /// An NVMe executor opens the engine it names, and blocking reads open everywhere.
     #[test]
     fn nvme_executors_open_the_named_engine() {
-        Executor::for_nvme(&[] as &[&Path], None, 1, Some(NVMeClass::Posix), &[], 0).unwrap();
+        Executor::for_nvme(ExecutorForNVMEConfig {
+            threads: 1,
+            nvme_class: Some(NVMEClass::Posix),
+            ..ExecutorForNVMEConfig::default()
+        })
+        .unwrap();
     }
 
     /// Host reads refuse memory only a device reads, and pass every other.
@@ -3066,7 +3170,7 @@ mod tests {
             Status::UnsupportedLayout,
             Status::UnknownKind,
             Status::ReadOnly,
-            Status::Io,
+            Status::IO,
             Status::Device,
             Status::Malformed,
             Status::Internal,

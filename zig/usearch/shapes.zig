@@ -983,7 +983,7 @@ pub const ShapesIndex = extern struct {
     /// be deinitialized first. Calls `usearch_shapes_free`.
     pub fn deinit(self: *ShapesIndex) void {
         usearch_shapes_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 
     /// Reserves room for a total number of entries, the current size included, and for `points`
@@ -1495,7 +1495,7 @@ pub const ShapesCursor = struct {
     /// Calls `usearch_shapes_cursor_free`.
     pub fn deinit(self: *ShapesCursor) void {
         usearch_shapes_cursor_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 };
 

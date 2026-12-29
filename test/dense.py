@@ -229,13 +229,19 @@ def test_nvme_executor_takes_an_nvme_class():
 
 
 def test_executor_closes_with_its_block(seed: int):
-    """Leaving a `with` block waits for the executor's calls and closes it, so a later receiver is refused."""
+    """Leaving a `with` block waits for the executor's calls and closes it, so a later call naming it is refused."""
     index, _ = build_index(8, 8, Executor.for_ram(threads=1), seed=seed)
     with Executor.for_ram(threads=1) as pool:
         assert index.on(pool).count(0) == 1
     pool.close()
     with pytest.raises(UninitializedError):
-        index.on(pool)
+        index.on(pool).count(0)
+    refused = index.deferred(pool).count(0)
+    with pytest.raises(UninitializedError):
+        refused.wait()
+    with pytest.raises(UninitializedError):
+        pool.drain()
+    assert pool.residency is Residency.RAM
 
 
 def test_closing_an_index_refuses_it_and_its_cursors(seed: int):
@@ -345,6 +351,7 @@ def test_gpu_results_land_where_their_arena_lives(seed: int):
     index.on(executor).insert(np.arange(64), vectors)
     pinned = Arena(executor, residency=Residency.RAM)
     assert pinned.residency is Residency.RAM
+    assert executor.residency is Residency.VRAM
     with pytest.raises(DeviceError):
         index.on(Executor.for_vram(devices=[0])).search(vectors[:4], 1, pinned)
     landed = index.on(executor).search(vectors[:4], 1, pinned)
@@ -395,6 +402,63 @@ def test_closed_arenas_refuse_every_read(executor, seed: int):
         with pytest.raises(UninitializedError) as refused:
             read()
         assert str(refused.value) == "UNINITIALIZED: the arena is closed"
+
+
+def test_closing_an_arena_under_a_view_is_refused(executor, seed: int):
+    """Closing raises while a view of a result is alive, leaving the arena serving calls, and works once it is gone."""
+    index, vectors = build_index(4, 8, executor, seed=seed)
+    with Arena() as arena:
+        view = np.asarray(index.get(0, arena))
+        kept = view.copy()
+        with pytest.raises(BufferError) as refused:
+            arena.close()
+        assert refused.value.status is Status.CONTENDED
+        assert np.array_equal(view, kept)
+        del view
+        assert len(index.search(vectors[:1], 1, arena)) == 1
+    with pytest.raises(UninitializedError):
+        index.get(0, arena)
+
+
+@pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
+def test_a_refused_close_keeps_the_arenas_executor():
+    """An arena whose close was refused still refuses the calls of another GPU executor."""
+    executor, other = Executor.for_vram(devices=[0]), Executor.for_vram(devices=[0])
+    index = DenseIndex.init_vram(dimensions=16, devices=[0])
+    index.on(executor).insert(np.arange(4), np.eye(4, 16, dtype=np.float32))
+    arena = Arena(executor, residency=Residency.RAM)
+    view = memoryview(index.on(executor).get(0, arena))
+    with pytest.raises(ContendedError):
+        arena.close()
+    view.release()
+    with pytest.raises(DeviceError):
+        index.on(other).get(0, arena)
+    assert len(index.on(executor).get(0, arena)) == 1
+
+
+@pytest.mark.skipif(
+    not any(device.vendor == GPUVendor.NVIDIA and device.gpu_class for device in usearch.gpu_devices),
+    reason="no NVIDIA GPU device",
+)
+@pytest.mark.parametrize("stream", [None, 1])
+def test_an_unordered_dropped_export_keeps_its_arena(unraisable, stream: int | None):
+    """A tensor dropped after its executor closed cannot be ordered, so the arena stays allocated and says so."""
+    executor = Executor.for_vram(devices=["cuda:0"])
+    index = DenseIndex.init_vram(dimensions=16, devices=["cuda:0"])
+    index.on(executor).insert(np.arange(4), np.eye(4, 16, dtype=np.float32))
+    arena = Arena(executor, residency=Residency.VRAM)
+    rows = index.on(executor).get(0, arena)
+    with pytest.raises(ValueError):
+        rows.__dlpack__(stream=2)
+    capsule = rows.__dlpack__(stream=stream)
+    del rows
+    executor.close()
+    del capsule
+    with pytest.raises(UninitializedError):
+        arena.close()
+    assert not unraisable
+    del arena
+    assert [report.exc_type for report in unraisable] == [UninitializedError]
 
 
 @pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
@@ -623,7 +687,7 @@ def test_closing_an_executor_stops_its_verbs_and_keeps_results(seed: int):
     assert pool.__exit__(KeyError, KeyError(1), None) is None
     assert int(matches[0][0].key) == 0
     with pytest.raises(UninitializedError):
-        index.on(pool)
+        index.on(pool).count(0)
 
 
 def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(executor, seed: int):
@@ -729,6 +793,33 @@ def test_awaiting_leaves_the_loop_a_turn_per_poll(seed: int):
     turns, matches = asyncio.run(main())
     assert turns > 8, "the awaiting coroutine never blocked the loop"
     assert int(matches[0][0].key) == 0
+
+
+def test_a_cancelled_await_logs_nothing(seed: int):
+    """Cancelling an `await` leaves its turn of the loop resolved, which the loop must not hear about."""
+    index, vectors = build_index(16, 8, Executor.for_ram(threads=1), seed=seed)
+    pool = Executor.for_ram(threads=2)
+    released = Event()
+    reports: list[dict[str, object]] = []
+
+    async def main() -> None:
+        asyncio.get_running_loop().set_exception_handler(lambda loop, report: reports.append(report))
+        call = index.deferred(pool).search(
+            vectors[:1], 1, Arena(pool, residency=Residency.RAM), predicate=lambda key: released.wait(10)
+        )
+        for turns in (1, 2):  # one of them cancels before the poll's turn resolves
+            awaiting = asyncio.ensure_future(call)
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            awaiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await awaiting
+            await asyncio.sleep(0)
+        released.set()
+        call.wait()
+
+    asyncio.run(main())
+    assert not reports
 
 
 def test_polling_alone_finishes_a_deferred_call(executor, seed: int):

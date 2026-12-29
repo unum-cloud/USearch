@@ -389,7 +389,7 @@ public struct RowsView: @unchecked Sendable {
     public init<Element: ScalarValue>(_ matrix: MatrixView<Element>) { self.init(matrix, owner: nil) }
 
     /// Views the rows of a NumKong tensor, keeping it alive as long as the view is.
-    public init<Element: ScalarValue>(_ tensor: Tensor<Element>) { self.init(tensor.view(), owner: tensor) }
+    public init<Element: ScalarValue>(_ tensor: Tensor<Element>) { self.init(tensor.view, owner: tensor) }
 
     private init<Element: ScalarValue>(_ matrix: MatrixView<Element>, owner: AnyObject?) {
         data = UnsafeRawPointer(matrix.baseAddress)
@@ -1081,14 +1081,12 @@ public final class Executor: @unchecked Sendable {
     /// The native handle, released by `deinit`. Immutable for the object's whole life, so the
     /// engine's own synchronization is the only thing sharing this across threads relies on.
     let raw: usearch_executor_t
-    /// Whether it drives GPUs, so that its arenas serve its calls alone.
-    let drivesGPUs: Bool
+    /// Where its calls compute: `vram` when it drives GPUs, whose arenas serve only its own calls,
+    /// else `ram`. Calls `usearch_executor_residency`.
+    public var residency: Residency { Residency(raw: usearch_executor_residency(raw)) }
 
     /// Adopts a handle a factory below spawned.
-    private init(raw: usearch_executor_t, drivesGPUs: Bool = false) {
-        self.raw = raw
-        self.drivesGPUs = drivesGPUs
-    }
+    private init(raw: usearch_executor_t) { self.raw = raw }
 
     /// Creates an executor of host threads for RAM-resident indexes, interleaved across the compute
     /// domains local to `memoryDomains` - the very list the indexes were initialized with.
@@ -1193,7 +1191,7 @@ public final class Executor: @unchecked Sendable {
             }
         }
         try callState.wait()
-        return Executor(raw: try created(executor), drivesGPUs: true)
+        return Executor(raw: try created(executor))
     }
 
     /// Every arena made with it holds it, so ARC frees it after them.
@@ -1202,7 +1200,7 @@ public final class Executor: @unchecked Sendable {
     /// Waits out the calls holding the executor and its devices' work, then releases its threads,
     /// devices and scratch at once, or once the last arena it made is freed, so every later call on
     /// it throws `.uninitialized`; closing again does nothing, and `deinit` frees the small handle
-    /// left.
+    /// left. Never call it from a callback of a call holding the executor.
     public func close() { usearch_executor_close(raw) }
 
     /// Waits until no call holds this executor, then adopts `mood` until the next call; a failure
@@ -1343,10 +1341,7 @@ public final class Arena {
     /// The native handle, released by `deinit`.
     let raw: usearch_arena_t
     /// The executor that made it, held so the arena is freed first, as the engine insists.
-    private var executor: Executor?
-    /// The same executor when it drives a GPU, whose calls alone the arena serves until its close;
-    /// nil otherwise.
-    private var vramExecutor: Executor?
+    private let executor: Executor?
     /// Arrow's device type of the outputs; the host may not read CUDA's and ROCm's.
     let deviceType: Int32
 
@@ -1373,12 +1368,17 @@ public final class Arena {
         usearch_arena_export_device(raw, &deviceType, &deviceID)
         self.deviceType = deviceType
         self.executor = executor
-        vramExecutor = executor?.drivesGPUs == true ? executor : nil
     }
 
-    /// Refuses with `.device` a call on `executor` when another one's GPU stream fills the arena.
+    /// Refuses a call on `executor` when another one's GPU stream fills the arena: with
+    /// `.uninitialized` once the arena is closed, else `.device`.
     func serves(_ executor: Executor?) throws(USearchError) {
-        guard vramExecutor == nil || vramExecutor === executor else {
+        guard self.executor?.residency != .vram || self.executor === executor else {
+            let opened = Status(raw: usearch_arena_export_open(raw))
+            if opened == .success { usearch_arena_export_close(raw) }
+            guard opened != .uninitialized else {
+                throw USearchError(status: opened, message: "the arena is closed")
+            }
             throw USearchError(status: .device, message: "the arena serves another executor's calls")
         }
     }
@@ -1389,13 +1389,16 @@ public final class Arena {
 
     /// Waits out the calls writing the arena, then releases its memory at once, so every later call
     /// naming it throws `.uninitialized`; closing again does nothing, and `deinit` frees the small
-    /// handle left. Throws `.device`, the arena closed all the same, when page-locked memory could
-    /// not be freed.
+    /// handle left. Throws `.contended` while a view of the arena is being read, leaving the arena
+    /// usable, and `.device`, the arena closed all the same, when some memory could not be freed
+    /// and stays allocated. Never call it from a callback of a call naming the arena.
     public func close() throws(USearchError) {
         let released = Status(raw: usearch_arena_close(raw))
-        vramExecutor = nil
+        guard released != .contended else {
+            throw USearchError(status: released, message: "a view of the arena is still open")
+        }
         guard released == .success else {
-            throw USearchError(status: released, message: "the arena's page-locked memory could not be freed")
+            throw USearchError(status: released, message: "the arena's memory could not be freed and stays allocated")
         }
     }
 

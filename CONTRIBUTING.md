@@ -335,7 +335,7 @@ One word names one concept in every U* library, and no word hands a thing over: 
 - An executor owns its streams, opened or adopted at creation, one per device; a call without one uses the null legacy stream or is refused, and no second origin sits beside the owner.
 - An engine creates, synchronizes and frees its own CUDA, HIP and Metal streams and allocates its own device and pinned memory; NumKong and StringZilla only provide kernels, which may still take an `nk_stream_t` or `sz_stream_t` handle.
 - Every arena is freed before its executor; a binding enforces the order by lifetime where its language can and documents it otherwise, never by reference counts.
-- A step by bytes goes through `usearch_advance_bytes_` or `usearch_advance_bytes_const_`, and through their `_metal_` twins in MSL, never through a cast of the sum.
+- A step by bytes goes through `advance_bytes<value_type_>` in the engine and in MSL, and through the binding's own helper in C, such as `usearch_py_advance_bytes_` and `usearch_py_advance_bytes_const_`, never through a cast of the sum.
 - A C struct change lands with every binding that lays the struct out by hand, checked field by field in review.
 - Tests never restate a struct's layout that the compiler already pins, so no binding asserts a mirror's size or offsets.
 - A handler the engine may call from several threads at once is safe to call concurrently in every binding: predicates and terrain callbacks.

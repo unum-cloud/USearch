@@ -960,7 +960,7 @@ public sealed unsafe class ShapesCursor : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference cursor = HandleReference.Of(this._handle, "cursor");
-        using HandleReference passed = Arena.Reference(arena, executor);
+        using HandleReference passed = Arena.Reference(arena, executor, out ulong generation);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         nuint written = 0;
         NativeOutcome outcome = default;
@@ -974,7 +974,7 @@ public sealed unsafe class ShapesCursor : IDisposable
         };
         usearch_shapes_cursor_next(&arguments);
         outcome.ThrowIfFailed();
-        return new DenseBatch(keys, linked, links, (int)written, arena.Device);
+        return new DenseBatch(keys, linked, links, (int)written, new Stamp(arena, generation));
     }
 
     /// <summary>Releases the cursor, then the index it kept alive. Calls
@@ -1113,7 +1113,7 @@ internal unsafe struct ShapesGetCall(CallHandles handles, Key key, Arena arena, 
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeShapesGet arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1128,7 +1128,8 @@ internal unsafe struct ShapesGetCall(CallHandles handles, Key key, Arena arena, 
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new TapeEntries(*(NativeTapeView*)outputs->View, (int)outputs->Written, 3, arena.Device);
+        this.Result = new TapeEntries(
+            *(NativeTapeView*)outputs->View, (int)outputs->Written, 3, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -1300,7 +1301,7 @@ internal unsafe struct ShapesSearchCall<TScalar>(
         this._offsets = queries.PinOffsets();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeShapesSearch arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1325,7 +1326,8 @@ internal unsafe struct ShapesSearchCall<TScalar>(
     {
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
-        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Count, arena.Device);
+        this.Result = new Matches(
+            *(NativeMatchesView*)outputs->View, queries.Count, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -1462,7 +1464,7 @@ internal unsafe struct ShapesSampleCall(CallHandles handles, int wanted, Arena a
         this._focus = focus.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeShapesSample arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1499,7 +1501,7 @@ internal unsafe struct ShapesSampleCall(CallHandles handles, int wanted, Arena a
         config.Stats?.Adopt(reports->Stats);
         this.Result = new Sample(
             reports->Keys, reports->EntryOrdinals, *(NativeMatchesView*)outputs->View, reports->Coordinates,
-            (int)outputs->Written, arena.Device);
+            (int)outputs->Written, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -1544,7 +1546,7 @@ internal unsafe struct ShapesSaveBufferCall(CallHandles handles, Arena arena, Pr
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeShapesSaveBuffer arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1559,7 +1561,7 @@ internal unsafe struct ShapesSaveBufferCall(CallHandles handles, Arena arena, Pr
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Device);
+        this.Result = new Monolith(*(NativeBytesView*)outputs->View, new Stamp(arena, outputs->Generation));
     }
 }
 

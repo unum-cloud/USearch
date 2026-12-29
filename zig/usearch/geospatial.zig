@@ -1100,7 +1100,7 @@ pub const GeospatialIndex = extern struct {
     /// be deinitialized first. Calls `usearch_geospatial_free`.
     pub fn deinit(self: *GeospatialIndex) void {
         usearch_geospatial_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 
     /// Reserves room for a total number of entries, the current size included.
@@ -1700,7 +1700,7 @@ pub const GeospatialCursor = struct {
     /// Calls `usearch_geospatial_cursor_free`.
     pub fn deinit(self: *GeospatialCursor) void {
         usearch_geospatial_cursor_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 };
 

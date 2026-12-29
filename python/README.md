@@ -390,7 +390,7 @@ Listing opens every GPU, while an executor or an index on a named one, such as `
 `memory_domains` are the NUMA nodes the threads stay local to, and `for_nvme` opens one submission ring per worker.
 The index and its receivers never change after they are made, so threads share them freely, and the extension declares `Py_MOD_GIL_NOT_USED` for free-threaded builds.
 Callbacks of a call on a pool run on the pool's threads under the GIL.
-`close()` or the end of a `with` block closes an executor: receivers naming it refuse calls afterwards with `UninitializedError`, while its threads or streams are freed only once the last arena, result and receiver holding it is gone, so results stay readable.
+`close()` or the end of a `with` block closes an executor: receivers naming it refuse calls afterwards with `UninitializedError`, while its threads or streams are freed at once, or with the last arena made on it, so results stay readable.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas
@@ -411,6 +411,7 @@ for key, _ in matches[0]:
 
 A result must be copied, with `np.array(...)`, or dropped before the next call on its arena.
 A result of an earlier call raises `ValueError` once read, and while a view of one is exported, such as a `memoryview`, a NumPy array, a DLPack tensor, an Arrow array or a read `__cuda_array_interface__`, the next call raises `ContendedError`, which is also a `BufferError`.
+`arena.close()`, which leaving `with Arena() as arena:` calls, frees the memory at once, and raises `ContendedError` too while such a view is alive.
 Every view exports `__dlpack__`, so `torch.from_dlpack(vectors)` takes it in place, and VRAM views also export `__cuda_array_interface__`.
 Results in RAM name the CPU as their DLPack and Arrow device, `(1, 0)` in DLPack, even in the page-locked memory of a GPU executor.
 `arena.residency` says where it lives: over CUDA or ROCm device memory the buffer protocol raises `BufferError`, and the accessors that read on the host, such as `matches[0]`, raise `DeviceError`.
@@ -445,7 +446,7 @@ except usearch.Error as error:
 - `OVERFLOW` → `CapacityOverflowError`, an `OverflowError`
 - `UNINITIALIZED` → `UninitializedError`
 - `CONFIG_MISMATCH` → `ConfigMismatchError`, a `ValueError`
-- `CONTENDED` → `ContendedError`
+- `CONTENDED` → `ContendedError`, a `BufferError`
 - `CANCELLED` → `CancelledError`
 - `UNSUPPORTED` → `UnsupportedError`, a `NotImplementedError`
 - `INVALID_ARGUMENT` → `InvalidArgumentError`, a `ValueError`

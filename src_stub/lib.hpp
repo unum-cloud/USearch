@@ -168,6 +168,15 @@ inline void propagate_error(usearch_status_t status, usearch_outcome_t* outcome,
     serial_atomic_ref<usearch_status_t>(outcome->status).store(status, std::memory_order_release);
 }
 
+/** Lets go of @p arena if the call whose outcome is @p call holds it, so a call refused as
+ *  contended leaves the other call's hold alone. */
+inline void release_arena(usearch_arena_t arena, usearch_outcome_t const* call) noexcept {
+    if (arena)
+        serial_atomic_ref<usearch_outcome_t const*>(arena->holder)
+            // A plain exchange would drop the hold of the call that refused this one.
+            .compare_exchange_strong(call, nullptr, std::memory_order_release, std::memory_order_relaxed);
+}
+
 /**
  *  @brief A verb's outcome while it runs: deferred from construction, and published once at
  *      destruction with whatever its guards recorded - success when none did.
@@ -187,11 +196,7 @@ class deferred_outcome_t {
         propagate_deferred(published_);
     }
     ~deferred_outcome_t() noexcept {
-        // Only the holder lets go, so a call refused as contended leaves the other call's hold alone.
-        usearch_outcome_t const* holder = published_;
-        if (arena_)
-            serial_atomic_ref<usearch_outcome_t const*>(arena_->holder)
-                .compare_exchange_strong(holder, nullptr, std::memory_order_release, std::memory_order_relaxed);
+        release_arena(arena_, published_);
         propagate_error(recorded_.status, published_, recorded_.message);
     }
     deferred_outcome_t(deferred_outcome_t const&) = delete;
@@ -399,10 +404,10 @@ struct executor_t {
     util::u32_t closed = 0;
 };
 
-/** A call running on its caller's thread. */
+/** A call running on its caller's thread, holding its executor if it named one. */
 struct call_t {
 
-    /** The executor the call holds while it runs. */
+    /** The executor the call holds while it runs, null for a call without one. */
     executor_t const* held_executor;
 
     /** A copy of the arguments with a null executor, so running them goes straight to the verb's body. */
@@ -418,6 +423,9 @@ struct call_t {
  *  into @p outcome with @c usearch_status_contended_k while a running call holds its executor. */
 void run_holding(call_t call, usearch_outcome_t* outcome);
 
+/** Whether the call whose outcome is @p call is listed as running. */
+bool is_running(usearch_outcome_t const* call);
+
 /** Returns once no running call uses @p handle - what every wait and every free does first. */
 void wait_for_calls_using(void const* handle);
 
@@ -426,6 +434,8 @@ template <typename arguments_>
 concept a_call_naming_index = requires(arguments_ const& arguments) { *arguments.index; };
 template <typename arguments_>
 concept a_call_continuing_plans = requires(arguments_ const& arguments) { **arguments.plan; };
+template <typename arguments_>
+concept a_call_listing_indexes = requires(arguments_ const& arguments) { *arguments.sources, *arguments.targets; };
 template <typename arguments_>
 concept a_call_finishing_a_plan = requires(arguments_ const& arguments) { arguments.plan->opened_with; };
 
@@ -444,6 +454,14 @@ std::vector<void const*> handles_used_by(arguments_ const& arguments) {
     if constexpr (a_call_finishing_a_plan<arguments_>) add(arguments.plan);
     if constexpr (requires { arguments.stream; }) add(arguments.stream);
     if constexpr (requires { arguments.arena; }) add(arguments.arena);
+    // A live plan names the handles its lists did, so a call continuing it reads none
+    if constexpr (a_call_listing_indexes<arguments_>)
+        if (!arguments.plan || !*arguments.plan) {
+            if (arguments.sources)
+                handles.insert(handles.end(), arguments.sources, arguments.sources + arguments.sources_count);
+            if (arguments.targets)
+                handles.insert(handles.end(), arguments.targets, arguments.targets + arguments.targets_count);
+        }
     return handles;
 }
 
@@ -472,14 +490,14 @@ bool reject_completion(arguments_ const& arguments) {
         usearch_status_invalid_argument_k, "Unknown completion", arguments.outcome);
 }
 
-/** Every verb's first act. A call without an executor answers false and runs the verb's body in
- *  place. A call with one is copied without it, runs inline whatever its completion, as the
- *  stand-in's executor has no threads of its own, and answers true. */
+/** Every verb's first act. The call is copied without its executor, listed as running so a close
+ *  or free of a handle it names waits, and run inline whatever its completion, as the stand-in's
+ *  executor has no threads of its own. Answers false only inside that run, letting the body on. */
 template <auto verb_, typename arguments_>
 bool through_executor(arguments_* arguments) {
     if (reject_completion(*arguments)) return true;
     executor_t* const executor = arguments->executor;
-    if (!executor) return false;
+    if (!executor && is_running(arguments->outcome)) return false;
     arguments_ copy = *arguments;
     copy.executor = nullptr;
     call_t call {executor, copy, [](void* erased) { verb_(static_cast<arguments_*>(erased)); },
@@ -492,9 +510,7 @@ bool through_executor(arguments_* arguments) {
 template <auto body_, typename arguments_>
 void through_plan_executor(arguments_* arguments) {
     if (reject_completion(*arguments)) return;
-    executor_t* const executor = arguments->executor;
-    if (!executor) return body_(arguments);
-    call_t call {executor, *arguments, [](void* erased) { body_(static_cast<arguments_*>(erased)); },
+    call_t call {arguments->executor, *arguments, [](void* erased) { body_(static_cast<arguments_*>(erased)); },
                  handles_used_by(*arguments)};
     run_holding(std::move(call), arguments->outcome);
 }
@@ -505,18 +521,17 @@ void through_plan_executor(arguments_* arguments) {
  *  the final store. */
 inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
                                            std::initializer_list<void const*> inputs, usearch_outcome_t* outcome) {
-    if (reject_if(!arena || serial_atomic_ref<util::u32_t const> {arena->closed}.load(std::memory_order_seq_cst),
-                  usearch_status_uninitialized_k, "The arena is null or closed", outcome))
-        return nullptr;
-    if (reject_if(!hold_arena(arena, call), usearch_status_contended_k, "The arena serves another call", outcome))
-        return nullptr;
-    if (exported(arena)) {
-        usearch_outcome_t const* holder = call;
-        serial_atomic_ref<usearch_outcome_t const*>(arena->holder)
-            .compare_exchange_strong(holder, nullptr, std::memory_order_release, std::memory_order_relaxed);
-        return propagate_error(usearch_status_contended_k, outcome, "An export of the arena's outputs is open"),
+    if (reject_if(!arena, usearch_status_uninitialized_k, "The arena is null or closed", outcome)) return nullptr;
+    bool const holds = hold_arena(arena, call);
+    // Read after the hold, which a close keeps until the memory is gone
+    bool const closed = serial_atomic_ref<util::u32_t const> {arena->closed}.load(std::memory_order_seq_cst);
+    if (!holds)
+        return propagate_error(closed ? usearch_status_uninitialized_k : usearch_status_contended_k, outcome,
+                               closed ? "The arena is null or closed" : "The arena serves another call"),
                nullptr;
-    }
+    if (reject_if(closed, usearch_status_uninitialized_k, "The arena is null or closed", outcome) ||
+        reject_if(exported(arena), usearch_status_contended_k, "An export of the arena's outputs is open", outcome))
+        return release_arena(arena, call), nullptr;
     for (void const* input : inputs)
         if (reject_if(input && arena->memory.contains(input), usearch_status_invalid_argument_k,
                       "An input lies inside the arena it rewinds", outcome))

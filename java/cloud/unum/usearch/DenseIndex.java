@@ -13,6 +13,7 @@ import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.Reference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -1444,9 +1445,11 @@ public final class DenseIndex implements AutoCloseable {
                 MemorySegment offsets = null;
                 MemorySegment linkKeys = MemorySegment.NULL;
                 if (linked) {
-                    offsets = call.reach(
+                    MemorySegment ends = call.reach(
                             (MemorySegment) Library.KEYS_TAPE_OFFSETS.get(tape, 0L), (count + 1) * Long.BYTES);
-                    long total = count == 0 ? 0 : offsets.getAtIndex(ValueLayout.JAVA_LONG, count);
+                    long total =
+                            count == 0 ? 0 : call.stamp().read(() -> ends.getAtIndex(ValueLayout.JAVA_LONG, count));
+                    offsets = ends;
                     linkKeys = call.reach(
                             (MemorySegment) Library.KEYS_TAPE_KEYS.get(tape, 0L),
                             Types.Extents.product(total, Key.BYTES, "the links"));
@@ -2566,6 +2569,7 @@ public final class DenseIndex implements AutoCloseable {
     @Override
     public void close() {
         Library.release(CLOSE, handle.address());
+        Reference.reachabilityFence(this);
     }
 
     /** Renders the index as the handle it wraps. */

@@ -6,7 +6,10 @@
 
 package usearch
 
-import "unsafe"
+import (
+	"runtime"
+	"unsafe"
+)
 
 /*
 #cgo noescape usearch_keys_view_from_arrow
@@ -104,6 +107,7 @@ func TapeViewFromArrow(schema *ArrowSchema, array *ArrowArray) (Tape, error) {
 // KeysViewToArrow exports keys a call wrote into arena as one fixed_size_binary(16) column tagged
 // arrow.uuid, in place, valid until the arena's next call or close; release both outputs once read.
 func KeysViewToArrow(keys []Key, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	defer runtime.KeepAlive(arena)
 	outputs, err := arena.lower()
 	if err != nil {
 		return err
@@ -114,40 +118,40 @@ func KeysViewToArrow(keys []Key, arena *Arena, schema *ArrowSchema, array *Arrow
 
 // RowsViewToArrow exports the packed rows a call wrote into arena as one fixed_size_list column of
 // their scalar, or a fixed_size_binary one for U1x8Scalar, in place.
-func RowsViewToArrow(vectors DenseVectors, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	outputs, err := arena.lower()
-	if err != nil {
+func RowsViewToArrow(vectors DenseVectors, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := vectors.arena.hold(); err != nil {
 		return err
 	}
-	return arrowed(C.usearch_rows_view_to_arrow(vectors.raw, C.size_t(vectors.rows), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer vectors.arena.close()
+	return arrowed(C.usearch_rows_view_to_arrow(vectors.raw, C.size_t(vectors.rows), vectors.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
 // TapeViewToArrow exports the entries a call wrote into arena as one column in place: binary or
 // large binary for a sequence's bytes, and a list or large list of 3-element lists for points.
-func TapeViewToArrow(tape TapeView, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	outputs, err := arena.lower()
-	if err != nil {
+func TapeViewToArrow(tape TapeView, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := tape.arena.hold(); err != nil {
 		return err
 	}
-	return arrowed(C.usearch_tape_view_to_arrow(tape.raw, C.size_t(tape.written), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer tape.arena.close()
+	return arrowed(C.usearch_tape_view_to_arrow(tape.raw, C.size_t(tape.written), tape.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
 // KeysTapeViewToArrow exports the links a cursor pull wrote into arena as one large list of
 // arrow.uuid keys, in place; a batch from NextKeys carries none to export.
-func KeysTapeViewToArrow(batch DenseBatch, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	outputs, err := arena.lower()
-	if err != nil {
+func KeysTapeViewToArrow(batch DenseBatch, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := batch.arena.hold(); err != nil {
 		return err
 	}
-	return arrowed(C.usearch_keys_tape_view_to_arrow(batch.links, C.size_t(batch.written), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer batch.arena.close()
+	return arrowed(C.usearch_keys_tape_view_to_arrow(batch.links, C.size_t(batch.written), batch.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
 // MatchesTapeViewToArrow exports the ragged matches a call wrote into arena as one large list of
 // struct{key, distance}, in place.
-func MatchesTapeViewToArrow(matches MatchesTape, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	outputs, err := arena.lower()
-	if err != nil {
+func MatchesTapeViewToArrow(matches MatchesTape, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := matches.arena.hold(); err != nil {
 		return err
 	}
-	return arrowed(C.usearch_matches_tape_view_to_arrow(matches.raw, C.size_t(matches.queries), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer matches.arena.close()
+	return arrowed(C.usearch_matches_tape_view_to_arrow(matches.raw, C.size_t(matches.queries), matches.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }

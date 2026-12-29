@@ -106,6 +106,14 @@ static inline size_t usearch_py_divide_round_up_(size_t value, size_t divisor) {
     return value / divisor + (value % divisor != 0);
 }
 
+/** The address @p bytes past @p address, which every file here steps through by bytes. */
+static inline void* usearch_py_advance_bytes_(void* address, size_t bytes) { return (usearch_byte_t*)address + bytes; }
+
+/** The same as @c usearch_py_advance_bytes_ over memory the caller only reads. */
+static inline void const* usearch_py_advance_bytes_const_(void const* address, size_t bytes) {
+    return (usearch_byte_t const*)address + bytes;
+}
+
 /** Element count of a statically-sized table, which every naming table asks for. */
 #define usearch_py_table_size_(table) (sizeof(table) / sizeof((table)[0]))
 
@@ -258,15 +266,8 @@ extern PyObject* ErrorType;
 typedef struct Executor {
     PyObject ob_base;
 
-    /** The library's executor as verbs read it, NULL once closed. */
-    _Atomic(usearch_executor_t) handle;
-
-    /** The library's executor this object frees as it dies, which no verb, arena or result can
-     *  race, as each holds the object. */
-    usearch_executor_t owned;
-
-    /** The residency of the indexes it drives; the arenas of a VRAM one serve its calls alone. */
-    usearch_residency_t residency;
+    /** The library's executor, which @c close marks closed and the dealloc frees. */
+    usearch_executor_t handle;
 } Executor;
 
 struct arena_buffer_dlpack_t;

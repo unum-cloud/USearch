@@ -91,6 +91,11 @@ static usearch_bytes_view_t bytes_from_text(char const* text) {
     return view;
 }
 
+/** The address @p bytes past @p address, over memory the caller only reads. */
+static void const* advance_bytes_const(void const* address, size_t bytes) {
+    return (usearch_byte_t const*)address + bytes;
+}
+
 /** Answers a failure as a @c DataStore of its status name and detail. */
 static int answer_failure(WolframLibraryData library_data, usearch_status_t status, char const* message,
                           MArgument result) {
@@ -1800,7 +1805,7 @@ static int answer_get(WolframLibraryData library_data, call_t* call, DataStore s
     if (library_data->MTensor_new(MType_Real, 2, extents, &tensor) != LIBRARY_NO_ERROR) return LIBRARY_MEMORY_ERROR;
     double* const cells = library_data->MTensor_getRealData(tensor);
     for (size_t row = 0; row != call->written; ++row)
-        memcpy(cells + row * vectors.columns, usearch_advance_bytes_const_(vectors.data, row * vectors.stride),
+        memcpy(cells + row * vectors.columns, advance_bytes_const(vectors.data, row * vectors.stride),
                vectors.columns * sizeof(double));
     library_data->ioLibraryFunctions->DataStore_addNamedMTensor(store, "Vectors", tensor);
     return LIBRARY_NO_ERROR;
@@ -2379,7 +2384,7 @@ static int answer_sequences(WolframLibraryData library_data, call_t* call, DataS
     size_t const first = call->written ? tape_offset(tape, 0) : 0;
     size_t const last = call->written ? tape_offset(tape, call->written) : 0;
     mint const extents[1] = {(mint)(last - first)};
-    int const status = store_bytes(library_data, store, "Sequences", usearch_advance_bytes_const_(tape->data, first), 1,
+    int const status = store_bytes(library_data, store, "Sequences", advance_bytes_const(tape->data, first), 1,
                                    extents);
     return status == LIBRARY_NO_ERROR ? store_lengths(library_data, store, tape, call->written) : status;
 }

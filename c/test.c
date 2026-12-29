@@ -209,6 +209,14 @@ static inline int finish_test_run(void) {
 }
 /*  endregion Shared C Checks  */
 
+/** The address @p bytes past @p address. */
+static void* advance_bytes(void* address, size_t bytes) { return (usearch_byte_t*)address + bytes; }
+
+/** The address @p bytes past @p address, over memory the caller only reads. */
+static void const* advance_bytes_const(void const* address, size_t bytes) {
+    return (usearch_byte_t const*)address + bytes;
+}
+
 static void read_test_settings(int argc, char** argv) {
     test_seed = read_seed_setting(argc, argv, "USEARCH_SEED", "--seed");
     test_scale = read_real_setting(argc, argv, "USEARCH_SCALE", "--scale", 1.0);
@@ -2049,7 +2057,7 @@ void test_arenas(size_t const dimensions) {
     usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.outcome = &outcome});
     expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__, "An executor needs an output");
 
-    // An open export keeps the arena's outputs: no call rewinds it and no free frees it.
+    // An open export keeps the arena's outputs: no call rewinds it and no close releases it.
     expect_at(usearch_arena_export_open(NULL) == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "Exporting from a NULL arena is refused");
     expect_at(usearch_arena_export_open(local) == usearch_status_success_k, __FILE__, __LINE__,
@@ -2293,8 +2301,8 @@ usearch_outcome_t sample_draws(usearch_dense_index_t index, usearch_executor_t e
         sampled->ordinals[draw] = ordinals[draw];
         sampled->parented[draw] = parents.counts[draw];
         if (parents.counts[draw]) sampled->parents[draw] = parents.keys[draw * parents.columns];
-        memcpy(sampled->coordinates + draw * 3,
-               usearch_advance_bytes_const_(coordinates.data, draw * coordinates.stride), 3 * sizeof(float));
+        memcpy(sampled->coordinates + draw * 3, advance_bytes_const(coordinates.data, draw * coordinates.stride),
+               3 * sizeof(float));
     }
     return outcome;
 }
@@ -2342,7 +2350,7 @@ size_t get_entry(usearch_dense_index_t index, usearch_executor_t executor, usear
                                               .outputs_scalar = usearch_scalar_f32_k});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return 0;
     if (ordinal < written)
-        memcpy(row, usearch_advance_bytes_const_(vectors.data, ordinal * vectors.stride),
+        memcpy(row, advance_bytes_const(vectors.data, ordinal * vectors.stride),
                neighborhood_dimensions_k * sizeof(float));
     return written;
 }
@@ -2639,7 +2647,7 @@ void test_sequence_saves_and_loads_a_file(void) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         size_t const* const got_offsets = offsets_of(got);
         expect_at(written == 1 && got_offsets[1] - got_offsets[0] == 7 &&
-                      memcmp(usearch_advance_bytes_const_(got.data, got_offsets[0]), "sitting", 7) == 0,
+                      memcmp(advance_bytes_const(got.data, got_offsets[0]), "sitting", 7) == 0,
                   __FILE__, __LINE__, "Get hands the stored bytes back");
         if (reloaded) break;
 
@@ -2774,7 +2782,7 @@ void test_sequence_saves_and_loads_a_file(void) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         size_t const* const viewed_offsets = offsets_of(viewed_got);
         expect_at(viewed_written == 1 && viewed_offsets[1] - viewed_offsets[0] == 7 &&
-                      memcmp(usearch_advance_bytes_const_(viewed_got.data, viewed_offsets[0]), "sitting", 7) == 0,
+                      memcmp(advance_bytes_const(viewed_got.data, viewed_offsets[0]), "sitting", 7) == 0,
                   __FILE__, __LINE__, "A view from storage hands the stored bytes back");
         usearch_sequence_refine(
             &(usearch_sequence_refine_t) {.index = viewed, .executor = storage, .outcome = &outcome});
@@ -4617,7 +4625,7 @@ static void fill_unknown_heights(size_t first_row, size_t first_column, size_t r
     (void)first_column;
     (void)state;
     for (size_t row = 0; row != rows; ++row) {
-        float* const row_heights = usearch_advance_bytes_(heights, row * heights_stride);
+        float* const row_heights = advance_bytes(heights, row * heights_stride);
         for (size_t column = 0; column != columns; ++column) row_heights[column] = NAN;
     }
 }
@@ -6518,7 +6526,8 @@ void test_drain_then_mood(void) {
     free(rows);
 }
 
-/** Freeing an index waits for the deferred call naming it before its memory goes. */
+/** Freeing an index waits until the deferred call naming it is final, and so does closing its
+ *  arena, which many short calls race. */
 void test_free_waits_for_named_call(void) {
     float* const rows = create_vectors(deferred_rows, deferred_dimensions);
     usearch_executor_t const executor = create_executor(2);
@@ -6527,15 +6536,86 @@ void test_free_waits_for_named_call(void) {
 
     search_every_row(index, executor, usearch_completion_deferred_k, rows, &outputs);
     usearch_dense_free(index);
-    // A call lets go of the handles it names before it stores its final status
-    if (!expect_at(usearch_outcome_wait(&outputs.outcome) == usearch_status_success_k, __FILE__, __LINE__,
-                   "A free returns only once the calls naming the handle ended"))
+    if (!expect_at(usearch_outcome_status(&outputs.outcome) == usearch_status_success_k, __FILE__, __LINE__,
+                   "A free returns only once the calls naming the handle are final"))
         return;
     for (size_t row = 0; row != deferred_rows; ++row)
         expect_at(outputs.matches.counts[row] == deferred_wanted, __FILE__, __LINE__,
                   "A call a free waited for lands its matches");
-
     usearch_arena_free(outputs.arena);
+
+    usearch_dense_index_t const refilled = create_filled_index(rows, executor);
+    for (size_t round = 0; round != 256; ++round) {
+        search_outputs_t raced = {.arena = create_arena(executor)};
+        search_every_row(refilled, executor, usearch_completion_deferred_k, rows, &raced);
+        expect_at(usearch_arena_close(raced.arena) == usearch_status_success_k &&
+                      usearch_outcome_status(&raced.outcome) == usearch_status_success_k,
+                  __FILE__, __LINE__, "A close returns only once the call naming the arena is final");
+        usearch_outcome_wait(&raced.outcome);
+        usearch_arena_free(raced.arena);
+    }
+
+    usearch_dense_free(refilled);
+    usearch_executor_free(executor);
+    free(rows);
+}
+
+/** Closes the arena @p state names from the thread of a call that names another one. */
+static usearch_continuation_t close_another_arena(size_t completed, size_t total, void* state) {
+    if (completed != total) return usearch_continue_k;
+    expect_at(usearch_arena_close((usearch_arena_t)state) == usearch_status_success_k, __FILE__, __LINE__,
+              "A close beside another one succeeds");
+    return usearch_continue_k;
+}
+
+/** An open export refuses its arena's close and leaves the arena serving; two closes at once both
+ *  return after the memory went, so the arena can be freed at once. */
+void test_arena_closes(void) {
+    float* const rows = create_vectors(deferred_rows, deferred_dimensions);
+    usearch_executor_t const executor = create_executor(2);
+    usearch_dense_index_t const index = create_filled_index(rows, executor);
+    search_outputs_t exported = {.arena = create_arena(executor)};
+
+    search_every_row(index, executor, usearch_completion_blocking_k, rows, &exported);
+    usearch_key_t const first = exported.matches.keys[0];
+    expect_at(usearch_arena_export_open(exported.arena) == usearch_status_success_k, __FILE__, __LINE__,
+              "A free arena's outputs export");
+    expect_at(usearch_arena_close(exported.arena) == usearch_status_contended_k, __FILE__, __LINE__,
+              "A close under an open export is refused");
+    expect_at(!memcmp(&exported.matches.keys[0], &first, sizeof(first)), __FILE__, __LINE__,
+              "A refused close leaves the outputs readable");
+    usearch_arena_export_close(exported.arena);
+    search_every_row(index, executor, usearch_completion_blocking_k, rows, &exported);
+    expect_at(!exported.outcome.message, __FILE__, __LINE__, "A refused close leaves the arena serving calls");
+
+    for (size_t round = 0; round != 64; ++round) {
+        search_outputs_t closing = {.arena = create_arena(executor)};
+        search_every_row(index, executor, usearch_completion_blocking_k, rows, &closing);
+        expect_at(!closing.outcome.message, __FILE__, __LINE__, "The arena two closes race for holds outputs");
+        usearch_dense_search(&(usearch_dense_search_t) {
+            .index = index,
+            .executor = executor,
+            .outcome = &exported.outcome,
+            .completion = usearch_completion_deferred_k,
+            .count = deferred_rows,
+            .queries = {rows, deferred_dimensions * sizeof(float), deferred_dimensions, usearch_scalar_f32_k},
+            .matches = &exported.matches,
+            .arena = exported.arena,
+            .wanted = deferred_wanted,
+            .progress = {close_another_arena, closing.arena, 1}});
+        expect_at(usearch_arena_close(closing.arena) == usearch_status_success_k, __FILE__, __LINE__,
+                  "Either of two closes at once succeeds");
+        expect_at(usearch_arena_export_open(closing.arena) == usearch_status_uninitialized_k, __FILE__, __LINE__,
+                  "An arena either close released opens no export");
+        expect_at(usearch_outcome_wait(&exported.outcome) == usearch_status_success_k, __FILE__, __LINE__,
+                  "A call closing another arena finishes");
+        usearch_arena_free(closing.arena);
+    }
+
+    expect_at(usearch_arena_close(exported.arena) == usearch_status_success_k, __FILE__, __LINE__,
+              "The arena closes once its export did");
+    usearch_arena_free(exported.arena);
+    usearch_dense_free(index);
     usearch_executor_free(executor);
     free(rows);
 }
@@ -6562,6 +6642,9 @@ void test_executor_and_arena_close(void) {
     // The arena made before keeps the executor's release until the arena's free
     usearch_executor_close(executor);
     usearch_executor_close(executor);
+    expect_at(usearch_executor_residency(executor) == usearch_residency_ram_k &&
+                  usearch_executor_residency(NULL) == usearch_residency_ram_k,
+              __FILE__, __LINE__, "A closed executor and a NULL one still say where they compute");
     search_every_row(index, executor, usearch_completion_blocking_k, rows, &outputs);
     expect_at(outputs.outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A closed executor refuses a call");
@@ -7473,8 +7556,8 @@ void test_arrow_rows_and_keys(void) {
                 usearch_rows_view_from_arrow(&schema, &array.array, &viewed, &viewed_count) == usearch_status_success_k,
                 __FILE__, __LINE__, "A slice imports"))
             return;
-        expect_at(viewed.data == usearch_advance_bytes_const_(bytes, rows.stride) && viewed_count == 2, __FILE__,
-                  __LINE__, "A slice applies its offset");
+        expect_at(viewed.data == advance_bytes_const(bytes, rows.stride) && viewed_count == 2, __FILE__, __LINE__,
+                  "A slice applies its offset");
         release_column(&schema, &array);
     }
 
@@ -7764,8 +7847,8 @@ void test_arrow_matches(void) {
     uint8_t* const bytes = bytes_in_arena(index, executor, arena);
     size_t* const tape_offsets = (size_t*)bytes;
     tape_offsets[0] = 0, tape_offsets[1] = 1, tape_offsets[2] = 3;
-    usearch_key_t const* const tape_keys = usearch_advance_bytes_(bytes, 64);
-    usearch_distance_t const* const tape_scores = usearch_advance_bytes_(bytes, 128);
+    usearch_key_t const* const tape_keys = advance_bytes(bytes, 64);
+    usearch_distance_t const* const tape_scores = advance_bytes(bytes, 128);
     usearch_matches_tape_view_t const ragged = {tape_keys, tape_scores, tape_offsets};
     if (!expect_at(usearch_matches_tape_view_to_arrow(ragged, 2, arena, &schema, &array) == usearch_status_success_k,
                    __FILE__, __LINE__, "A tape of matches exports"))
@@ -8035,6 +8118,9 @@ int main(int argc, char* argv[]) {
     finish_test_case(needs_workers);
     start_test_case("test_free_waits_for_named_call");
     if (!needs_workers) test_free_waits_for_named_call();
+    finish_test_case(needs_workers);
+    start_test_case("test_arena_closes");
+    if (!needs_workers) test_arena_closes();
     finish_test_case(needs_workers);
     start_test_case("test_executor_and_arena_close");
     if (!needs_workers) test_executor_and_arena_close();

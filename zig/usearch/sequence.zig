@@ -1009,7 +1009,7 @@ pub const SequenceIndex = extern struct {
     /// be deinitialized first. Calls `usearch_sequence_free`.
     pub fn deinit(self: *SequenceIndex) void {
         usearch_sequence_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 
     /// Reserves room for a total number of entries, the current size included, and for
@@ -1519,7 +1519,7 @@ pub const SequenceCursor = struct {
     /// Calls `usearch_sequence_cursor_free`.
     pub fn deinit(self: *SequenceCursor) void {
         usearch_sequence_cursor_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
     }
 };
 

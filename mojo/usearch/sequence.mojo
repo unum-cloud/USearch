@@ -15,7 +15,7 @@ Date: November 16, 2026
 """
 
 from std.ffi import c_int, c_size_t
-from std.memory import stack_allocation
+from std.memory import ArcPointer, stack_allocation
 from std.sys.info import size_of
 
 from usearch.basic import TapeEntries, TapeViewArguments, TapeView, _no_tape
@@ -67,19 +67,21 @@ from usearch.types import (
     MatchesViewArguments,
     Monolith,
     NULL_ADDRESS,
-    NvmeOptions,
+    NVMEOptions,
     Outcome,
     PlanHandle,
     PredicateArguments,
     ProgressArguments,
-    RamOptions,
+    RAMOptions,
     RowsViewArguments,
     ScalarKind,
     Status,
     Traversal,
     Unwritten,
     Verb,
-    VramOptions,
+    VRAMOptions,
+    _Opened,
+    _Spawned,
     _anchor,
     _block,
     _cross,
@@ -322,7 +324,8 @@ struct SequenceRefinePlan[origin: ImmOrigin](Movable):
         self.handle = PlanHandle(
             executor,
             executor.shared[].library.symbols().sequence_refine_plan_free,
-            [index.address, executor.shared[].address],
+            [index.shared[].address, executor.shared[].address],
+            [index.shared],
         )
 
 
@@ -362,10 +365,12 @@ struct SequenceReshardPlan[origin: ImmOrigin](Movable):
             executor,
             executor.shared[].library.symbols().sequence_reshard_plan_free,
             _made_over(
-                [sources[position].address for position in range(len(sources))],
+                [sources[position].shared[].address for position in range(len(sources))],
                 executor.shared[].address,
-                [targets[position].address for position in range(len(targets))],
+                [targets[position].shared[].address for position in range(len(targets))],
             ),
+            [sources[position].shared for position in range(len(sources))]
+            + [targets[position].shared for position in range(len(targets))],
         )
 
 
@@ -513,7 +518,7 @@ struct SequenceReshardConfig[
 
 
 @fieldwise_init
-struct SequenceInitRamArguments(ImplicitlyCopyable):
+struct SequenceInitRAMArguments(ImplicitlyCopyable):
     """`usearch_sequence_init_ram_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -523,14 +528,14 @@ struct SequenceInitRamArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
 
 
 @fieldwise_init
-struct SequenceInitVramArguments(ImplicitlyCopyable):
+struct SequenceInitVRAMArguments(ImplicitlyCopyable):
     """`usearch_sequence_init_vram_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -540,13 +545,13 @@ struct SequenceInitVramArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
-    var vram: VramOptions[ImmUntrackedOrigin]
+    var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
 
 
 @fieldwise_init
-struct SequenceLoadRamArguments(ImplicitlyCopyable):
+struct SequenceLoadRAMArguments(ImplicitlyCopyable):
     """`usearch_sequence_load_ram_t`, and `usearch_sequence_load_ram_buffer_t` with `source` a buffer."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -554,7 +559,7 @@ struct SequenceLoadRamArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
@@ -565,7 +570,7 @@ struct SequenceLoadRamArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct SequenceLoadVramArguments(ImplicitlyCopyable):
+struct SequenceLoadVRAMArguments(ImplicitlyCopyable):
     """`usearch_sequence_load_vram_t`, and `usearch_sequence_load_vram_buffer_t` with `source` a buffer."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -573,7 +578,7 @@ struct SequenceLoadVramArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
-    var vram: VramOptions[ImmUntrackedOrigin]
+    var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
     var connectivity: c_size_t
@@ -583,7 +588,7 @@ struct SequenceLoadVramArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct SequenceViewRamArguments(ImplicitlyCopyable):
+struct SequenceViewRAMArguments(ImplicitlyCopyable):
     """`usearch_sequence_view_ram_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -593,7 +598,7 @@ struct SequenceViewRamArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct SequenceViewNvmeArguments(ImplicitlyCopyable):
+struct SequenceViewNVMEArguments(ImplicitlyCopyable):
     """`usearch_sequence_view_nvme_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -601,7 +606,7 @@ struct SequenceViewNvmeArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
     var path: BytesView[ImmUntrackedOrigin]
-    var nvme: NvmeOptions[ImmUntrackedOrigin]
+    var nvme: NVMEOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var sketch_bytes: c_size_t
     var key_table_limit: c_size_t
@@ -741,12 +746,12 @@ struct SequenceMetadataReadArguments(ImplicitlyCopyable):
     var metadata: Pointer[SequenceMetadata, MutUntrackedOrigin]
 
 
-comptime SequenceInitRam = Verb[SequenceInitRamArguments]
-comptime SequenceInitVram = Verb[SequenceInitVramArguments]
-comptime SequenceLoadRam = Verb[SequenceLoadRamArguments]
-comptime SequenceLoadVram = Verb[SequenceLoadVramArguments]
-comptime SequenceViewRam = Verb[SequenceViewRamArguments]
-comptime SequenceViewNvme = Verb[SequenceViewNvmeArguments]
+comptime SequenceInitRAM = Verb[SequenceInitRAMArguments]
+comptime SequenceInitVRAM = Verb[SequenceInitVRAMArguments]
+comptime SequenceLoadRAM = Verb[SequenceLoadRAMArguments]
+comptime SequenceLoadVRAM = Verb[SequenceLoadVRAMArguments]
+comptime SequenceViewRAM = Verb[SequenceViewRAMArguments]
+comptime SequenceViewNVME = Verb[SequenceViewNVMEArguments]
 comptime SequenceReserve = Verb[SequenceReserveArguments]
 comptime SequenceClear = Verb[DenseClearArguments]
 comptime SequenceDescribe = Verb[SequenceDescribeArguments]
@@ -1055,8 +1060,8 @@ struct _SequenceReshardCall(Call):
         targets: Span[SequenceIndex, targets_origin],
         config: SequenceReshardConfig[...],
     ):
-        self.sources = [sources[position].address for position in range(len(sources))]
-        self.targets = [targets[position].address for position in range(len(targets))]
+        self.sources = [sources[position].shared[].address for position in range(len(sources))]
+        self.targets = [targets[position].shared[].address for position in range(len(targets))]
         self.refine = RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit))
         self.seed = config.seed
         self.progress = config.progress.arguments()
@@ -1323,10 +1328,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
     executor, and `index.deferred(executor)` submits them there.
     """
 
-    var library: Library
-    """The loaded engine, held so its symbol table outlives every call made through the handle."""
-    var address: Address
-    """The opaque `usearch_sequence_index_t`."""
+    var shared: ArcPointer[_Opened]
+    """The `usearch_sequence_index_t` and its engine, refcounted so the last holder frees the index."""
 
     # region Lifetime
 
@@ -1337,8 +1340,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
             library: The loaded engine the handle was created through, and is freed through.
             address: A `usearch_sequence_index_t` whose lifetime this index takes over.
         """
-        self.library = library
-        self.address = address
+        self.shared = ArcPointer(_Opened(library, address, library.symbols().sequence_free))
 
     @staticmethod
     def init_ram[
@@ -1346,7 +1348,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         library: Library,
         options: SequenceOptions[similarities_origin] = SequenceOptions(),
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -1375,7 +1377,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         outcome[unsafe_offset=0] = Outcome()
         var costs = stack_allocation[1, SequenceCostsArguments]()
         _cross(
-            SequenceInitRamArguments(
+            SequenceInitRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 options.metric,
@@ -1399,7 +1401,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         library: Library,
         options: SequenceOptions[similarities_origin] = SequenceOptions(),
-        vram: VramOptions[vram_origin] = VramOptions(),
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -1428,7 +1430,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         outcome[unsafe_offset=0] = Outcome()
         var costs = stack_allocation[1, SequenceCostsArguments]()
         _cross(
-            SequenceInitVramArguments(
+            SequenceInitVRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 options.metric,
@@ -1451,7 +1453,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
@@ -1500,7 +1502,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
@@ -1547,9 +1549,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
     @staticmethod
     def _load_ram(
         executor: Executor,
-        verb: SequenceLoadRam,
+        verb: SequenceLoadRAM,
         source: BytesView[ImmUntrackedOrigin],
-        ram: RamOptions[ImmUntrackedOrigin],
+        ram: RAMOptions[ImmUntrackedOrigin],
         values_per_key: Int,
         connectivity: Int,
         sketch_bytes: Int,
@@ -1563,7 +1565,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            SequenceLoadRamArguments(
+            SequenceLoadRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -1589,7 +1591,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        vram: VramOptions[vram_origin] = VramOptions(),
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
@@ -1638,7 +1640,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        vram: VramOptions[vram_origin] = VramOptions(),
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
@@ -1685,9 +1687,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
     @staticmethod
     def _load_vram(
         executor: Executor,
-        verb: SequenceLoadVram,
+        verb: SequenceLoadVRAM,
         source: BytesView[ImmUntrackedOrigin],
-        vram: VramOptions[ImmUntrackedOrigin],
+        vram: VRAMOptions[ImmUntrackedOrigin],
         values_per_key: Int,
         connectivity: Int,
         sketch_bytes: Int,
@@ -1701,7 +1703,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            SequenceLoadVramArguments(
+            SequenceLoadVRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -1750,7 +1752,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            SequenceViewRamArguments(
+            SequenceViewRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 BytesView.of(path).arguments(),
@@ -1767,7 +1769,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
+        nvme: NVMEOptions[nvme_origin] = NVMEOptions(),
         sketch_bytes: Int = 0,
         key_table_limit: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -1800,7 +1802,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            SequenceViewNvmeArguments(
+            SequenceViewNVMEArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -1815,15 +1817,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         )
         executor.shared[].library._check(written_in(outcome), "usearch_sequence_view_nvme")
         return Self(library=executor.shared[].library, address=written_in(created))
-
-    def __deinit__(deinit self):
-        """Releases the index and everything it owns. Calls `usearch_sequence_free`.
-
-        The loader reference is surrendered only after the call, so the engine stays mapped until
-        the release returns.
-        """
-        self.library.symbols().sequence_free(self.address)
-        _ = self.library^
 
     # endregion Lifetime
 
@@ -1841,7 +1834,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return SequenceIndexOn[combined](
             Pointer[SequenceIndex, combined](to=self),
-            executor.shared[].address,
+            executor.shared,
         )
 
     def deferred(ref self, ref executor: Executor) -> SequenceIndexDeferredOn[ImmOrigin(origin_of(self, executor))]:
@@ -1856,12 +1849,12 @@ struct SequenceIndex(Movable, SequenceVerbs):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return SequenceIndexDeferredOn[combined](
             Pointer[SequenceIndex, combined](to=self),
-            executor.shared[].address,
+            executor.shared,
         )
 
     def _route[C: Call](self, var call: C) raises Error -> C.Result:
         """Runs `call` on the calling thread."""
-        return _block(self.library, call^, self.address, NULL_ADDRESS)
+        return _block(self.shared[].library, call^, self.shared[].address, NULL_ADDRESS)
 
     def cursor(ref self) raises Error -> SequenceCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over every entry as stored, its pulls on the calling thread.
@@ -1873,7 +1866,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         Raises:
             `Error` if the index is closed or the cursor finds no memory.
         """
-        return SequenceCursor[ImmOrigin(origin_of(self))](self.library, self.address, 0, None)
+        return SequenceCursor[ImmOrigin(origin_of(self))](self.shared, 0, None)
 
     def cursor[
         starts_origin: ImmOrigin, //
@@ -1893,8 +1886,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
             `Error` if the index is closed or the cursor finds no memory.
         """
         return SequenceCursor[ImmOrigin(origin_of(self))](
-            self.library,
-            self.address,
+            self.shared,
             len(starts),
             starts.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
         )
@@ -2161,10 +2153,10 @@ struct SequenceIndexOn[origin: ImmOrigin](ImplicitlyCopyable, SequenceVerbs):
 
     var index: Pointer[SequenceIndex, Self.origin]
     """The index every verb addresses."""
-    var executor: Address
-    """The `usearch_executor_t` every verb runs on."""
+    var executor: ArcPointer[_Spawned]
+    """The `usearch_executor_t` every verb runs on, freed only after the receiver."""
 
-    def __init__(out self, index: Pointer[SequenceIndex, Self.origin], executor: Address):
+    def __init__(out self, index: Pointer[SequenceIndex, Self.origin], executor: ArcPointer[_Spawned]):
         """Binds an index to an executor.
 
         Args:
@@ -2176,7 +2168,7 @@ struct SequenceIndexOn[origin: ImmOrigin](ImplicitlyCopyable, SequenceVerbs):
 
     def _route[C: Call](self, var call: C) raises Error -> C.Result:
         """Runs `call` on the bound executor, refused while another call holds it."""
-        return _block(self.index[].library, call^, self.index[].address, self.executor)
+        return _block(self.index[].shared[].library, call^, self.index[].shared[].address, self.executor[].address)
 
 
 def _refine_call(config: SequenceRefineConfig[...]) -> _SequenceRefineCall:
@@ -2261,10 +2253,10 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     var index: Pointer[SequenceIndex, Self.origin]
     """The index every verb addresses."""
-    var executor: Address
-    """The `usearch_executor_t` every verb is submitted to."""
+    var executor: ArcPointer[_Spawned]
+    """The `usearch_executor_t` every verb is submitted to, freed only after the receiver."""
 
-    def __init__(out self, index: Pointer[SequenceIndex, Self.origin], executor: Address):
+    def __init__(out self, index: Pointer[SequenceIndex, Self.origin], executor: ArcPointer[_Spawned]):
         """Binds an index to an executor.
 
         Args:
@@ -2277,19 +2269,29 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     def reserve(self, entries: Int, payload_bytes: Int = 0) -> Deferred[_SequenceReserveCall, Self.origin]:
         """Submits `SequenceVerbs.reserve`. Calls `usearch_sequence_reserve`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _SequenceReserveCall(entries, payload_bytes),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def clear(self) -> Deferred[_SequenceClearCall, Self.origin]:
         """Submits `SequenceVerbs.clear`. Calls `usearch_sequence_clear`."""
-        return {self.index[].library, _SequenceClearCall(), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _SequenceClearCall(),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def describe(self) -> Deferred[_SequenceDescribeCall, Self.origin]:
         """Submits `SequenceVerbs.describe`. Calls `usearch_sequence_describe`."""
-        return {self.index[].library, _SequenceDescribeCall(), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _SequenceDescribeCall(),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def insert[
         keys_origin: ImmOrigin, sequences_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
@@ -2312,7 +2314,12 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     ]:
         """Submits `SequenceVerbs.insert`; the keys, tape and telemetry slot must stay allocated and unchanged until final.
         Calls `usearch_sequence_insert`."""
-        return {self.index[].library, _insert_call(keys, sequences, config), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _insert_call(keys, sequences, config),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def refine[
         progress_origin: MutOrigin,
@@ -2340,22 +2347,32 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     ]:
         """Submits `SequenceVerbs.refine`; the telemetry, plan and phase slots must stay allocated and unchanged until final.
         Calls `usearch_sequence_refine`."""
-        return {self.index[].library, _refine_call(config), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _refine_call(config),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def refine_plan_finish(
         self, ref plan: SequenceRefinePlan[_]
     ) -> Deferred[_SequenceRefinePlanFinishCall, ImmOrigin(origin_of(_anchor[Self.origin](), plan))]:
         """Submits `SequenceVerbs.refine_plan_finish`. Calls `usearch_sequence_refine_plan_finish`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _SequenceRefinePlanFinishCall(plan.handle.address),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def health(self) -> Deferred[_SequenceHealthCall, Self.origin]:
         """Submits `SequenceVerbs.health`. Calls `usearch_sequence_health`."""
-        return {self.index[].library, _SequenceHealthCall(), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _SequenceHealthCall(),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def sample[
         shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, progress_origin: MutOrigin, //
@@ -2381,10 +2398,10 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `SequenceVerbs.sample`; the shown keys, focus and arena must stay allocated and unchanged until final.
         Calls `usearch_sequence_sample`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _sample_call[ImmOrigin(origin_of(arena))](wanted, arena._handle, config),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def search[
@@ -2410,24 +2427,29 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `SequenceVerbs.search`; the queries, telemetry slot and arena must stay allocated and unchanged until final.
         Calls `usearch_sequence_search`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _search_call[ImmOrigin(origin_of(arena))](queries, wanted, arena._handle, config),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def count(self, key: Key) -> Deferred[_SequenceCountCall, Self.origin]:
         """Submits `SequenceVerbs.count`. Calls `usearch_sequence_count`."""
-        return {self.index[].library, _SequenceCountCall(key), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _SequenceCountCall(key),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def get(self, key: Key, mut arena: Arena) -> Deferred[_SequenceGetCall[ImmOrigin(origin_of(arena))], Self.origin]:
         """Submits `SequenceVerbs.get`; the arena must stay allocated and unchanged until final. Calls `usearch_sequence_get`.
         """
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _SequenceGetCall[ImmOrigin(origin_of(arena))](key, arena._handle),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def save[
@@ -2438,10 +2460,10 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `SequenceVerbs.save`; the path must stay allocated and unchanged until final. Calls `usearch_sequence_save`.
         """
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _SequenceSaveCall(BytesView.of(path).arguments()),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def save_buffer(
@@ -2450,10 +2472,10 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `SequenceVerbs.save_buffer`; the arena must stay allocated and unchanged until final.
         Calls `usearch_sequence_save_buffer`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _SequenceSaveBufferCall[ImmOrigin(origin_of(arena))](arena._handle),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
 
@@ -2468,24 +2490,20 @@ struct SequenceCursor[origin: ImmOrigin]:
         origin: The index, which the cursor views.
     """
 
-    var library: Library
-    """The loaded engine, held so the release can still reach `usearch_sequence_cursor_free`."""
-    var index: Address
-    """The `usearch_sequence_index_t` the cursor was opened on, which every pull names again."""
+    var index: ArcPointer[_Opened]
+    """The `usearch_sequence_index_t` the cursor was opened on, which every pull names again, freed only after it."""
     var address: Address
     """The `usearch_sequence_cursor_t` this struct owns."""
 
     def __init__(
         out self,
-        library: Library,
-        index: Address,
+        index: ArcPointer[_Opened],
         starts_count: Int,
         starts: Optional[Pointer[Key, ImmUntrackedOrigin]],
     ) raises Error:
         """Opens a cursor over `index`. Calls `usearch_sequence_cursor_init`.
 
         Args:
-            library: The loaded engine the cursor is opened through.
             index: The handle to scan.
             starts_count: The start keys at `starts`; zero walks every entry as stored.
             starts: The first start key, or `None` for none.
@@ -2499,24 +2517,23 @@ struct SequenceCursor[origin: ImmOrigin]:
         outcome[unsafe_offset=0] = Outcome()
         _cross(
             DenseCursorInitArguments(
-                index,
+                index[].address,
                 NULL_ADDRESS,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_size_t(starts_count),
                 starts,
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
             ),
-            library.symbols().sequence_cursor_init,
+            index[].library.symbols().sequence_cursor_init,
         )
-        library._check(written_in(outcome), "usearch_sequence_cursor_init")
-        self.library = library
+        index[].library._check(written_in(outcome), "usearch_sequence_cursor_init")
         self.index = index
         self.address = written_in(created)
 
     def __deinit__(deinit self):
-        """Releases the cursor. Calls `usearch_sequence_cursor_free`."""
-        self.library.symbols().sequence_cursor_free(self.address)
-        _ = self.library^
+        """Releases the cursor, then lets go of the index. Calls `usearch_sequence_cursor_free`."""
+        self.index[].library.symbols().sequence_cursor_free(self.address)
+        _ = self.index^
 
     def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena, skipping their links.
@@ -2568,12 +2585,12 @@ struct SequenceCursor[origin: ImmOrigin]:
         comptime combined = ImmOrigin(origin_of(self, executor))
         return SequenceCursorOn[Self.origin, combined](
             Pointer[SequenceCursor[Self.origin], combined](to=self),
-            executor.shared[].address,
+            executor.shared,
         )
 
     def _next[C: Call](self, var call: C, executor: Address) raises Error -> C.Result:
         """One blocking pull on `executor`, or on the calling thread for `NULL_ADDRESS`."""
-        return _block(self.library, call^, self.index, executor)
+        return _block(self.index[].library, call^, self.index[].address, executor)
 
 
 struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
@@ -2586,10 +2603,12 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
 
     var cursor: Pointer[SequenceCursor[Self.cursor_origin], Self.origin]
     """The cursor every pull advances."""
-    var executor: Address
-    """The `usearch_executor_t` every pull runs on."""
+    var executor: ArcPointer[_Spawned]
+    """The `usearch_executor_t` every pull runs on, freed only after the receiver."""
 
-    def __init__(out self, cursor: Pointer[SequenceCursor[Self.cursor_origin], Self.origin], executor: Address):
+    def __init__(
+        out self, cursor: Pointer[SequenceCursor[Self.cursor_origin], Self.origin], executor: ArcPointer[_Spawned]
+    ):
         """Binds a cursor to an executor.
 
         Args:
@@ -2615,7 +2634,7 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         """
         return self.cursor[]._next(
             _SequenceCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, False, wanted, arena._handle),
-            self.executor,
+            self.executor[].address,
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
@@ -2634,7 +2653,7 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         """
         return self.cursor[]._next(
             _SequenceCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, True, wanted, arena._handle),
-            self.executor,
+            self.executor[].address,
         )
 
 

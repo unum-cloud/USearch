@@ -29,9 +29,9 @@ use crate::dense_index::{
 };
 use crate::types::{
     Accepts, Arena, Blocking, CPUClass, Calling, Completion, Deferring, Element, Error, Executor, GPUClass, Handles,
-    Key, Matches, On, PhaseProgress, Predicate, Progress, ReshardHandles, Result, Scalar, Status, Submitting, Tape,
-    TapeEntries, TapeOffset, Traversal, check, fail, lower_predicate, lower_progress, nvme_options, output_slot,
-    path_view, path_views, ram_options, read_named, spelling, usearch_arena_t, usearch_bytes_view_t,
+    Key, Matches, On, PhaseProgress, Predicate, Progress, ReshardHandles, Result, Scalar, Status, Tape, TapeEntries,
+    TapeOffset, Traversal, check, fail, lower_predicate, lower_progress, nvme_options, output_slot, path_view,
+    path_views, ram_options, read_named, spelling, usearch_arena_t, usearch_bytes_view_t,
     usearch_completion_blocking_k, usearch_completion_t, usearch_cpu_class_name, usearch_cpu_class_t,
     usearch_executor_t, usearch_gpu_class_name, usearch_gpu_class_t, usearch_key_t, usearch_keys_tape_view_t,
     usearch_keys_view_t, usearch_load_path_name, usearch_load_path_t, usearch_matches_view_t, usearch_nvme_options_t,
@@ -618,7 +618,7 @@ pub struct ShapesKeyStats {
 
 /// A checkpoint path and how it is copied into a new index in host memory; see
 /// [`ShapesIndex::load_ram`].
-pub struct ShapesLoadRamConfig<'config> {
+pub struct ShapesLoadRAMConfig<'config> {
     /// A `.safegraphs` monolith or a `.safegraphs.json` manifest.
     pub path: &'config Path,
     /// The executor the read fans out over; `None` reads on the calling thread.
@@ -641,9 +641,9 @@ pub struct ShapesLoadRamConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for ShapesLoadRamConfig<'config> {
+impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for ShapesLoadRAMConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        ShapesLoadRamConfig {
+        ShapesLoadRAMConfig {
             path: path.as_ref(),
             executor: None,
             memory_domains: &[],
@@ -659,7 +659,7 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Shapes
 
 /// A checkpoint path and how it is uploaded into a new index on devices; see
 /// [`ShapesIndex::load_vram`].
-pub struct ShapesLoadVramConfig<'config> {
+pub struct ShapesLoadVRAMConfig<'config> {
     /// A `.safegraphs` monolith or a `.safegraphs.json` manifest.
     pub path: &'config Path,
     /// The executor the upload fans out over; `None` reads on the calling thread.
@@ -681,9 +681,9 @@ pub struct ShapesLoadVramConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for ShapesLoadVramConfig<'config> {
+impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for ShapesLoadVRAMConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        ShapesLoadVramConfig {
+        ShapesLoadVRAMConfig {
             path: path.as_ref(),
             executor: None,
             devices: &[],
@@ -699,7 +699,7 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Shapes
 
 /// A serialized monolith and how it is copied into a new index in host memory; see
 /// [`ShapesIndex::load_ram_buffer`].
-pub struct ShapesLoadRamBufferConfig<'config> {
+pub struct ShapesLoadRAMBufferConfig<'config> {
     /// One serialized monolith, or a manifest leading its parts.
     pub buffer: &'config [u8],
     /// The executor the read fans out over; `None` reads on the calling thread.
@@ -722,9 +722,9 @@ pub struct ShapesLoadRamBufferConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config> From<&'config [u8]> for ShapesLoadRamBufferConfig<'config> {
+impl<'config> From<&'config [u8]> for ShapesLoadRAMBufferConfig<'config> {
     fn from(buffer: &'config [u8]) -> Self {
-        ShapesLoadRamBufferConfig {
+        ShapesLoadRAMBufferConfig {
             buffer,
             executor: None,
             memory_domains: &[],
@@ -738,15 +738,15 @@ impl<'config> From<&'config [u8]> for ShapesLoadRamBufferConfig<'config> {
     }
 }
 
-impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for ShapesLoadRamBufferConfig<'config> {
+impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for ShapesLoadRAMBufferConfig<'config> {
     fn from(bytes: &'config Bytes) -> Self {
-        ShapesLoadRamBufferConfig::from(&**bytes)
+        ShapesLoadRAMBufferConfig::from(&**bytes)
     }
 }
 
 /// A serialized monolith and how it is uploaded into a new index on devices; see
 /// [`ShapesIndex::load_vram_buffer`].
-pub struct ShapesLoadVramBufferConfig<'config> {
+pub struct ShapesLoadVRAMBufferConfig<'config> {
     /// One serialized monolith, or a manifest leading its parts.
     pub buffer: &'config [u8],
     /// The executor the upload fans out over; `None` reads on the calling thread.
@@ -768,9 +768,9 @@ pub struct ShapesLoadVramBufferConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config> From<&'config [u8]> for ShapesLoadVramBufferConfig<'config> {
+impl<'config> From<&'config [u8]> for ShapesLoadVRAMBufferConfig<'config> {
     fn from(buffer: &'config [u8]) -> Self {
-        ShapesLoadVramBufferConfig {
+        ShapesLoadVRAMBufferConfig {
             buffer,
             executor: None,
             devices: &[],
@@ -784,14 +784,14 @@ impl<'config> From<&'config [u8]> for ShapesLoadVramBufferConfig<'config> {
     }
 }
 
-impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for ShapesLoadVramBufferConfig<'config> {
+impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for ShapesLoadVRAMBufferConfig<'config> {
     fn from(bytes: &'config Bytes) -> Self {
-        ShapesLoadVramBufferConfig::from(&**bytes)
+        ShapesLoadVRAMBufferConfig::from(&**bytes)
     }
 }
 
 /// A checkpoint path and the drives it is served from in place; see [`ShapesIndex::view_nvme`].
-pub struct ShapesViewNvmeConfig<'config> {
+pub struct ShapesViewNVMEConfig<'config> {
     /// A `.safegraphs` monolith or a `.safegraphs.json` manifest.
     pub path: &'config Path,
     /// The executor the open fans out over; `None` opens on the calling thread.
@@ -806,9 +806,9 @@ pub struct ShapesViewNvmeConfig<'config> {
     pub key_table_limit: usize,
 }
 
-impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for ShapesViewNvmeConfig<'config> {
+impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for ShapesViewNVMEConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        ShapesViewNvmeConfig {
+        ShapesViewNVMEConfig {
             path: path.as_ref(),
             executor: None,
             paths: &[],
@@ -1154,7 +1154,7 @@ impl ShapesIndex {
     }
 
     /// Copies a checkpoint into a new, mutable index in host memory, shard by shard.
-    pub fn load_ram<'config>(config: impl Into<ShapesLoadRamConfig<'config>>) -> Result<Self> {
+    pub fn load_ram<'config>(config: impl Into<ShapesLoadRAMConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let mut index = ShapesIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1179,7 +1179,7 @@ impl ShapesIndex {
     }
 
     /// Uploads a checkpoint into a new index on devices, part by part.
-    pub fn load_vram<'config>(config: impl Into<ShapesLoadVramConfig<'config>>) -> Result<Self> {
+    pub fn load_vram<'config>(config: impl Into<ShapesLoadVRAMConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let mut index = ShapesIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1203,7 +1203,7 @@ impl ShapesIndex {
     }
 
     /// Copies a serialized monolith into a new, mutable index in host memory.
-    pub fn load_ram_buffer<'config>(config: impl Into<ShapesLoadRamBufferConfig<'config>>) -> Result<Self> {
+    pub fn load_ram_buffer<'config>(config: impl Into<ShapesLoadRAMBufferConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let mut index = ShapesIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1228,7 +1228,7 @@ impl ShapesIndex {
     }
 
     /// Uploads a serialized monolith into a new index on devices.
-    pub fn load_vram_buffer<'config>(config: impl Into<ShapesLoadVramBufferConfig<'config>>) -> Result<Self> {
+    pub fn load_vram_buffer<'config>(config: impl Into<ShapesLoadVRAMBufferConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let mut index = ShapesIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1268,7 +1268,7 @@ impl ShapesIndex {
     }
 
     /// Serves a checkpoint in place from NVMe drives, read-only and sized past RAM.
-    pub fn view_nvme<'config>(config: impl Into<ShapesViewNvmeConfig<'config>>) -> Result<Self> {
+    pub fn view_nvme<'config>(config: impl Into<ShapesViewNVMEConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let views = path_views(config.paths)?;
         let mut index = ShapesIndex::null();
@@ -1435,7 +1435,7 @@ pub trait ShapesVerbs<'index>: Copy {
     }
 
     /// Closes a refine plan and answers what the whole plan did; a refused call leaves it live,
-    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
+    /// and a deferred one hands it back through [`Deferred::with_inputs`].
     fn refine_plan_finish<'plan>(
         self,
         plan: HeldRefinePlan<'index, 'plan, Self>,
@@ -1513,7 +1513,7 @@ pub trait ShapesVerbs<'index>: Copy {
     }
 
     /// Closes a reshard plan and answers what the whole plan did; a refused call leaves it live,
-    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
+    /// and a deferred one hands it back through [`Deferred::with_inputs`].
     fn reshard_plan_finish<'plan>(
         self,
         plan: HeldReshardPlan<'index, 'plan, Self>,
@@ -1726,6 +1726,7 @@ pub struct ShapesReserve {
 impl Calling for ShapesReserve {
     type Arguments = usearch_shapes_reserve_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1736,8 +1737,8 @@ impl Calling for ShapesReserve {
         unsafe { usearch_shapes_reserve(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<()> {
-        status
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -1750,6 +1751,7 @@ pub struct ShapesDescribe {
 impl Calling for ShapesDescribe {
     type Arguments = usearch_shapes_describe_t;
     type Output = ShapesIndexDescription;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1760,8 +1762,8 @@ impl Calling for ShapesDescribe {
         unsafe { usearch_shapes_describe(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<ShapesIndexDescription> {
-        status.map(|()| self.description)
+    fn finish(self, status: Result<()>) -> (Result<ShapesIndexDescription>, ()) {
+        (status.map(|()| self.description), ())
     }
 }
 
@@ -1775,6 +1777,7 @@ pub struct ShapesCount {
 impl Calling for ShapesCount {
     type Arguments = usearch_shapes_count_t;
     type Output = ShapesKeyStats;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1785,8 +1788,8 @@ impl Calling for ShapesCount {
         unsafe { usearch_shapes_count(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<ShapesKeyStats> {
-        status.map(|()| self.key_stats)
+    fn finish(self, status: Result<()>) -> (Result<ShapesKeyStats>, ()) {
+        (status.map(|()| self.key_stats), ())
     }
 }
 
@@ -1801,6 +1804,7 @@ pub struct ShapesGet<'arena, Value> {
 impl<'arena, Value: Element> Calling for ShapesGet<'arena, Value> {
     type Arguments = usearch_shapes_get_t;
     type Output = TapeEntries<'arena, [Value; 3]>;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1821,8 +1825,8 @@ impl<'arena, Value: Element> Calling for ShapesGet<'arena, Value> {
         unsafe { usearch_shapes_get(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<TapeEntries<'arena, [Value; 3]>> {
-        status.map(|()| self.shapes)
+    fn finish(self, status: Result<()>) -> (Result<TapeEntries<'arena, [Value; 3]>>, ()) {
+        (status.map(|()| self.shapes), ())
     }
 }
 
@@ -1833,20 +1837,24 @@ pub struct ShapesInsert<'config, Keys, Value: Clone, Offset: Clone> {
     config: ShapesInsertConfig<'config, Value, Offset>,
 }
 
-impl<Keys: AsRef<[Key]>, Value: Element, Offset: TapeOffset> Calling for ShapesInsert<'_, Keys, Value, Offset> {
+impl<'config, Keys: AsRef<[Key]>, Value: Element, Offset: TapeOffset> Calling
+    for ShapesInsert<'config, Keys, Value, Offset>
+{
     type Arguments = usearch_shapes_insert_t;
     type Output = ();
+    type Inputs = (Keys, ShapesInsertConfig<'config, Value, Offset>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
-        let (keys, config) = (self.keys.as_ref(), &mut self.config);
+        let config = &mut self.config;
+        let count = config.shapes.count();
         usearch_shapes_insert_t {
             index,
             executor,
             outcome,
             completion,
-            count: keys.len(),
-            keys: usearch_keys_view_t::of(keys),
+            count,
+            keys: usearch_keys_view_t::first(self.keys.as_ref(), count),
             shapes: config.shapes.view(Value::SCALAR),
             expansion_factor: config.expansion_factor,
             progress: lower_progress(&config.progress, config.progress_steps),
@@ -1858,8 +1866,8 @@ impl<Keys: AsRef<[Key]>, Value: Element, Offset: TapeOffset> Calling for ShapesI
         unsafe { usearch_shapes_insert(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<()> {
-        status
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.config))
     }
 }
 
@@ -1873,6 +1881,7 @@ pub struct ShapesRefine<'config, Plan> {
 impl<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Calling for ShapesRefine<'config, Plan> {
     type Arguments = usearch_shapes_refine_t;
     type Output = RefineReport;
+    type Inputs = ShapesRefineConfig<'config, Plan>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1898,15 +1907,7 @@ impl<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Calling for Shape
         unsafe { usearch_shapes_refine(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Submitting for ShapesRefine<'config, Plan> {
-    type Inputs = ShapesRefineConfig<'config, Plan>;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
         (status.map(|()| self.report), self.config)
     }
 }
@@ -1921,6 +1922,7 @@ pub struct ShapesRefinePlanFinish<Plan> {
 impl<'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Calling for ShapesRefinePlanFinish<Plan> {
     type Arguments = usearch_shapes_refine_plan_finish_t;
     type Output = RefineReport;
+    type Inputs = Plan;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1938,15 +1940,7 @@ impl<'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Calling for ShapesRefinePl
         unsafe { usearch_shapes_refine_plan_finish(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Submitting for ShapesRefinePlanFinish<Plan> {
-    type Inputs = Plan;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
         (status.map(|()| self.report), self.plan)
     }
 }
@@ -1960,6 +1954,7 @@ pub struct ShapesHealth {
 impl Calling for ShapesHealth {
     type Arguments = usearch_shapes_health_t;
     type Output = DenseReachability;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1970,8 +1965,8 @@ impl Calling for ShapesHealth {
         unsafe { usearch_shapes_health(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<DenseReachability> {
-        status.map(|()| self.reachability)
+    fn finish(self, status: Result<()>) -> (Result<DenseReachability>, ()) {
+        (status.map(|()| self.reachability), ())
     }
 }
 
@@ -1983,9 +1978,10 @@ pub struct ShapesSearch<'config, 'arena, Value: Clone, Offset: Clone> {
     matches: Matches<'arena>,
 }
 
-impl<'arena, Value: Element, Offset: TapeOffset> Calling for ShapesSearch<'_, 'arena, Value, Offset> {
+impl<'config, 'arena, Value: Element, Offset: TapeOffset> Calling for ShapesSearch<'config, 'arena, Value, Offset> {
     type Arguments = usearch_shapes_search_t;
     type Output = Matches<'arena>;
+    type Inputs = (Tape<'config, [Value; 3], Offset>, ShapesSearchConfig<'config>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2013,8 +2009,8 @@ impl<'arena, Value: Element, Offset: TapeOffset> Calling for ShapesSearch<'_, 'a
         unsafe { usearch_shapes_search(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<Matches<'arena>> {
-        status.map(|()| self.matches)
+    fn finish(self, status: Result<()>) -> (Result<Matches<'arena>>, Self::Inputs) {
+        (status.map(|()| self.matches), (self.queries, self.config))
     }
 }
 
@@ -2030,6 +2026,7 @@ pub struct ShapesReshard<'config, Plan> {
 impl<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Calling for ShapesReshard<'config, Plan> {
     type Arguments = usearch_shapes_reshard_t;
     type Output = RefineReport;
+    type Inputs = ShapesReshardConfig<'config, Plan>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let (config, lists) = (&mut self.config, &self.lists);
@@ -2058,15 +2055,7 @@ impl<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Calling fo
         unsafe { usearch_shapes_reshard(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Submitting for ShapesReshard<'config, Plan> {
-    type Inputs = ShapesReshardConfig<'config, Plan>;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
         (status.map(|()| self.report), self.config)
     }
 }
@@ -2081,6 +2070,7 @@ pub struct ShapesReshardPlanFinish<Plan> {
 impl<'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Calling for ShapesReshardPlanFinish<Plan> {
     type Arguments = usearch_shapes_reshard_plan_finish_t;
     type Output = RefineReport;
+    type Inputs = Plan;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         usearch_shapes_reshard_plan_finish_t {
@@ -2096,15 +2086,7 @@ impl<'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Calling for ShapesR
         unsafe { usearch_shapes_reshard_plan_finish(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Submitting for ShapesReshardPlanFinish<Plan> {
-    type Inputs = Plan;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
         (status.map(|()| self.report), self.plan)
     }
 }
@@ -2117,9 +2099,10 @@ pub struct ShapesSample<'config, 'arena> {
     sample: Sample<'arena>,
 }
 
-impl<'arena> Calling for ShapesSample<'_, 'arena> {
+impl<'config, 'arena> Calling for ShapesSample<'config, 'arena> {
     type Arguments = usearch_shapes_sample_t;
     type Output = Sample<'arena>;
+    type Inputs = DenseSampleConfig<'config>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2157,8 +2140,8 @@ impl<'arena> Calling for ShapesSample<'_, 'arena> {
         unsafe { usearch_shapes_sample(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<Sample<'arena>> {
-        status.map(|()| self.sample)
+    fn finish(self, status: Result<()>) -> (Result<Sample<'arena>>, Self::Inputs) {
+        (status.map(|()| self.sample), self.config)
     }
 }
 
@@ -2169,9 +2152,10 @@ pub struct ShapesSave<'config, Location> {
     config: DenseSaveConfig<'config, Location>,
 }
 
-impl<Location> Calling for ShapesSave<'_, Location> {
+impl<'config, Location> Calling for ShapesSave<'config, Location> {
     type Arguments = usearch_shapes_save_t;
     type Output = ();
+    type Inputs = DenseSaveConfig<'config, Location>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2189,8 +2173,8 @@ impl<Location> Calling for ShapesSave<'_, Location> {
         unsafe { usearch_shapes_save(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<()> {
-        status
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, self.config)
     }
 }
 
@@ -2202,9 +2186,10 @@ pub struct ShapesSaveBuffer<'config, 'arena> {
     monolith: Monolith<'arena>,
 }
 
-impl<'arena> Calling for ShapesSaveBuffer<'_, 'arena> {
+impl<'config, 'arena> Calling for ShapesSaveBuffer<'config, 'arena> {
     type Arguments = usearch_shapes_save_buffer_t;
     type Output = Monolith<'arena>;
+    type Inputs = Option<Progress<'config>>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2223,8 +2208,8 @@ impl<'arena> Calling for ShapesSaveBuffer<'_, 'arena> {
         unsafe { usearch_shapes_save_buffer(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<Monolith<'arena>> {
-        status.map(|()| self.monolith)
+    fn finish(self, status: Result<()>) -> (Result<Monolith<'arena>>, Self::Inputs) {
+        (status.map(|()| self.monolith), self.progress)
     }
 }
 
@@ -2575,7 +2560,7 @@ mod tests {
 
         // A deferred call owns the plan it continues and hands it back once final.
         let continued = first.deferred(&executor).reshard(ShapesReshardConfig::from(plan)).unwrap();
-        let (finished, config) = continued.wait_with_inputs();
+        let (finished, config) = continued.with_inputs().wait();
         finished.unwrap();
         let plan = config.plan.expect("the call hands its plan back");
         let report = first.deferred(&executor).reshard_plan_finish(plan).unwrap().wait().unwrap();

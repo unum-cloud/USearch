@@ -832,12 +832,13 @@ USEARCH_EXPORT void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments
  *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
  *      small shell; @c NULL and a second close do nothing.
  *
- *  Waits out the calls running on the handle, then releases its vectors, graph, keys, mapped or
- *  viewed files, device memory, the NVMe queues it owns and its scratch at once, or, while a plan
- *  opened on the index is open, once that plan is finished or freed. Never call it from a callback
- *  of a call naming the index, which it would wait on. Close exists for languages that share
- *  references, where the last owner is unknown; C, C++ and Rust may call @ref usearch_dense_free
- *  alone, which closes first when no close ran.
+ *  Waits until the outcome of every call on the handle is final, or, for a reshard and for a call
+ *  that failed to open a plan, until it let the handle go just before its outcome is final. Then it
+ *  releases its vectors, graph, keys, mapped or viewed files, device memory, the NVMe queues it
+ *  owns and its scratch at once, or, while a plan opened on the index is open, once that plan is
+ *  finished or freed. Never call it from a callback of a call naming the index, which it would wait
+ *  on. Close exists for languages that share references, where the last owner is unknown; C, C++
+ *  and Rust may call @ref usearch_dense_free alone, which closes first when no close ran.
  */
 USEARCH_EXPORT void usearch_dense_close(usearch_dense_index_t index);
 

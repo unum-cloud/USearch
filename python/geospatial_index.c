@@ -174,7 +174,7 @@ static void terrain_trampoline(size_t first_row, size_t first_column, size_t row
     PyObject* const callback = (PyObject*)state;
     size_t const stride = heights_stride ? heights_stride : columns * sizeof(float);
     for (size_t row = 0; row != rows; ++row) {
-        float* const row_heights = usearch_advance_bytes_(heights, row * stride);
+        float* const row_heights = usearch_py_advance_bytes_(heights, row * stride);
         for (size_t column = 0; column != columns; ++column) row_heights[column] = NAN;
     }
     PyGILState_STATE const gil_state = PyGILState_Ensure();
@@ -720,7 +720,7 @@ static PyObject* GeospatialIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* GeospatialIndex_get_counter(GeospatialIndex* self, void* closure) {
     usearch_geospatial_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    size_t const* const counter = usearch_py_advance_bytes_const_(&description, (size_t)closure);
     return PyLong_FromSize_t(*counter);
 }
 

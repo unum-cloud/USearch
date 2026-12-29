@@ -795,12 +795,8 @@ public final class Types {
 
         private final Handle handle;
 
-        /** Whether it drives GPUs, so that its arenas serve its calls alone. */
-        private final boolean drivesGpus;
-
-        private Executor(MemorySegment spawned, boolean drivesGpus) {
+        private Executor(MemorySegment spawned) {
             this.handle = new Handle(spawned, EXECUTOR_FREE);
-            this.drivesGpus = drivesGpus;
         }
 
         /**
@@ -952,12 +948,24 @@ public final class Types {
             handle.close(EXECUTOR_CLOSE);
         }
 
+        /**
+         * Where the executor's calls compute: VRAM when it drives GPUs, else RAM, for an NVMe one too,
+         * once closed as well. Calls {@code usearch_executor_residency}.
+         */
+        public Residency residency() {
+            try {
+                return Residency.of(Library.residency(EXECUTOR_RESIDENCY, handle.shell()));
+            } finally {
+                Reference.reachabilityFence(this);
+            }
+        }
+
         /** Runs one executor factory and adopts what it spawned. */
         private static Executor spawn(Verb verb, java.util.function.Consumer<Call> fill) {
             return Call.block(verb, null, null, call -> {
                 MemorySegment spawned = call.output(verb.executor(), Library.POINTER);
                 fill.accept(call);
-                return () -> new Executor(spawned.get(Library.POINTER, 0), verb == FOR_VRAM);
+                return () -> new Executor(spawned.get(Library.POINTER, 0));
             });
         }
 
@@ -986,8 +994,9 @@ public final class Types {
      * It is host pages, or an executor's memory in the {@link Residency} it names, decided once, and
      * nothing is allocated until a call writes into it. Every output verb requires one and
      * answers a view over it; each call rewinds it, so a steady loop allocates once. A view ends at
-     * the arena's next call, and reading it afterwards reads whatever that call left; to keep one
-     * call's views past the next, pass the next call another arena.
+     * the arena's next call: reading it afterwards throws CONTENDED, and a segment already read from
+     * it holds whatever that call left; to keep one call's views past the next, pass the next call
+     * another arena.
      *
      * <p>
      * An arena serves one call at a time and takes no lock: a second call naming it while the first
@@ -1033,8 +1042,9 @@ public final class Types {
          */
         public Arena(Executor executor, Residency residency) {
             this.handle = init(Objects.requireNonNull(executor), residency);
-            this.vramExecutor = executor.drivesGpus ? executor : null;
+            this.vramExecutor = executor.residency() == Residency.VRAM ? executor : null;
             int deviceType = Library.deviceType(ARENA_EXPORT_DEVICE, handle.address());
+            Reference.reachabilityFence(this);
             if (deviceType == ARROW_DEVICE_CUDA || deviceType == ARROW_DEVICE_ROCM) {
                 close();
                 throw new USearchException(Status.DEVICE, "the outputs are memory the host may not read");
@@ -1058,13 +1068,12 @@ public final class Types {
         }
 
         /**
-         * The residency the arena was made with, RAM or VRAM. Calls {@code usearch_arena_residency}.
-         *
-         * @throws IllegalStateException on a closed arena.
+         * The residency the arena was made with, RAM or VRAM, once closed as well. Calls
+         * {@code usearch_arena_residency}.
          */
         public Residency residency() {
             try {
-                return Residency.of(Library.residency(ARENA_RESIDENCY, handle.address()));
+                return Residency.of(Library.residency(ARENA_RESIDENCY, handle.shell()));
             } finally {
                 Reference.reachabilityFence(this);
             }
@@ -1107,19 +1116,25 @@ public final class Types {
 
         /** The engine's generation of the arena, which every call that rewinds it advances once. */
         long generation() {
-            return Library.generation(ARENA_GENERATION, handle.address());
+            try {
+                return Library.generation(ARENA_GENERATION, handle.address());
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         /**
          * Runs {@code copy} under an open export of the arena, so no call takes it meanwhile.
          *
          * @throws USearchException CONTENDED when a later call took the arena since {@code generation}
-         *     wrote the result, or a call holds it now.
+         *     wrote the result, or a call holds it now; UNINITIALIZED when a close got there first.
          */
         <T> T read(long generation, java.util.function.Supplier<T> copy) {
             MemorySegment address = handle.address();
-            if (Library.release(ARENA_EXPORT_OPEN, address) != 0) {
-                throw new USearchException(Status.CONTENDED, "a call holds the arena");
+            Status opened = Status.of(Library.release(ARENA_EXPORT_OPEN, address));
+            if (opened != Status.SUCCESS) {
+                throw new USearchException(
+                        opened, opened == Status.CONTENDED ? "a call holds the arena" : "the arena is closed");
             }
             try {
                 if (Library.generation(ARENA_GENERATION, address) != generation) {
@@ -1129,27 +1144,38 @@ public final class Types {
                 return copy.get();
             } finally {
                 Library.release(ARENA_EXPORT_CLOSE, address);
+                Reference.reachabilityFence(this);
             }
         }
 
         /**
          * Invalidates every view over the arena and closes it, so every later call naming it raises
          * {@link IllegalStateException}, waits out the calls naming it, and frees its memory. Closing
-         * again does nothing; never call it from a callback of a call naming it. Calls
-         * {@code usearch_arena_close}, and the cleaner calls {@code usearch_arena_free} once nothing
-         * reaches the arena.
+         * again does nothing; never call it from a callback of a call naming it. A segment already read
+         * from a view holds no export, so the caller must not read it on another thread during the
+         * close. Calls {@code usearch_arena_close}, and the cleaner calls {@code usearch_arena_free}
+         * once nothing reaches the arena.
          *
-         * @throws USearchException DEVICE, the arena closed all the same, when page-locked
-         *     memory could not be freed.
+         * @throws USearchException CONTENDED while a view is being read, the arena and its views left as
+         *     they were; DEVICE, the arena closed all the same, when some memory could not be freed and
+         *     stays allocated.
          */
         @Override
         public void close() {
-            if (views.scope().isAlive()) {
-                views.close();
-            }
             Status released = handle.close(ARENA_CLOSE);
+            if (released == Status.CONTENDED) {
+                throw new USearchException(released, "a view of the arena is still open");
+            }
+            try {
+                views.close();
+            } catch (IllegalStateException refused) {
+                // Another closer may have ended the scope first.
+                if (views.scope().isAlive()) {
+                    throw refused;
+                }
+            }
             if (released != Status.SUCCESS) {
-                throw new USearchException(released, "the arena's page-locked memory could not be freed");
+                throw new USearchException(released, "the arena's memory could not be freed and stays allocated");
             }
         }
 
@@ -1805,21 +1831,33 @@ public final class Types {
             return release.address;
         }
 
+        /** The address even once closed, for a query a closed handle still answers; the free waits for
+         *  the cleaner, so the caller keeps the handle reachable. */
+        MemorySegment shell() {
+            return release.address;
+        }
+
         /** Refuses every later use of the handle, leaving its free to the cleaner, which runs once
          *  nothing reaches it, children included, as each holds the handle it was made from. */
         void retire() {
             release.retired = true;
         }
 
-        /** Calls the C close {@code close} once, then retires the handle, answering the status of a
-         *  close that has one; a repeat does nothing. */
+        /** Calls the C close {@code close}, then retires the handle unless the close was refused as
+         *  CONTENDED, answering the status of a close that has one; a repeat does nothing. */
         Status close(MethodHandle close) {
             if (release.retired) {
                 return Status.SUCCESS;
             }
-            Status closed = Status.of(Library.release(close, address()));
-            retire();
-            return closed;
+            try {
+                Status closed = Status.of(Library.release(close, address()));
+                if (closed != Status.CONTENDED) {
+                    retire();
+                }
+                return closed;
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         @Override
@@ -2476,6 +2514,9 @@ public final class Types {
                     Library.padding()));
 
     private static final VarHandle DRAIN_MOOD = DRAIN.field("mood");
+
+    private static final MethodHandle EXECUTOR_RESIDENCY =
+            Library.downcall("usearch_executor_residency", FunctionDescriptor.of(Library.ENUM, Library.POINTER));
 
     private static final MethodHandle EXECUTOR_CLOSE =
             Library.downcall("usearch_executor_close", FunctionDescriptor.ofVoid(Library.POINTER));

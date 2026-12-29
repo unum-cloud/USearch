@@ -387,7 +387,7 @@ bool usearch_js_paths_from_value(napi_env env, napi_value value, char const* fie
         return usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the residency arm");
     }
 
-    char* spelling = usearch_advance_bytes_(arena->views, views_bytes);
+    char* spelling = usearch_js_advance_bytes_(arena->views, views_bytes);
     for (uint32_t position = 0; position != length; ++position) {
         napi_value entry = NULL;
         size_t written = 0;
@@ -693,10 +693,8 @@ static napi_value usearch_js_executor_construct(napi_env env, napi_callback_info
     return self;
 }
 
-/** Wraps the handle a factory for indexes in @p residency just made, or throws its outcome; frees
- *  the handle on failure. */
-static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t const* outcome, usearch_executor_t handle,
-                                            usearch_residency_t residency) {
+/** Wraps the handle a factory just made, or throws its outcome; frees the handle on failure. */
+static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t const* outcome, usearch_executor_t handle) {
     if (!usearch_js_succeeded(env, outcome)) return NULL;
     usearch_js_addon_t* const addon = usearch_js_addon(env);
     napi_value const instance = addon ? usearch_js_instantiate(env, addon->executor_class) : NULL;
@@ -709,7 +707,6 @@ static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t cons
         return NULL;
     }
     executor->handle = handle;
-    executor->residency = residency;
     return instance;
 }
 
@@ -752,7 +749,7 @@ static napi_value usearch_js_executor_for_ram(napi_env env, napi_callback_info i
     for_ram.ram.memory_domains = ordinals;
     usearch_executor_for_ram(&for_ram);
     free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle, usearch_residency_ram_k);
+    return usearch_js_executor_adopt(env, &outcome, handle);
 }
 
 /** <tt>forVram({devices, streams, scratchLimit, gpuClassCeiling})</tt> → one stream per device. */
@@ -809,7 +806,7 @@ static napi_value usearch_js_executor_for_vram(napi_env env, napi_callback_info 
     usearch_executor_for_vram(&for_vram);
     free(streams);
     free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle, usearch_residency_vram_k);
+    return usearch_js_executor_adopt(env, &outcome, handle);
 }
 
 /** Unwraps an @c Executor that was not freed yet; @c NULL after throwing. */
@@ -862,7 +859,15 @@ static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info 
     usearch_executor_for_nvme(&for_nvme);
     usearch_js_paths_release(&paths);
     free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle, usearch_residency_nvme_k);
+    return usearch_js_executor_adopt(env, &outcome, handle);
+}
+
+/** @c residency → the canonical name of where the executor's calls compute, once closed too. */
+static napi_value usearch_js_executor_residency(napi_env env, napi_callback_info info) {
+    usearch_js_executor_t const* const executor = (usearch_js_executor_t const*)usearch_js_self(env, info, NULL, NULL,
+                                                                                                NULL);
+    if (!executor) return NULL;
+    return usearch_js_static_string(env, usearch_residency_name(usearch_executor_residency(executor->handle)));
 }
 
 /** @c drain(mood) - waits until no call holds the executor, then idles in @p mood; absent parks. */
@@ -907,6 +912,7 @@ bool usearch_js_executor_from_value(napi_env env, napi_value value, usearch_exec
 
 napi_value usearch_js_executor_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
+        {"residency", NULL, NULL, usearch_js_executor_residency, NULL, NULL, napi_enumerable, NULL},
         {"drain", NULL, usearch_js_executor_drain, NULL, NULL, NULL, napi_default_method, NULL},
         {"close", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"free", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
@@ -995,7 +1001,8 @@ static napi_value usearch_js_arena_construct(napi_env env, napi_callback_info in
         free(arena);
         return NULL;
     }
-    if (executor && executor->residency == usearch_residency_vram_k) arena->vram_executor = executor->handle;
+    if (executor && usearch_executor_residency(executor->handle) == usearch_residency_vram_k)
+        arena->vram_executor = executor->handle;
     // An executor is freed after its arenas, so the arena holds it until freed.
     if (executor) {
         if (napi_create_reference(env, arguments[0], 1, &arena->executor_reference) != napi_ok) {
@@ -1040,19 +1047,23 @@ static napi_value usearch_js_arena_release(napi_env env, napi_callback_info info
     return usearch_js_undefined(env);
 }
 
-/** @c close() - detaches every view still held over the outputs, refuses every later call naming
- *  the arena, waits out the calls writing it, and releases its memory, throwing where some could
- *  not be freed, the arena closed all the same; closing again does nothing, and the collector frees
- *  the shell that is left. */
+/** @c close() - refuses every later call naming the arena, waits out the calls writing it, releases
+ *  its memory, and detaches every view still held over the outputs, throwing where some could not
+ *  be freed, the arena closed all the same, or, with nothing changed, while an export is open;
+ *  closing again does nothing, and the collector frees the shell that is left. */
 static napi_value usearch_js_arena_close(napi_env env, napi_callback_info info) {
     usearch_js_arena_t* const arena = (usearch_js_arena_t*)usearch_js_self(env, info, NULL, NULL, NULL);
     if (!arena) return NULL;
     if (!arena->handle) return usearch_js_undefined(env);
-    usearch_js_arena_detach(env, arena);
     usearch_status_t const released = usearch_arena_close(arena->handle);
+    if (released == usearch_status_contended_k) {
+        usearch_js_throw(env, released, "a view of the arena is still open");
+        return NULL;
+    }
+    usearch_js_arena_detach(env, arena);
     arena->vram_executor = NULL;
     if (released != usearch_status_success_k) {
-        usearch_js_throw(env, released, "the arena's page-locked memory could not be freed");
+        usearch_js_throw(env, released, "the arena's memory could not be freed and stays allocated");
         return NULL;
     }
     return usearch_js_undefined(env);

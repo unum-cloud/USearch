@@ -89,16 +89,25 @@ static void run_listed(call_t& call) {
 void run_holding(call_t call, usearch_outcome_t* outcome) {
     {
         std::lock_guard<std::mutex> lock(calls.guard);
-        if (reject_if(serial_atomic_ref<util::u32_t const> {call.held_executor->closed}.load(std::memory_order_seq_cst),
+        if (reject_if(call.held_executor && serial_atomic_ref<util::u32_t const> {call.held_executor->closed}.load(
+                                                std::memory_order_seq_cst),
                       usearch_status_uninitialized_k, "The executor is closed", outcome))
             return;
         if (reject_if(std::any_of(calls.running.begin(), calls.running.end(),
-                                  [&](call_t const* running) { return running->held_executor == call.held_executor; }),
+                                  [&](call_t const* running) {
+                                      return call.held_executor && running->held_executor == call.held_executor;
+                                  }),
                       usearch_status_contended_k, "Another call holds the executor", outcome))
             return;
         calls.running.push_back(&call);
     }
     run_listed(call);
+}
+
+bool is_running(usearch_outcome_t const* call) {
+    std::lock_guard<std::mutex> lock(calls.guard);
+    return std::any_of(calls.running.begin(), calls.running.end(),
+                       [=](call_t const* running) { return running->handles.front() == call; });
 }
 
 void wait_for_calls_using(void const* handle) {
@@ -194,17 +203,30 @@ void usearch_arena_init(usearch_arena_init_t* arguments) {
     *arguments->arena = arena;
 }
 
+/** Waits out the calls using @p arena , then releases its memory. */
+static void release_arena_memory(usearch_arena_handle_t& arena) {
+    serial_atomic_ref<util::u32_t> {arena.closed}.store(1, std::memory_order_seq_cst);
+    wait_for_calls_using(&arena);
+    arena.memory.reset();
+}
+
 usearch_status_t usearch_arena_close(usearch_arena_t arena) {
-    if (!arena || serial_atomic_ref<util::u32_t> {arena->closed}.exchange(1, std::memory_order_seq_cst))
-        return usearch_status_success_k;
-    wait_for_calls_using(arena);
-    arena->memory.reset();
-    return usearch_status_success_k;
+    if (!arena) return usearch_status_success_k;
+    // Held to the end under its own outcome, so a second close returns once the memory is gone
+    usearch_outcome_t const closing {};
+    serial_atomic_ref<usearch_outcome_t const*> const holder(arena->holder);
+    while (!hold_arena(arena, &closing))
+        if (usearch_outcome_t const* const held = holder.load(std::memory_order_relaxed))
+            serial_waiter_t {}(&arena->holder, held, 0u, fu::wait_capped_t {});
+    bool const released = closed(*arena), refuses = !released && exported(arena);
+    if (!released && !refuses) release_arena_memory(*arena);
+    release_arena(arena, &closing);
+    return refuses ? usearch_status_contended_k : usearch_status_success_k;
 }
 
 void usearch_arena_free(usearch_arena_t arena) {
     if (!arena) return;
-    usearch_arena_close(arena);
+    release_arena_memory(*arena);
     delete arena;
 }
 
@@ -215,10 +237,10 @@ usearch_status_t usearch_arena_export_open(usearch_arena_t arena) {
     do
         if (counted == (std::numeric_limits<util::u32_t>::max)()) return usearch_status_overflow_k;
     while (!exports.compare_exchange_weak(counted, counted + 1, std::memory_order_seq_cst, std::memory_order_relaxed));
-    // Counted before the reads, so a call taking the arena meanwhile sees this export.
+    // Counted, then the hold, then the close, as a close drops the hold only once it closed
+    bool const held = serial_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst);
     bool const refused = closed(*arena);
-    if (!refused && !serial_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
-        return usearch_status_success_k;
+    if (!held && !refused) return usearch_status_success_k;
     usearch_arena_export_close(arena);
     return refused ? usearch_status_uninitialized_k : usearch_status_contended_k;
 }
@@ -239,6 +261,8 @@ uint64_t usearch_arena_generation(usearch_arena_t arena) {
 usearch_residency_t usearch_arena_residency(usearch_arena_t arena) {
     return arena ? usearch_residency_ram_k : usearch_residency_unknown_k;
 }
+
+usearch_residency_t usearch_executor_residency(usearch_executor_t) { return usearch_residency_ram_k; }
 
 void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id) {
     arrow_device_t const device = arena ? arena->arrow_device : arrow_device_t {};

@@ -208,7 +208,7 @@ parts.append(index^)
 parts.append(shard^)
 var shards = Span(parts)
 _ = dense_reshard(executor, parts, shards[0:1])  # gathers the shard into the index, leaving it empty
-_ = dense_reshard(executor, shards[0:1], shards[0:1], DenseReshardConfig(ram=RamOptions(), shard_capacity=10_000_000))
+_ = dense_reshard(executor, shards[0:1], shards[0:1], DenseReshardConfig(ram=RAMOptions(), shard_capacity=10_000_000))
 ```
 
 `dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` made from the same sources, targets and executor resumes it as a refine plan does, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
@@ -346,9 +346,9 @@ Each takes only the placement its own hardware has, and leaving it out derives o
 
 ```mojo
 var domains = [Int32(0), Int32(1)]
-var in_ram = DenseIndex.init_ram(library, options, RamOptions.on(domains))  # one graph per socket
+var in_ram = DenseIndex.init_ram(library, options, RAMOptions.on(domains))  # one graph per socket
 var devices = [Int32(0), Int32(1), Int32(2), Int32(3)]
-var in_vram = DenseIndex.init_vram(library, options, VramOptions.on(devices))  # sharded, never replicated
+var in_vram = DenseIndex.init_vram(library, options, VRAMOptions.on(devices))  # sharded, never replicated
 var on_nvme = DenseIndex.view_nvme(Executor.for_nvme(library), "index.safegraphs", key_table_limit=1 << 30)
 ```
 
@@ -419,14 +419,14 @@ An executor owns host threads or device streams, and `Executor(library)` owns no
 There is a constructor per C one, each taking every argument its own hardware has:
 
 ```mojo
-var threads = Executor.for_ram(library, RamOptions.on(domains), threads=8)  # zero takes 7/8 of the cores
-var streams = Executor.for_vram(library, VramOptions.on(devices))             # one host thread, a stream per device
+var threads = Executor.for_ram(library, RAMOptions.on(domains), threads=8)  # zero takes 7/8 of the cores
+var streams = Executor.for_vram(library, VRAMOptions.on(devices))             # one host thread, a stream per device
 var rings = Executor.for_nvme(library, threads=4)                             # one submission ring per thread
-var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMeClass.LINUX_URING)  # io_uring or refused
+var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMEClass.LINUX_URING)  # io_uring or refused
 threads.drain(Mood.SPINNING)                                                # waits out the holding call, then keeps spinning
 ```
 
-`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
+`for_nvme` takes an `NVMEClass` to submit through, opened exactly or refused, while `NVMEClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
 `for_vram` takes positions in the listing `library.gpu_devices(devices)` fills, and `library.device_from_name("rocm:0")` reads one position from its vendor's name for the device.
 Threads that genuinely overlap take one executor apiece, while index handles stay freely concurrent.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).

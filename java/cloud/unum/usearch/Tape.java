@@ -130,7 +130,7 @@ public final class Tape {
             return new Tape(MemorySegment.NULL, MemorySegment.ofArray(new long[1]), 0, scalar, width, null);
         }
         MemorySegment offsets = call.reach((MemorySegment) OFFSETS.get(view, 0L), (written + 1) * Long.BYTES);
-        long elements = offsets.getAtIndex(ValueLayout.JAVA_LONG, written);
+        long elements = call.stamp().read(() -> offsets.getAtIndex(ValueLayout.JAVA_LONG, written));
         long bytes = Types.Extents.product(elements, (long) scalar.valueBytes() * width, "the tape");
         return new Tape(
                 call.reach((MemorySegment) DATA.get(view, 0L), bytes), offsets, written, scalar, width, call.stamp());

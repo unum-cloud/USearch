@@ -766,7 +766,9 @@ A `NULL` or closed arena is refused with `usearch_status_uninitialized_k`, input
 A GPU executor's arena, in either residency, grows, fills and frees on the first stream of the executor that made it, so it serves only calls on that executor.
 A `NULL` executor is refused with `usearch_status_device_k`, while C doesn't check for another executor, as every SDK does.
 Free every arena before the executor that made it.
-`usearch_arena_close` releases an arena's memory ahead of its free, and answers `usearch_status_device_k` when page-locked pages could not be freed.
+`usearch_arena_close` releases an arena's memory ahead of its free, and answers `usearch_status_contended_k` while an export of its outputs is open, which leaves the arena open.
+It answers `usearch_status_device_k` when some of that memory could not be freed, as the driver refused or a failed device may still write it, and the arena is closed all the same.
+`usearch_executor_residency` answers where an executor computes: `usearch_residency_vram_k` when it drives GPUs, and `usearch_residency_ram_k` for any other and for `NULL`.
 
 ## Errors
 

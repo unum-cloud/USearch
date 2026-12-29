@@ -16,6 +16,8 @@ pub trait Calling: Sized {
     type Arguments;
     /// What a successful call hands back.
     type Output;
+    /// The inputs the verb took, in argument order, handed back once the call is final.
+    type Inputs;
 
     /// The arguments over the inputs and outputs `self` holds, valid while `self` stays in place.
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments;
@@ -26,17 +28,8 @@ pub trait Calling: Sized {
     /// Everything `arguments` points to stays alive and in place until the outcome is final.
     unsafe fn call(arguments: *mut Self::Arguments);
 
-    /// What the verb hands back once its outcome is `status`.
-    fn finish(self, status: Result<()>) -> Result<Self::Output>;
-}
-
-/// A verb whose inputs a deferred call hands back beside its answer, like a plan a stop left live.
-pub trait Submitting: Calling {
-    /// What the verb owned.
-    type Inputs;
-
-    /// What `finish` hands back, beside the inputs.
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<Self::Output>, Self::Inputs);
+    /// What the verb hands back once its outcome is `status`, beside the inputs it took.
+    fn finish(self, status: Result<()>) -> (Result<Self::Output>, Self::Inputs);
 }
 
 /// How the verbs of a receiver complete, which decides what each of them answers.

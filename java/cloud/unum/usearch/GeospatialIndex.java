@@ -12,6 +12,7 @@ import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.Reference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -982,7 +983,8 @@ public final class GeospatialIndex implements AutoCloseable {
      * rounding, through {@code arena}. Calls {@code usearch_geospatial_get}.
      *
      * @return the observations copied out, none when the key holds nothing.
-     * @throws USearchException CONTENDED when the arena serves another call.
+     * @throws USearchException CONTENDED when the arena serves another call, or a later one took it
+     *     before a deferred get was joined.
      */
     public Observation[] get(Key key, Arena arena) {
         return block(getting(key, arena));
@@ -1334,6 +1336,7 @@ public final class GeospatialIndex implements AutoCloseable {
     @Override
     public void close() {
         Library.release(FAMILY.close(), handle.address());
+        Reference.reachabilityFence(this);
     }
 
     /** Renders the index as the handle it wraps. */
@@ -1369,10 +1372,12 @@ public final class GeospatialIndex implements AutoCloseable {
                         observations.get(Library.POINTER, 0),
                         Types.Extents.product(count, OBSERVATION.byteSize(), "the observations"));
                 Observation[] lifted = new Observation[Types.Extents.toArrayLength(count, "the observations")];
-                for (int row = 0; row != lifted.length; ++row) {
-                    lifted[row] = Observation.lift(rows, row);
-                }
-                return lifted;
+                return call.stamp().read(() -> {
+                    for (int row = 0; row != lifted.length; ++row) {
+                        lifted[row] = Observation.lift(rows, row);
+                    }
+                    return lifted;
+                });
             };
         });
     }

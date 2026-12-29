@@ -223,6 +223,14 @@ public class DenseIndexTest {
     }
 
     @Test
+    public void executorsAnswerWhereTheyCompute() {
+        assertEquals(Residency.RAM, POOL.residency());
+        Executor closed = Executor.forRam(new int[0], null, 1);
+        closed.close();
+        assertEquals(Residency.RAM, closed.residency());
+    }
+
+    @Test
     public void hostReadsOfDeviceArenasAreRefused() {
         Executor gpu;
         try {
@@ -235,6 +243,7 @@ public class DenseIndexTest {
                 Executor stranger = Executor.forVram(new int[] {0}, null, new MemorySegment[0], 0);
                 Arena pinned = new Arena(gpu, Residency.RAM);
                 DenseIndex index = DenseIndex.initVram(twoDimensional(), new int[] {0})) {
+            assertEquals(Residency.VRAM, gpu.residency());
             assertEquals(Residency.RAM, pinned.residency());
             Key[] keys = {Key.of(7), Key.of(8)};
             RowsView rows = RowsView.of(new float[] {1, 0, 0, 1}, 2);
@@ -553,7 +562,7 @@ public class DenseIndexTest {
             // A closed arena cannot be named again.
             arena.close();
             assertThrows(IllegalStateException.class, () -> index.get(Key.of(5), Scalar.F32, arena));
-            assertThrows(IllegalStateException.class, arena::residency);
+            assertEquals(Residency.RAM, arena.residency());
         }
     }
 
@@ -908,6 +917,20 @@ public class DenseIndexTest {
                             .search(RowsView.of(new float[] {1, 0}, 2), 1, arena)
                             .key(0, 0));
             assertEquals(2, index.on(pool).describe().size());
+        }
+    }
+
+    @Test
+    public void aCloseRefusedUnderAReadLeavesTheArenaServing() {
+        try (DenseIndex index = populated();
+                Arena arena = new Arena()) {
+            DenseVectors first = index.get(Key.of(10), Scalar.F32, arena);
+            Status refused = arena.read(
+                    arena.generation(),
+                    () -> assertThrows(USearchException.class, arena::close).status());
+            assertEquals(Status.CONTENDED, refused);
+            assertArrayEquals(new float[] {0, 1}, floatsOf(first), 0f);
+            assertArrayEquals(new float[] {1, 0}, floatsOf(index.get(Key.of(20), Scalar.F32, arena)), 0f);
         }
     }
 

@@ -28,7 +28,7 @@ One line per model, and a folder holds the variants of one protocol.
 - `dense_vram_index_locks.pml`: the CUDA index's rows, published by one release under the bounded slot-zero lock.
 - `dense_vram_index_merge.pml`: the Apple refine merging a re-selected row into the live one.
 - `dense_vram_indexes/`: the sharded CUDA index's batches, load and save, and the await of a search across its shards' streams.
-- `arena_lifetime.pml`: an arena's calls, generation and exports, its free and its executor's free, the same file in every engine.
+- `arena_lifetime.pml`: an arena's calls, generation and exports, its closes and free beside a call's final status, and its executor's close and free, one file for every engine.
 - `claims_and_counts.cpp`: the one-exchange claims of a GPU executor and an NVMe index's writer, and the one-byte counts of links a refine takes from.
 - `plan_lifetime.pml`: a refine or reshard plan's deferred call, opening or continuing it, its finishes, its free, and its index's close.
 - `nvme_ring.pml`: the io_uring words of `linux_uring_ring_t` behind the ring engines.
@@ -95,9 +95,12 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - A refine's merge never stores the sentinel into slot zero: [`dense_vram_index_merge.pml`](dense_vram_index_merge.pml).
 - `abandon_` waits out every read the kernel consumed before it drops their completions: [`nvme_ring.pml`](nvme_ring.pml).
 - An arena's free waits out the calls naming it, or a deferred call writes outputs the free deleted; with every export closed first and the executor freed after the arena, as the frees document, nothing touches either after its free: [`arena_lifetime.pml`](arena_lifetime.pml).
-- A call advances its arena's generation once, after the export count and the executor's claim admitted it and never on its body's re-hold, and a binding copies an output only under an export, re-reading the generation inside it, or a copy reads the next call's outputs as current: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A call advances its arena's generation once, as its body rewinds the arena, and a binding copies an output only under an export, re-reading the generation inside it, or a copy reads the next call's outputs as current: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A call takes the arena and an export raises the count each with a sequentially consistent read-modify-write before reading the other's word, or both read the other's from before and the call rewinds outputs the export holds: [`arena_lifetime.pml`](arena_lifetime.pml).
-- A call the pool refuses after its claims has advanced the generation without rewinding, which reads earlier results as stale and never as current: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A call refused before its body rewinds the arena, at its claims, by the pool or by the body's own checks, leaves the generation, or the earlier outputs it never touched read as stale; one that fails after the rewind has advanced it, as those outputs are gone: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A call publishes its outcome before it leaves the handles it names, or a close returns while the outcome still reads deferred; one naming a reshard's lists leaves them first, as its caller may free those arrays once the outcome is final: [`arena_lifetime.pml`](arena_lifetime.pml).
+- A close holds its arena until the memory is gone, or a second close returns while the first still releases it, and the exports refuse only a close no earlier one ran before, or an export backing out refuses it: [`arena_lifetime.pml`](arena_lifetime.pml).
+- An export reads the arena's holder before it looks for a close, or it opens on memory a close released in between: [`arena_lifetime.pml`](arena_lifetime.pml).
 - A finish closes its plan's round and frees no plan, and the free closes a round no finish did, so every plan is freed once and every round closed once: [`plan_lifetime.pml`](plan_lifetime.pml).
 - A plan's free waits out the calls naming it before it leaves its index, so a closed index is released once, after its last plan: [`plan_lifetime.pml`](plan_lifetime.pml).
 - A call whose index closes before it counts the new plan frees that plan while still inside the index, which the close releases once the call left: [`plan_lifetime.pml`](plan_lifetime.pml).

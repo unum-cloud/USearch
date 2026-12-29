@@ -224,6 +224,10 @@ struct VocabularyTests {
         let stranger = try Executor.forVram(devices: [0])
         let query = try rows([Float](arrayLiteral: 0, 1), columns: 2)
         #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
+        // A refused close leaves the arena bound to its executor
+        let monolith = try index.on(gpu).saveBuffer(arena: pinned)
+        #expect(try monolith.withUnsafeBytes { _ in failureStatus(of: try pinned.close()) } == .contended)
+        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
         try pinned.close()
         #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .uninitialized)
     }
@@ -521,6 +525,19 @@ struct LifetimeTests {
         #expect(described.dimensions == 2)
         #expect(described.metric == .euclidean)
         #expect(described.quantization == .bf16)
+    }
+
+    /// An arena refuses to close while one of its views is read, and serves on until it closes.
+    @Test func aViewBeingReadKeepsItsArenaOpen() throws {
+        let index = try triangle()
+        let executor = try executor()
+        let arena = try Arena(on: executor, residency: .ram)
+        let monolith = try index.on(executor).saveBuffer(arena: arena)
+        let refused = try monolith.withUnsafeBytes { _ in failureStatus(of: try arena.close()) }
+        #expect(refused == .contended)
+        #expect(try index.on(executor).saveBuffer(arena: arena).count > 0)
+        try arena.close()
+        #expect(failureStatus(of: try index.on(executor).saveBuffer(arena: arena)) == .uninitialized)
     }
 
     /// A result holds its arena, so it reads fine after the index and the caller's arena are gone.

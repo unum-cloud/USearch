@@ -32,7 +32,7 @@ use numkong::MatrixView;
 use crate::types::{
     Accepts, Arena, ArrowDeviceArray, ArrowExport, ArrowSchema, Batch, Blocking, CPUClass, Calling, Completion,
     Deferring, Element, Error, Executor, GPUClass, Handles, Key, Matches, On, PhaseProgress, Predicate, Progress,
-    QueryMatches, Result, RowsView, Scalar, Status, Submitting, Traversal, arena_slice, arrow_checked, check, fail,
+    QueryMatches, Result, RowsView, Scalar, Status, Traversal, arena_slice, arrow_checked, check, fail,
     lower_predicate, lower_progress, nvme_options, output_slot, path_view, path_views, ram_options, read_named,
     spelling, usearch_arena_t, usearch_bytes_view_t, usearch_completion_blocking_k, usearch_completion_t,
     usearch_cpu_class_name, usearch_cpu_class_t, usearch_executor_t, usearch_gpu_class_name, usearch_gpu_class_t,
@@ -840,7 +840,7 @@ pub struct RefineReport {
 
 /// A checkpoint path and how it is copied into a new index in host memory; see
 /// [`DenseIndex::load_ram`].
-pub struct DenseLoadRamConfig<'config> {
+pub struct DenseLoadRAMConfig<'config> {
     /// A `.safegraphs` monolith or a `.safegraphs.json` manifest.
     pub path: &'config Path,
     /// The executor the read fans out over; `None` reads on the calling thread.
@@ -864,9 +864,9 @@ pub struct DenseLoadRamConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseLoadRamConfig<'config> {
+impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseLoadRAMConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        DenseLoadRamConfig {
+        DenseLoadRAMConfig {
             path: path.as_ref(),
             executor: None,
             memory_domains: &[],
@@ -882,7 +882,7 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseL
 
 /// A checkpoint path and how it is uploaded into a new index in device memory; see
 /// [`DenseIndex::load_vram`].
-pub struct DenseLoadVramConfig<'config> {
+pub struct DenseLoadVRAMConfig<'config> {
     /// A `.safegraphs` monolith or a `.safegraphs.json` manifest.
     pub path: &'config Path,
     /// The executor the upload runs on; `None` uploads on the default stream of each device.
@@ -906,9 +906,9 @@ pub struct DenseLoadVramConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseLoadVramConfig<'config> {
+impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseLoadVRAMConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        DenseLoadVramConfig {
+        DenseLoadVRAMConfig {
             path: path.as_ref(),
             executor: None,
             devices: &[],
@@ -924,7 +924,7 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseL
 
 /// A serialized monolith and how it is copied into a new index in host memory; see
 /// [`DenseIndex::load_ram_buffer`].
-pub struct DenseLoadRamBufferConfig<'config> {
+pub struct DenseLoadRAMBufferConfig<'config> {
     /// The monolith's bytes.
     pub buffer: &'config [u8],
     /// The executor the copy fans out over; `None` copies on the calling thread.
@@ -948,9 +948,9 @@ pub struct DenseLoadRamBufferConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config> From<&'config [u8]> for DenseLoadRamBufferConfig<'config> {
+impl<'config> From<&'config [u8]> for DenseLoadRAMBufferConfig<'config> {
     fn from(buffer: &'config [u8]) -> Self {
-        DenseLoadRamBufferConfig {
+        DenseLoadRAMBufferConfig {
             buffer,
             executor: None,
             memory_domains: &[],
@@ -964,15 +964,15 @@ impl<'config> From<&'config [u8]> for DenseLoadRamBufferConfig<'config> {
     }
 }
 
-impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for DenseLoadRamBufferConfig<'config> {
+impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for DenseLoadRAMBufferConfig<'config> {
     fn from(bytes: &'config Bytes) -> Self {
-        DenseLoadRamBufferConfig::from(&**bytes)
+        DenseLoadRAMBufferConfig::from(&**bytes)
     }
 }
 
 /// A serialized monolith and how it is uploaded into a new index in device memory; see
 /// [`DenseIndex::load_vram_buffer`].
-pub struct DenseLoadVramBufferConfig<'config> {
+pub struct DenseLoadVRAMBufferConfig<'config> {
     /// The monolith's bytes, in host or device memory.
     pub buffer: &'config [u8],
     /// The executor the upload runs on; `None` uploads on the default stream of each device.
@@ -996,9 +996,9 @@ pub struct DenseLoadVramBufferConfig<'config> {
     pub progress_steps: usize,
 }
 
-impl<'config> From<&'config [u8]> for DenseLoadVramBufferConfig<'config> {
+impl<'config> From<&'config [u8]> for DenseLoadVRAMBufferConfig<'config> {
     fn from(buffer: &'config [u8]) -> Self {
-        DenseLoadVramBufferConfig {
+        DenseLoadVRAMBufferConfig {
             buffer,
             executor: None,
             devices: &[],
@@ -1012,15 +1012,15 @@ impl<'config> From<&'config [u8]> for DenseLoadVramBufferConfig<'config> {
     }
 }
 
-impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for DenseLoadVramBufferConfig<'config> {
+impl<'config, Bytes: Deref<Target = [u8]>> From<&'config Bytes> for DenseLoadVRAMBufferConfig<'config> {
     fn from(bytes: &'config Bytes) -> Self {
-        DenseLoadVramBufferConfig::from(&**bytes)
+        DenseLoadVRAMBufferConfig::from(&**bytes)
     }
 }
 
 /// A checkpoint path and the drives serving it; see [`DenseIndex::view_nvme`] and
 /// [`DenseIndex::load_nvme`].
-pub struct DenseViewNvmeConfig<'config> {
+pub struct DenseViewNVMEConfig<'config> {
     /// A `.safegraphs` monolith or a `.safegraphs.json` manifest.
     pub path: &'config Path,
     /// The NVMe executor whose rings read the checkpoint's headers; `None` reads on the calling
@@ -1037,9 +1037,9 @@ pub struct DenseViewNvmeConfig<'config> {
     pub key_table_limit: usize,
 }
 
-impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseViewNvmeConfig<'config> {
+impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseViewNVMEConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        DenseViewNvmeConfig {
+        DenseViewNVMEConfig {
             path: path.as_ref(),
             executor: None,
             paths: &[],
@@ -1073,7 +1073,7 @@ impl<Rows: RowsView> From<Rows> for DenseInsertConfig<'_, Rows> {
 /// The knobs of [`DenseVerbs::refine`].
 ///
 /// A blocking call takes its plan by reference; a deferred one owns it, and
-/// [`Deferred::wait_with_inputs`](crate::Deferred::wait_with_inputs) hands it back.
+/// [`Deferred::with_inputs`](crate::Deferred::with_inputs) hands it back.
 pub struct DenseRefineConfig<'config, Plan = &'config mut DenseRefinePlan<'config>> {
     /// The breadth of any walk beside the round; zero derives it from the geometry.
     pub expansion_factor: usize,
@@ -1131,7 +1131,7 @@ impl<Plan> DenseRefineConfig<'_, Plan> {
 /// use usearch::*;
 ///
 /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
-/// let executor = Executor::for_ram(&[], None, 0, 0)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
 /// let mut plan = index.refine_plan();
 /// index.on(&executor).refine(DenseRefineConfig { plan: Some(&mut plan), ..DenseRefineConfig::default() })?;
 /// drop(executor);
@@ -1280,7 +1280,7 @@ impl From<usize> for DenseMultiplyConfig<'_> {
 /// the knobs of the closing rounds; see [`DenseVerbs::reshard`].
 ///
 /// A blocking call takes its plan by reference; a deferred one owns it, and
-/// [`Deferred::wait_with_inputs`](crate::Deferred::wait_with_inputs) hands it back.
+/// [`Deferred::with_inputs`](crate::Deferred::with_inputs) hands it back.
 pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan<'config>> {
     /// The handles whose entries move, each named once; a call holding a plan moves the plan's.
     pub sources: &'config [&'config DenseIndex],
@@ -1714,8 +1714,8 @@ unsafe impl Send for DenseBatch<'_> {}
 /// index.insert(&keys, &rows(&slab, 4)?)?;
 ///
 /// let query: [f32; 4] = [0.2, 0.1, 0.2, 0.1];
-/// let executor = Executor::for_ram(&[], None, 0, 0)?;
-/// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+/// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+/// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 /// let matches = index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;
 /// for query in matches.iter()? {
 ///     println!("{} matches", query.keys.len());
@@ -1763,8 +1763,8 @@ impl DenseIndex {
     /// use usearch::*;
     ///
     /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
-    /// let executor = Executor::for_ram(&[], None, 0, 0)?;
-    /// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+    /// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+    /// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
     /// let query = [0.0f32; 4];
     /// let call = index.deferred(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;
     /// # Ok::<(), usearch::Error>(())
@@ -1776,8 +1776,8 @@ impl DenseIndex {
     /// use usearch::*;
     ///
     /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
-    /// let executor = Executor::for_ram(&[], None, 0, 0)?;
-    /// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+    /// let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+    /// let mut arena = Arena::new_in(&executor, Residency::RAM)?;
     /// let call = index.deferred(&executor).get::<f32>(Key::from(1u64), &mut arena)?;
     /// let vectors = call.wait()?;
     /// # Ok::<(), usearch::Error>(())
@@ -1855,7 +1855,7 @@ impl DenseIndex {
 
     /// Copies a checkpoint into a new, mutable index in host memory; a bare path reads on the
     /// calling thread.
-    pub fn load_ram<'config>(config: impl Into<DenseLoadRamConfig<'config>>) -> Result<Self> {
+    pub fn load_ram<'config>(config: impl Into<DenseLoadRAMConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let progress = lower_progress(&config.progress, config.progress_steps);
         let mut index = DenseIndex::null();
@@ -1881,7 +1881,7 @@ impl DenseIndex {
 
     /// Uploads a checkpoint into a new, mutable index in device memory, placing its parts as
     /// [`DenseIndex::load_ram`] does.
-    pub fn load_vram<'config>(config: impl Into<DenseLoadVramConfig<'config>>) -> Result<Self> {
+    pub fn load_vram<'config>(config: impl Into<DenseLoadVRAMConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let progress = lower_progress(&config.progress, config.progress_steps);
         let mut index = DenseIndex::null();
@@ -1905,7 +1905,7 @@ impl DenseIndex {
     }
 
     /// Copies a monolith from a buffer into a new, mutable index in host memory.
-    pub fn load_ram_buffer<'config>(config: impl Into<DenseLoadRamBufferConfig<'config>>) -> Result<Self> {
+    pub fn load_ram_buffer<'config>(config: impl Into<DenseLoadRAMBufferConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let progress = lower_progress(&config.progress, config.progress_steps);
         let mut index = DenseIndex::null();
@@ -1930,7 +1930,7 @@ impl DenseIndex {
     }
 
     /// Uploads a monolith from a buffer into a new, mutable index in device memory.
-    pub fn load_vram_buffer<'config>(config: impl Into<DenseLoadVramBufferConfig<'config>>) -> Result<Self> {
+    pub fn load_vram_buffer<'config>(config: impl Into<DenseLoadVRAMBufferConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let progress = lower_progress(&config.progress, config.progress_steps);
         let mut index = DenseIndex::null();
@@ -1972,7 +1972,7 @@ impl DenseIndex {
 
     /// Serves a checkpoint in place from NVMe drives, as a read-only index whose mutating verbs
     /// report [`Status::ReadOnly`].
-    pub fn view_nvme<'config>(config: impl Into<DenseViewNvmeConfig<'config>>) -> Result<Self> {
+    pub fn view_nvme<'config>(config: impl Into<DenseViewNVMEConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let views = path_views(config.paths)?;
         let mut index = DenseIndex::null();
@@ -1995,7 +1995,7 @@ impl DenseIndex {
     /// Opens a checkpoint's manifest from NVMe drives as a writable index: it answers the verbs a
     /// view answers, [`DenseVerbs::refine`] rewrites its parts one at a time, and a lone monolith
     /// is refused with [`Status::Unsupported`].
-    pub fn load_nvme<'config>(config: impl Into<DenseViewNvmeConfig<'config>>) -> Result<Self> {
+    pub fn load_nvme<'config>(config: impl Into<DenseViewNVMEConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let views = path_views(config.paths)?;
         let mut index = DenseIndex::null();
@@ -2177,7 +2177,7 @@ pub trait DenseVerbs<'index>: Copy {
 
     /// Closes a refine plan and answers what the whole plan did to the graph; a round a stop left
     /// closes as a stop at that barrier would. A refused call leaves the plan live for another try,
-    /// and a deferred one hands it back through [`Deferred::wait_with_inputs`].
+    /// and a deferred one hands it back through [`Deferred::with_inputs`].
     fn refine_plan_finish<'plan>(
         self,
         plan: HeldRefinePlan<'index, 'plan, Self>,
@@ -2224,7 +2224,7 @@ pub trait DenseVerbs<'index>: Copy {
         matches.queries = batch.count;
         Self::Completion::answer(DenseSearch {
             handles: Handles::of(index, executor),
-            _queries: queries,
+            queries,
             batch,
             config: config.into(),
             matches,
@@ -2262,7 +2262,7 @@ pub trait DenseVerbs<'index>: Copy {
         products.count = batch.count / rows_per_query;
         Self::Completion::answer(DenseMaxsim {
             handles: Handles::of(index, executor),
-            _queries: queries,
+            queries,
             batch,
             rows_per_query,
             config: config.into(),
@@ -2292,7 +2292,7 @@ pub trait DenseVerbs<'index>: Copy {
         products.count = batch.count;
         Self::Completion::answer(DenseMultiply {
             handles: Handles::of(index, executor),
-            _left: left,
+            left,
             batch,
             config: config.into(),
             products,
@@ -2344,8 +2344,7 @@ pub trait DenseVerbs<'index>: Copy {
 
     /// Closes a reshard plan and answers what the whole plan did to the graph; a plan whose
     /// entries have not all moved runs no round and reports zeros. A refused call leaves the plan
-    /// live for another try, and a deferred one hands it back through
-    /// [`Deferred::wait_with_inputs`].
+    /// live for another try, and a deferred one hands it back through [`Deferred::with_inputs`].
     fn reshard_plan_finish<'plan>(
         self,
         plan: HeldReshardPlan<'index, 'plan, Self>,
@@ -2471,6 +2470,7 @@ pub struct DenseReserve {
 impl Calling for DenseReserve {
     type Arguments = usearch_dense_reserve_t;
     type Output = ();
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2481,8 +2481,8 @@ impl Calling for DenseReserve {
         unsafe { usearch_dense_reserve(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<()> {
-        status
+    fn finish(self, status: Result<()>) -> (Result<()>, ()) {
+        (status, ())
     }
 }
 
@@ -2495,6 +2495,7 @@ pub struct DenseDescribe {
 impl Calling for DenseDescribe {
     type Arguments = usearch_dense_describe_t;
     type Output = DenseIndexDescription;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2505,8 +2506,8 @@ impl Calling for DenseDescribe {
         unsafe { usearch_dense_describe(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<DenseIndexDescription> {
-        status.map(|()| self.description)
+    fn finish(self, status: Result<()>) -> (Result<DenseIndexDescription>, ()) {
+        (status.map(|()| self.description), ())
     }
 }
 
@@ -2520,6 +2521,7 @@ pub struct DenseCount {
 impl Calling for DenseCount {
     type Arguments = usearch_dense_count_t;
     type Output = usize;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2530,8 +2532,8 @@ impl Calling for DenseCount {
         unsafe { usearch_dense_count(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<usize> {
-        status.map(|()| self.entries)
+    fn finish(self, status: Result<()>) -> (Result<usize>, ()) {
+        (status.map(|()| self.entries), ())
     }
 }
 
@@ -2545,6 +2547,7 @@ pub struct DenseGet<'arena, Value> {
 impl<'arena, Value: Element> Calling for DenseGet<'arena, Value> {
     type Arguments = usearch_dense_get_t;
     type Output = DenseVectors<'arena, Value>;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2565,8 +2568,8 @@ impl<'arena, Value: Element> Calling for DenseGet<'arena, Value> {
         unsafe { usearch_dense_get(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<DenseVectors<'arena, Value>> {
-        status.map(|()| self.vectors)
+    fn finish(self, status: Result<()>) -> (Result<DenseVectors<'arena, Value>>, ()) {
+        (status.map(|()| self.vectors), ())
     }
 }
 
@@ -2578,9 +2581,10 @@ pub struct DenseInsert<'config, Keys, Rows> {
     config: DenseInsertConfig<'config, Rows>,
 }
 
-impl<Keys: AsRef<[Key]>, Rows> Calling for DenseInsert<'_, Keys, Rows> {
+impl<'config, Keys: AsRef<[Key]>, Rows> Calling for DenseInsert<'config, Keys, Rows> {
     type Arguments = usearch_dense_insert_t;
     type Output = ();
+    type Inputs = (Keys, DenseInsertConfig<'config, Rows>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2590,7 +2594,7 @@ impl<Keys: AsRef<[Key]>, Rows> Calling for DenseInsert<'_, Keys, Rows> {
             outcome,
             completion,
             count: self.batch.count,
-            keys: usearch_keys_view_t::of(self.keys.as_ref()),
+            keys: usearch_keys_view_t::first(self.keys.as_ref(), self.batch.count),
             vectors: self.batch.rows,
             expansion_factor: self.config.expansion_factor,
             progress: lower_progress(&self.config.progress, self.config.progress_steps),
@@ -2602,8 +2606,8 @@ impl<Keys: AsRef<[Key]>, Rows> Calling for DenseInsert<'_, Keys, Rows> {
         unsafe { usearch_dense_insert(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<()> {
-        status
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, (self.keys, self.config))
     }
 }
 
@@ -2617,6 +2621,7 @@ pub struct DenseRefine<'config, Plan> {
 impl<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Calling for DenseRefine<'config, Plan> {
     type Arguments = usearch_dense_refine_t;
     type Output = RefineReport;
+    type Inputs = DenseRefineConfig<'config, Plan>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2642,15 +2647,7 @@ impl<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Calling for DenseR
         unsafe { usearch_dense_refine(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Submitting for DenseRefine<'config, Plan> {
-    type Inputs = DenseRefineConfig<'config, Plan>;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
         (status.map(|()| self.report), self.config)
     }
 }
@@ -2665,6 +2662,7 @@ pub struct DenseRefinePlanFinish<Plan> {
 impl<'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Calling for DenseRefinePlanFinish<Plan> {
     type Arguments = usearch_dense_refine_plan_finish_t;
     type Output = RefineReport;
+    type Inputs = Plan;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2682,15 +2680,7 @@ impl<'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Calling for DenseRefinePlan
         unsafe { usearch_dense_refine_plan_finish(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Submitting for DenseRefinePlanFinish<Plan> {
-    type Inputs = Plan;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
         (status.map(|()| self.report), self.plan)
     }
 }
@@ -2704,6 +2694,7 @@ pub struct DenseHealth {
 impl Calling for DenseHealth {
     type Arguments = usearch_dense_health_t;
     type Output = DenseReachability;
+    type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2714,8 +2705,8 @@ impl Calling for DenseHealth {
         unsafe { usearch_dense_health(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<DenseReachability> {
-        status.map(|()| self.reachability)
+    fn finish(self, status: Result<()>) -> (Result<DenseReachability>, ()) {
+        (status.map(|()| self.reachability), ())
     }
 }
 
@@ -2723,15 +2714,16 @@ impl Calling for DenseHealth {
 pub struct DenseSearch<'config, 'arena, Queries> {
     handles: Handles,
     /// Held so the rows `batch` views live until the call is final.
-    _queries: Queries,
+    queries: Queries,
     batch: Batch,
     config: DenseSearchConfig<'config>,
     matches: Matches<'arena>,
 }
 
-impl<'arena, Queries> Calling for DenseSearch<'_, 'arena, Queries> {
+impl<'config, 'arena, Queries> Calling for DenseSearch<'config, 'arena, Queries> {
     type Arguments = usearch_dense_search_t;
     type Output = Matches<'arena>;
+    type Inputs = (Queries, DenseSearchConfig<'config>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2759,8 +2751,8 @@ impl<'arena, Queries> Calling for DenseSearch<'_, 'arena, Queries> {
         unsafe { usearch_dense_search(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<Matches<'arena>> {
-        status.map(|()| self.matches)
+    fn finish(self, status: Result<()>) -> (Result<Matches<'arena>>, Self::Inputs) {
+        (status.map(|()| self.matches), (self.queries, self.config))
     }
 }
 
@@ -2768,16 +2760,17 @@ impl<'arena, Queries> Calling for DenseSearch<'_, 'arena, Queries> {
 pub struct DenseMaxsim<'config, 'arena, Queries> {
     handles: Handles,
     /// Held so the rows `batch` views live until the call is final.
-    _queries: Queries,
+    queries: Queries,
     batch: Batch,
     rows_per_query: usize,
     config: DenseMaxsimConfig<'config>,
     products: DenseProducts<'arena>,
 }
 
-impl<'arena, Queries> Calling for DenseMaxsim<'_, 'arena, Queries> {
+impl<'config, 'arena, Queries> Calling for DenseMaxsim<'config, 'arena, Queries> {
     type Arguments = usearch_dense_maxsim_t;
     type Output = DenseProducts<'arena>;
+    type Inputs = (Queries, DenseMaxsimConfig<'config>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2809,8 +2802,8 @@ impl<'arena, Queries> Calling for DenseMaxsim<'_, 'arena, Queries> {
         unsafe { usearch_dense_maxsim(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<DenseProducts<'arena>> {
-        status.map(|()| self.products)
+    fn finish(self, status: Result<()>) -> (Result<DenseProducts<'arena>>, Self::Inputs) {
+        (status.map(|()| self.products), (self.queries, self.config))
     }
 }
 
@@ -2818,15 +2811,16 @@ impl<'arena, Queries> Calling for DenseMaxsim<'_, 'arena, Queries> {
 pub struct DenseMultiply<'config, 'arena, Left> {
     handles: Handles,
     /// Held so the rows `batch` views live until the call is final.
-    _left: Left,
+    left: Left,
     batch: Batch,
     config: DenseMultiplyConfig<'config>,
     products: DenseProducts<'arena>,
 }
 
-impl<'arena, Left> Calling for DenseMultiply<'_, 'arena, Left> {
+impl<'config, 'arena, Left> Calling for DenseMultiply<'config, 'arena, Left> {
     type Arguments = usearch_dense_multiply_t;
     type Output = DenseProducts<'arena>;
+    type Inputs = (Left, DenseMultiplyConfig<'config>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2855,8 +2849,8 @@ impl<'arena, Left> Calling for DenseMultiply<'_, 'arena, Left> {
         unsafe { usearch_dense_multiply(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<DenseProducts<'arena>> {
-        status.map(|()| self.products)
+    fn finish(self, status: Result<()>) -> (Result<DenseProducts<'arena>>, Self::Inputs) {
+        (status.map(|()| self.products), (self.left, self.config))
     }
 }
 
@@ -2872,6 +2866,7 @@ pub struct DenseReshard<'config, Plan> {
 impl<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Calling for DenseReshard<'config, Plan> {
     type Arguments = usearch_dense_reshard_t;
     type Output = RefineReport;
+    type Inputs = DenseReshardConfig<'config, Plan>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let (config, lists) = (&mut self.config, &self.lists);
@@ -2906,15 +2901,7 @@ impl<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Calling for
         unsafe { usearch_dense_reshard(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Submitting for DenseReshard<'config, Plan> {
-    type Inputs = DenseReshardConfig<'config, Plan>;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
         (status.map(|()| self.report), self.config)
     }
 }
@@ -2929,6 +2916,7 @@ pub struct DenseReshardPlanFinish<Plan> {
 impl<'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Calling for DenseReshardPlanFinish<Plan> {
     type Arguments = usearch_dense_reshard_plan_finish_t;
     type Output = RefineReport;
+    type Inputs = Plan;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         usearch_dense_reshard_plan_finish_t {
@@ -2944,15 +2932,7 @@ impl<'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Calling for DenseRes
         unsafe { usearch_dense_reshard_plan_finish(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<RefineReport> {
-        status.map(|()| self.report)
-    }
-}
-
-impl<'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Submitting for DenseReshardPlanFinish<Plan> {
-    type Inputs = Plan;
-
-    fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
+    fn finish(self, status: Result<()>) -> (Result<RefineReport>, Plan) {
         (status.map(|()| self.report), self.plan)
     }
 }
@@ -2965,9 +2945,10 @@ pub struct DenseSample<'config, 'arena> {
     sample: Sample<'arena>,
 }
 
-impl<'arena> Calling for DenseSample<'_, 'arena> {
+impl<'config, 'arena> Calling for DenseSample<'config, 'arena> {
     type Arguments = usearch_dense_sample_t;
     type Output = Sample<'arena>;
+    type Inputs = DenseSampleConfig<'config>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -3005,8 +2986,8 @@ impl<'arena> Calling for DenseSample<'_, 'arena> {
         unsafe { usearch_dense_sample(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<Sample<'arena>> {
-        status.map(|()| self.sample)
+    fn finish(self, status: Result<()>) -> (Result<Sample<'arena>>, Self::Inputs) {
+        (status.map(|()| self.sample), self.config)
     }
 }
 
@@ -3017,9 +2998,10 @@ pub struct DenseSave<'config, Location> {
     config: DenseSaveConfig<'config, Location>,
 }
 
-impl<Location> Calling for DenseSave<'_, Location> {
+impl<'config, Location> Calling for DenseSave<'config, Location> {
     type Arguments = usearch_dense_save_t;
     type Output = ();
+    type Inputs = DenseSaveConfig<'config, Location>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -3037,8 +3019,8 @@ impl<Location> Calling for DenseSave<'_, Location> {
         unsafe { usearch_dense_save(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<()> {
-        status
+    fn finish(self, status: Result<()>) -> (Result<()>, Self::Inputs) {
+        (status, self.config)
     }
 }
 
@@ -3050,9 +3032,10 @@ pub struct DenseSaveBuffer<'config, 'arena> {
     monolith: Monolith<'arena>,
 }
 
-impl<'arena> Calling for DenseSaveBuffer<'_, 'arena> {
+impl<'config, 'arena> Calling for DenseSaveBuffer<'config, 'arena> {
     type Arguments = usearch_dense_save_buffer_t;
     type Output = Monolith<'arena>;
+    type Inputs = Option<Progress<'config>>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -3071,8 +3054,8 @@ impl<'arena> Calling for DenseSaveBuffer<'_, 'arena> {
         unsafe { usearch_dense_save_buffer(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> Result<Monolith<'arena>> {
-        status.map(|()| self.monolith)
+    fn finish(self, status: Result<()>) -> (Result<Monolith<'arena>>, Self::Inputs) {
+        (status.map(|()| self.monolith), self.progress)
     }
 }
 
@@ -3309,7 +3292,7 @@ mod tests {
     use crate::testing::{
         ScratchDirectory, assert_close, assert_close_rows, block_on, case_stream_key, executor, skipped,
     };
-    use crate::types::{Deferred, Mood, Phase, Residency, rows};
+    use crate::types::{Deferred, ExecutorForNVMEConfig, ExecutorForRAMConfig, Mood, Phase, Residency, rows};
 
     // region: Helpers
 
@@ -3710,8 +3693,8 @@ mod tests {
         let (index, keys, slab) = populated_index(4, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
         let executor = executor();
         let receiver = index.on(&executor);
-        let mut first = Arena::new_in(&executor, Residency::Ram).unwrap();
-        let mut second = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut first = Arena::new_in(&executor, Residency::RAM).unwrap();
+        let mut second = Arena::new_in(&executor, Residency::RAM).unwrap();
         let held = receiver.get::<f32>(keys[0], &mut first).unwrap();
         let next = receiver.get::<f32>(keys[1], &mut second).unwrap();
         assert_close_rows(&flattened(held.view().unwrap()), &slab[..DIMENSIONS], BF16_EPSILON);
@@ -3807,7 +3790,7 @@ mod tests {
         let (index, keys, slab) = populated_index(256, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let matches = index
             .on(&executor)
             .search(
@@ -3895,7 +3878,7 @@ mod tests {
 
         let allowed: HashSet<Key> = keys.iter().copied().take(5).collect();
         let executor = executor();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let matches = index
             .on(&executor)
             .search(
@@ -4050,7 +4033,7 @@ mod tests {
         assert_eq!(cut.required(), ROWS * ROWS, "the count outruns the pairs kept");
         assert_eq!(cut.query(ROWS).unwrap_err().status, Status::InvalidArgument);
 
-        let mut placed = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut placed = Arena::new_in(&executor, Residency::RAM).unwrap();
         let same = index.on(&executor).multiply(&left, WANTED, &mut placed).unwrap();
         assert!(same.iter().unwrap().all(|row| row.keys.len() == WANTED));
     }
@@ -4082,7 +4065,7 @@ mod tests {
 
         let tokens = rows(&slab[..QUERIES * TOKENS * DIMENSIONS], DIMENSIONS).unwrap();
         let executor = executor();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let matches = index.on(&executor).maxsim(&tokens, TOKENS, DOCUMENTS, &mut arena).unwrap();
         assert_eq!(matches.queries(), QUERIES);
         assert!(
@@ -4133,16 +4116,17 @@ mod tests {
         assert_eq!(restored.size, 32);
 
         // An NVMe view resolves keys only through the key table it was opened with.
-        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None, &[], 0).unwrap();
-        let keyed = DenseIndex::view_nvme(DenseViewNvmeConfig {
+        let storage =
+            Executor::for_nvme(ExecutorForNVMEConfig { threads: 1, ..ExecutorForNVMEConfig::default() }).unwrap();
+        let keyed = DenseIndex::view_nvme(DenseViewNVMEConfig {
             executor: Some(&storage),
             key_table_limit: usize::MAX,
-            ..DenseViewNvmeConfig::from(&path)
+            ..DenseViewNVMEConfig::from(&path)
         })
         .unwrap();
         assert_eq!(keyed.on(&storage).count(keys[5]).unwrap(), 1);
         let keyless =
-            DenseIndex::view_nvme(DenseViewNvmeConfig { executor: Some(&storage), ..DenseViewNvmeConfig::from(&path) })
+            DenseIndex::view_nvme(DenseViewNVMEConfig { executor: Some(&storage), ..DenseViewNVMEConfig::from(&path) })
                 .unwrap();
         assert!(matches!(keyless.on(&storage).count(keys[5]), Err(Error { status: Status::Unsupported, .. })));
 
@@ -4169,9 +4153,9 @@ mod tests {
         assert_eq!(restored.describe().unwrap().size, 32);
 
         let executor = executor();
-        let truncated = DenseLoadRamBufferConfig {
+        let truncated = DenseLoadRAMBufferConfig {
             executor: Some(&executor),
-            ..DenseLoadRamBufferConfig::from(&monolith[..monolith.len() - 1])
+            ..DenseLoadRAMBufferConfig::from(&monolith[..monolith.len() - 1])
         };
         assert!(DenseIndex::load_ram_buffer(truncated).is_err(), "a short buffer must not be read");
     }
@@ -4211,7 +4195,7 @@ mod tests {
         let index = empty_index(8, DenseMetric::Angular, Scalar::BF16).unwrap();
         let path = std::path::Path::new(OsStr::from_bytes(&[0xff, 0xfe]));
         assert!(
-            matches!(index.save(path), Err(Error { status: Status::Io, .. })),
+            matches!(index.save(path), Err(Error { status: Status::IO, .. })),
             "the C interface exchanges UTF-8 bytes"
         );
     }
@@ -4265,9 +4249,10 @@ mod tests {
         assert_eq!(index.describe().unwrap().size, 32);
 
         index.on(&executor).save(&path).unwrap();
-        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None, &[], 0).unwrap();
+        let storage =
+            Executor::for_nvme(ExecutorForNVMEConfig { threads: 1, ..ExecutorForNVMEConfig::default() }).unwrap();
         let loaded =
-            DenseIndex::load_nvme(DenseViewNvmeConfig { executor: Some(&storage), ..DenseViewNvmeConfig::from(&path) });
+            DenseIndex::load_nvme(DenseViewNVMEConfig { executor: Some(&storage), ..DenseViewNVMEConfig::from(&path) });
         assert!(matches!(loaded, Err(Error { status: Status::Unsupported, .. })));
     }
 
@@ -4280,7 +4265,7 @@ mod tests {
 
         let executor = executor();
         let mut cursor = index.cursor(&[]).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let mut seen = HashSet::new();
         let mut batches = Vec::new();
         loop {
@@ -4482,10 +4467,10 @@ mod tests {
         assert!(writing.last.1 != 0);
 
         let mut placing = Watch::new(Patience::Complete);
-        let restored = DenseIndex::load_ram(DenseLoadRamConfig {
+        let restored = DenseIndex::load_ram(DenseLoadRAMConfig {
             executor: Some(&executor()),
             progress: Some(Progress::new(&mut |finished, total| placing.saw(finished, total))),
-            ..DenseLoadRamConfig::from(&path)
+            ..DenseLoadRAMConfig::from(&path)
         })
         .unwrap();
         assert!(placing.ordered, "a report never counts down");
@@ -4545,10 +4530,10 @@ mod tests {
 
         // A deferred call owns the plan it continues and hands it back once final.
         let continued = index.deferred(&executor).reshard(DenseReshardConfig::from(plan)).unwrap();
-        let (finished, config) = continued.wait_with_inputs();
+        let (finished, config) = continued.with_inputs().wait();
         finished.unwrap();
         let plan = config.plan.expect("the call hands its plan back");
-        let (report, mut plan) = index.deferred(&executor).reshard_plan_finish(plan).unwrap().wait_with_inputs();
+        let (report, mut plan) = index.deferred(&executor).reshard_plan_finish(plan).unwrap().with_inputs().wait();
         let report = report.unwrap();
         assert!(report.changed <= report.reselected);
         let again = index.on(&executor).reshard_plan_finish(&mut plan);
@@ -4613,14 +4598,15 @@ mod tests {
         let keys = sequential_keys(COUNT);
         let slab = seeded_rows(COUNT, DIMENSIONS, case_stream_key(0));
 
-        let executor = Executor::for_ram(&[], None, THREADS, 0).unwrap();
+        let executor =
+            Executor::for_ram(ExecutorForRAMConfig { threads: THREADS, ..ExecutorForRAMConfig::default() }).unwrap();
         let receiver = index.on(&executor);
         let vectors = rows(&slab, DIMENSIONS).unwrap();
         receiver.insert(&keys, &vectors).unwrap();
         assert_eq!(receiver.describe().unwrap().size, COUNT);
 
         let config = DenseSearchConfig { expansion_factor: 64, ..DenseSearchConfig::from(WANTED) };
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let matches = receiver.search(&vectors, config, &mut arena).unwrap();
         assert!(matches.iter().unwrap().all(|query| query.keys.len() == WANTED), "every query fills its own output");
     }
@@ -4654,8 +4640,10 @@ mod tests {
 
         // One call holds an executor at a time, so genuinely overlapping calls need one apiece -
         // the writer's and the reader's, on two threads sharing the handle.
-        let writer = Executor::for_ram(&[], None, THREADS, 0).unwrap();
-        let reader = Executor::for_ram(&[], None, THREADS, 0).unwrap();
+        let writer =
+            Executor::for_ram(ExecutorForRAMConfig { threads: THREADS, ..ExecutorForRAMConfig::default() }).unwrap();
+        let reader =
+            Executor::for_ram(ExecutorForRAMConfig { threads: THREADS, ..ExecutorForRAMConfig::default() }).unwrap();
         let known: HashSet<Key> = keys.iter().copied().collect();
         let strangers = AtomicUsize::new(0);
 
@@ -4667,7 +4655,7 @@ mod tests {
             });
             scope.spawn(|| {
                 let reader = reader;
-                let mut arena = Arena::new_in(&reader, Residency::Ram).expect("the arena must initialize");
+                let mut arena = Arena::new_in(&reader, Residency::RAM).expect("the arena must initialize");
                 let queries = rows(&slab[..HALF * DIMENSIONS], DIMENSIONS).unwrap();
                 let config = DenseSearchConfig { expansion_factor: 32, ..DenseSearchConfig::from(WANTED) };
                 let matches =
@@ -4707,7 +4695,7 @@ mod tests {
         let queries = Matrix::<f32>::from_slice(&slab[..QUERIES * DIMENSIONS], &[QUERIES, DIMENSIONS]).unwrap();
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let call = index.deferred(&executor).search(queries, WANTED, &mut arena).unwrap();
         requires_send::<Deferred<'static, DenseSearch<'static, 'static, Matrix<f32>>>>();
         requires_send::<Matches<'static>>();
@@ -4724,7 +4712,11 @@ mod tests {
 
         let queries = Matrix::<f32>::from_slice(&slab[..DIMENSIONS], &[1, DIMENSIONS]).unwrap();
         let again = index.deferred(&executor).search(queries, WANTED, &mut arena).unwrap();
-        assert_eq!(again.wait().unwrap().query(0), blocking.query(0));
+        let (answer, (queries, config)) = again.with_inputs().wait();
+        assert_eq!(answer.unwrap().query(0), blocking.query(0));
+        assert_eq!(config.wanted, WANTED);
+        let reused = index.deferred(&executor).search(queries, config, &mut arena).unwrap();
+        assert_eq!(reused.wait().unwrap().query(0), blocking.query(0));
     }
 
     /// A binding-side refusal arrives through the `?` on creation, before anything is submitted.
@@ -4737,6 +4729,51 @@ mod tests {
         let refused = index.deferred(&executor).insert(sequential_keys(3), vectors);
         assert!(matches!(refused, Err(Error { status: Status::ShapeMismatch, .. })));
         assert_eq!(index.describe().unwrap().size, 0);
+    }
+
+    /// A call the library refuses hands its buffers back, awaited or waited on, so a retry takes
+    /// them as they are, and an accepted one hands back the very same allocations.
+    #[test]
+    fn a_deferred_insert_hands_its_buffers_back() {
+        const DIMENSIONS: usize = 4;
+        let index = empty_index(DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
+        let wider = empty_index(2 * DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
+        let executor = executor();
+        let vectors = Matrix::<f32>::from_slice(&seeded_rows(2, DIMENSIONS, 0), &[2, DIMENSIONS]).unwrap();
+        let keys = sequential_keys(2);
+        let (keys_at, vectors_at) = (keys.as_ptr(), vectors.as_ptr());
+
+        let refused = wider.deferred(&executor).insert(keys, vectors).unwrap().with_inputs();
+        let (answer, (keys, config)) = block_on(refused);
+        assert_eq!(answer.unwrap_err().status, Status::ShapeMismatch);
+        let refused = wider.deferred(&executor).insert(keys, config).unwrap().with_inputs();
+        let (answer, (keys, config)) = refused.wait();
+        assert_eq!(answer.unwrap_err().status, Status::ShapeMismatch);
+
+        let (answer, (keys, config)) = index.deferred(&executor).insert(keys, config).unwrap().with_inputs().wait();
+        answer.unwrap();
+        assert_eq!((keys.as_ptr(), config.vectors.as_ptr()), (keys_at, vectors_at));
+        assert_eq!(index.describe().unwrap().size, 2);
+    }
+
+    /// Keys that answer one fewer of themselves every time they are asked, as a safe `AsRef` may.
+    struct Shrinking(Vec<Key>, core::cell::Cell<usize>);
+
+    impl AsRef<[Key]> for Shrinking {
+        fn as_ref(&self) -> &[Key] {
+            self.1.set(self.1.get() - 1);
+            &self.0[..self.1.get()]
+        }
+    }
+
+    /// Keys that stop covering their rows are refused rather than read past their end.
+    #[test]
+    fn keys_shrinking_after_the_check_are_refused() {
+        let index = empty_index(4, DenseMetric::Angular, Scalar::BF16).unwrap();
+        let slab = seeded_rows(2, 4, 0);
+        let keys = Shrinking(sequential_keys(2), core::cell::Cell::new(3));
+        let refused = index.insert(keys, &rows(&slab, 4).unwrap()).unwrap_err();
+        assert_eq!(refused.status, Status::InvalidArgument);
     }
 
     /// A leaked deferred call leaves its arena busy rather than unsafe: a call naming it finishes
@@ -4761,7 +4798,7 @@ mod tests {
         }));
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let config = DenseSearchConfig { progress: Some(Progress::new(gate)), ..DenseSearchConfig::from(3) };
         let mut leaked = Box::pin(index.deferred(&executor).search(queries, config, &mut arena).unwrap());
         assert!(submitted(leaked.as_mut()));
@@ -4799,7 +4836,7 @@ mod tests {
         let mut plan = index.refine_plan();
         let opening = DenseRefineConfig { plan: Some(&mut plan), ..DenseRefineConfig::default() };
         index.on(&executor).refine(opening).unwrap();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let config = DenseSearchConfig { progress: Some(Progress::new(gate)), ..DenseSearchConfig::from(3) };
         let mut held = core::pin::pin!(index.deferred(&executor).search(queries, config, &mut arena).unwrap());
         assert!(submitted(held.as_mut()));
@@ -4837,7 +4874,7 @@ mod tests {
         let (index, _, slab) = populated_index(64, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
         let queries = Matrix::<f32>::from_slice(&slab[..DIMENSIONS], &[1, DIMENSIONS]).unwrap();
         let executor = executor();
-        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::RAM).unwrap();
         let mut awaited = pin!(index.deferred(&executor).search(queries, 3, &mut arena).unwrap());
         let matches = block_on(awaited.as_mut());
         assert_eq!(
@@ -4859,8 +4896,8 @@ mod tests {
         // One call holds an executor at a time, so calls running together take one apiece.
         let (finder, saver, counter) = (executor(), executor(), executor());
 
-        let mut first = Arena::new_in(&finder, Residency::Ram).unwrap();
-        let mut second = Arena::new_in(&saver, Residency::Ram).unwrap();
+        let mut first = Arena::new_in(&finder, Residency::RAM).unwrap();
+        let mut second = Arena::new_in(&saver, Residency::RAM).unwrap();
         let found = index.deferred(&finder).get::<f32>(keys[2], &mut first).unwrap();
         let buffer = index.deferred(&saver).save_buffer(&mut second).unwrap();
         let counted = index.deferred(&counter).count(keys[3]).unwrap();

@@ -448,6 +448,10 @@ export interface ExecutorForNvmeConfig {
  *  what lets one pool serve several indexes, and what makes the cost of spawning visible at the
  *  line that spawns it. The collector frees it eventually; `free` joins the workers now. */
 export interface Executor extends Disposable {
+  /** Where its calls compute: `Vram` when it drives GPUs, else `Ram`, for an NVMe one too, once
+   *  closed as well. Calls `usearch_executor_residency`. */
+  readonly residency: Residency;
+
   /**
    *  Waits until no call holds this executor, then idles in `mood`.
    *
@@ -502,8 +506,8 @@ export const Executor = compiled.Executor as ExecutorConstructor;
  *
  *  Every verb with such an output takes one and answers a view into it rather than a copy, so a
  *  steady loop allocates once. Each call rewinds the arena it is handed, which ends every view of
- *  the previous call's outputs: their arrays read whatever the arena holds from then on, and
- *  nothing once it is freed. To keep one result past the next call, give that call another arena.
+ *  the previous call's outputs: their buffers are detached and their arrays empty, as they are
+ *  once it is closed or freed. To keep one result past the next call, give that call another arena.
  *  A deferred call views it as a blocking one does: another call naming it before the first is
  *  final finishes {@link Status.Contended} and leaves the first call's outputs alone, and `free`
  *  waits for it. The collector frees the arena once nothing views it; `free` releases it now, and
@@ -517,10 +521,11 @@ export interface Arena extends Disposable {
    *  memory throws {@link Status.Device} rather than view what the host cannot read. */
   readonly residency: Residency;
 
-  /** Detaches every view, refuses every later call naming the arena, waits out the calls writing
-   *  it, and releases its memory; closing again does nothing, and `[Symbol.dispose]` closes it.
-   *  Throws {@link Status.Device}, the arena closed all the same, if page-locked
-   *  memory could not be freed. */
+  /** Refuses every later call naming the arena, waits out the calls writing it, releases its
+   *  memory, and detaches every view; closing again does nothing, and `[Symbol.dispose]` closes it.
+   *  Throws {@link Status.Contended}, the arena and its views left as they were, while a view of it
+   *  is open elsewhere, and {@link Status.Device}, the arena closed all the same, if some memory
+   *  could not be freed and stays allocated. */
   close(): void;
 
   /** Releases the memory now, once every deferred call writing it is final; a second call does

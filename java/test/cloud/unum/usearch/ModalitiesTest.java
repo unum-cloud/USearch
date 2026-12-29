@@ -379,6 +379,17 @@ public class ModalitiesTest {
         }
     }
 
+    @Test
+    public void sequenceDeferredGetRefusesAnArenaALaterCallTook() {
+        try (SequenceIndex index = sequenceBuilt(8, 0, 0);
+                Arena arena = new Arena(POOL, Residency.RAM);
+                Deferred<Tape> earlier = index.deferred(POOL).get(Key.of(1), arena)) {
+            POOL.drain(Types.Mood.PARKED);
+            index.on(POOL).get(Key.of(2), arena);
+            refuses(Status.CONTENDED, earlier::join);
+        }
+    }
+
     // endregion Sequence
 
     // region Shapes
@@ -741,6 +752,17 @@ public class ModalitiesTest {
                 Deferred<GeospatialIndexDescription> described =
                         index.deferred(POOL).describe()) {
             assertEquals(index.describe().size(), described.join().size());
+        }
+    }
+
+    @Test
+    public void geospatialDeferredGetRefusesAnArenaALaterCallTook() {
+        try (GeospatialIndex index = geospatialBuilt(8, 0, 0);
+                Arena arena = new Arena(POOL, Residency.RAM);
+                Deferred<Observation[]> earlier = index.deferred(POOL).get(Key.of(1), arena)) {
+            POOL.drain(Types.Mood.PARKED);
+            index.on(POOL).get(Key.of(2), arena);
+            refuses(Status.CONTENDED, earlier::join);
         }
     }
 

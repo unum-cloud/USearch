@@ -17,7 +17,6 @@
 #define thread_count 3
 #define location_count 4
 #define history_depth 26
-#define keyed_columns 1
 #include <dense_ram_index_capacity/protocol.pml>
 
 /** Whether thread 0 claims once, as the others do, and every claim keeps its row. */

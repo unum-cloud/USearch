@@ -75,17 +75,31 @@ inline static util::status_t follow_foreign(util::hip_executor_t::stream_t& stre
 
 #pragma region Executors
 
-inline static usearch_status_t close_arena(usearch_arena_t arena) noexcept {
-    if (!arena || !host_outcome_verbs().close(&arena->lifetime)) return usearch_status_success_k;
+/** Closes the lifetime of @p arena , waiting out the calls naming it, and releases its memory; an
+ *  arena closed before has nothing left to release. */
+inline static usearch_status_t release_arena_memory(usearch_arena_t arena) noexcept {
+    if (!host_outcome_verbs().close(&arena->lifetime)) return usearch_status_success_k;
     arena->memory.reset();
     util::status_t const released = arena->device_memory.release();
     host_outcome_verbs().settle(&arena->lifetime);
     return static_cast<usearch_status_t>(released.code);
 }
 
+inline static usearch_status_t close_arena(usearch_arena_t arena) noexcept {
+    if (!arena) return usearch_status_success_k;
+    // Held to the end, so a second close returns only once the memory is gone
+    fu::standard_atomic_ref<call_claim_t> const holder(arena->holder);
+    while (holder.exchange(call_claim_t::held_k, std::memory_order_seq_cst) == call_claim_t::held_k)
+        host_outcome_verbs().wait_claim(&arena->holder);
+    bool const refuses = exported(arena);
+    usearch_status_t const released = refuses ? usearch_status_contended_k : release_arena_memory(arena);
+    release_arena(arena);
+    return released;
+}
+
 inline static void free_arena(usearch_arena_t arena) noexcept {
     if (!arena) return;
-    close_arena(arena);
+    release_arena_memory(arena);
     usearch_executor_t const executor = arena->executor;
     util::allocated_pointer<usearch_arena_handle_t, st::default_allocator_t> {arena}.reset();
     if (executor && host_outcome_verbs().leave_child(&executor->lifetime)) release_executor(*executor);
@@ -107,17 +121,13 @@ inline static usearch_status_t open_arena_export(usearch_arena_t arena) noexcept
     do
         if (counted == (std::numeric_limits<util::u32_t>::max)()) return usearch_status_overflow_k;
     while (!exports.compare_exchange_weak(counted, counted + 1, std::memory_order_seq_cst, std::memory_order_relaxed));
-    // Counted before the reads, so a call taking the arena meanwhile sees this export.
+    // Counted, then the hold, then the close, as a close drops the hold only once it closed
+    bool const held = fu::standard_atomic_ref<call_claim_t>(arena->holder).load(std::memory_order_seq_cst) ==
+                      call_claim_t::held_k;
     bool const closed = host_outcome_verbs().closed(&arena->lifetime);
-    if (!closed && !fu::standard_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
-        return usearch_status_success_k;
+    if (!held && !closed) return usearch_status_success_k;
     close_arena_export(arena);
     return closed ? usearch_status_uninitialized_k : usearch_status_contended_k;
-}
-
-inline static util::u64_t arena_generation(usearch_arena_t arena) noexcept {
-    if (!arena) return 0;
-    return fu::standard_atomic_ref<util::u64_t> {arena->generation}.load(std::memory_order_relaxed);
 }
 
 inline static void close_executor(usearch_executor_t executor) noexcept {
@@ -165,8 +175,9 @@ inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) 
                propagate_error(usearch_status_device_k, outcome, "Only a VRAM executor makes an arena of its memory"),
                prepared;
     if (devices) {
-        arena->device_memory = residency == usearch_residency_vram_k ? util::gpu_arena_t::on(*devices)
-                                                                     : util::gpu_arena_t::in_ram_beside(*devices);
+        arena->device_memory = residency == usearch_residency_vram_k
+                                   ? util::gpu_arena_t::on(*devices, &arena->refused)
+                                   : util::gpu_arena_t::in_ram_beside(*devices, &arena->refused);
         arena->outputs_residency = arguments.residency;
         arena->arrow_device = arrow_device_of(arena->device_memory, arguments.residency);
     }
@@ -253,6 +264,7 @@ inline static prepared_call_t serve_executor_for_vram(usearch_executor_for_vram_
     auto [spawned, status] = spawn_gpu_executor(gpu_drivers(), devices, streams, gpu_runtime(), scratch_limit);
     if (failed(status)) return propagate_error(status, outcome), prepared;
     executor->residency.emplace<util::gpu_executor_t>(std::move(spawned));
+    executor->computes_in = usearch_residency_vram_k;
     *arguments.executor = executor.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
@@ -386,10 +398,11 @@ inline static prepared_call_t serve_executor_drain(usearch_executor_drain_t& arg
     // A null executor runs every call to completion before returning, so nothing waits behind it.
     if (!arguments.executor) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;
     usearch_executor_handle_t& executor = *arguments.executor;
-    if (host_outcome_verbs().closed(&executor.lifetime))
-        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
     if (runs_holding_call(executor))
         return propagate_error(usearch_status_contended_k, outcome, "A callback cannot drain its executor"), prepared;
+    if (!host_outcome_verbs().enter(&executor.lifetime))
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
+    prepared.entered = &executor.lifetime;
     // Held through the park and the device drain, so no submitter joins or dispatches meanwhile.
     take_idle_claim(executor);
     // Threads spin after every dispatch already, so only parking needs a word to them.
@@ -412,7 +425,7 @@ inline static prepared_call_t serve_executor_stream(usearch_executor_stream_t& a
                prepared;
     *arguments.stream = nullptr;
     propagate_error(
-        visit_executor_stream(*arguments.executor, arguments.position,
+        visit_executor_stream(*arguments.executor, arguments.position, prepared,
                               [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept {
                                   if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
                                       *arguments.stream = stream.handle.queue();
@@ -440,7 +453,7 @@ inline static prepared_call_t serve_executor_follow(usearch_executor_follow_t& a
     if (host_outcome_verbs().take_claim(&call.claim) == call_claim_t::held_k)
         return propagate_error(usearch_status_contended_k, outcome, "A call holds the executor"), prepared;
     util::status_t const followed = visit_executor_stream(
-        *executor, arguments.position,
+        *executor, arguments.position, prepared,
         [&]<typename kind_type_>(kind_type_& kind, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
             if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
                 return {util::status_code_t::unsupported_k, "A Metal queue waits on no foreign mark"};
@@ -463,7 +476,7 @@ inline static prepared_call_t serve_executor_accepts(usearch_executor_accepts_t&
         return propagate_error(usearch_status_uninitialized_k, outcome, "The executor must not be null"), prepared;
     propagate_error(
         visit_executor_stream(
-            *arguments.executor, arguments.position,
+            *arguments.executor, arguments.position, prepared,
             [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
                 if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
                     return {util::status_code_t::unsupported_k, "A Metal queue names no foreign stream's device"};

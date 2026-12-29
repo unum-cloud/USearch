@@ -15,7 +15,6 @@
 #define location_count 4
 #define history_depth 32
 #define chunk_limit 2
-#define keyed_columns 1
 #include <dense_ram_index_capacity/protocol.pml>
 
 proctype claimer(byte t; byte count) {

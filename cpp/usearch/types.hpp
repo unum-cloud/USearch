@@ -28,7 +28,7 @@
 #include <span>        // `std::span` - runs of values a caller lends
 #include <string_view> // `std::string_view` - names & paths
 #include <type_traits> // `std::conditional_t`, `std::is_void_v`, `std::is_nothrow_invocable_r_v` - which kind a template takes
-#include <utility> // `std::exchange`, `std::move`, `std::swap` - moved owners
+#include <utility>     // `std::exchange`, `std::move` - moved owners
 
 #include "usearch/types.h" // `usearch_outcome_t`, `usearch_outcome_status`, `usearch_outcome_wait` - the C calls
 
@@ -256,7 +256,7 @@ class owner {
     explicit owner(handle_type_ handle) noexcept : handle_(handle) {}
     owner(owner&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
     owner& operator=(owner&& other) noexcept {
-        std::swap(handle_, other.handle_);
+        free_(std::exchange(handle_, std::exchange(other.handle_, nullptr)));
         return *this;
     }
     owner(owner const&) = delete;
@@ -633,15 +633,14 @@ class predicate_t {
 class executor_t {
     owner<usearch_executor_t, usearch_executor_free> owner_;
 
-    /** Whether it drives GPUs, so that its arenas serve its calls alone. */
-    bool drives_gpus_ = false;
-    friend class arena_t;
-
   public:
     usearch_executor_t handle() const noexcept { return owner_.handle(); }
 
     /** The output field a constructor writes the new executor into. */
     usearch_executor_t* handle_field() noexcept { return owner_.handle_field(); }
+
+    /** Where its calls compute, or RAM for an empty executor. */
+    usearch_residency_t residency() const noexcept { return usearch_executor_residency(handle()); }
 
     /** Creates an executor of host threads for RAM-resident indexes, interleaved across the compute
      *  domains local to the memory domains @p arguments names. */
@@ -653,10 +652,7 @@ class executor_t {
      *  and HIP streams die with the executor, Metal queues are retained and the executor releases
      *  its own reference, and caller @c streams stay the caller's when creation fails. */
     static expected<executor_t> for_vram(usearch_executor_for_vram_t arguments = {}) noexcept {
-        auto [executor, status] = opened_<executor_t>(usearch_executor_for_vram, arguments,
-                                                      &usearch_executor_for_vram_t::executor);
-        executor.drives_gpus_ = status.succeeded();
-        return {std::move(executor), status};
+        return opened_<executor_t>(usearch_executor_for_vram, arguments, &usearch_executor_for_vram_t::executor);
     }
 
     /** Creates an executor of host threads for NVMe-resident indexes, one submission ring
@@ -666,10 +662,9 @@ class executor_t {
     }
 
     /** Waits until no call holds the executor, then sets its threads' idle mood. */
-    status_t drain(usearch_executor_drain_t arguments = {}) noexcept {
-        arguments.executor = handle();
+    status_t drain(usearch_mood_t mood = usearch_mood_parked_k) noexcept {
         return answered_<status_t>([&](usearch_outcome_t* outcome, outputs<void>*) noexcept {
-            arguments.outcome = outcome;
+            usearch_executor_drain_t arguments {.executor = handle(), .outcome = outcome, .mood = mood};
             usearch_executor_drain(&arguments);
         });
     }
@@ -719,8 +714,20 @@ class arena_t {
     static expected<arena_t> make(executor_t const& executor, usearch_residency_t residency) noexcept {
         usearch_arena_init_t arguments {.executor = executor.handle(), .residency = residency};
         auto [arena, status] = opened_<arena_t>(usearch_arena_init, arguments, &usearch_arena_init_t::arena);
-        if (executor.drives_gpus_) arena.vram_executor_ = executor.handle();
+        if (executor.residency() == usearch_residency_vram_k) arena.vram_executor_ = executor.handle();
         return {std::move(arena), status};
+    }
+
+    /** Waits until every call naming the arena is final, then releases its outputs, failing with
+     *  @c device_k when a driver refused to free their memory or a failed device may still write
+     *  it, which the destructor cannot report. Under an open export it fails with @c contended_k,
+     *  and the arena stays usable. */
+    status_t close() noexcept {
+        usearch_status_t const closed = usearch_arena_close(handle());
+        if (closed == usearch_status_success_k) return {};
+        if (closed == usearch_status_contended_k)
+            return {status_code_t::contended_k, "A view of the arena is still open"};
+        return {static_cast<status_code_t>(closed), "The arena's memory could not be freed"};
     }
 
     /** The residency the arena was made with; @c usearch_residency_unknown_k for an empty one. */
@@ -787,11 +794,7 @@ class walk {
   public:
     walk() noexcept = default;
     walk(walk&&) noexcept = default;
-    walk& operator=(walk&& other) noexcept {
-        owner_ = std::move(other.owner_);
-        std::swap(opened_on_, other.opened_on_);
-        return *this;
-    }
+    walk& operator=(walk&&) noexcept = default;
 
     handle_type_ handle() const noexcept { return owner_.handle(); }
 

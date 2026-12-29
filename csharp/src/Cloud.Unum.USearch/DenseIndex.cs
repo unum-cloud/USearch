@@ -1584,7 +1584,7 @@ internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, S
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeDenseGet arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1599,7 +1599,8 @@ internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, S
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new DenseVectors(*(NativeRowsView*)outputs->View, (int)outputs->Written, arena.Device);
+        this.Result = new DenseVectors(
+            *(NativeRowsView*)outputs->View, (int)outputs->Written, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -1733,7 +1734,7 @@ internal unsafe struct DenseSearchCall(
         this._queries = queries.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeDenseSearch arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1757,7 +1758,8 @@ internal unsafe struct DenseSearchCall(
     {
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
-        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Rows, arena.Device);
+        this.Result = new Matches(
+            *(NativeMatchesView*)outputs->View, queries.Rows, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -1785,7 +1787,7 @@ internal unsafe struct DenseMaxsimCall(
         this._queries = queries.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeDenseMaxsim arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1810,7 +1812,8 @@ internal unsafe struct DenseMaxsimCall(
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
         this.Result = new DenseProducts(
-            *(NativeMatchesTapeView*)outputs->View, queries.Rows / rowsPerQuery, outputs->Required, arena.Device);
+            *(NativeMatchesTapeView*)outputs->View, queries.Rows / rowsPerQuery, outputs->Required,
+            new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -1830,7 +1833,7 @@ internal unsafe struct DenseMultiplyCall(
         this._left = left.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeDenseMultiply arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1855,7 +1858,8 @@ internal unsafe struct DenseMultiplyCall(
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
         this.Result = new DenseProducts(
-            *(NativeMatchesTapeView*)outputs->View, left.Rows, outputs->Required, arena.Device);
+            *(NativeMatchesTapeView*)outputs->View, left.Rows, outputs->Required,
+            new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -2066,7 +2070,7 @@ internal unsafe struct DenseSampleCall(CallHandles handles, int wanted, Arena ar
         this._focus = focus.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeDenseSample arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -2103,7 +2107,7 @@ internal unsafe struct DenseSampleCall(CallHandles handles, int wanted, Arena ar
         config.Stats?.Adopt(reports->Stats);
         this.Result = new Sample(
             reports->Keys, reports->EntryOrdinals, *(NativeMatchesView*)outputs->View, reports->Coordinates,
-            (int)outputs->Written, arena.Device);
+            (int)outputs->Written, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -2160,7 +2164,7 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena, handles.Executor);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor, out outputs->Generation);
         NativeDenseSaveBuffer arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -2175,7 +2179,7 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Device);
+        this.Result = new Monolith(*(NativeBytesView*)outputs->View, new Stamp(arena, outputs->Generation));
     }
 }
 
@@ -2190,12 +2194,12 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
 public readonly unsafe struct DenseVectors
 {
     private readonly byte* _data;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
-    internal DenseVectors(NativeRowsView view, int rows, ExportDevice device)
+    internal DenseVectors(NativeRowsView view, int rows, Stamp stamp)
     {
         this._data = (byte*)view.Data;
-        this._device = device;
+        this._stamp = stamp;
         this.Rows = rows;
         this.StrideBytes = (int)view.Stride;
         this.Columns = (int)view.Columns;
@@ -2225,7 +2229,7 @@ public readonly unsafe struct DenseVectors
             throw new ArgumentOutOfRangeException(nameof(row));
         }
 
-        this._device.Host();
+        using ArenaExport read = this._stamp.Open();
         int values = (int)this.Scalar.RowBytes((ulong)this.Columns) / sizeof(TScalar);
         return new ReadOnlySpan<TScalar>(this._data + ((long)row * this.StrideBytes), values);
     }
@@ -2239,12 +2243,12 @@ public readonly unsafe struct DenseVectors
 public readonly unsafe struct DenseProducts
 {
     private readonly NativeMatchesTapeView _view;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
-    internal DenseProducts(NativeMatchesTapeView view, int queries, nuint required, ExportDevice device)
+    internal DenseProducts(NativeMatchesTapeView view, int queries, nuint required, Stamp stamp)
     {
         this._view = view;
-        this._device = device;
+        this._stamp = stamp;
         this.Queries = queries;
         this.Required = (ulong)required;
     }
@@ -2260,25 +2264,24 @@ public readonly unsafe struct DenseProducts
     /// keys one query kept, largest score first.</summary>
     /// <param name="query">The left row or query.</param>
     /// <returns>The keys, valid until the arena's next call or disposal.</returns>
-    public ReadOnlySpan<Key> Keys(int query) => new(this._view.Keys + this.Begin(query), this.Length(query));
+    public ReadOnlySpan<Key> Keys(int query) => this.Run(this._view.Keys, query);
 
     /// <summary>The products positionally paired with <see cref="Keys"/>.</summary>
     /// <param name="query">The left row or query.</param>
     /// <returns>The products, valid until the arena's next call or disposal.</returns>
-    public ReadOnlySpan<double> Scores(int query) => new(this._view.Scores + this.Begin(query), this.Length(query));
+    public ReadOnlySpan<double> Scores(int query) => this.Run(this._view.Scores, query);
 
-    private nuint Begin(int query)
+    private ReadOnlySpan<TValue> Run<TValue>(TValue* values, int query) where TValue : unmanaged
     {
         if ((uint)query >= (uint)this.Queries)
         {
             throw new ArgumentOutOfRangeException(nameof(query));
         }
 
-        this._device.Host();
-        return this._view.Offsets[query];
+        using ArenaExport read = this._stamp.Open();
+        nuint begin = this._view.Offsets[query];
+        return new(values + begin, (int)(this._view.Offsets[query + 1] - begin));
     }
-
-    private int Length(int query) => (int)(this._view.Offsets[query + 1] - this._view.Offsets[query]);
 }
 
 /// <summary>One serialized monolith <see cref="DenseIndex.SaveBuffer"/> wrote into its
@@ -2288,12 +2291,12 @@ public readonly unsafe struct DenseProducts
 public readonly unsafe struct Monolith
 {
     private readonly byte* _data;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
-    internal Monolith(NativeBytesView view, ExportDevice device)
+    internal Monolith(NativeBytesView view, Stamp stamp)
     {
         this._data = (byte*)view.Data;
-        this._device = device;
+        this._stamp = stamp;
         this.Length = (long)view.Length;
     }
 
@@ -2307,7 +2310,7 @@ public readonly unsafe struct Monolith
     {
         get
         {
-            this._device.Host();
+            using ArenaExport read = this._stamp.Open();
             return this.Length <= int.MaxValue
                 ? new ReadOnlySpan<byte>(this._data, (int)this.Length)
                 : throw new USearchException(Status.Overflow, "the monolith exceeds what one span can address");
@@ -2355,13 +2358,13 @@ public readonly unsafe struct Sample
     private readonly nuint* _entryOrdinals;
     private readonly NativeMatchesView _parents;
     private readonly float* _coordinates;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
     internal Sample(
         NativeKeysView keys, nuint* entryOrdinals, NativeMatchesView parents, NativeRowsView coordinates, int count,
-        ExportDevice device)
+        Stamp stamp)
     {
-        this._device = device;
+        this._stamp = stamp;
         this._keys = (Key*)keys.Data;
         this._entryOrdinals = entryOrdinals;
         this._parents = parents;
@@ -2381,14 +2384,14 @@ public readonly unsafe struct Sample
 
     /// <summary>The one shown or earlier draw each draw hangs from and its distance, one query per
     /// draw.</summary>
-    public Matches Parents => new(this._parents, this.Count, this._device);
+    public Matches Parents => new(this._parents, this.Count, this._stamp);
 
     /// <summary>Where each draw is placed, three values apiece.</summary>
     public ReadOnlySpan<float> Coordinates => this.Read(this._coordinates, this.Count * 3);
 
     private ReadOnlySpan<TValue> Read<TValue>(TValue* values, int count) where TValue : unmanaged
     {
-        this._device.Host();
+        using ArenaExport read = this._stamp.Open();
         return new(values, count);
     }
 }
@@ -2403,13 +2406,13 @@ public readonly unsafe struct DenseBatch
     private readonly Key* _keys;
     private readonly NativeKeysTapeView _links;
     private readonly bool _linked;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
     internal DenseBatch(
-        NativeKeysView keys, NativeKeysTapeView links, bool linked, int count, ExportDevice device)
+        NativeKeysView keys, NativeKeysTapeView links, bool linked, int count, Stamp stamp)
     {
         this._keys = (Key*)keys.Data;
-        this._device = device;
+        this._stamp = stamp;
         this._links = links;
         this._linked = linked;
         this.Count = count;
@@ -2423,7 +2426,7 @@ public readonly unsafe struct DenseBatch
     {
         get
         {
-            this._device.Host();
+            using ArenaExport read = this._stamp.Open();
             return new(this._keys, this.Count);
         }
     }
@@ -2444,7 +2447,7 @@ public readonly unsafe struct DenseBatch
             throw new ArgumentOutOfRangeException(nameof(entry));
         }
 
-        this._device.Host();
+        using ArenaExport read = this._stamp.Open();
         nuint begin = this._links.Offsets[entry];
         return new ReadOnlySpan<Key>(this._links.Keys + begin, (int)(this._links.Offsets[entry + 1] - begin));
     }
@@ -2513,7 +2516,7 @@ public sealed unsafe class DenseCursor : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference cursor = HandleReference.Of(this._handle, "cursor");
-        using HandleReference passed = Arena.Reference(arena, executor);
+        using HandleReference passed = Arena.Reference(arena, executor, out ulong generation);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         nuint written = 0;
         NativeOutcome outcome = default;
@@ -2533,7 +2536,7 @@ public sealed unsafe class DenseCursor : IDisposable
         };
         usearch_dense_cursor_next(&arguments);
         outcome.ThrowIfFailed();
-        return new DenseBatch(keys, linked, links, (int)written, arena.Device);
+        return new DenseBatch(keys, linked, links, (int)written, new Stamp(arena, generation));
     }
 
     /// <summary>Releases the cursor, then the index it kept alive. Calls
@@ -2625,7 +2628,7 @@ public sealed unsafe class DenseSearchStream : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference stream = HandleReference.Of(this._handle, "search stream");
-        using HandleReference passed = Arena.Reference(arena, this._executor);
+        using HandleReference passed = Arena.Reference(arena, this._executor, out ulong generation);
         NativeOutcome outcome = default;
         NativeMatchesView matches = default;
         NativeDenseSearchStreamNext arguments = new()
@@ -2640,7 +2643,7 @@ public sealed unsafe class DenseSearchStream : IDisposable
         };
         usearch_dense_search_stream_next(&arguments);
         outcome.ThrowIfFailed();
-        return new QueryMatches(matches.Keys, matches.Scores, matches.Counts, arena.Device);
+        return new QueryMatches(matches.Keys, matches.Scores, matches.Counts, new Stamp(arena, generation));
     }
 
     /// <summary>Releases the stream and the walk state it keeps, then the index and executor it kept

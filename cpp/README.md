@@ -531,7 +531,7 @@ auto [rings, rings_status] = us::executor_t::for_nvme({.nvme = {.paths = drives,
 auto [streams, streams_status] = us::executor_t::for_vram({.vram = {.devices = devices, .devices_count = 2}});
 us::executor_t const local;                                              // owns nothing, runs on the calling thread
 
-us::status_t const drained = threads.drain({.mood = usearch_mood_spinning_k}); // waits out the holding call, then spins
+us::status_t const drained = threads.drain(usearch_mood_spinning_k); // waits out the holding call, then spins
 ```
 
 Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead of opened: a stream dies with the executor, a queue is retained, and every one stays yours when creation fails.

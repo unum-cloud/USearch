@@ -293,10 +293,10 @@ final class Library {
         }
     }
 
-    /** Calls {@code usearch_arena_residency}. */
-    static int residency(MethodHandle query, MemorySegment arena) {
+    /** Calls {@code usearch_arena_residency} or {@code usearch_executor_residency}. */
+    static int residency(MethodHandle query, MemorySegment handle) {
         try {
-            return (int) query.invokeExact(arena);
+            return (int) query.invokeExact(handle);
         } catch (Throwable failure) {
             throw rethrow(failure);
         }

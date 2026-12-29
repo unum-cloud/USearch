@@ -96,7 +96,7 @@ A null executor builds one for that call alone, with no pool, thread, ring or st
 
 `usearch_arena_handle_t` owns a growing arena of host pages and, made with a VRAM executor, one of device memory on its first device beside one of page-locked host memory.
 Its `outputs_residency` names the side the caller reads: `publish` uploads what the host computed for a VRAM arena, and `transfer` queues a download of what the device computed for a page-locked one behind the kernels, so a deferred search still ends on its stream.
-`claim_arena` holds it for one call and rewinds it, freeing the previous call's outputs, after refusing:
+`hold_arena` holds it for one call, and `rewind_arena` then frees the previous call's outputs, after refusing:
 
 - an arena on another device than the call computes on, with `usearch_status_device_k`;
 - an arena another call holds, with `usearch_status_contended_k`;
@@ -110,14 +110,16 @@ Every call enters through `route<serve>`, and one call holds an executor at a ti
 
 - It clears the call's outputs through the `clear_outputs` overload in `outputs.hpp` first, so a call refused at any later step leaves none and no body clears them.
 - It refuses a completion holding no enumerator with `usearch_status_invalid_argument_k`, before anything is taken.
-- A call without an executor runs inline through `run_alone`, which raises the handle counts, serves the body, lets go of the arena and publishes.
+- A call without an executor runs inline through `run_alone`, which raises the handle counts, holds the arena, serves the body, lets go of the arena, publishes, then lowers the counts.
 - A call on an executor takes `holding_call.claim` by exchange; a call finding it held finishes `usearch_status_contended_k`, and nothing queues.
 - It raises `named_calls` on every index, cursor, plan and arena it names, which every free and every reshard naming the handle waits to fall to zero.
 - A blocking call, or a deferred one on a pool that needs its caller, is served on the submitting thread.
 - A deferred call on a caller-exclusive pool copies its arguments into `holding_call.delegated_arguments` and is handed to the pool with `fu_pool_unsafe_for_threads`: the pool's first worker serves the body and runs `end_call` while the others return at once, and the body's fan-outs fork the other threads as a caller's would.
 - The next call, a drain and a free first take the claim, then await the dispatch the pool's first worker finished in, which waits at most for the tail of its slice; only the claim holder joins or parks the pool, as exactly one thread joins each split dispatch.
-- `claim_arena` rewinds the arena and advances its generation in the body, so a call refused earlier leaves the outputs of the call before it readable.
-- `end_call` lets go of the arena, lowers the counts, gives back the claims, then publishes the message and the status.
+- `rewind_arena` rewinds the arena and advances its generation in the body, so a call refused earlier leaves the outputs of the call before it readable.
+- `end_call` lets go of the arena, gives back the claims, publishes the message and the status, then lowers the counts, so a close waiting on a handle returns only once the outcome is final.
+  A reshard, whose lists are the caller's arrays, and a call that half made a plan lower the counts before they publish.
+- `usearch_arena_close` holds the arena until its memory is gone and refuses while an export of its outputs is open; `usearch_arena_free` never refuses.
 - Drains and frees wait for the claim to fall free and take it in `take_idle_claim`, where a call would finish contended; a drain holds it through the park and the device drain, and one from a body's own thread answers contended.
 - `usearch_executor_follow` tries the claim instead, answering `contended` while a call holds it, then takes the GPU executor's own claim, as a device Arrow export does.
 

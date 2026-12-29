@@ -7,8 +7,11 @@
 package usearch_test
 
 import (
+	"errors"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	usearch "github.com/unum-cloud/usearch/golang"
 )
@@ -36,7 +39,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	}
 	var schema usearch.ArrowSchema
 	var array usearch.ArrowDeviceArray
-	if err := usearch.RowsViewToArrow(vectors, arena, &schema, &array); err != nil {
+	if err := usearch.RowsViewToArrow(vectors, &schema, &array); err != nil {
 		t.Fatalf("the rows must export: %v", err)
 	}
 	defer schema.Release()
@@ -58,4 +61,96 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	if found, _, _ := matches.Query(0); !slices.Equal(found, keys[1:]) {
 		t.Fatalf("the exported row found %v", found)
 	}
+}
+
+func TestAnExportKeepsItsArenaOpen(t *testing.T) {
+	options := usearch.DefaultDenseOptions()
+	options.Dimensions = 4
+	index, err := usearch.DenseInitRam(options, nil)
+	if err != nil {
+		t.Fatalf("the index must initialize: %v", err)
+	}
+	defer index.Close()
+	key, row := usearch.KeyFromUint64(1), []float32{1, 0, 0, 0}
+	if err := index.Insert([]usearch.Key{key}, usearch.RowsOf(row, 4), nil); err != nil {
+		t.Fatalf("the row must insert: %v", err)
+	}
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	if err != nil {
+		t.Fatalf("the arena must be made: %v", err)
+	}
+	vectors, err := index.Get(key, usearch.ScalarF32, arena)
+	if err != nil {
+		t.Fatalf("the key must read: %v", err)
+	}
+	var schema usearch.ArrowSchema
+	var array usearch.ArrowDeviceArray
+	if err := usearch.RowsViewToArrow(vectors, &schema, &array); err != nil {
+		t.Fatalf("the row must export: %v", err)
+	}
+	if err := arena.Close(); !errors.Is(err, usearch.StatusContended) {
+		t.Errorf("an arena closed under its export with %v", err)
+	}
+	if values, err := usearch.DenseValues[float32](vectors); err != nil || !slices.Equal(values, row) {
+		t.Errorf("a refused close ended the views: %v, %v", values, err)
+	}
+	array.Release()
+	schema.Release()
+	if _, err := index.Get(key, usearch.ScalarF32, arena); err != nil {
+		t.Errorf("a refused close left the arena unusable: %v", err)
+	}
+	if err := arena.Close(); err != nil {
+		t.Errorf("the arena must close once its export is released: %v", err)
+	}
+}
+
+func TestAnExportOutlivesItsArena(t *testing.T) {
+	options := usearch.DefaultDenseOptions()
+	options.Dimensions = 4
+	index, err := usearch.DenseInitRam(options, nil)
+	if err != nil {
+		t.Fatalf("the index must initialize: %v", err)
+	}
+	defer index.Close()
+	key, row := usearch.KeyFromUint64(1), []float32{1, 0, 0, 0}
+	if err := index.Insert([]usearch.Key{key}, usearch.RowsOf(row, 4), nil); err != nil {
+		t.Fatalf("the row must insert: %v", err)
+	}
+	var schema usearch.ArrowSchema
+	var array usearch.ArrowDeviceArray
+	func() {
+		arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+		if err != nil {
+			t.Fatalf("the arena must be made: %v", err)
+		}
+		vectors, err := index.Get(key, usearch.ScalarF32, arena)
+		if err != nil {
+			t.Fatalf("the key must read: %v", err)
+		}
+		if err := usearch.RowsViewToArrow(vectors, &schema, &array); err != nil {
+			t.Fatalf("the row must export: %v", err)
+		}
+	}()
+	for range 10 {
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+	rows, err := usearch.RowsViewFromArrow(&schema, array.Array())
+	if err != nil {
+		t.Fatalf("the exported row must read: %v", err)
+	}
+	searched, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	if err != nil {
+		t.Fatalf("the arena must be made: %v", err)
+	}
+	defer searched.Close()
+	matches, err := index.Search(rows, 1, searched, nil)
+	if err != nil {
+		t.Fatalf("the exported row must search: %v", err)
+	}
+	if found, distances, err := matches.Query(0); err != nil || !slices.Equal(found, []usearch.Key{key}) || distances[0] > 1e-3 {
+		t.Fatalf("the exported row found %v at %v, %v", found, distances, err)
+	}
+	array.Release()
+	schema.Release()
 }

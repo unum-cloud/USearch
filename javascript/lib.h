@@ -67,6 +67,9 @@ enum {
     usearch_js_owned_k = 4,
 };
 
+/** The address @p bytes past @p address, which every file here steps through by bytes. */
+static inline void* usearch_js_advance_bytes_(void* address, size_t bytes) { return (usearch_byte_t*)address + bytes; }
+
 /** Element count of a statically-sized table, which every naming table asks for. */
 #define usearch_js_table_size_(table) (sizeof(table) / sizeof((table)[0]))
 
@@ -106,9 +109,6 @@ typedef struct usearch_js_executor_t {
 
     /** The engine handle, freed when the JavaScript wrapper is collected. */
     usearch_executor_t handle;
-
-    /** The memory its calls compute in; the arenas of a VRAM one serve its calls alone. */
-    usearch_residency_t residency;
 
 } usearch_js_executor_t;
 

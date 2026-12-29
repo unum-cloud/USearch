@@ -48,8 +48,8 @@ let keys = [Key::from(42u64), Key::from(43u64)];
 let slab: [f32; 8] = [0.2, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.2];
 index.insert(&keys, &rows(&slab, 4)?)?;
 
-let executor = Executor::for_ram(&[], None, 0, 0)?;
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let executor = Executor::for_ram(ExecutorForRAMConfig::default())?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let query: [f32; 4] = [0.2, 0.1, 0.2, 0.1];
 let matches = index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;   // on an executor, into its arena
 let mut local_arena = Arena::new()?;
@@ -138,7 +138,7 @@ Each configurable verb's config converts into its `Dense*Config` struct, whose o
 So the bare value is the whole call, as in `search(&queries, 10, &mut arena)`, `insert(&keys, &vectors)` or `save(path)`, and `..DenseSearchConfig::from(10)` reaches every knob.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let mut stats = DenseTraversalStats::default();
 let matches = index.on(&executor).search(&rows(&queries, 768)?, DenseSearchConfig {
     expansion_factor: 128,
@@ -168,7 +168,7 @@ Cross-referencing an external database during traversal beats paging through res
 Non-matching entries still route the traversal, so recall does not collapse at low selectivity.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let is_odd = |key: Key| u64::try_from(key).is_ok_and(|value| value % 2 == 1);
 let matches = index.on(&executor).search(&rows(&query, 768)?, DenseSearchConfig {
     predicate: Some(Predicate::each(&is_odd)),
@@ -218,7 +218,7 @@ A stopped load creates no index, and a stopped `save_buffer` leaves no monolith.
 `get` lands every vector stored under a key in an arena, converted to the scalar type you name, one row per entry in insertion order; an absent key yields no rows.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let vectors = index.on(&executor).get::<f32>(key, &mut arena)?;
 println!("{:?}", vectors.view()?.shape());
 let vectors = index.on(&executor).get::<f32>(key, &mut arena)?;    // rewinds it, so the vectors above are gone
@@ -230,7 +230,7 @@ Without start keys it yields every entry as stored; with them, the starts' own e
 A cursor opens on the index and keeps no executor: `cursor.next_links(..)` pulls on the calling thread, and `cursor.on(&executor).next_links(..)` blocks on the executor named for that pull.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let mut cursor = index.cursor(&[])?;
 loop {
     let batch = cursor.on(&executor).next_links(1024, &mut arena)?;
@@ -244,7 +244,7 @@ It walks exactly one query row, and each pull lands up to `wanted` more matches 
 No residency implements the stream yet, so the engine answers `Status::Unsupported`.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let mut stream = index.search_stream(rows(&query, 768)?)?;
 'pulls: loop {
     let pulled = stream.on(&executor).next(64, &mut arena)?;
@@ -300,10 +300,10 @@ while let Err(failure) = receiver.refine(DenseRefineConfig {
 let report = receiver.refine_plan_finish(&mut plan)?;
 ```
 
-A deferred call owns the plan it holds rather than referencing it, and `wait_with_inputs` hands the plan back beside the answer.
+A deferred call owns the plan it holds rather than referencing it, and `with_inputs` hands the plan back beside the answer.
 
 ```rust
-let (answer, config) = index.deferred(&executor).refine(DenseRefineConfig::from(plan))?.wait_with_inputs();
+let (answer, config) = index.deferred(&executor).refine(DenseRefineConfig::from(plan))?.with_inputs().wait();
 let plan = config.plan.expect("the call hands its plan back");
 ```
 
@@ -331,7 +331,7 @@ Both need logits rather than distances, so they run on an inner-product index al
 The run's Apache Arrow offsets land in the arena beside the keys and products.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;
 let products = index.on(&executor).multiply(&rows(&left, 768)?, 32, &mut arena)?;
 for row in products.iter()? {
     println!("{} pairs", row.keys.len());
@@ -378,7 +378,7 @@ A `SequenceIndex` searches proteins, DNA, RNA and UTF-8 text, each under the met
 Its sequences cross as one `Tape`, the Apache Arrow `Binary` layout of bytes end to end around one more offset than entries: `Tape::of` packs separate entries, and `Tape::new` views the two runs of an Arrow column as they are.
 
 ```rust
-let options = SequenceOptions { metric: SequenceMetric::Utf8Containment, ..SequenceOptions::default() };
+let options = SequenceOptions { metric: SequenceMetric::UTF8Containment, ..SequenceOptions::default() };
 let index = SequenceIndex::init_ram(&options, &[])?;
 let words = Tape::of(["The Quick Brown Fox", "jumps over the lazy dog", "a single step"]);
 index.insert([Key::from(1u64), Key::from(2u64), Key::from(3u64)], words)?;
@@ -391,8 +391,8 @@ assert_eq!(matches.query(0)?.keys, [Key::from(2u64)]);
 | Metric                             | Sequences   | Score                             | Default costs                |
 | :--------------------------------- | :---------- | :-------------------------------- | :--------------------------- |
 | `SequenceMetric::ProteinAlignment` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7              |
-| `SequenceMetric::DnaOverlap`       | DNA and RNA | shifted overlap ¹                 | transitions at half ², gap 2 |
-| `SequenceMetric::Utf8Containment`  | UTF-8 text  | missing windows ³                 | none                         |
+| `SequenceMetric::DNAOverlap`       | DNA and RNA | shifted overlap ¹                 | transitions at half ², gap 2 |
+| `SequenceMetric::UTF8Containment`  | UTF-8 text  | missing windows ³                 | none                         |
 
 > ¹ Also as the reverse complement.
 > ² A transition costs half a transversion.
@@ -477,10 +477,10 @@ use std::path::Path;
 
 let in_ram = DenseIndex::init_ram(&options, &[0, 1])?;               // one graph per socket
 let in_vram = DenseIndex::init_vram(&options, &[0, 1, 2, 3])?;       // sharded, never replicated
-let on_nvme = DenseIndex::view_nvme(DenseViewNvmeConfig {
+let on_nvme = DenseIndex::view_nvme(DenseViewNVMEConfig {
     paths: &[Path::new("/mnt/nvme0")],                               // striped across the drives named
     key_table_limit: 1 << 30,                                        // keys resolved through RAM by the executor
-    ..DenseViewNvmeConfig::from("index.safegraphs")
+    ..DenseViewNVMEConfig::from("index.safegraphs")
 })?;
 ```
 
@@ -495,11 +495,11 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 ```rust
 index.on(&executor).save("index.safegraphs")?;
 let loaded = DenseIndex::load_ram("index.safegraphs")?;
-let gpu = Executor::for_vram(&[0], None, 0)?;
-let placed = DenseIndex::load_vram(DenseLoadVramConfig {
+let gpu = Executor::for_vram(ExecutorForVRAMConfig { devices: &[0], ..ExecutorForVRAMConfig::default() })?;
+let placed = DenseIndex::load_vram(DenseLoadVRAMConfig {
     executor: Some(&gpu),
     devices: &[0],
-    ..DenseLoadVramConfig::from("index.safegraphs")
+    ..DenseLoadVRAMConfig::from("index.safegraphs")
 })?;
 let viewed = DenseIndex::view_ram("index.safegraphs")?;          // read-only, served from the mapping
 let metadata = DenseIndex::metadata("index.safegraphs")?;        // geometry without loading a shard
@@ -564,20 +564,35 @@ An executor owns host threads or device streams, and the traversal scratch each 
 There is a constructor per residency, each taking only what its own hardware has:
 
 ```rust
-let threads = Executor::for_ram(&[], None, 8, 0)?;                        // eight workers, where zero takes 7/8 of the cores
-let domains = Executor::for_ram(&[0, 1], None, 0, 0)?;                    // threads interleaved across two NUMA nodes
-let capped = Executor::for_ram(&[], Some(CPUClass::IntelHaswell), 0, 0)?; // waiters and atomics no newer than Haswell
-let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4, None, &[], 0)?;  // one submission ring apiece
-let uring = Executor::for_nvme(&["/mnt/nvme0"], None, 4, Some(NVMeClass::LinuxUring), &[], 0)?; // io_uring or refused
-let streams = Executor::for_vram(&[0, 1], None, 0)?;                      // one stream per device, scratch grown as asked
+use std::path::Path;
+
+let threads = Executor::for_ram(ExecutorForRAMConfig { threads: 8, ..ExecutorForRAMConfig::default() })?; // zero takes 7/8 of the cores
+let domains = Executor::for_ram(ExecutorForRAMConfig {
+    memory_domains: &[0, 1],                                              // threads interleaved across two NUMA nodes
+    ..ExecutorForRAMConfig::default()
+})?;
+let capped = Executor::for_ram(ExecutorForRAMConfig {
+    cpu_class_ceiling: Some(CPUClass::IntelHaswell),                      // waiters and atomics no newer than Haswell
+    ..ExecutorForRAMConfig::default()
+})?;
+let rings = Executor::for_nvme(ExecutorForNVMEConfig {
+    paths: &[Path::new("/mnt/nvme0")],
+    threads: 4,                                                           // one submission ring apiece
+    nvme_class: Some(NVMEClass::LinuxUring),                              // io_uring or refused
+    ..ExecutorForNVMEConfig::default()
+})?;
+let streams = Executor::for_vram(ExecutorForVRAMConfig {
+    devices: &[0, 1],                                                     // one stream per device, scratch grown as asked
+    ..ExecutorForVRAMConfig::default()
+})?;
 let local = Executor::default();                                          // owns nothing, runs on the calling thread
 
 threads.drain(Mood::Spinning)?;                                           // waits out the holding call, then keeps spinning
 ```
 
-`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
+`for_nvme` takes an `NVMEClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
 `for_vram` takes positions in the listing `gpu_devices` fills, and `device_from_name("rocm:0")` reads one position from its vendor's name for the device.
-`for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, and stays `unsafe`, since every stream must be live on its device.
+`for_vram_adopting` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, and stays `unsafe`, since every stream must be live on its device.
 An executor is `Send` but not `Sync`, so two threads that genuinely overlap take one apiece, while index handles stay freely shared.
 Dropping an executor drains it, then frees it.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
@@ -585,13 +600,13 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena::new_in(&executor, Residency::Ram)` places it in host memory, and `Arena::new()` makes host pages for the calling thread.
-Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `Residency::Vram` leaves them in device memory for the next GPU call.
+`Arena::new_in(&executor, Residency::RAM)` places it in host memory, and `Arena::new()` makes host pages for the calling thread.
+Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `Residency::VRAM` leaves them in device memory for the next GPU call.
 Every call borrows the arena as `&mut Arena<'_>` and its result borrows it in turn, so the borrow checker refuses a stale view at compile time and keeps a call's inputs out of the arena it rewinds.
 An `Arena<'executor>` borrows the executor that made it, so every arena drops before its executor, and `Arena::new()` is an `Arena<'static>`.
 
 ```rust
-let mut arena = Arena::new_in(&executor, Residency::Ram)?;                           // Arena::new() is host pages for the calling thread
+let mut arena = Arena::new_in(&executor, Residency::RAM)?;                           // Arena::new() is host pages for the calling thread
 for batch in &batches {
     let matches = index.on(&executor).search(batch, 10, &mut arena)?; // rewinds: the last batch's matches are gone
     total += matches.query(0)?.distances.iter().sum::<f64>();

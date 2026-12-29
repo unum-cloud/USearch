@@ -30,6 +30,8 @@
  *      the flat matrices at once
  *  @verify fail sc closer_holds=false: a reserve that trusts the word to be closed for it grows the
  *      flat matrices beside a batch
+ *  @verify fail sc holder_passed=false: a reserve inside a load that already closed the word takes
+ *      it again, and is refused by its own caller
  *  @verify fail sc unclaim_on_rejection=false: kept, the claim stays past the watermark for good,
  *      and every later batch, load and closer is refused
  *  @verify fail sc unclaim_on_abandon=false: kept, the claim stays past the watermark for good
@@ -78,6 +80,9 @@
 #endif
 #ifndef closer_holds
 #define closer_holds true
+#endif
+#ifndef holder_passed
+#define holder_passed true
 #endif
 #ifndef unclaim_on_rejection
 #define unclaim_on_rejection true
@@ -233,9 +238,9 @@ finished:
 }
 
 /** A load or a reserve: the rows claimed like a batch, or the word closed alone as a reserve and
- *  the sharded index do; then the growth, the rows written, the restored count, the turn, and the
- *  reopening of a closed word at the watermark; or the plan dies before its @c finish , as a
- *  reserve ends, and gives back what it took. */
+ *  the sharded index do; then the growth, which a load's closer passes its hold to, the rows
+ *  written, the restored count, the turn, and the reopening of a closed word at the watermark; or
+ *  the plan dies before its @c finish , as a reserve ends, and gives back what it took. */
 proctype loader(byte t) {
     bool closing, succeeded;
     int seen, base, total, mapped, watermark, kept;
@@ -257,6 +262,10 @@ proctype loader(byte t) {
     };
     if
     :: !succeeded -> goto finished
+    :: else
+    fi;
+    if
+    :: closing && closer_holds && !holder_passed -> atomic { hold(t, 0, seen); assert(!held(seen)) }
     :: else
     fi;
     grow(t, total, mapped);

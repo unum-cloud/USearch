@@ -27,10 +27,14 @@ USEARCH_EXPORT usearch_status_t usearch_arena_export_open(usearch_arena_t arena)
 
 USEARCH_EXPORT void usearch_arena_export_close(usearch_arena_t arena) { close_arena_export(arena); }
 
-USEARCH_EXPORT uint64_t usearch_arena_generation(usearch_arena_t arena) { return arena_generation(arena); }
+USEARCH_EXPORT uint64_t usearch_arena_generation(usearch_arena_t arena) { return arena ? arena_generation(*arena) : 0; }
 
 USEARCH_EXPORT usearch_residency_t usearch_arena_residency(usearch_arena_t arena) {
     return arena ? arena->outputs_residency : usearch_residency_unknown_k;
+}
+
+USEARCH_EXPORT usearch_residency_t usearch_executor_residency(usearch_executor_t executor) {
+    return executor ? executor->computes_in : usearch_residency_ram_k;
 }
 
 USEARCH_EXPORT void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id) {

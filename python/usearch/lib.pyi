@@ -609,6 +609,11 @@ class Executor:
         """Opens one submission ring per worker for an NVMe-resident index."""
         ...
 
+    @property
+    def residency(self) -> Residency:
+        """Where its calls compute, closed or not: `Residency.VRAM` when it drives GPUs, else `Residency.RAM`."""
+        ...
+
     def drain(self, mood: Mood = ...) -> None:
         """Waits until no call holds the executor, then sets what idle workers do."""
         ...
@@ -630,8 +635,8 @@ class Executor:
 class Arena:
     """The memory outputs land in, rewound by each call handed it; a verb given none makes one in RAM its result owns.
 
-    A result of an earlier call raises `ValueError` once a later call rewound the arena, and a call naming it while
-    a view of a result is exported raises `ContendedError`. It holds its executor, whose threads live as long as it does.
+    A result of an earlier call raises `ValueError` once a later call rewound the arena, and a call naming it
+    or `close` while a view of a result is exported raises `ContendedError`. It holds its executor, whose threads live as long as it does.
     """
 
     @overload
@@ -654,11 +659,19 @@ class Arena:
     def close(self) -> None:
         """Refuses later calls naming the arena, waits out the calls writing it, and frees its memory.
 
-        Reading an earlier result in it raises `UninitializedError`, while a NumPy view, `memoryview` or
-        DLPack tensor taken before the close keeps pointing at the freed memory, so release it first.
-        Raises `DeviceError`, the arena closed all the same, if page-locked memory could not be
-        freed, and leaves the arena open if its stream could not wait for a dropped export's consumer.
+        Reading an earlier result in it raises `UninitializedError`. Raises `ContendedError`, also a `BufferError`,
+        while a NumPy view, `memoryview` or DLPack tensor of one is alive, and leaves the arena open then. It stays
+        open too if its stream could not wait for a dropped export's consumer, raising why, as `UninitializedError`
+        once its executor closed. Raises `DeviceError`, the arena closed all the same, if page-locked memory could
+        not be freed.
         """
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
         ...
 
     @property

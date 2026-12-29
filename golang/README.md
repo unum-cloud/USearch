@@ -62,7 +62,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	executor, err := usearch.ExecutorForRam(nil, usearch.CPUClassUnknown, 0, 0)
+	executor, err := usearch.ExecutorForRam(nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -141,7 +141,7 @@ An export pins its arena until the array is released: every call naming the aren
 vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.ScalarF32, arena)
 var schema usearch.ArrowSchema
 var array usearch.ArrowDeviceArray
-if err := usearch.RowsViewToArrow(vectors, arena, &schema, &array); err != nil {
+if err := usearch.RowsViewToArrow(vectors, &schema, &array); err != nil {
 	return err
 }
 defer schema.Release()
@@ -573,7 +573,7 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 ```go
 err := index.On(executor).Save("index.safegraphs", nil)
 loaded, err := usearch.DenseLoadRam("index.safegraphs", nil)
-gpu, err := usearch.ExecutorForVram([]int32{0}, usearch.GPUClassUnknown, nil, 0)
+gpu, err := usearch.ExecutorForVram(&usearch.ExecutorForVramConfig{Devices: []int32{0}})
 placed, err := usearch.DenseLoadVram("index.safegraphs", &usearch.DenseLoadVramConfig{
 	Executor: gpu,
 	Devices:  []int32{0},
@@ -624,17 +624,19 @@ An executor owns host threads or device streams, and the traversal scratch each 
 There is a constructor per residency, each taking only what its own hardware has:
 
 ```go
-threads, err := usearch.ExecutorForRam(nil, usearch.CPUClassUnknown, 8, 0)           // eight workers
-domains, err := usearch.ExecutorForRam([]int32{0, 1}, usearch.CPUClassUnknown, 0, 0) // threads across two NUMA nodes
-capped, err := usearch.ExecutorForRam(nil, usearch.CPUClassIntelHaswell, 0, 1<<28)   // nothing newer than Haswell, 256 MiB of scratch each
-rings, err := usearch.ExecutorForNvme([]string{"/mnt/nvme0"}, nil, usearch.CPUClassUnknown, 4, usearch.NvmeClassUnknown, 0) // one submission ring apiece
-streams, err := usearch.ExecutorForVram([]int32{0, 1}, usearch.GPUClassUnknown, nil, 0) // one stream it opens per device
+threads, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{Threads: 8})                  // eight workers
+domains, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{MemoryDomains: []int32{0, 1}}) // threads across two NUMA nodes
+capped, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{
+	CPUClassCeiling: usearch.CPUClassIntelHaswell, ScratchLimit: 1 << 28, // nothing newer than Haswell, 256 MiB of scratch each
+})
+rings, err := usearch.ExecutorForNvme(&usearch.ExecutorForNvmeConfig{Paths: []string{"/mnt/nvme0"}, Threads: 4}) // one submission ring apiece
+streams, err := usearch.ExecutorForVram(&usearch.ExecutorForVramConfig{Devices: []int32{0, 1}}) // one stream it opens per device
 
 err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then keeps spinning
 ```
 
 `ExecutorForVram` takes positions in the listing `GPUDevices` fills, and `DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
-`ExecutorForVram` adopts your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, instead of opening its own.
+`ExecutorForVram` adopts your own CUDA or HIP streams in `Streams`, or Metal command queues on Apple, one per device, instead of opening its own.
 A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
 Goroutines that genuinely overlap take one executor and one arena apiece, while index handles stay freely shared with no lock of your own.
 `Close` marks an executor closed, so later calls naming it fail with `StatusUninitialized`, and its finalizer frees it once nothing reaches it.
@@ -666,7 +668,8 @@ for _, batch := range batches {
 }
 ```
 
-`Close` on an arena ends every view over it, failing with `StatusDevice` when its page-locked memory could not be freed, and a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
+`Close` on an arena ends every view over it, failing with `StatusDevice` when some of its memory could not be freed, and a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
+While an Arrow export of its outputs is unreleased or another goroutine reads them, `Close` fails with `StatusContended` and leaves the arena usable.
 `Residency` reports where its outputs live, and every view over memory the host may not read refuses with `StatusDevice`, while its Arrow exports stay open.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 

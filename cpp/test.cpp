@@ -1192,6 +1192,20 @@ static void test_arena_devices_and_version() {
     expect_true(us::device_from_name("cuda:4096").status == us::status_code_t::device_k,
                 "A GPU name must spell a device this process drives");
     expect_true(!us::version_name().empty(), "The library must name its version");
+    auto [replacement, replacement_status] = us::arena_t::make();
+    expect_success(replacement_status, "making a second host arena");
+    usearch_arena_t const replacing = replacement.handle();
+    arena = std::move(replacement);
+    expect_true(arena.handle() == replacing && !replacement.handle(), "Assigning must take the arena from its source");
+    expect_true(usearch_arena_export_open(arena.handle()) == usearch_status_success_k, "An idle arena must export");
+    expect_true(arena.close() == us::status_code_t::contended_k, "An open export must refuse the close");
+    usearch_arena_export_close(arena.handle());
+    expect_true(usearch_arena_export_open(arena.handle()) == usearch_status_success_k,
+                "An arena whose close was refused must stay usable");
+    usearch_arena_export_close(arena.handle());
+    expect_success(arena.close(), "closing an arena");
+    expect_success(us::executor_t {}.drain(usearch_mood_spinning_k), "draining the calling thread");
+    expect_true(us::executor_t {}.residency() == usearch_residency_ram_k, "The calling thread must compute in RAM");
 }
 
 /** A GPU search copies its matches into an arena in RAM, where the host reads them. */
@@ -1213,6 +1227,7 @@ static case_result_t test_vram_search_into_ram() {
     expect_true(arena.residency() == usearch_residency_ram_k, "A page-locked arena must be in RAM");
     auto [stranger, stranger_status] = us::executor_t::for_vram({.vram = devices});
     expect_success(stranger_status, "opening a second GPU executor");
+    expect_true(executor.residency() == usearch_residency_vram_k, "A GPU executor must compute in VRAM");
     expect_true(index.on(stranger).search<float>({slab, 2, 2}, 1, arena).status == us::status_code_t::device_k,
                 "Only the executor that made a GPU arena may fill it");
     auto [matches, search_status] = index.on(executor).search<float>({slab, 2, 2}, 1, arena);

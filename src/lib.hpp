@@ -1533,6 +1533,9 @@ struct orphaned_plan_t {
 struct prepared_call_t {
     usearch_outcome_t outcome = unreported_k;
     lead_stream_t lead;
+
+    /** The executor's lifetime a body without a claim entered, left once the outcome is final. */
+    fu::lifetime_t* entered = nullptr;
 };
 
 /** The one call that holds a USearch executor, from its claim to its end. */
@@ -1583,6 +1586,9 @@ struct usearch_executor_handle_t {
 
     /** The residency's executor, none once released. */
     std::variant<std::monostate, util::ram_executor<fu::pool_t>, nvme_executor_t, util::gpu_executor_t> residency;
+
+    /** Where the calls compute, which a close leaves as it was: VRAM once it drives GPUs. */
+    usearch_residency_t computes_in = usearch_residency_ram_k;
 };
 
 /** Discovers the topology and spawns @p threads over it into @p handle under @p ceiling, near the
@@ -1749,22 +1755,24 @@ inline util::status_t visit_executor(usearch_executor_handle_t& executor, visito
 }
 
 /** Visits the GPU executor @p executor holds and its stream at @p position, refusing a host
- *  executor and a position past its streams. */
+ *  executor and a position past its streams; @p prepared keeps the executor entered. */
 template <typename visitor_type_>
 inline util::status_t visit_executor_stream(usearch_executor_handle_t& executor, std::size_t position,
-                                            visitor_type_&& visitor) noexcept {
-    if (host_outcome_verbs().closed(&executor.lifetime))
+                                            prepared_call_t& prepared, visitor_type_&& visitor) noexcept {
+    if (!host_outcome_verbs().enter(&executor.lifetime))
         return {util::status_code_t::uninitialized_k, "The executor is closed"};
-    util::gpu_executor_t* const gpus = std::get_if<util::gpu_executor_t>(&executor.residency);
-    if (!gpus) return {util::status_code_t::unsupported_k, "A host executor drives no stream"};
-    return std::visit(
-        [&]<typename kind_type_>(kind_type_& kind) noexcept -> util::status_t {
-            if constexpr (std::is_same_v<kind_type_, std::monostate>) return {util::status_code_t::device_k};
-            else if (position >= kind.size())
-                return {util::status_code_t::invalid_argument_k, "No stream of the executor holds the position"};
-            else return visitor(kind, kind.stream(position));
-        },
-        *gpus);
+    prepared.entered = &executor.lifetime;
+    util::status_t visited {util::status_code_t::unsupported_k, "A host executor drives no stream"};
+    if (util::gpu_executor_t* const gpus = std::get_if<util::gpu_executor_t>(&executor.residency))
+        visited = std::visit(
+            [&]<typename kind_type_>(kind_type_& kind) noexcept -> util::status_t {
+                if constexpr (std::is_same_v<kind_type_, std::monostate>) return {util::status_code_t::device_k};
+                else if (position >= kind.size())
+                    return {util::status_code_t::invalid_argument_k, "No stream of the executor holds the position"};
+                else return visitor(kind, kind.stream(position));
+            },
+            *gpus);
+    return visited;
 }
 
 /** The residency's executor inside @p executor 's variant: an NVMe executor serves RAM work through
@@ -1845,6 +1853,9 @@ inline arrow_device_t arrow_device_of(util::gpu_arena_t const& device_memory, us
 struct usearch_arena_handle_t {
     util::growing_arena<util::forkunion_allocator_t> memory {util::forkunion_allocator_t {util::no_memory_domain_k}};
 
+    /** Why some of the memory stays allocated, as a driver refused its free. */
+    util::status_t refused;
+
     /** Device memory on the first stream of the executor the arena was made for, or none. */
     util::gpu_arena_t device_memory;
 
@@ -1857,9 +1868,8 @@ struct usearch_arena_handle_t {
      *  the first stream of a VRAM one and serves only its calls; host pages serve any. */
     usearch_executor_t executor = nullptr;
 
-    /** The outcome of the call holding the arena, from its claim until just before its final store;
-     *  touched through a reference, since a delegated call finishes on a pool thread. */
-    usearch_outcome_t const* holder = nullptr;
+    /** Held by a call until just before its final store, or by a close until the memory is gone. */
+    call_claim_t holder = call_claim_t::free_k;
 
     /** The executor calls naming the arena, and its close, which waits them out. */
     fu::lifetime_t lifetime;
@@ -1878,33 +1888,39 @@ struct usearch_arena_handle_t {
     }
 };
 
-/** How a call stands with an arena it names: refused by another holder, newly taken, or taken
- *  before by itself. */
-enum class arena_hold_t { refused_k, taken_k, retaken_k };
-
-/** Holds @p arena for the call whose outcome is @p call ; a null arena holds nothing, left for the
- *  verb to refuse. */
-inline arena_hold_t hold_arena(usearch_arena_t arena, usearch_outcome_t const* call) noexcept {
-    if (!arena) return arena_hold_t::retaken_k;
-    usearch_outcome_t const* holder = nullptr;
-    if (fu::standard_atomic_ref<usearch_outcome_t const*> {arena->holder}.compare_exchange_strong(
-            holder, call, std::memory_order_seq_cst, std::memory_order_acquire))
-        return arena_hold_t::taken_k;
-    return holder == call ? arena_hold_t::retaken_k : arena_hold_t::refused_k;
-}
-
-/** Whether a consumer still holds an export of @p arena 's outputs; a null arena has none. A call
- *  reads it after taking the arena, and an export after counting itself, so of a call and an export
- *  racing for one arena, at least one sees the other and backs out. */
+/** Whether a consumer still holds an export of @p arena 's outputs; a null arena has none, and in a
+ *  closed one only an export backing out still counts, for a moment. A call reads it after taking
+ *  the arena, and an export after counting itself, so of a call and an export racing for one arena,
+ *  at least one sees the other and backs out. */
 inline bool exported(usearch_arena_t arena) noexcept {
-    return arena && fu::standard_atomic_ref<util::u32_t>(arena->exports).load(std::memory_order_seq_cst) != 0;
+    return arena && fu::standard_atomic_ref<util::u32_t>(arena->exports).load(std::memory_order_seq_cst) != 0 &&
+           !host_outcome_verbs().closed(&arena->lifetime);
 }
 
-/** Lets go of @p arena when the call whose outcome is @p call holds it. */
-inline void release_arena(usearch_arena_t arena, usearch_outcome_t const* call) noexcept {
-    if (arena)
-        fu::standard_atomic_ref<usearch_outcome_t const*>(arena->holder)
-            .compare_exchange_strong(call, nullptr, std::memory_order_release, std::memory_order_relaxed);
+/** The calls that rewound @p arena so far. */
+inline util::u64_t arena_generation(usearch_arena_handle_t& arena) noexcept {
+    return fu::standard_atomic_ref<util::u64_t> {arena.generation}.load(std::memory_order_relaxed);
+}
+
+/** Lets go of @p arena , which the caller holds; a null arena holds nothing. */
+inline void release_arena(usearch_arena_t arena) noexcept {
+    if (arena) host_outcome_verbs().release_claim(&arena->holder);
+}
+
+/** Holds @p arena for one call, or answers why not: another call or a close holds it, or an export
+ *  of its outputs is open; a null arena is left for the verb to refuse. */
+inline usearch_outcome_t hold_arena(usearch_arena_t arena) noexcept {
+    if (!arena) return {usearch_status_success_k, nullptr};
+    // Sequentially consistent, as an export opening reads the holder after its own count
+    if (fu::standard_atomic_ref<call_claim_t>(arena->holder)
+            .exchange(call_claim_t::held_k, std::memory_order_seq_cst) == call_claim_t::held_k)
+        return host_outcome_verbs().closed(&arena->lifetime)
+                   ? usearch_outcome_t {usearch_status_uninitialized_k, "The arena is closed"}
+                   : usearch_outcome_t {usearch_status_contended_k, "The arena serves another call"};
+    if (exported(arena))
+        return release_arena(arena),
+               usearch_outcome_t {usearch_status_contended_k, "An export of the arena's outputs is open"};
+    return {usearch_status_success_k, nullptr};
 }
 
 /** Whether @p address lies in memory @p arena handed out, which its next rewind reuses or frees. */
@@ -1912,35 +1928,26 @@ inline bool arena_contains(usearch_arena_handle_t const& arena, void const* addr
     return arena.device_memory ? arena.device_memory.contains(address) : arena.memory.contains(address);
 }
 
-/** Where @ref claim_arena wants @p arena for a verb filling host pages over an index at
+/** Where @ref rewind_arena wants @p arena for a verb filling host pages over an index at
  *  @p residency : a host arena keeps them, and any other must sit on that device to take them over
  *  by @ref publish. */
 inline arena_residency_t staging_residency(usearch_arena_t arena, arena_residency_t residency) noexcept {
     return arena && arena->residency() == ram_residency_k ? ram_residency_k : residency;
 }
 
-/** Holds @p arena for the call whose outcome is @p call and rewinds it, freeing the previous call's
- *  outputs and advancing its generation. An input of @p inputs still inside it is refused, as is an
- *  arena elsewhere than @p residency or a GPU arena in a call with no @p executor , and a refusal
- *  leaves the outputs there. The router lets go of the arena before the final store. */
-inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
-                                           usearch_executor_t executor, arena_residency_t residency,
-                                           std::initializer_list<void const*> inputs,
-                                           usearch_outcome_t* outcome) noexcept {
+/** Rewinds @p arena , which the router holds for the call, freeing the previous call's outputs and
+ *  advancing its generation. An input of @p inputs still inside it is refused, as is an arena
+ *  elsewhere than @p residency or a GPU arena in a call with no @p executor , and a refusal leaves
+ *  the outputs there. */
+inline usearch_arena_handle_t* rewind_arena(usearch_arena_t arena, usearch_executor_t executor,
+                                            arena_residency_t residency, std::initializer_list<void const*> inputs,
+                                            usearch_outcome_t* outcome) noexcept {
     if (!arena) return propagate_error(usearch_status_uninitialized_k, outcome, "The arena must not be null"), nullptr;
     if (arena->residency() != residency)
         return propagate_error(usearch_status_device_k, outcome, "The arena lives where the call does not compute"),
                nullptr;
     if (arena->device_memory && !executor)
         return propagate_error(usearch_status_device_k, outcome, "A GPU arena needs the executor that made it"),
-               nullptr;
-    // A call on an executor took the arena at its entry, which checked the exports
-    arena_hold_t const hold = hold_arena(arena, call);
-    if (hold == arena_hold_t::refused_k)
-        return propagate_error(usearch_status_contended_k, outcome, "The arena serves another call"), nullptr;
-    if (hold == arena_hold_t::taken_k && exported(arena))
-        return release_arena(arena, call),
-               propagate_error(usearch_status_contended_k, outcome, "An export of the arena's outputs is open"),
                nullptr;
     for (void const* input : inputs)
         if (input && arena_contains(*arena, input))
@@ -1953,6 +1960,28 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
     // Relaxed, as the arena hold's release and the export handshake order it for readers
     fu::standard_atomic_ref<util::u64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
     return arena;
+}
+
+/** Whether @p executor queues on several GPUs, each writing memory only the first one's stream
+ *  orders; never on Metal, where no wait returns before its device is done. */
+inline bool spans_gpus(usearch_executor_handle_t const& executor) noexcept {
+    util::gpu_executor_t const* const gpus = std::get_if<util::gpu_executor_t>(&executor.residency);
+    return gpus && std::visit(
+                       []<typename kind_type_>(kind_type_ const& kind) noexcept {
+                           if constexpr (std::is_same_v<kind_type_, std::monostate> ||
+                                         std::is_same_v<kind_type_, util::metal_executor_t>)
+                               return false;
+                           else return kind.size() > 1;
+                       },
+                       *gpus);
+}
+
+/** Gives up the memory of @p arena , which the caller holds, as a failed device may still write it;
+ *  the next call grows it anew, and its close reports what stays allocated. */
+inline void abandon_arena(usearch_arena_handle_t& arena) noexcept {
+    arena.memory.abandon();
+    arena.device_memory.abandon();
+    arena.refused = {util::status_code_t::device_k, "A failed device may still write the arena"};
 }
 
 /** Carves @p count values of @p value_type_ out of a claimed arena's host pages, @p staging, where
@@ -2422,24 +2451,26 @@ inline void free_after_calls(handle_type_* handle) noexcept {
     if (host_outcome_verbs().close(&handle->lifetime)) host_outcome_verbs().settle(&handle->lifetime);
 }
 
-/** Finishes the call holding @p executor: lets go of its arena and the lifetimes it entered, frees
- *  the plan it half made, then the executor claims, and publishes its status. A call handed to the
- *  pool finishes inside its first worker's slice, so the next call awaits that dispatch first. */
+/** Finishes the call holding @p executor: lets go of its arena and the executor claims, publishes
+ *  its status, then leaves the lifetimes it entered. A call handed to the pool finishes inside its
+ *  first worker's slice, so the next call awaits that dispatch first. */
 inline void end_call(usearch_executor_handle_t& executor) noexcept {
     holding_call_t& call = executor.holding_call;
     usearch_outcome_t* const outcome = call.outcome;
     usearch_outcome_t const recorded = call.recorded;
+    named_calls_t named = std::exchange(call.named_calls, {});
     call.device_claim = std::monostate {};
     call.watch = {};
-    release_arena(call.arena, outcome);
-    lower_named_calls(std::exchange(call.named_calls, {}));
-    call.orphan();
+    release_arena(std::exchange(call.arena, nullptr));
+    // A half-made plan is a child of these handles, and a reshard's lists are the caller's arrays
+    if (call.orphan.plan || named.lists.lifetime_at) lower_named_calls(std::exchange(named, {})), call.orphan();
     fu::standard_atomic_ref<std::thread::id>(call.body_thread).store(std::thread::id {}, std::memory_order_relaxed);
     call.delegated_arguments.template emplace<std::monostate>();
     host_outcome_verbs().release_claim(&call.claim);
-    // The last touch of the executor, which a close may release once every call left
-    host_outcome_verbs().leave(&executor.lifetime);
     propagate_error(recorded.status, outcome, recorded.message);
+    // Last, so a close waiting on a handle or the executor returns only once the outcome is final
+    lower_named_calls(named);
+    host_outcome_verbs().leave(&executor.lifetime);
 }
 
 /** Records the calling thread as the one serving the body of the call holding @p executor, so a
@@ -2538,23 +2569,31 @@ inline usearch_outcome_t hand_to_stream(prepared_call_t const& prepared, usearch
         prepared.lead);
 }
 
-/** Serves a call without an executor on the submitting thread: raises the counts of the handles it
- *  names, serves it, lets go of the arena the body took, lowers the counts, then publishes. */
+/** Serves a call without an executor on the submitting thread: enters the handles it names, holds
+ *  its arena, serves it, lets go of the arena, publishes, then leaves the handles. */
 template <auto serve_, typename call_type_>
 void run_alone(call_type_* call) noexcept {
     usearch_outcome_t* const outcome = call->outcome;
     // Served from a copy, which a closed handle is nulled in
     call_type_ admitted = *call;
-    named_calls_t const named = raise_named_calls(admitted);
-    if (arena_of(*call) && !arena_of(admitted))
-        return lower_named_calls(named),
-               propagate_error(usearch_status_uninitialized_k, outcome, "The arena is closed"), void();
-    publish_deferred(outcome);
-    prepared_call_t prepared = serve_(admitted);
-    usearch_outcome_t const served = prepared.outcome;
-    release_arena(arena_of(*call), outcome);
-    lower_named_calls(named);
+    named_calls_t named = raise_named_calls(admitted);
+    usearch_arena_t const arena = arena_of(admitted);
+    usearch_outcome_t served = arena_of(*call) && !arena
+                                   ? usearch_outcome_t {usearch_status_uninitialized_k, "The arena is closed"}
+                                   : hold_arena(arena);
+    fu::lifetime_t* entered = nullptr;
+    if (served.status == usearch_status_success_k) {
+        publish_deferred(outcome);
+        prepared_call_t const prepared = serve_(admitted);
+        served = prepared.outcome;
+        entered = prepared.entered;
+        release_arena(arena);
+    }
+    // A reshard's lists are the caller's arrays, which may go once the outcome is final
+    if (named.lists.lifetime_at) lower_named_calls(std::exchange(named, {}));
     propagate_error(served.status, outcome, served.message);
+    lower_named_calls(named);
+    if (entered) host_outcome_verbs().leave(entered);
 }
 
 /** The pool's first worker serves the copy of the call handed to the pool, then finishes it; every
@@ -2597,21 +2636,16 @@ void route(call_type_* call) noexcept {
     if (!host_outcome_verbs().enter(&executor->lifetime))
         return propagate_error(usearch_status_uninitialized_k, call->outcome, "The executor is closed"), void();
     holding_call_t& holding = executor->holding_call;
-    if (host_outcome_verbs().take_claim(&holding.claim) == call_claim_t::held_k)
-        return host_outcome_verbs().leave(&executor->lifetime),
-               propagate_error(usearch_status_contended_k, call->outcome, "Another call holds the executor"), void();
+    // A refusal too leaves the executor last, so its close returns only once the outcome is final
+    if (host_outcome_verbs().take_claim(&holding.claim) == call_claim_t::held_k) {
+        propagate_error(usearch_status_contended_k, call->outcome, "Another call holds the executor");
+        return host_outcome_verbs().leave(&executor->lifetime);
+    }
     usearch_arena_t const arena = arena_of(*call);
-    arena_hold_t const hold = hold_arena(arena, call->outcome);
-    // An export opened since the check above sees the hold and backs out, or this load sees it
-    bool const export_open = hold == arena_hold_t::taken_k && exported(arena);
-    if (hold == arena_hold_t::refused_k || export_open) {
-        if (export_open) release_arena(arena, call->outcome);
+    if (usearch_outcome_t const refused = hold_arena(arena); refused.status != usearch_status_success_k) {
         host_outcome_verbs().release_claim(&holding.claim);
-        host_outcome_verbs().leave(&executor->lifetime);
-        return propagate_error(
-                   usearch_status_contended_k, call->outcome,
-                   export_open ? "An export of the arena's outputs is open" : "The arena serves another call"),
-               void();
+        propagate_error(refused.status, call->outcome, refused.message);
+        return host_outcome_verbs().leave(&executor->lifetime);
     }
     await_delegated_call(*executor);
     holding.outcome = call->outcome;
@@ -2628,10 +2662,17 @@ void route(call_type_* call) noexcept {
     bool const blocking = call->completion != usearch_completion_deferred_k;
     if (!delegates(*executor) || blocking) {
         mark_body_thread(*executor);
+        util::u64_t const generation = arena ? arena_generation(*arena) : 0;
         prepared_call_t const prepared = serve_(admitted);
         // Armed once every local of the body unwound; the arming is the last touch of the executor
         usearch_outcome_t const served = hand_to_stream(prepared, *executor);
-        if (served.status != usearch_status_deferred_k) return holding.recorded = served, end_call(*executor);
+        if (served.status != usearch_status_deferred_k) {
+            // A call refused before it rewound the arena wrote nothing there and keeps its outputs
+            if (served.status == usearch_status_device_k && arena && arena_generation(*arena) != generation &&
+                spans_gpus(*executor))
+                abandon_arena(*arena);
+            return holding.recorded = served, end_call(*executor);
+        }
         if (blocking) host_outcome_verbs().wait(outcome);
         return;
     }

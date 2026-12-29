@@ -20,6 +20,7 @@ export type Completion = 0 | 1;
 
 /** The workers a fanned-out verb runs on; its own declaration lives with {@link Executor} in `types.ts`. */
 export interface CompiledExecutor {
+  readonly residency: string;
   drain(mood?: string): void;
   free(): void;
 }

@@ -579,7 +579,7 @@ struct GPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct NVMeClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+struct NVMEClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """The NVMe I/O engine family an executor drives - `usearch_nvme_class_t`."""
 
     var code: c_int
@@ -1256,19 +1256,19 @@ comptime FromName = def(BytesView[ImmUntrackedOrigin], Pointer[c_int, MutAnyOrig
 
 comptime GPUDevices = Verb[GPUDevicesArguments]
 """`usearch_gpu_devices`."""
-comptime ExecutorForRam = Verb[ExecutorForRamArguments]
+comptime ExecutorForRAM = Verb[ExecutorForRAMArguments]
 """`usearch_executor_for_ram`."""
-comptime ExecutorForVram = Verb[ExecutorForVramArguments]
+comptime ExecutorForVRAM = Verb[ExecutorForVRAMArguments]
 """`usearch_executor_for_vram`."""
-comptime ExecutorForNvme = Verb[ExecutorForNvmeArguments]
+comptime ExecutorForNVME = Verb[ExecutorForNVMEArguments]
 """`usearch_executor_for_nvme`."""
 comptime ExecutorDrain = Verb[ExecutorDrainArguments]
 """`usearch_executor_drain`."""
 comptime ArenaInit = Verb[ArenaInitArguments]
 """`usearch_arena_init`."""
 
-comptime ArenaResidency = def(Address) thin abi("C") -> c_int
-"""`usearch_arena_residency`."""
+comptime ResidencyOf = def(Address) thin abi("C") -> c_int
+"""`usearch_arena_residency` and `usearch_executor_residency`: where an arena's outputs live or an executor computes."""
 comptime ArenaExportDevice = def(Address, Pointer[Int32, MutAnyOrigin], Pointer[Int64, MutAnyOrigin]) thin abi(
     "C"
 ) -> None
@@ -1280,7 +1280,7 @@ comptime ArenaExportDevice = def(Address, Pointer[Int32, MutAnyOrigin], Pointer[
 
 
 @fieldwise_init
-struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct RAMOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The host memory domains a RAM-resident index places its shards in - `usearch_ram_options_t`.
 
     One shard per named NUMA node, so a dual-socket box names two and gets two graphs whose
@@ -1302,7 +1302,7 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         self.memory_domains_count = c_size_t(0)
 
     @staticmethod
-    def on[domains_origin: ImmOrigin, //](memory_domains: Span[Int32, domains_origin]) -> RamOptions[domains_origin]:
+    def on[domains_origin: ImmOrigin, //](memory_domains: Span[Int32, domains_origin]) -> RAMOptions[domains_origin]:
         """Names the NUMA nodes explicitly, viewing the caller's array for the call.
 
         Parameters:
@@ -1315,10 +1315,10 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
             Options naming exactly those nodes, one shard apiece.
         """
         if len(memory_domains) == 0:
-            return RamOptions[domains_origin]()
-        return RamOptions[domains_origin](memory_domains.unsafe_ptr(), c_size_t(len(memory_domains)))
+            return RAMOptions[domains_origin]()
+        return RAMOptions[domains_origin](memory_domains.unsafe_ptr(), c_size_t(len(memory_domains)))
 
-    def arguments(self) -> RamOptions[ImmUntrackedOrigin]:
+    def arguments(self) -> RAMOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
 
         Returns:
@@ -1327,11 +1327,11 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var memory_domains: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
         if case .some(domains) = self.memory_domains:
             memory_domains = domains.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return RamOptions[ImmUntrackedOrigin](memory_domains, self.memory_domains_count)
+        return RAMOptions[ImmUntrackedOrigin](memory_domains, self.memory_domains_count)
 
 
 @fieldwise_init
-struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct VRAMOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The devices a VRAM-resident index places its shards in - `usearch_vram_options_t`.
 
     Sharded and never replicated, so eight devices host eight slices of one graph rather than eight
@@ -1361,7 +1361,7 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         self.devices_count = c_size_t(0)
 
     @staticmethod
-    def on[devices_origin: ImmOrigin, //](devices: Span[Int32, devices_origin]) -> VramOptions[devices_origin]:
+    def on[devices_origin: ImmOrigin, //](devices: Span[Int32, devices_origin]) -> VRAMOptions[devices_origin]:
         """Names the devices by their positions in `Library.gpu_devices`, viewing the caller's array for the call.
 
         Parameters:
@@ -1374,10 +1374,10 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
             Options naming exactly those devices, one shard apiece.
         """
         if len(devices) == 0:
-            return VramOptions[devices_origin]()
-        return VramOptions[devices_origin](devices.unsafe_ptr(), c_size_t(len(devices)))
+            return VRAMOptions[devices_origin]()
+        return VRAMOptions[devices_origin](devices.unsafe_ptr(), c_size_t(len(devices)))
 
-    def arguments(self) -> VramOptions[ImmUntrackedOrigin]:
+    def arguments(self) -> VRAMOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
 
         Returns:
@@ -1386,11 +1386,11 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var devices: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
         if case .some(ordinals) = self.devices:
             devices = ordinals.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return VramOptions[ImmUntrackedOrigin](devices, self.devices_count)
+        return VRAMOptions[ImmUntrackedOrigin](devices, self.devices_count)
 
 
 @fieldwise_init
-struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+struct NVMEOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The devices an NVMe-resident index places its shards on - `usearch_nvme_options_t`.
 
     A path is whatever identifies a device to the engine that can reach it, so the string is the
@@ -1415,7 +1415,7 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     @staticmethod
     def on[
         paths_origin: ImmOrigin, //
-    ](paths: Span[BytesView[ImmUntrackedOrigin], paths_origin]) -> NvmeOptions[paths_origin]:
+    ](paths: Span[BytesView[ImmUntrackedOrigin], paths_origin]) -> NVMEOptions[paths_origin]:
         """Names the devices or directories explicitly, viewing the caller's array for the call.
 
         Parameters:
@@ -1428,10 +1428,10 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
             Options naming exactly those paths, one shard apiece.
         """
         if len(paths) == 0:
-            return NvmeOptions[paths_origin]()
-        return NvmeOptions[paths_origin](paths.unsafe_ptr(), c_size_t(len(paths)))
+            return NVMEOptions[paths_origin]()
+        return NVMEOptions[paths_origin](paths.unsafe_ptr(), c_size_t(len(paths)))
 
-    def arguments(self) -> NvmeOptions[ImmUntrackedOrigin]:
+    def arguments(self) -> NVMEOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
 
         Returns:
@@ -1440,7 +1440,7 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var paths: Optional[Pointer[BytesView[ImmUntrackedOrigin], ImmUntrackedOrigin]] = None
         if case .some(names) = self.paths:
             paths = names.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return NvmeOptions[ImmUntrackedOrigin](paths, self.paths_count)
+        return NVMEOptions[ImmUntrackedOrigin](paths, self.paths_count)
 
 
 # endregion Placement
@@ -1449,40 +1449,40 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct ExecutorForRamArguments(ImplicitlyCopyable):
+struct ExecutorForRAMArguments(ImplicitlyCopyable):
     """`usearch_executor_for_ram_t`, laid out as the ABI declares it."""
 
     var executor: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var threads: c_size_t
     var scratch_limit: c_size_t
 
 
 @fieldwise_init
-struct ExecutorForVramArguments(ImplicitlyCopyable):
+struct ExecutorForVRAMArguments(ImplicitlyCopyable):
     """`usearch_executor_for_vram_t`, laid out as the ABI declares it."""
 
     var executor: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var vram: VramOptions[ImmUntrackedOrigin]
+    var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var streams: Address
     var scratch_limit: c_size_t
 
 
 @fieldwise_init
-struct ExecutorForNvmeArguments(ImplicitlyCopyable):
+struct ExecutorForNVMEArguments(ImplicitlyCopyable):
     """`usearch_executor_for_nvme_t`, laid out as the ABI declares it."""
 
     var executor: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var nvme: NvmeOptions[ImmUntrackedOrigin]
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var nvme: NVMEOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var threads: c_size_t
-    var nvme_class: NVMeClass
+    var nvme_class: NVMEClass
     var scratch_limit: c_size_t
 
 
@@ -1520,6 +1520,28 @@ struct _Spawned:
         _ = self.library^
 
 
+struct _Opened:
+    """An index's handle and the engine that frees it, shared by every cursor, stream and plan made from it."""
+
+    var library: Library
+    """The loaded engine, held so its symbol table outlives every call made through the handle."""
+    var address: Address
+    """The opaque index, of any modality."""
+    var release: Release
+    """The free of the index's modality."""
+
+    def __init__(out self, library: Library, address: Address, release: Release):
+        """Adopts a handle the engine just created."""
+        self.library = library
+        self.address = address
+        self.release = release
+
+    def __deinit__(deinit self):
+        """Frees the index, then lets go of the engine, which `dlclose` would otherwise unload before the call."""
+        self.release(self.address)
+        _ = self.library^
+
+
 struct Executor:
     """The threads or streams a verb runs on, freed once it, every arena and every plan made with it are gone.
 
@@ -1536,8 +1558,6 @@ struct Executor:
 
     var shared: ArcPointer[_Spawned]
     """The handle and its engine, refcounted so the last holder frees the executor."""
-    var _residency: Residency
-    """The residency of the handles it drives, `UNKNOWN` inline; the arenas of a VRAM one serve its calls alone."""
 
     def __init__(out self, library: Library):
         """The caller-thread executor, which every verb accepts whatever the handle's residency.
@@ -1545,25 +1565,27 @@ struct Executor:
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
         """
-        self = Self(library=library, address=NULL_ADDRESS, residency=Residency.UNKNOWN)
+        self = Self(library=library, address=NULL_ADDRESS)
 
-    def __init__(out self, *, library: Library, address: Address, residency: Residency):
+    def __init__(out self, *, library: Library, address: Address):
         """Adopts a handle that is already spawned, which is how the factories hand one back.
 
         Args:
             library: The loaded engine the handle was created through, and is freed through.
             address: A `usearch_executor_t` whose lifetime this executor takes over.
-            residency: The residency of the handles that executor drives.
         """
         self.shared = ArcPointer(_Spawned(library, address))
-        self._residency = residency
+
+    def residency(self) -> Residency:
+        """Where its calls compute: `VRAM` where it drives GPUs, else `RAM`. Calls `usearch_executor_residency`."""
+        return Residency(self.shared[].library.symbols().executor_residency(self.shared[].address))
 
     @staticmethod
     def for_ram[
         ram_origin: ImmOrigin, //
     ](
         library: Library,
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         threads: Int = 0,
         scratch_limit: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -1594,7 +1616,7 @@ struct Executor:
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            ExecutorForRamArguments(
+            ExecutorForRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 ram.arguments(),
@@ -1608,7 +1630,6 @@ struct Executor:
         return Self(
             library=library,
             address=written_in(created),
-            residency=Residency.RAM,
         )
 
     @staticmethod
@@ -1616,11 +1637,11 @@ struct Executor:
         nvme_origin: ImmOrigin, ram_origin: ImmOrigin, //
     ](
         library: Library,
-        nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
+        nvme: NVMEOptions[nvme_origin] = NVMEOptions(),
         threads: Int = 0,
-        nvme_class: NVMeClass = NVMeClass.UNKNOWN,
+        nvme_class: NVMEClass = NVMEClass.UNKNOWN,
         scratch_limit: Int = 0,
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Spawns host workers for NVMe-resident indexes, one submission ring apiece.
@@ -1655,7 +1676,7 @@ struct Executor:
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            ExecutorForNvmeArguments(
+            ExecutorForNVMEArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 nvme.arguments(),
@@ -1671,16 +1692,15 @@ struct Executor:
         return Self(
             library=library,
             address=written_in(created),
-            residency=Residency.NVME,
         )
 
     @staticmethod
     def for_vram[
-        vram_origin: ImmOrigin, //
+        vram_origin: ImmOrigin, streams_origin: ImmOrigin, //
     ](
         library: Library,
-        vram: VramOptions[vram_origin] = VramOptions(),
-        streams: Address = NULL_ADDRESS,
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        streams: Span[Address, streams_origin] = Span[Address, ImmUntrackedOrigin](),
         scratch_limit: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
     ) raises Error -> Self:
@@ -1692,6 +1712,7 @@ struct Executor:
 
         Parameters:
             vram_origin: The options' viewed device array, inferred from the argument.
+            streams_origin: The viewed streams, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -1700,7 +1721,7 @@ struct Executor:
                 `id<MTLCommandQueue>` on Apple: a CUDA or HIP stream becomes the executor's, which
                 destroys it when freed, and a Metal queue is retained, the executor releasing its own
                 reference while the caller keeps theirs. A refused call leaves every stream the
-                caller's; `NULL_ADDRESS` opens one non-blocking stream per device.
+                caller's; none opens one non-blocking stream per device.
             scratch_limit: Ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
@@ -1708,19 +1729,22 @@ struct Executor:
             An executor that may drive VRAM-resident handles and no others.
 
         Raises:
-            `Error` if a device cannot be selected or its memory cannot be claimed.
+            `Error` if a device cannot be selected or its memory cannot be claimed, or with
+            `SHAPE_MISMATCH` for any count of streams but none or one per device.
         """
+        if len(streams) != 0 and len(streams) != Int(vram.devices_count):
+            raise Error(Status.SHAPE_MISMATCH, "pass no streams or one per device")
         var created = stack_allocation[1, Address]()
         created[unsafe_offset=0] = NULL_ADDRESS
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            ExecutorForVramArguments(
+            ExecutorForVRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 vram.arguments(),
                 gpu_class_ceiling,
-                streams,
+                Int(streams.unsafe_ptr()) if len(streams) != 0 else NULL_ADDRESS,
                 c_size_t(scratch_limit),
             ),
             library.symbols().executor_for_vram,
@@ -1729,7 +1753,6 @@ struct Executor:
         return Self(
             library=library,
             address=written_in(created),
-            residency=Residency.VRAM,
         )
 
     def drain(self, mood: Mood = Mood.PARKED) raises Error:
@@ -1890,21 +1913,31 @@ struct PlanHandle(Movable):
     """The opaque handle, `NULL_ADDRESS` until a call opens it."""
     var made_over: List[Address]
     """The index and executor of a refine plan, or a reshard's sources, its executor and its targets."""
+    var indexes: List[ArcPointer[_Opened]]
+    """The indexes it was made over, which their last holders free after the plan."""
     var executor: ArcPointer[_Spawned]
     """The executor it was made with, which its last holder frees after the plan."""
     var release: Release
     """The free of the plan's kind."""
 
-    def __init__(out self, executor: Executor, release: Release, var made_over: List[Address]):
+    def __init__(
+        out self,
+        executor: Executor,
+        release: Release,
+        var made_over: List[Address],
+        var indexes: List[ArcPointer[_Opened]],
+    ):
         """A plan no call opened yet."""
         self.address = NULL_ADDRESS
         self.made_over = made_over^
+        self.indexes = indexes^
         self.executor = executor.shared
         self.release = release
 
     def __deinit__(deinit self):
-        """Frees the plan, finished or not, letting go of its executor only after it."""
+        """Frees the plan, finished or not, letting go of its indexes and executor only after it."""
         self.release(self.address)
+        _ = self.indexes^
         _ = self.executor^
 
 
@@ -1974,7 +2007,7 @@ struct Arena:
         ref spawned = executor.shared[]
         var address = _arena_init(spawned.library, spawned.address, residency)
         self._executor = executor.shared
-        self._handle = ArenaHandle(address, spawned.address if executor._residency == Residency.VRAM else NULL_ADDRESS)
+        self._handle = ArenaHandle(address, spawned.address if executor.residency() == Residency.VRAM else NULL_ADDRESS)
 
     def __deinit__(deinit self):
         """Frees the arena and every output in it, then lets go of its executor. Calls `usearch_arena_free`.
@@ -2080,13 +2113,13 @@ struct ArenaRead(ImplicitlyCopyable):
         return Self(library, address, Int(library.symbols().arena_generation(address)) + 1)
 
     def open(self, detail: StaticString) raises Error:
-        """Opens an export on the arena, so no call takes it until `close`, refusing a result a later call
-        rewound, or one a call holds the arena for, as `CONTENDED`, and memory the host may not read as
-        `DEVICE`."""
+        """Opens an export on the arena, so no call takes it until `close`, raising the status the engine refused it
+        with, `CONTENDED` for a result a later call rewound, and `DEVICE` for memory the host may not read."""
         if self.address == NULL_ADDRESS:
             return
-        if self.library.symbols().arena_export_open(self.address) != 0:
-            raise Error(Status.CONTENDED, detail)
+        var opened = Status(self.library.symbols().arena_export_open(self.address))
+        if opened != Status.SUCCESS:
+            raise Error(opened, detail)
         if Int(self.library.symbols().arena_generation(self.address)) != self.generation:
             self.library.symbols().arena_export_close(self.address)
             raise Error(Status.CONTENDED, detail)

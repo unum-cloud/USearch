@@ -17,14 +17,13 @@
 #include <weak_memory.pml>
 
 /** The words, by the index member each stands for; @c keyed_ covers three columns of its own, its
- *  key column and its map's control bytes and slots, each its own directory. */
+ *  key column and its map's control bytes and slots, each its own directory. A scenario defining
+ *  fewer locations models fewer of them. */
 #define free_entries 0
 #define last_allocated_id 1
 #define chunks_count 2
 #define keyed_chunks(column) (3 + (column))
-#ifndef keyed_columns
-#define keyed_columns 3
-#endif
+#define keyed_columns (location_count - 3)
 
 /** The values: the rows one chunk adds, and the held bit, above every count. The count is signed
  *  around zero here, where silicon keeps it 2^62 above so that it never borrows from the bit. */
@@ -37,9 +36,6 @@
  *  counterexample. */
 #ifndef held_elects
 #define held_elects true
-#endif
-#ifndef bounds_deficit
-#define bounds_deficit true
 #endif
 #ifndef settles_refusals
 #define settles_refusals true
@@ -171,7 +167,7 @@ inline claim(t, count, first) {
                 // what the count lacks includes peers' rows, and this claim lacks its own at most
                 load(t, free_entries, order_acquire, whole);
                 whole = (rows_in(whole) < 0 -> 0 - rows_in(whole) : 0);
-                whole = (bounds_deficit && whole > count -> 0 + count : whole);
+                whole = (whole > count -> 0 + count : whole);
                 add_chunks(t, whole);
                 // Refused beside rows in flight: under the bit every peer gives its own back or
                 // takes them, so the count ends at zero or more, or the take past the last chunk.

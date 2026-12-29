@@ -344,7 +344,7 @@ func TestSequenceSavesAndLoads(t *testing.T) {
 	}
 
 	// An NVMe view resolves keys only through the key table it was opened with.
-	drives, err := ExecutorForNvme(nil, nil, CPUClassUnknown, 1, NvmeClassUnknown, 0)
+	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}

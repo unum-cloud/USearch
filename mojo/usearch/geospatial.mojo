@@ -18,7 +18,7 @@ Date: November 16, 2026
 
 from std.ffi import c_int, c_size_t
 from std.math import nan
-from std.memory import stack_allocation
+from std.memory import ArcPointer, stack_allocation
 from std.sys.info import size_of
 
 from usearch.dense import (
@@ -70,18 +70,20 @@ from usearch.types import (
     MatchesViewArguments,
     Monolith,
     NULL_ADDRESS,
-    NvmeOptions,
+    NVMEOptions,
     Outcome,
     PlanHandle,
     PredicateArguments,
     ProgressArguments,
-    RamOptions,
+    RAMOptions,
     RowsViewArguments,
     ScalarKind,
     Traversal,
     Unwritten,
     Verb,
-    VramOptions,
+    VRAMOptions,
+    _Opened,
+    _Spawned,
     _anchor,
     _block,
     _cross,
@@ -609,7 +611,8 @@ struct GeospatialRefinePlan[origin: ImmOrigin](Movable):
         self.handle = PlanHandle(
             executor,
             executor.shared[].library.symbols().geospatial_refine_plan_free,
-            [index.address, executor.shared[].address],
+            [index.shared[].address, executor.shared[].address],
+            [index.shared],
         )
 
 
@@ -649,10 +652,12 @@ struct GeospatialReshardPlan[origin: ImmOrigin](Movable):
             executor,
             executor.shared[].library.symbols().geospatial_reshard_plan_free,
             _made_over(
-                [sources[position].address for position in range(len(sources))],
+                [sources[position].shared[].address for position in range(len(sources))],
                 executor.shared[].address,
-                [targets[position].address for position in range(len(targets))],
+                [targets[position].shared[].address for position in range(len(targets))],
             ),
+            [sources[position].shared for position in range(len(sources))]
+            + [targets[position].shared for position in range(len(targets))],
         )
 
 
@@ -930,7 +935,7 @@ struct GeospatialWithinConfig[
 
 
 @fieldwise_init
-struct GeospatialInitRamArguments(ImplicitlyCopyable):
+struct GeospatialInitRAMArguments(ImplicitlyCopyable):
     """`usearch_geospatial_init_ram_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -938,14 +943,14 @@ struct GeospatialInitRamArguments(ImplicitlyCopyable):
     var terrain: GeospatialTerrainArguments
     var connectivity: c_size_t
     var values_per_key: c_size_t
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
 
 
 @fieldwise_init
-struct GeospatialInitVramArguments(ImplicitlyCopyable):
+struct GeospatialInitVRAMArguments(ImplicitlyCopyable):
     """`usearch_geospatial_init_vram_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -953,13 +958,13 @@ struct GeospatialInitVramArguments(ImplicitlyCopyable):
     var terrain: GeospatialTerrainArguments
     var connectivity: c_size_t
     var values_per_key: c_size_t
-    var vram: VramOptions[ImmUntrackedOrigin]
+    var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
 
 
 @fieldwise_init
-struct GeospatialLoadRamArguments(ImplicitlyCopyable):
+struct GeospatialLoadRAMArguments(ImplicitlyCopyable):
     """`usearch_geospatial_load_ram_t`, and `usearch_geospatial_load_ram_buffer_t` with `source` a buffer."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -967,7 +972,7 @@ struct GeospatialLoadRamArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
@@ -978,7 +983,7 @@ struct GeospatialLoadRamArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct GeospatialLoadVramArguments(ImplicitlyCopyable):
+struct GeospatialLoadVRAMArguments(ImplicitlyCopyable):
     """`usearch_geospatial_load_vram_t`, and `usearch_geospatial_load_vram_buffer_t` with `source` a buffer."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -986,7 +991,7 @@ struct GeospatialLoadVramArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
-    var vram: VramOptions[ImmUntrackedOrigin]
+    var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
     var connectivity: c_size_t
@@ -996,7 +1001,7 @@ struct GeospatialLoadVramArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct GeospatialViewRamArguments(ImplicitlyCopyable):
+struct GeospatialViewRAMArguments(ImplicitlyCopyable):
     """`usearch_geospatial_view_ram_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -1007,7 +1012,7 @@ struct GeospatialViewRamArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct GeospatialViewNvmeArguments(ImplicitlyCopyable):
+struct GeospatialViewNVMEArguments(ImplicitlyCopyable):
     """`usearch_geospatial_view_nvme_t`."""
 
     var index: Pointer[Address, MutUntrackedOrigin]
@@ -1015,7 +1020,7 @@ struct GeospatialViewNvmeArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
     var path: BytesView[ImmUntrackedOrigin]
-    var nvme: NvmeOptions[ImmUntrackedOrigin]
+    var nvme: NVMEOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var terrain: GeospatialTerrainArguments
     var key_table_limit: c_size_t
@@ -1184,12 +1189,12 @@ struct GeospatialMetadataReadArguments(ImplicitlyCopyable):
     var metadata: Pointer[GeospatialMetadata, MutUntrackedOrigin]
 
 
-comptime GeospatialInitRam = Verb[GeospatialInitRamArguments]
-comptime GeospatialInitVram = Verb[GeospatialInitVramArguments]
-comptime GeospatialLoadRam = Verb[GeospatialLoadRamArguments]
-comptime GeospatialLoadVram = Verb[GeospatialLoadVramArguments]
-comptime GeospatialViewRam = Verb[GeospatialViewRamArguments]
-comptime GeospatialViewNvme = Verb[GeospatialViewNvmeArguments]
+comptime GeospatialInitRAM = Verb[GeospatialInitRAMArguments]
+comptime GeospatialInitVRAM = Verb[GeospatialInitVRAMArguments]
+comptime GeospatialLoadRAM = Verb[GeospatialLoadRAMArguments]
+comptime GeospatialLoadVRAM = Verb[GeospatialLoadVRAMArguments]
+comptime GeospatialViewRAM = Verb[GeospatialViewRAMArguments]
+comptime GeospatialViewNVME = Verb[GeospatialViewNVMEArguments]
 comptime GeospatialReserve = Verb[GeospatialReserveArguments]
 comptime GeospatialClear = Verb[DenseClearArguments]
 comptime GeospatialDescribe = Verb[GeospatialDescribeArguments]
@@ -1497,8 +1502,8 @@ struct _GeospatialReshardCall(Call):
         targets: Span[GeospatialIndex, targets_origin],
         config: GeospatialReshardConfig[...],
     ):
-        self.sources = [sources[position].address for position in range(len(sources))]
-        self.targets = [targets[position].address for position in range(len(targets))]
+        self.sources = [sources[position].shared[].address for position in range(len(sources))]
+        self.targets = [targets[position].shared[].address for position in range(len(targets))]
         self.refine = RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit))
         self.seed = config.seed
         self.progress = config.progress.arguments()
@@ -1829,10 +1834,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     executor, and `index.deferred(executor)` submits them there.
     """
 
-    var library: Library
-    """The loaded engine, held so its symbol table outlives every call made through the handle."""
-    var address: Address
-    """The opaque `usearch_geospatial_index_t`."""
+    var shared: ArcPointer[_Opened]
+    """The `usearch_geospatial_index_t` and its engine, refcounted so the last holder frees the index."""
 
     # region Lifetime
 
@@ -1843,8 +1846,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             library: The loaded engine the handle was created through, and is freed through.
             address: A `usearch_geospatial_index_t` whose lifetime this index takes over.
         """
-        self.library = library
-        self.address = address
+        self.shared = ArcPointer(_Opened(library, address, library.symbols().geospatial_free))
 
     @staticmethod
     def init_ram[
@@ -1852,7 +1854,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         library: Library,
         options: GeospatialOptions[terrain_origin] = GeospatialOptions(),
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -1881,7 +1883,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            GeospatialInitRamArguments(
+            GeospatialInitRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 options.terrain.arguments,
@@ -1903,7 +1905,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         library: Library,
         options: GeospatialOptions[terrain_origin] = GeospatialOptions(),
-        vram: VramOptions[vram_origin] = VramOptions(),
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -1932,7 +1934,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            GeospatialInitVramArguments(
+            GeospatialInitVRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 options.terrain.arguments,
@@ -1953,7 +1955,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
@@ -2002,7 +2004,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        ram: RamOptions[ram_origin] = RamOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
@@ -2049,9 +2051,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     @staticmethod
     def _load_ram(
         executor: Executor,
-        verb: GeospatialLoadRam,
+        verb: GeospatialLoadRAM,
         source: BytesView[ImmUntrackedOrigin],
-        ram: RamOptions[ImmUntrackedOrigin],
+        ram: RAMOptions[ImmUntrackedOrigin],
         values_per_key: Int,
         connectivity: Int,
         terrain: GeospatialTerrainArguments,
@@ -2065,7 +2067,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            GeospatialLoadRamArguments(
+            GeospatialLoadRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -2091,7 +2093,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        vram: VramOptions[vram_origin] = VramOptions(),
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
@@ -2140,7 +2142,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        vram: VramOptions[vram_origin] = VramOptions(),
+        vram: VRAMOptions[vram_origin] = VRAMOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
@@ -2187,9 +2189,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     @staticmethod
     def _load_vram(
         executor: Executor,
-        verb: GeospatialLoadVram,
+        verb: GeospatialLoadVRAM,
         source: BytesView[ImmUntrackedOrigin],
-        vram: VramOptions[ImmUntrackedOrigin],
+        vram: VRAMOptions[ImmUntrackedOrigin],
         values_per_key: Int,
         connectivity: Int,
         terrain: GeospatialTerrainArguments,
@@ -2203,7 +2205,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            GeospatialLoadVramArguments(
+            GeospatialLoadVRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -2255,7 +2257,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            GeospatialViewRamArguments(
+            GeospatialViewRAMArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 BytesView.of(path).arguments(),
@@ -2273,7 +2275,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
+        nvme: NVMEOptions[nvme_origin] = NVMEOptions(),
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         key_table_limit: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -2306,7 +2308,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         var outcome = stack_allocation[1, Outcome]()
         outcome[unsafe_offset=0] = Outcome()
         _cross(
-            GeospatialViewNvmeArguments(
+            GeospatialViewNVMEArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 executor.shared[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
@@ -2321,15 +2323,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         )
         executor.shared[].library._check(written_in(outcome), "usearch_geospatial_view_nvme")
         return Self(library=executor.shared[].library, address=written_in(created))
-
-    def __deinit__(deinit self):
-        """Releases the index and everything it owns. Calls `usearch_geospatial_free`.
-
-        The loader reference is surrendered only after the call, so the engine stays mapped until
-        the release returns.
-        """
-        self.library.symbols().geospatial_free(self.address)
-        _ = self.library^
 
     # endregion Lifetime
 
@@ -2347,7 +2340,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return GeospatialIndexOn[combined](
             Pointer[GeospatialIndex, combined](to=self),
-            executor.shared[].address,
+            executor.shared,
         )
 
     def deferred(ref self, ref executor: Executor) -> GeospatialIndexDeferredOn[ImmOrigin(origin_of(self, executor))]:
@@ -2362,12 +2355,12 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         comptime combined = ImmOrigin(origin_of(self, executor))
         return GeospatialIndexDeferredOn[combined](
             Pointer[GeospatialIndex, combined](to=self),
-            executor.shared[].address,
+            executor.shared,
         )
 
     def _route[C: Call](self, var call: C) raises Error -> C.Result:
         """Runs `call` on the calling thread."""
-        return _block(self.library, call^, self.address, NULL_ADDRESS)
+        return _block(self.shared[].library, call^, self.shared[].address, NULL_ADDRESS)
 
     def cursor(ref self) raises Error -> GeospatialCursor[ImmOrigin(origin_of(self))]:
         """Opens a walk over every entry as stored, its pulls on the calling thread.
@@ -2379,7 +2372,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         Raises:
             `Error` if the index is closed or the cursor finds no memory.
         """
-        return GeospatialCursor[ImmOrigin(origin_of(self))](self.library, self.address, 0, None)
+        return GeospatialCursor[ImmOrigin(origin_of(self))](self.shared, 0, None)
 
     def cursor[
         starts_origin: ImmOrigin, //
@@ -2399,8 +2392,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             `Error` if the index is closed or the cursor finds no memory.
         """
         return GeospatialCursor[ImmOrigin(origin_of(self))](
-            self.library,
-            self.address,
+            self.shared,
             len(starts),
             starts.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
         )
@@ -2701,10 +2693,10 @@ struct GeospatialIndexOn[origin: ImmOrigin](GeospatialVerbs, ImplicitlyCopyable)
 
     var index: Pointer[GeospatialIndex, Self.origin]
     """The index every verb addresses."""
-    var executor: Address
-    """The `usearch_executor_t` every verb runs on."""
+    var executor: ArcPointer[_Spawned]
+    """The `usearch_executor_t` every verb runs on, freed only after the receiver."""
 
-    def __init__(out self, index: Pointer[GeospatialIndex, Self.origin], executor: Address):
+    def __init__(out self, index: Pointer[GeospatialIndex, Self.origin], executor: ArcPointer[_Spawned]):
         """Binds an index to an executor.
 
         Args:
@@ -2716,7 +2708,7 @@ struct GeospatialIndexOn[origin: ImmOrigin](GeospatialVerbs, ImplicitlyCopyable)
 
     def _route[C: Call](self, var call: C) raises Error -> C.Result:
         """Runs `call` on the bound executor, refused while another call holds it."""
-        return _block(self.index[].library, call^, self.index[].address, self.executor)
+        return _block(self.index[].shared[].library, call^, self.index[].shared[].address, self.executor[].address)
 
 
 def _refine_call(config: GeospatialRefineConfig[...]) -> _GeospatialRefineCall:
@@ -2825,10 +2817,10 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     var index: Pointer[GeospatialIndex, Self.origin]
     """The index every verb addresses."""
-    var executor: Address
-    """The `usearch_executor_t` every verb is submitted to."""
+    var executor: ArcPointer[_Spawned]
+    """The `usearch_executor_t` every verb is submitted to, freed only after the receiver."""
 
-    def __init__(out self, index: Pointer[GeospatialIndex, Self.origin], executor: Address):
+    def __init__(out self, index: Pointer[GeospatialIndex, Self.origin], executor: ArcPointer[_Spawned]):
         """Binds an index to an executor.
 
         Args:
@@ -2841,19 +2833,29 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     def reserve(self, entries: Int) -> Deferred[_GeospatialReserveCall, Self.origin]:
         """Submits `GeospatialVerbs.reserve`. Calls `usearch_geospatial_reserve`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _GeospatialReserveCall(entries),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def clear(self) -> Deferred[_GeospatialClearCall, Self.origin]:
         """Submits `GeospatialVerbs.clear`. Calls `usearch_geospatial_clear`."""
-        return {self.index[].library, _GeospatialClearCall(), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _GeospatialClearCall(),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def describe(self) -> Deferred[_GeospatialDescribeCall, Self.origin]:
         """Submits `GeospatialVerbs.describe`. Calls `usearch_geospatial_describe`."""
-        return {self.index[].library, _GeospatialDescribeCall(), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _GeospatialDescribeCall(),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def insert[
         keys_origin: ImmOrigin, observations_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
@@ -2876,7 +2878,12 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     ]:
         """Submits `GeospatialVerbs.insert`; the keys, observations and telemetry slot must stay allocated and unchanged until
         final. Calls `usearch_geospatial_insert`."""
-        return {self.index[].library, _insert_call(keys, observations, config), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _insert_call(keys, observations, config),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def refine[
         progress_origin: MutOrigin,
@@ -2904,22 +2911,32 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     ]:
         """Submits `GeospatialVerbs.refine`; the telemetry, plan and phase slots must stay allocated and unchanged until final.
         Calls `usearch_geospatial_refine`."""
-        return {self.index[].library, _refine_call(config), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _refine_call(config),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def refine_plan_finish(
         self, ref plan: GeospatialRefinePlan[_]
     ) -> Deferred[_GeospatialRefinePlanFinishCall, ImmOrigin(origin_of(_anchor[Self.origin](), plan))]:
         """Submits `GeospatialVerbs.refine_plan_finish`. Calls `usearch_geospatial_refine_plan_finish`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _GeospatialRefinePlanFinishCall(plan.handle.address),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def health(self) -> Deferred[_GeospatialHealthCall, Self.origin]:
         """Submits `GeospatialVerbs.health`. Calls `usearch_geospatial_health`."""
-        return {self.index[].library, _GeospatialHealthCall(), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _GeospatialHealthCall(),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def sample[
         shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, progress_origin: MutOrigin, //
@@ -2945,10 +2962,10 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `GeospatialVerbs.sample`; the shown keys, focus and arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_sample`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _sample_call[ImmOrigin(origin_of(arena))](wanted, arena._handle, config),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def search[
@@ -2974,10 +2991,10 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `GeospatialVerbs.search`; the queries, telemetry slot and arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_search`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _search_call[ImmOrigin(origin_of(arena))](queries, wanted, arena._handle, config),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def within[
@@ -3003,24 +3020,29 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `GeospatialVerbs.within`; the queries, telemetry slot and arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_within`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _within_call[ImmOrigin(origin_of(arena))](queries, metres, arena._handle, config),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def count(self, key: Key) -> Deferred[_GeospatialCountCall, Self.origin]:
         """Submits `GeospatialVerbs.count`. Calls `usearch_geospatial_count`."""
-        return {self.index[].library, _GeospatialCountCall(key), self.index[].address, self.executor}
+        return {
+            self.index[].shared[].library,
+            _GeospatialCountCall(key),
+            self.index[].shared[].address,
+            self.executor[].address,
+        }
 
     def get(self, key: Key, mut arena: Arena) -> Deferred[_GeospatialGetCall[ImmOrigin(origin_of(arena))], Self.origin]:
         """Submits `GeospatialVerbs.get`; the arena must stay allocated and unchanged until final. Calls `usearch_geospatial_get`.
         """
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _GeospatialGetCall[ImmOrigin(origin_of(arena))](key, arena._handle),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def save[
@@ -3031,10 +3053,10 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `GeospatialVerbs.save`; the path must stay allocated and unchanged until final. Calls `usearch_geospatial_save`.
         """
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _GeospatialSaveCall(BytesView.of(path).arguments()),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
     def save_buffer(
@@ -3043,10 +3065,10 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `GeospatialVerbs.save_buffer`; the arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_save_buffer`."""
         return {
-            self.index[].library,
+            self.index[].shared[].library,
             _GeospatialSaveBufferCall[ImmOrigin(origin_of(arena))](arena._handle),
-            self.index[].address,
-            self.executor,
+            self.index[].shared[].address,
+            self.executor[].address,
         }
 
 
@@ -3061,24 +3083,20 @@ struct GeospatialCursor[origin: ImmOrigin]:
         origin: The index, which the cursor views.
     """
 
-    var library: Library
-    """The loaded engine, held so the release can still reach `usearch_geospatial_cursor_free`."""
-    var index: Address
-    """The `usearch_geospatial_index_t` the cursor was opened on, which every pull names again."""
+    var index: ArcPointer[_Opened]
+    """The `usearch_geospatial_index_t` the cursor was opened on, which every pull names again, freed only after it."""
     var address: Address
     """The `usearch_geospatial_cursor_t` this struct owns."""
 
     def __init__(
         out self,
-        library: Library,
-        index: Address,
+        index: ArcPointer[_Opened],
         starts_count: Int,
         starts: Optional[Pointer[Key, ImmUntrackedOrigin]],
     ) raises Error:
         """Opens a cursor over `index`. Calls `usearch_geospatial_cursor_init`.
 
         Args:
-            library: The loaded engine the cursor is opened through.
             index: The handle to scan.
             starts_count: The start keys at `starts`; zero walks every entry as stored.
             starts: The first start key, or `None` for none.
@@ -3092,24 +3110,23 @@ struct GeospatialCursor[origin: ImmOrigin]:
         outcome[unsafe_offset=0] = Outcome()
         _cross(
             DenseCursorInitArguments(
-                index,
+                index[].address,
                 NULL_ADDRESS,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_size_t(starts_count),
                 starts,
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
             ),
-            library.symbols().geospatial_cursor_init,
+            index[].library.symbols().geospatial_cursor_init,
         )
-        library._check(written_in(outcome), "usearch_geospatial_cursor_init")
-        self.library = library
+        index[].library._check(written_in(outcome), "usearch_geospatial_cursor_init")
         self.index = index
         self.address = written_in(created)
 
     def __deinit__(deinit self):
-        """Releases the cursor. Calls `usearch_geospatial_cursor_free`."""
-        self.library.symbols().geospatial_cursor_free(self.address)
-        _ = self.library^
+        """Releases the cursor, then lets go of the index. Calls `usearch_geospatial_cursor_free`."""
+        self.index[].library.symbols().geospatial_cursor_free(self.address)
+        _ = self.index^
 
     def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
         """Copies up to `wanted` next keys into a passed arena, skipping their links.
@@ -3161,12 +3178,12 @@ struct GeospatialCursor[origin: ImmOrigin]:
         comptime combined = ImmOrigin(origin_of(self, executor))
         return GeospatialCursorOn[Self.origin, combined](
             Pointer[GeospatialCursor[Self.origin], combined](to=self),
-            executor.shared[].address,
+            executor.shared,
         )
 
     def _next[C: Call](self, var call: C, executor: Address) raises Error -> C.Result:
         """One blocking pull on `executor`, or on the calling thread for `NULL_ADDRESS`."""
-        return _block(self.library, call^, self.index, executor)
+        return _block(self.index[].library, call^, self.index[].address, executor)
 
 
 struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
@@ -3179,10 +3196,12 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
 
     var cursor: Pointer[GeospatialCursor[Self.cursor_origin], Self.origin]
     """The cursor every pull advances."""
-    var executor: Address
-    """The `usearch_executor_t` every pull runs on."""
+    var executor: ArcPointer[_Spawned]
+    """The `usearch_executor_t` every pull runs on, freed only after the receiver."""
 
-    def __init__(out self, cursor: Pointer[GeospatialCursor[Self.cursor_origin], Self.origin], executor: Address):
+    def __init__(
+        out self, cursor: Pointer[GeospatialCursor[Self.cursor_origin], Self.origin], executor: ArcPointer[_Spawned]
+    ):
         """Binds a cursor to an executor.
 
         Args:
@@ -3208,7 +3227,7 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         """
         return self.cursor[]._next(
             _GeospatialCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, False, wanted, arena._handle),
-            self.executor,
+            self.executor[].address,
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[ImmOrigin(origin_of(arena))]:
@@ -3227,7 +3246,7 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         """
         return self.cursor[]._next(
             _GeospatialCursorNextCall[ImmOrigin(origin_of(arena))](self.cursor[].address, True, wanted, arena._handle),
-            self.executor,
+            self.executor[].address,
         )
 
 

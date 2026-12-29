@@ -684,7 +684,7 @@ static PyObject* SequenceIndex_health(PyObject* self, PyObject* unused) {
 static PyObject* SequenceIndex_get_counter(SequenceIndex* self, void* closure) {
     usearch_sequence_index_description_t description;
     if (index_describe(self->handle, &description) != 0) return NULL;
-    size_t const* const counter = usearch_advance_bytes_const_(&description, (size_t)closure);
+    size_t const* const counter = usearch_py_advance_bytes_const_(&description, (size_t)closure);
     return PyLong_FromSize_t(*counter);
 }
 

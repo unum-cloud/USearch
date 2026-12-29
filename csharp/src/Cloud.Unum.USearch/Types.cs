@@ -875,19 +875,21 @@ public readonly struct RowsView
 /// <see cref="Columns"/> keys, each paired with its distance. Mirrors <c>usearch_matches_view_t</c>.
 /// </summary>
 /// <remarks>
-/// A view by value over the arena, readable until that arena's next call or disposal; over CUDA or
-/// ROCm device memory, every host read refuses with <see cref="Status.Device"/>.
+/// A view by value over the arena, readable until that arena's next call, past which every read
+/// refuses with <see cref="Status.Contended"/>, or its disposal, past which it refuses with
+/// <see cref="Status.Uninitialized"/>; over CUDA or ROCm device memory, every host read refuses with
+/// <see cref="Status.Device"/>. A span already read is not checked again.
 /// </remarks>
 public readonly unsafe struct Matches
 {
     private readonly NativeMatchesView _view;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
-    internal Matches(NativeMatchesView view, int queries, ExportDevice device)
+    internal Matches(NativeMatchesView view, int queries, Stamp stamp)
     {
         this._view = view;
         this.Queries = queries;
-        this._device = device;
+        this._stamp = stamp;
     }
 
     /// <summary>How many queries the call resolved.</summary>
@@ -910,7 +912,7 @@ public readonly unsafe struct Matches
 
             nuint first = (nuint)query * this._view.Columns;
             return new QueryMatches(
-                this._view.Keys + first, this._view.Scores + first, this._view.Counts + query, this._device);
+                this._view.Keys + first, this._view.Scores + first, this._view.Counts + query, this._stamp);
         }
     }
 }
@@ -922,14 +924,14 @@ public readonly unsafe struct QueryMatches
     private readonly Key* _keys;
     private readonly double* _distances;
     private readonly nuint* _count;
-    private readonly ExportDevice _device;
+    private readonly Stamp _stamp;
 
-    internal QueryMatches(Key* keys, double* distances, nuint* count, ExportDevice device)
+    internal QueryMatches(Key* keys, double* distances, nuint* count, Stamp stamp)
     {
         this._keys = keys;
         this._distances = distances;
         this._count = count;
-        this._device = device;
+        this._stamp = stamp;
     }
 
     /// <summary>How many matches the call wrote for the query; refused with <see cref="Status.Device"/>
@@ -938,8 +940,8 @@ public readonly unsafe struct QueryMatches
     {
         get
         {
-            this._device.Host();
-            return (int)*this._count;
+            using ArenaExport read = this._stamp.Open();
+            return this._count is null ? 0 : (int)*this._count;
         }
     }
 
@@ -1297,7 +1299,11 @@ public sealed unsafe class Executor : IDisposable
 
     /// <summary>Adopts a handle one of the factories below spawned.</summary>
     /// <param name="handle">The engine handle the factory claimed.</param>
-    private Executor(NativeExecutorHandle handle) => this._handle = handle;
+    private Executor(NativeExecutorHandle handle)
+    {
+        this._handle = handle;
+        this.Residency = usearch_executor_residency(handle.DangerousGetHandle());
+    }
 
     /// <summary>
     /// Spawns host workers for RAM-resident indexes, interleaved across the compute domains local to
@@ -1436,7 +1442,7 @@ public sealed unsafe class Executor : IDisposable
             usearch_executor_for_vram(&arguments);
         }
 
-        return new Executor(EngineHandle.Created<NativeExecutorHandle>(spawned, outcome)) { DrivesGpus = true };
+        return new Executor(EngineHandle.Created<NativeExecutorHandle>(spawned, outcome));
     }
 
     /// <summary>Waits until no call holds this executor, then sets the mood its workers take until
@@ -1466,8 +1472,10 @@ public sealed unsafe class Executor : IDisposable
     /// <summary>The engine handle the verbs reference.</summary>
     internal NativeExecutorHandle Handle => this._handle;
 
-    /// <summary>Whether it drives GPUs, so that its arenas serve its calls alone.</summary>
-    internal bool DrivesGpus { get; private init; }
+    /// <summary>Where the executor's calls compute: <see cref="Residency.Vram"/> when it drives GPUs, else
+    /// <see cref="Residency.Ram"/>, for an NVMe one too, once disposed as well. Calls
+    /// <c>usearch_executor_residency</c> as the executor is made.</summary>
+    public Residency Residency { get; }
 }
 
 #endregion Executors
@@ -1483,8 +1491,8 @@ public sealed unsafe class Executor : IDisposable
 /// <remarks>
 /// It is host pages, or an executor's memory in the <see cref="Residency"/> it names, decided once,
 /// and nothing is allocated until a call writes into it. Every call given it rewinds it, so
-/// the views the previous call answered end there, as they do once it is disposed; a view is a struct
-/// over the arena's memory and is not checked, so reading one after that reads reused memory. An arena serves
+/// the views the previous call answered end there, as they do once it is disposed: reading one after
+/// that is refused, but a span already read from one then points at reused memory. An arena serves
 /// one call at a time: a blocking call views it until it returns, a deferred one until final, and
 /// a second call naming it meanwhile finishes with <see cref="Status.Contended"/>. A
 /// <see cref="Residency.Vram"/> arena of a CUDA or ROCm executor holds device memory, whose views
@@ -1524,18 +1532,13 @@ public sealed unsafe class Arena : IDisposable
         this._handle.Executor = HandleReference.Of(executor?.Handle, "executor");
         usearch_arena_export_device(created, out int deviceType, out long _);
         this.Device = new ExportDevice(deviceType);
-        this._vramExecutor = executor is { DrivesGpus: true } ? executor : null;
+        this.Residency = usearch_arena_residency(created);
+        this._vramExecutor = executor?.Residency == Residency.Vram ? executor : null;
     }
 
-    /// <summary>The residency the arena was made with. Calls <c>usearch_arena_residency</c>.</summary>
-    public Residency Residency
-    {
-        get
-        {
-            using HandleReference arena = HandleReference.Of(this._handle, "arena");
-            return usearch_arena_residency(arena.Pointer);
-        }
-    }
+    /// <summary>The residency the arena was made with, once disposed as well. Calls
+    /// <c>usearch_arena_residency</c> as the arena is made.</summary>
+    public Residency Residency { get; }
 
     /// <summary>Where Arrow says the outputs live, read once as the arena is made.</summary>
     internal ExportDevice Device { get; }
@@ -1544,16 +1547,22 @@ public sealed unsafe class Arena : IDisposable
     /// <see cref="Status.Uninitialized"/>, waits out the calls naming it, and frees every output in
     /// it. Never call it from a callback of a call naming it. Calls <c>usearch_arena_close</c>; the
     /// handle's release calls <c>usearch_arena_free</c>.</summary>
-    /// <exception cref="USearchException"><see cref="Status.Device"/>, the arena disposed all the
-    /// same, when page-locked memory could not be freed.</exception>
+    /// <exception cref="USearchException"><see cref="Status.Contended"/>, the arena left as it was,
+    /// while a view of it is being read; <see cref="Status.Device"/>, the arena disposed all the same,
+    /// when some memory could not be freed and stays allocated.</exception>
     public void Dispose()
     {
         Status released = Status.Success;
         this._handle.CloseReferenced(arena => released = NativeMethods.usearch_arena_close(arena));
+        if (released == Status.Contended)
+        {
+            throw new USearchException(released, "a view of the arena is still open");
+        }
+
         this._handle.Dispose();
         if (released != Status.Success)
         {
-            throw new USearchException(released, "the arena's page-locked memory could not be freed");
+            throw new USearchException(released, "the arena's memory could not be freed and stays allocated");
         }
     }
 
@@ -1561,8 +1570,9 @@ public sealed unsafe class Arena : IDisposable
     /// refusing a GPU executor's arena in a call on any other.</summary>
     /// <param name="arena">The arena the caller passed; null passes none.</param>
     /// <param name="executor">The executor the call names; null is the caller's thread.</param>
+    /// <param name="generation">The generation the call brings the arena to, which stamps its result.</param>
     /// <returns>The reference, whose pointer the call names.</returns>
-    internal static HandleReference Reference(Arena? arena, Executor? executor)
+    internal static HandleReference Reference(Arena? arena, Executor? executor, out ulong generation)
     {
         HandleReference reference = HandleReference.Of(arena?._handle, "arena");
         if (arena?._vramExecutor is { } maker && maker != executor)
@@ -1571,12 +1581,75 @@ public sealed unsafe class Arena : IDisposable
             throw new USearchException(Status.Device, "the arena serves another executor's calls");
         }
 
+        generation = usearch_arena_generation(reference.Pointer) + 1;
         return reference;
+    }
+
+    /// <summary>Holds an export of the outputs a call left at <paramref name="generation"/>, so no call
+    /// takes the arena until the export is disposed.</summary>
+    /// <exception cref="USearchException"><see cref="Status.Contended"/> once a later call took the
+    /// arena or while one holds it, <see cref="Status.Uninitialized"/> once it is disposed, and
+    /// <see cref="Status.Device"/> over memory the host may not read.</exception>
+    internal ArenaExport Export(ulong generation)
+    {
+        HandleReference reference = HandleReference.Of(this._handle, "arena");
+        try
+        {
+            this.Device.Host();
+        }
+        catch
+        {
+            reference.Dispose();
+            throw;
+        }
+
+        Status opened = usearch_arena_export_open(reference.Pointer);
+        if (opened == Status.Success)
+        {
+            if (usearch_arena_generation(reference.Pointer) == generation)
+            {
+                return new ArenaExport(reference);
+            }
+
+            usearch_arena_export_close(reference.Pointer);
+        }
+
+        reference.Dispose();
+        throw opened switch
+        {
+            Status.Success => new USearchException(
+                Status.Contended, "a later call took the arena since this result was written"),
+            Status.Contended => new USearchException(opened, "a call holds the arena"),
+            _ => new USearchException(opened, "the arena is closed"),
+        };
     }
 }
 
-/// <summary>The Arrow device type of an arena's exports, which every view of its outputs carries to
-/// guard its host reads.</summary>
+/// <summary>The arena a result reads, and the generation the call that wrote it brought the arena to;
+/// a <c>default</c> result reads none.</summary>
+internal readonly record struct Stamp(Arena? Arena, ulong Generation)
+{
+    /// <summary>Opens the result for one host read; see <see cref="Arena.Export"/>.</summary>
+    internal ArenaExport Open() => this.Arena?.Export(this.Generation) ?? default;
+}
+
+/// <summary>One host read of an arena's outputs, which refuses calls and closes until disposed.</summary>
+internal readonly struct ArenaExport(HandleReference arena) : IDisposable
+{
+    /// <summary>Ends the export, then lets the arena be released again.</summary>
+    public void Dispose()
+    {
+        if (arena.Holds)
+        {
+            NativeMethods.usearch_arena_export_close(arena.Pointer);
+        }
+
+        arena.Dispose();
+    }
+}
+
+/// <summary>The Arrow device type of an arena's exports, which guards every host read of its
+/// outputs.</summary>
 internal readonly record struct ExportDevice(int Type)
 {
     /// <summary>Refuses a host read of CUDA's or ROCm's memory, Arrow's device types 2 and 10.</summary>
@@ -1771,6 +1844,7 @@ internal unsafe struct CallOutputs
     public NativeOutcome Outcome;
     public nuint Written;
     public nuint Required;
+    public ulong Generation;
     public fixed ulong View[4];
     // The largest tenant is a refine's traversal stats beside its report: 5 + 29 words.
     public fixed ulong Report[34];
@@ -2363,6 +2437,10 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial Residency usearch_executor_residency(IntPtr executor);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_arena_init(NativeArenaInit* arguments);
 
     [LibraryImport(LibraryName)]
@@ -2380,6 +2458,18 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_arena_export_device(IntPtr arena, out int deviceType, out long deviceId);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial Status usearch_arena_export_open(IntPtr arena);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_arena_export_close(IntPtr arena);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong usearch_arena_generation(IntPtr arena);
 }
 
 #endregion Entry Points
@@ -2504,7 +2594,7 @@ internal sealed class NativeArenaHandle : EngineHandle
     internal HandleReference Executor;
 
     /// <inheritdoc/>
-    /// <remarks>No C# view opens an Arrow export of the outputs, so none outlives the arena.</remarks>
+    /// <remarks>Every read of the outputs references the arena, so no export outlives it.</remarks>
     protected override bool ReleaseHandle()
     {
         NativeMethods.usearch_arena_free(this.handle);

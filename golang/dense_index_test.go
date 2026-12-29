@@ -81,7 +81,7 @@ func keysFrom(first, count uint) []Key {
 // pool spawns the executor every fanned-out verb runs on; the engine derives none.
 func pool(t *testing.T) *Executor {
 	t.Helper()
-	executor, err := ExecutorForRam(nil, CPUClassUnknown, 2, 0)
+	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -508,6 +508,62 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 	}
 }
 
+// An export takes memory the host may not read, but never a result a later call overwrote.
+func TestExportsRefuseOverwrittenResults(t *testing.T) {
+	t.Parallel()
+	const dimensions = 8
+	options := angularBF16(dimensions)
+	options.Metric = DenseMetricInner
+	index, keys, slab := populated(t, options, 6)
+	cursor, err := index.Cursor()
+	if err != nil {
+		t.Fatalf("the cursor must open: %v", err)
+	}
+	defer cursor.Close()
+	arena := newArena(t, nil)
+	var schema ArrowSchema
+	var array ArrowDeviceArray
+
+	links, err := cursor.NextLinks(2, arena)
+	if err != nil {
+		t.Fatalf("the cursor must pull: %v", err)
+	}
+	products, err := index.Multiply(RowsOf(slab[:dimensions], dimensions), arena, &DenseMultiplyConfig{Wanted: 2})
+	if err != nil {
+		t.Fatalf("the product must resolve: %v", err)
+	}
+	rows, err := index.Get(keys[0], ScalarF32, arena)
+	if err != nil {
+		t.Fatalf("the row must read: %v", err)
+	}
+	// Arrow numbers CUDA's memory 2, which stands in for a device this machine may lack.
+	readable := arena.deviceType
+	arena.deviceType = 2
+	if _, err := DenseValues[float32](rows); !errors.Is(err, StatusDevice) {
+		t.Errorf("a host read of device memory answered %v", err)
+	}
+	if err := RowsViewToArrow(rows, &schema, &array); err != nil {
+		t.Errorf("device memory must export: %v", err)
+	}
+	array.Release()
+	schema.Release()
+	arena.deviceType = readable
+
+	if _, err := index.Get(keys[1], ScalarF32, arena); err != nil {
+		t.Fatalf("the exported arena must serve again: %v", err)
+	}
+	for name, err := range map[string]error{
+		"rows":    RowsViewToArrow(rows, &schema, &array),
+		"tape":    TapeViewToArrow(TapeView{arena: rows.arena}, &schema, &array),
+		"links":   KeysTapeViewToArrow(links, &schema, &array),
+		"matches": MatchesTapeViewToArrow(products, &schema, &array),
+	} {
+		if !errors.Is(err, StatusContended) {
+			t.Errorf("overwritten %s exported with %v", name, err)
+		}
+	}
+}
+
 // A host read of memory the host may not read is refused before any view is made, while Apple's
 // shared memory stays readable.
 func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
@@ -519,7 +575,7 @@ func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
 		}
 	}
 
-	executor, err := ExecutorForVram([]int32{0}, GPUClassUnknown, nil, 0)
+	executor, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Skipf("no GPU device: %v", err)
 	}
@@ -547,12 +603,15 @@ func TestGPUArenasLiveWhereTheirResidencySays(t *testing.T) {
 	if _, err := NewArena(nil, ResidencyVram); !errors.Is(err, StatusDevice) {
 		t.Errorf("a VRAM arena without a GPU executor opened with %v", err)
 	}
-	executor, err := ExecutorForVram([]int32{0}, GPUClassUnknown, nil, 0)
+	executor, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Skipf("no GPU device: %v", err)
 	}
 	defer executor.Close()
-	stranger, err := ExecutorForVram([]int32{0}, GPUClassUnknown, nil, 0)
+	if residency := executor.Residency(); residency != ResidencyVram {
+		t.Errorf("a GPU executor computes in %v", residency)
+	}
+	stranger, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Fatalf("a second executor must open: %v", err)
 	}
@@ -641,25 +700,25 @@ func TestClosingTwiceIsHarmless(t *testing.T) {
 // both and never neither.
 func TestExecutorConstructorsTakeOnlyWhatTheirResidencyHas(t *testing.T) {
 	t.Parallel()
-	memory, err := ExecutorForRam(nil, CPUClassUnknown, 2, 0)
+	memory, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the RAM executor must spawn: %v", err)
 	}
 	defer memory.Close()
 
-	devices, err := ExecutorForVram(nil, GPUClassUnknown, nil, 0)
+	devices, err := ExecutorForVram(nil)
 	if (devices == nil) == (err == nil) {
 		t.Errorf("the VRAM constructor answered with %v and %v", devices, err)
 	}
 	devices.Close()
 
-	drives, err := ExecutorForNvme(nil, nil, CPUClassUnknown, 2, NvmeClassUnknown, 0)
+	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 2})
 	if (drives == nil) == (err == nil) {
 		t.Errorf("the NVMe constructor answered with %v and %v", drives, err)
 	}
 	drives.Close()
 
-	if _, err := ExecutorForVram([]int32{0}, GPUClassUnknown, make([]unsafe.Pointer, 2), 0); !errors.Is(err, StatusInvalidArgument) {
+	if _, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}, Streams: make([]unsafe.Pointer, 2)}); !errors.Is(err, StatusShapeMismatch) {
 		t.Errorf("a stream list of the wrong length reported %v", err)
 	}
 	// The stub has no NVMe residency, so it refuses before looking for the file.
@@ -674,7 +733,7 @@ func TestExecutorConstructorsTakeOnlyWhatTheirResidencyHas(t *testing.T) {
 func TestExecutorRefusesUseAfterClose(t *testing.T) {
 	t.Parallel()
 	index := newIndex(t, angularBF16(4), 4)
-	executor, err := ExecutorForRam(nil, CPUClassUnknown, 2, 0)
+	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -687,6 +746,12 @@ func TestExecutorRefusesUseAfterClose(t *testing.T) {
 	}
 	if err := executor.Close(); err != nil {
 		t.Fatalf("the second release must be a no-op: %v", err)
+	}
+	if residency := executor.Residency(); residency != ResidencyRam {
+		t.Errorf("a released executor computes in %v", residency)
+	}
+	if residency := (*Executor)(nil).Residency(); residency != ResidencyRam {
+		t.Errorf("a nil executor computes in %v", residency)
 	}
 	if err := executor.Drain(MoodParked); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor drained with %v", err)
@@ -1523,7 +1588,7 @@ func TestLoadNvmeWantsAManifest(t *testing.T) {
 	if err := index.Save(path, nil); err != nil {
 		t.Fatalf("the checkpoint must write: %v", err)
 	}
-	drives, err := ExecutorForNvme(nil, nil, CPUClassUnknown, 1, NvmeClassUnknown, 0)
+	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}
@@ -1650,7 +1715,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 	}
 
 	// An NVMe view resolves keys only through the key table it was opened with.
-	drives, err := ExecutorForNvme(nil, nil, CPUClassUnknown, 1, NvmeClassUnknown, 0)
+	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}
@@ -1862,7 +1927,7 @@ func TestDeferredRefusalsComeBackAtSubmission(t *testing.T) {
 	index := newIndex(t, angularBF16(dimensions), count)
 	slab := seededRows(count, dimensions)
 
-	executor, err := ExecutorForRam(nil, CPUClassUnknown, 1, 0)
+	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -1887,6 +1952,81 @@ func TestDeferredRefusalsComeBackAtSubmission(t *testing.T) {
 	}
 	if description, err := index.Describe(); err != nil || description.Size != count {
 		t.Fatalf("the index holds %d of %d entries: %v", description.Size, count, err)
+	}
+}
+
+// A closed arena is refused as closed even by an executor it never served.
+func TestAClosedArenaIsUninitializedOnAnyExecutor(t *testing.T) {
+	arena, executor := newArena(t, nil), pool(t)
+	// Any executor's handle stands in for that of a GPU this machine may lack.
+	arena.vramExecutor = pool(t).handle
+	if _, err := arena.serving(executor.handle); !errors.Is(err, StatusDevice) {
+		t.Errorf("another executor's arena answered %v", err)
+	}
+	if err := arena.Close(); err != nil {
+		t.Fatalf("a refused call kept the arena open: %v", err)
+	}
+	if _, err := arena.serving(executor.handle); !errors.Is(err, StatusUninitialized) {
+		t.Errorf("a closed arena answered %v", err)
+	}
+}
+
+// Two closers race two drains, which -race watches.
+func TestExecutorsCloseFromAnyGoroutine(t *testing.T) {
+	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 1})
+	if err != nil {
+		t.Fatalf("the executor must spawn: %v", err)
+	}
+	var racing sync.WaitGroup
+	for range 2 {
+		racing.Add(2)
+		go func() { defer racing.Done(); _ = executor.Drain(MoodParked) }()
+		go func() { defer racing.Done(); _ = executor.Close() }()
+	}
+	racing.Wait()
+	if err := executor.Drain(MoodParked); !errors.Is(err, StatusUninitialized) {
+		t.Fatalf("a closed executor drained with %v", err)
+	}
+}
+
+// Nothing but the call names the index and the executor while its predicate runs the collector.
+func TestBlockingCallsKeepTheirHandles(t *testing.T) {
+	t.Parallel()
+	const dimensions = 8
+	slab, arena := seededRows(2, dimensions), newArena(t, nil)
+	var dropped atomic.Uint32
+	drop := func(dropped *atomic.Uint32) { dropped.Add(1) }
+	on := func() DenseIndexOn {
+		index, err := DenseInitRam(angularBF16(dimensions), nil)
+		if err != nil {
+			t.Fatalf("the index must initialize: %v", err)
+		}
+		if err := index.Insert(sequentialKeys(2), RowsOf(slab, dimensions), nil); err != nil {
+			t.Fatalf("the rows must insert: %v", err)
+		}
+		executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 1})
+		if err != nil {
+			t.Fatalf("the executor must spawn: %v", err)
+		}
+		runtime.AddCleanup(index, drop, &dropped)
+		runtime.AddCleanup(executor, drop, &dropped)
+		return index.On(executor)
+	}()
+	var asked, early atomic.Uint32
+	collecting := Predicate(func(Key) bool {
+		for range 10 {
+			runtime.GC()
+			runtime.Gosched()
+		}
+		asked.Add(1)
+		early.Store(dropped.Load())
+		return true
+	})
+	if _, err := on.Search(RowsOf(slab[:dimensions], dimensions), 2, arena, &DenseSearchConfig{Predicate: collecting}); err != nil {
+		t.Fatalf("the search must run: %v", err)
+	}
+	if asked.Load() == 0 || early.Load() != 0 {
+		t.Fatalf("%d of the call's handles were dropped under it, asked %d times", early.Load(), asked.Load())
 	}
 }
 

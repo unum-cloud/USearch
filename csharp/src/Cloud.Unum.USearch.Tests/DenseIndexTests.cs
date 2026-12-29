@@ -913,7 +913,61 @@ public sealed class DenseIndexTests : IDisposable
 
         arena.Dispose();
         Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Get<F32>(1UL, arena)).Status);
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => arena.Residency).Status);
+        Assert.Equal(Residency.Ram, arena.Residency);
+    }
+
+    [Fact]
+    public void ADisposeRefusedUnderAReadLeavesTheArenaServing()
+    {
+        using DenseIndex index = SmallIndex();
+        index.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
+        using Arena arena = new();
+        DenseVectors first = index.Get<F32>(1UL, arena);
+
+        // One call took the new arena, which is at generation 1
+        using (new Stamp(arena, 1).Open())
+        {
+            Assert.Equal(Status.Contended, Assert.Throws<USearchException>(arena.Dispose).Status);
+        }
+
+        Assert.Equal(RowOf(1f), first.Row<float>(0).ToArray());
+        Assert.Equal(RowOf(2f), index.Get<F32>(2UL, arena).Row<float>(0).ToArray());
+    }
+
+    [Fact]
+    public void ResultsOfAReusedOrDisposedArenaAreRefused()
+    {
+        using DenseIndex index = SmallIndex();
+        index.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
+        using Arena arena = new();
+        DenseVectors first = index.Get<F32>(1UL, arena);
+        using Deferred<DenseVectors> later = index.Deferred(this._pool).Get<F32>(2UL, arena);
+        DenseVectors second = later.Wait();
+
+        Assert.Equal(
+            Status.Contended, Assert.Throws<USearchException>(() => first.Row<float>(0).ToArray()).Status);
+        Assert.Equal(RowOf(2f), second.Row<float>(0).ToArray());
+
+        arena.Dispose();
+        Assert.Equal(
+            Status.Uninitialized, Assert.Throws<USearchException>(() => second.Row<float>(0).ToArray()).Status);
+    }
+
+    [Fact]
+    public void DefaultResultsReadAsEmpty()
+    {
+        Assert.True(default(Sample).Coordinates.IsEmpty && default(Sample).Keys.IsEmpty);
+        Assert.True(default(DenseBatch).Keys.IsEmpty && default(Monolith).Bytes.IsEmpty);
+        Assert.True(default(GeospatialObservations).Observations.IsEmpty && default(QueryMatches).Keys.IsEmpty);
+    }
+
+    [Fact]
+    public void ExecutorsAnswerWhereTheyCompute()
+    {
+        Assert.Equal(Residency.Ram, this._pool.Residency);
+        Executor disposed = Executor.ForRam(threads: 1);
+        disposed.Dispose();
+        Assert.Equal(Residency.Ram, disposed.Residency);
     }
 
     [Fact]
@@ -952,6 +1006,7 @@ public sealed class DenseIndexTests : IDisposable
                 Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
             }
 
+            Assert.Equal(Residency.Vram, gpu.Residency);
             Assert.Equal((Residency.Vram, Residency.Ram), (arena.Residency, pinned.Residency));
             Matches landed = index.On(gpu).Search(Rows(RowOf(2f)), wanted: 1, pinned);
             Assert.Equal(Key.FromUInt64(2), landed[0].Keys[0]);

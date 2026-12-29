@@ -26,14 +26,14 @@ from usearch.dense import (
     DenseDescribe,
     DenseGet,
     DenseHealth,
-    DenseInitRam,
-    DenseInitVram,
+    DenseInitRAM,
+    DenseInitVRAM,
     DenseInsert,
-    DenseLoadRam,
-    DenseLoadNvme,
-    DenseLoadRamBuffer,
-    DenseLoadVram,
-    DenseLoadVramBuffer,
+    DenseLoadRAM,
+    DenseLoadNVME,
+    DenseLoadRAMBuffer,
+    DenseLoadVRAM,
+    DenseLoadVRAMBuffer,
     DenseMaxsim,
     DenseMetadataRead,
     DenseMetadataReadBuffer,
@@ -50,8 +50,8 @@ from usearch.dense import (
     DenseSearch,
     DenseSearchStreamInit,
     DenseSearchStreamNext,
-    DenseViewNvme,
-    DenseViewRam,
+    DenseViewNVME,
+    DenseViewRAM,
     Phase,
     RefineVerdict,
 )
@@ -63,11 +63,11 @@ from usearch.geospatial import (
     GeospatialDescribe,
     GeospatialGet,
     GeospatialHealth,
-    GeospatialInitRam,
-    GeospatialInitVram,
+    GeospatialInitRAM,
+    GeospatialInitVRAM,
     GeospatialInsert,
-    GeospatialLoadRam,
-    GeospatialLoadVram,
+    GeospatialLoadRAM,
+    GeospatialLoadVRAM,
     GeospatialMetadataRead,
     GeospatialRefine,
     GeospatialRefinePlanFinish,
@@ -78,8 +78,8 @@ from usearch.geospatial import (
     GeospatialSave,
     GeospatialSaveBuffer,
     GeospatialSearch,
-    GeospatialViewNvme,
-    GeospatialViewRam,
+    GeospatialViewNVME,
+    GeospatialViewRAM,
     GeospatialWithin,
 )
 from usearch.sequence import (
@@ -90,11 +90,11 @@ from usearch.sequence import (
     SequenceDescribe,
     SequenceGet,
     SequenceHealth,
-    SequenceInitRam,
-    SequenceInitVram,
+    SequenceInitRAM,
+    SequenceInitVRAM,
     SequenceInsert,
-    SequenceLoadRam,
-    SequenceLoadVram,
+    SequenceLoadRAM,
+    SequenceLoadVRAM,
     SequenceMetadataRead,
     SequenceMetric,
     SequenceRefine,
@@ -106,8 +106,8 @@ from usearch.sequence import (
     SequenceSave,
     SequenceSaveBuffer,
     SequenceSearch,
-    SequenceViewNvme,
-    SequenceViewRam,
+    SequenceViewNVME,
+    SequenceViewRAM,
 )
 from usearch.shapes import (
     ShapesClear,
@@ -117,11 +117,11 @@ from usearch.shapes import (
     ShapesDescribe,
     ShapesGet,
     ShapesHealth,
-    ShapesInitRam,
-    ShapesInitVram,
+    ShapesInitRAM,
+    ShapesInitVRAM,
     ShapesInsert,
-    ShapesLoadRam,
-    ShapesLoadVram,
+    ShapesLoadRAM,
+    ShapesLoadVRAM,
     ShapesMetadataRead,
     ShapesMetric,
     ShapesRefine,
@@ -133,14 +133,13 @@ from usearch.shapes import (
     ShapesSave,
     ShapesSaveBuffer,
     ShapesSearch,
-    ShapesViewNvme,
-    ShapesViewRam,
+    ShapesViewNVME,
+    ShapesViewRAM,
 )
 from usearch.types import (
     ArenaExportDevice,
     ArenaGeneration,
     ArenaInit,
-    ArenaResidency,
     CPUClass,
     GPUClass,
     GPUDevice,
@@ -150,9 +149,9 @@ from usearch.types import (
     CString,
     Error,
     ExecutorDrain,
-    ExecutorForNvme,
-    ExecutorForRam,
-    ExecutorForVram,
+    ExecutorForNVME,
+    ExecutorForRAM,
+    ExecutorForVRAM,
     FromName,
     Mood,
     NameOf,
@@ -160,6 +159,7 @@ from usearch.types import (
     OutcomeStatus,
     Release,
     Residency,
+    ResidencyOf,
     ScalarKind,
     Status,
     StatusRelease,
@@ -290,38 +290,40 @@ struct Symbols:
     """`usearch_arena_export_close`."""
     var arena_generation: ArenaGeneration
     """`usearch_arena_generation`."""
-    var arena_residency: ArenaResidency
+    var arena_residency: ResidencyOf
     """`usearch_arena_residency`."""
     var arena_export_device: ArenaExportDevice
     """`usearch_arena_export_device`."""
-    var executor_for_ram: ExecutorForRam
+    var executor_for_ram: ExecutorForRAM
     """`usearch_executor_for_ram`."""
-    var executor_for_nvme: ExecutorForNvme
+    var executor_for_nvme: ExecutorForNVME
     """`usearch_executor_for_nvme`."""
-    var executor_for_vram: ExecutorForVram
+    var executor_for_vram: ExecutorForVRAM
     """`usearch_executor_for_vram`."""
     var executor_drain: ExecutorDrain
     """`usearch_executor_drain`."""
     var executor_free: Release
     """`usearch_executor_free`."""
+    var executor_residency: ResidencyOf
+    """`usearch_executor_residency`."""
 
-    var dense_init_ram: DenseInitRam
+    var dense_init_ram: DenseInitRAM
     """`usearch_dense_init_ram`."""
-    var dense_init_vram: DenseInitVram
+    var dense_init_vram: DenseInitVRAM
     """`usearch_dense_init_vram`."""
-    var dense_load_ram: DenseLoadRam
+    var dense_load_ram: DenseLoadRAM
     """`usearch_dense_load_ram`."""
-    var dense_load_vram: DenseLoadVram
+    var dense_load_vram: DenseLoadVRAM
     """`usearch_dense_load_vram`."""
-    var dense_load_ram_buffer: DenseLoadRamBuffer
+    var dense_load_ram_buffer: DenseLoadRAMBuffer
     """`usearch_dense_load_ram_buffer`."""
-    var dense_load_vram_buffer: DenseLoadVramBuffer
+    var dense_load_vram_buffer: DenseLoadVRAMBuffer
     """`usearch_dense_load_vram_buffer`."""
-    var dense_view_ram: DenseViewRam
+    var dense_view_ram: DenseViewRAM
     """`usearch_dense_view_ram`."""
-    var dense_view_nvme: DenseViewNvme
+    var dense_view_nvme: DenseViewNVME
     """`usearch_dense_view_nvme`."""
-    var dense_load_nvme: DenseLoadNvme
+    var dense_load_nvme: DenseLoadNVME
     """`usearch_dense_load_nvme`."""
     var dense_free: Release
     """`usearch_dense_free`."""
@@ -388,21 +390,21 @@ struct Symbols:
     """`usearch_sequence_metric_name`."""
     var sequence_metric_from_name: FromName
     """`usearch_sequence_metric_from_name`."""
-    var sequence_init_ram: SequenceInitRam
+    var sequence_init_ram: SequenceInitRAM
     """`usearch_sequence_init_ram`."""
-    var sequence_init_vram: SequenceInitVram
+    var sequence_init_vram: SequenceInitVRAM
     """`usearch_sequence_init_vram`."""
-    var sequence_load_ram: SequenceLoadRam
+    var sequence_load_ram: SequenceLoadRAM
     """`usearch_sequence_load_ram`."""
-    var sequence_load_ram_buffer: SequenceLoadRam
+    var sequence_load_ram_buffer: SequenceLoadRAM
     """`usearch_sequence_load_ram_buffer`."""
-    var sequence_load_vram: SequenceLoadVram
+    var sequence_load_vram: SequenceLoadVRAM
     """`usearch_sequence_load_vram`."""
-    var sequence_load_vram_buffer: SequenceLoadVram
+    var sequence_load_vram_buffer: SequenceLoadVRAM
     """`usearch_sequence_load_vram_buffer`."""
-    var sequence_view_ram: SequenceViewRam
+    var sequence_view_ram: SequenceViewRAM
     """`usearch_sequence_view_ram`."""
-    var sequence_view_nvme: SequenceViewNvme
+    var sequence_view_nvme: SequenceViewNVME
     """`usearch_sequence_view_nvme`."""
     var sequence_free: Release
     """`usearch_sequence_free`."""
@@ -455,21 +457,21 @@ struct Symbols:
     """`usearch_shapes_metric_name`."""
     var shapes_metric_from_name: FromName
     """`usearch_shapes_metric_from_name`."""
-    var shapes_init_ram: ShapesInitRam
+    var shapes_init_ram: ShapesInitRAM
     """`usearch_shapes_init_ram`."""
-    var shapes_init_vram: ShapesInitVram
+    var shapes_init_vram: ShapesInitVRAM
     """`usearch_shapes_init_vram`."""
-    var shapes_load_ram: ShapesLoadRam
+    var shapes_load_ram: ShapesLoadRAM
     """`usearch_shapes_load_ram`."""
-    var shapes_load_ram_buffer: ShapesLoadRam
+    var shapes_load_ram_buffer: ShapesLoadRAM
     """`usearch_shapes_load_ram_buffer`."""
-    var shapes_load_vram: ShapesLoadVram
+    var shapes_load_vram: ShapesLoadVRAM
     """`usearch_shapes_load_vram`."""
-    var shapes_load_vram_buffer: ShapesLoadVram
+    var shapes_load_vram_buffer: ShapesLoadVRAM
     """`usearch_shapes_load_vram_buffer`."""
-    var shapes_view_ram: ShapesViewRam
+    var shapes_view_ram: ShapesViewRAM
     """`usearch_shapes_view_ram`."""
-    var shapes_view_nvme: ShapesViewNvme
+    var shapes_view_nvme: ShapesViewNVME
     """`usearch_shapes_view_nvme`."""
     var shapes_free: Release
     """`usearch_shapes_free`."""
@@ -518,21 +520,21 @@ struct Symbols:
     var shapes_metadata_read_buffer: ShapesMetadataRead
     """`usearch_shapes_metadata_read_buffer`."""
 
-    var geospatial_init_ram: GeospatialInitRam
+    var geospatial_init_ram: GeospatialInitRAM
     """`usearch_geospatial_init_ram`."""
-    var geospatial_init_vram: GeospatialInitVram
+    var geospatial_init_vram: GeospatialInitVRAM
     """`usearch_geospatial_init_vram`."""
-    var geospatial_load_ram: GeospatialLoadRam
+    var geospatial_load_ram: GeospatialLoadRAM
     """`usearch_geospatial_load_ram`."""
-    var geospatial_load_ram_buffer: GeospatialLoadRam
+    var geospatial_load_ram_buffer: GeospatialLoadRAM
     """`usearch_geospatial_load_ram_buffer`."""
-    var geospatial_load_vram: GeospatialLoadVram
+    var geospatial_load_vram: GeospatialLoadVRAM
     """`usearch_geospatial_load_vram`."""
-    var geospatial_load_vram_buffer: GeospatialLoadVram
+    var geospatial_load_vram_buffer: GeospatialLoadVRAM
     """`usearch_geospatial_load_vram_buffer`."""
-    var geospatial_view_ram: GeospatialViewRam
+    var geospatial_view_ram: GeospatialViewRAM
     """`usearch_geospatial_view_ram`."""
-    var geospatial_view_nvme: GeospatialViewNvme
+    var geospatial_view_nvme: GeospatialViewNVME
     """`usearch_geospatial_view_nvme`."""
     var geospatial_free: Release
     """`usearch_geospatial_free`."""
@@ -628,23 +630,24 @@ struct Symbols:
         self.arena_export_open = _resolve[StatusRelease](handle, "usearch_arena_export_open")
         self.arena_export_close = _resolve[Release](handle, "usearch_arena_export_close")
         self.arena_generation = _resolve[ArenaGeneration](handle, "usearch_arena_generation")
-        self.arena_residency = _resolve[ArenaResidency](handle, "usearch_arena_residency")
+        self.arena_residency = _resolve[ResidencyOf](handle, "usearch_arena_residency")
         self.arena_export_device = _resolve[ArenaExportDevice](handle, "usearch_arena_export_device")
-        self.executor_for_ram = _resolve[ExecutorForRam](handle, "usearch_executor_for_ram")
-        self.executor_for_nvme = _resolve[ExecutorForNvme](handle, "usearch_executor_for_nvme")
-        self.executor_for_vram = _resolve[ExecutorForVram](handle, "usearch_executor_for_vram")
+        self.executor_for_ram = _resolve[ExecutorForRAM](handle, "usearch_executor_for_ram")
+        self.executor_for_nvme = _resolve[ExecutorForNVME](handle, "usearch_executor_for_nvme")
+        self.executor_for_vram = _resolve[ExecutorForVRAM](handle, "usearch_executor_for_vram")
         self.executor_drain = _resolve[ExecutorDrain](handle, "usearch_executor_drain")
         self.executor_free = _resolve[Release](handle, "usearch_executor_free")
+        self.executor_residency = _resolve[ResidencyOf](handle, "usearch_executor_residency")
 
-        self.dense_init_ram = _resolve[DenseInitRam](handle, "usearch_dense_init_ram")
-        self.dense_init_vram = _resolve[DenseInitVram](handle, "usearch_dense_init_vram")
-        self.dense_load_ram = _resolve[DenseLoadRam](handle, "usearch_dense_load_ram")
-        self.dense_load_vram = _resolve[DenseLoadVram](handle, "usearch_dense_load_vram")
-        self.dense_load_ram_buffer = _resolve[DenseLoadRamBuffer](handle, "usearch_dense_load_ram_buffer")
-        self.dense_load_vram_buffer = _resolve[DenseLoadVramBuffer](handle, "usearch_dense_load_vram_buffer")
-        self.dense_view_ram = _resolve[DenseViewRam](handle, "usearch_dense_view_ram")
-        self.dense_view_nvme = _resolve[DenseViewNvme](handle, "usearch_dense_view_nvme")
-        self.dense_load_nvme = _resolve[DenseLoadNvme](handle, "usearch_dense_load_nvme")
+        self.dense_init_ram = _resolve[DenseInitRAM](handle, "usearch_dense_init_ram")
+        self.dense_init_vram = _resolve[DenseInitVRAM](handle, "usearch_dense_init_vram")
+        self.dense_load_ram = _resolve[DenseLoadRAM](handle, "usearch_dense_load_ram")
+        self.dense_load_vram = _resolve[DenseLoadVRAM](handle, "usearch_dense_load_vram")
+        self.dense_load_ram_buffer = _resolve[DenseLoadRAMBuffer](handle, "usearch_dense_load_ram_buffer")
+        self.dense_load_vram_buffer = _resolve[DenseLoadVRAMBuffer](handle, "usearch_dense_load_vram_buffer")
+        self.dense_view_ram = _resolve[DenseViewRAM](handle, "usearch_dense_view_ram")
+        self.dense_view_nvme = _resolve[DenseViewNVME](handle, "usearch_dense_view_nvme")
+        self.dense_load_nvme = _resolve[DenseLoadNVME](handle, "usearch_dense_load_nvme")
         self.dense_free = _resolve[Release](handle, "usearch_dense_free")
 
         self.dense_reserve = _resolve[DenseReserve](handle, "usearch_dense_reserve")
@@ -682,14 +685,14 @@ struct Symbols:
 
         self.sequence_metric_name = _resolve[NameOf](handle, "usearch_sequence_metric_name")
         self.sequence_metric_from_name = _resolve[FromName](handle, "usearch_sequence_metric_from_name")
-        self.sequence_init_ram = _resolve[SequenceInitRam](handle, "usearch_sequence_init_ram")
-        self.sequence_init_vram = _resolve[SequenceInitVram](handle, "usearch_sequence_init_vram")
-        self.sequence_load_ram = _resolve[SequenceLoadRam](handle, "usearch_sequence_load_ram")
-        self.sequence_load_ram_buffer = _resolve[SequenceLoadRam](handle, "usearch_sequence_load_ram_buffer")
-        self.sequence_load_vram = _resolve[SequenceLoadVram](handle, "usearch_sequence_load_vram")
-        self.sequence_load_vram_buffer = _resolve[SequenceLoadVram](handle, "usearch_sequence_load_vram_buffer")
-        self.sequence_view_ram = _resolve[SequenceViewRam](handle, "usearch_sequence_view_ram")
-        self.sequence_view_nvme = _resolve[SequenceViewNvme](handle, "usearch_sequence_view_nvme")
+        self.sequence_init_ram = _resolve[SequenceInitRAM](handle, "usearch_sequence_init_ram")
+        self.sequence_init_vram = _resolve[SequenceInitVRAM](handle, "usearch_sequence_init_vram")
+        self.sequence_load_ram = _resolve[SequenceLoadRAM](handle, "usearch_sequence_load_ram")
+        self.sequence_load_ram_buffer = _resolve[SequenceLoadRAM](handle, "usearch_sequence_load_ram_buffer")
+        self.sequence_load_vram = _resolve[SequenceLoadVRAM](handle, "usearch_sequence_load_vram")
+        self.sequence_load_vram_buffer = _resolve[SequenceLoadVRAM](handle, "usearch_sequence_load_vram_buffer")
+        self.sequence_view_ram = _resolve[SequenceViewRAM](handle, "usearch_sequence_view_ram")
+        self.sequence_view_nvme = _resolve[SequenceViewNVME](handle, "usearch_sequence_view_nvme")
         self.sequence_free = _resolve[Release](handle, "usearch_sequence_free")
         self.sequence_reserve = _resolve[SequenceReserve](handle, "usearch_sequence_reserve")
         self.sequence_clear = _resolve[SequenceClear](handle, "usearch_sequence_clear")
@@ -722,14 +725,14 @@ struct Symbols:
 
         self.shapes_metric_name = _resolve[NameOf](handle, "usearch_shapes_metric_name")
         self.shapes_metric_from_name = _resolve[FromName](handle, "usearch_shapes_metric_from_name")
-        self.shapes_init_ram = _resolve[ShapesInitRam](handle, "usearch_shapes_init_ram")
-        self.shapes_init_vram = _resolve[ShapesInitVram](handle, "usearch_shapes_init_vram")
-        self.shapes_load_ram = _resolve[ShapesLoadRam](handle, "usearch_shapes_load_ram")
-        self.shapes_load_ram_buffer = _resolve[ShapesLoadRam](handle, "usearch_shapes_load_ram_buffer")
-        self.shapes_load_vram = _resolve[ShapesLoadVram](handle, "usearch_shapes_load_vram")
-        self.shapes_load_vram_buffer = _resolve[ShapesLoadVram](handle, "usearch_shapes_load_vram_buffer")
-        self.shapes_view_ram = _resolve[ShapesViewRam](handle, "usearch_shapes_view_ram")
-        self.shapes_view_nvme = _resolve[ShapesViewNvme](handle, "usearch_shapes_view_nvme")
+        self.shapes_init_ram = _resolve[ShapesInitRAM](handle, "usearch_shapes_init_ram")
+        self.shapes_init_vram = _resolve[ShapesInitVRAM](handle, "usearch_shapes_init_vram")
+        self.shapes_load_ram = _resolve[ShapesLoadRAM](handle, "usearch_shapes_load_ram")
+        self.shapes_load_ram_buffer = _resolve[ShapesLoadRAM](handle, "usearch_shapes_load_ram_buffer")
+        self.shapes_load_vram = _resolve[ShapesLoadVRAM](handle, "usearch_shapes_load_vram")
+        self.shapes_load_vram_buffer = _resolve[ShapesLoadVRAM](handle, "usearch_shapes_load_vram_buffer")
+        self.shapes_view_ram = _resolve[ShapesViewRAM](handle, "usearch_shapes_view_ram")
+        self.shapes_view_nvme = _resolve[ShapesViewNVME](handle, "usearch_shapes_view_nvme")
         self.shapes_free = _resolve[Release](handle, "usearch_shapes_free")
         self.shapes_reserve = _resolve[ShapesReserve](handle, "usearch_shapes_reserve")
         self.shapes_clear = _resolve[ShapesClear](handle, "usearch_shapes_clear")
@@ -756,14 +759,14 @@ struct Symbols:
         self.shapes_metadata_read = _resolve[ShapesMetadataRead](handle, "usearch_shapes_metadata_read")
         self.shapes_metadata_read_buffer = _resolve[ShapesMetadataRead](handle, "usearch_shapes_metadata_read_buffer")
 
-        self.geospatial_init_ram = _resolve[GeospatialInitRam](handle, "usearch_geospatial_init_ram")
-        self.geospatial_init_vram = _resolve[GeospatialInitVram](handle, "usearch_geospatial_init_vram")
-        self.geospatial_load_ram = _resolve[GeospatialLoadRam](handle, "usearch_geospatial_load_ram")
-        self.geospatial_load_ram_buffer = _resolve[GeospatialLoadRam](handle, "usearch_geospatial_load_ram_buffer")
-        self.geospatial_load_vram = _resolve[GeospatialLoadVram](handle, "usearch_geospatial_load_vram")
-        self.geospatial_load_vram_buffer = _resolve[GeospatialLoadVram](handle, "usearch_geospatial_load_vram_buffer")
-        self.geospatial_view_ram = _resolve[GeospatialViewRam](handle, "usearch_geospatial_view_ram")
-        self.geospatial_view_nvme = _resolve[GeospatialViewNvme](handle, "usearch_geospatial_view_nvme")
+        self.geospatial_init_ram = _resolve[GeospatialInitRAM](handle, "usearch_geospatial_init_ram")
+        self.geospatial_init_vram = _resolve[GeospatialInitVRAM](handle, "usearch_geospatial_init_vram")
+        self.geospatial_load_ram = _resolve[GeospatialLoadRAM](handle, "usearch_geospatial_load_ram")
+        self.geospatial_load_ram_buffer = _resolve[GeospatialLoadRAM](handle, "usearch_geospatial_load_ram_buffer")
+        self.geospatial_load_vram = _resolve[GeospatialLoadVRAM](handle, "usearch_geospatial_load_vram")
+        self.geospatial_load_vram_buffer = _resolve[GeospatialLoadVRAM](handle, "usearch_geospatial_load_vram_buffer")
+        self.geospatial_view_ram = _resolve[GeospatialViewRAM](handle, "usearch_geospatial_view_ram")
+        self.geospatial_view_nvme = _resolve[GeospatialViewNVME](handle, "usearch_geospatial_view_nvme")
         self.geospatial_free = _resolve[Release](handle, "usearch_geospatial_free")
         self.geospatial_reserve = _resolve[GeospatialReserve](handle, "usearch_geospatial_reserve")
         self.geospatial_clear = _resolve[GeospatialClear](handle, "usearch_geospatial_clear")

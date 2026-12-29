@@ -499,7 +499,7 @@ defer found.deinit();
 var fetched = try usearch.Arena.init(null, .ram);
 defer fetched.deinit();
 const nearest = try index.search(query, 10, &found, .{});
-for (nearest.query(0).keys) |key| rerank(key, try index.get(f32, key, &fetched));
+for ((try nearest.query(0)).keys) |key| rerank(key, try index.get(f32, key, &fetched));
 ```
 
 Every output is a host slice, so `Arena.init` refuses `.vram` with `Error.Device` where the host may not read the GPU's memory, and `residency` reports where an arena lives.

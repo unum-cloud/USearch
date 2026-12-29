@@ -18,7 +18,7 @@ from std.time import perf_counter_ns
 from usearch import (
     Admission,
     BytesView,
-    VramOptions,
+    VRAMOptions,
     CPUClass,
     GPUClass,
     GPUDevice,
@@ -54,15 +54,15 @@ from usearch import (
     Key,
     Library,
     Mood,
-    NVMeClass,
-    NvmeOptions,
+    NVMEClass,
+    NVMEOptions,
     Phase,
     PhaseProgress,
     PredicateArguments,
     PredicateCost,
     RefineVerdict,
     ProgressArguments,
-    RamOptions,
+    RAMOptions,
     Residency,
     RowsView,
     ScalarKind,
@@ -212,10 +212,10 @@ def test_empty_placements_derive_defaults() raises:
     """Cleared lists still have storage, but name no domains, devices or paths."""
     var ids: List[Int32] = [1]
     ids.clear()
-    assert_true(not RamOptions.on(ids).memory_domains)
-    assert_true(not VramOptions.on(ids).devices)
+    assert_true(not RAMOptions.on(ids).memory_domains)
+    assert_true(not VRAMOptions.on(ids).devices)
     var paths = List[BytesView[ImmUntrackedOrigin]](capacity=1)
-    assert_true(not NvmeOptions.on(paths).paths)
+    assert_true(not NVMEOptions.on(paths).paths)
 
 
 def test_rows_derive_contiguous_strides() raises:
@@ -439,6 +439,7 @@ def test_arena_is_reused_and_results_outlive_the_call() raises:
     var arena = Arena(library)
     var other = Arena(library)
     assert_true(arena.residency() == Residency.RAM, "an inline arena is host pages")
+    assert_true(Executor(library).residency() == Residency.RAM, "the calling thread computes in RAM")
 
     var first = index.get[DType.float32](Key(integer=0), arena)
     var second = index.get[DType.float32](Key(integer=1), other)
@@ -475,12 +476,94 @@ def test_results_read_in_loops_keep_their_memory() raises:
     assert_true(keys[0] == Key(integer=0) and keys[1] == Key(integer=1), "the span reads memory still held")
 
 
+def test_a_receiver_keeps_a_replaced_executor() raises:
+    """Giving a variable another executor frees the old one only after the receivers naming it."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var index = _basis(library)
+    var arena = Arena(library)
+    var query = [Float32(1), 0]
+    var cursor = index.cursor()
+    var executor = Executor.for_ram(library, threads=2)
+    var blocking = index.on(executor)
+    var deferred = index.deferred(executor)
+    var walking = cursor.on(executor)
+    var executors = executor.shared
+    executor = Executor(library)
+    assert_equal(Int(executors.count()), 4, "every receiver shares the replaced executor")
+    assert_true(blocking.search(RowsView.of(query, 2), 1, arena).key(0, 0) == Key(integer=0))
+    var call = deferred.count(Key(integer=0))
+    assert_equal(call.wait(), 1)
+    assert_equal(len(walking.next_keys(1, arena)), 1)
+
+
+def test_a_replaced_index_outlives_what_was_made_from_it() raises:
+    """Giving a variable another index frees the old one only after its cursors, streams and plans."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var arena = Arena(library)
+    var query = [Float32(1), 0]
+
+    var index = _basis(library)
+    var walked = index.shared
+    var cursor = index.cursor()
+    index = DenseIndex.init_ram(library, DenseOptions(2))
+    assert_equal(Int(walked.count()), 2, "the cursor shares the replaced index")
+    assert_equal(len(cursor.next_keys(4, arena)), 2, "and walks its entries")
+
+    index = _basis(library)
+    var refined = index.shared
+    var refining = DenseRefinePlan(index, executor)
+    _ = index.on(executor).refine(DenseRefineConfig(plan=Pointer(to=refining)))
+    index = DenseIndex.init_ram(library, DenseOptions(2))
+    assert_equal(Int(refined.count()), 2, "the open plan shares the replaced index")
+    _ = refining^
+    assert_equal(Int(refined.count()), 1, "until it is dropped")
+
+    var parts = List[DenseIndex]()
+    parts.append(_basis(library))
+    parts.append(_basis(library))
+    var gathered = parts[1].shared
+    var gathering = DenseReshardPlan(parts, Span(parts)[0:1], executor)
+    parts[1] = DenseIndex.init_ram(library, DenseOptions(2))
+    assert_equal(Int(gathered.count()), 2, "the plan shares every index it names")
+    _ = gathering^
+    assert_equal(Int(gathered.count()), 1, "until it is dropped")
+
+    index = _basis(library)
+    var streamed = index.shared
+    var holders = 0
+    var pulled = 0
+    try:
+        var stream = index.search_stream(RowsView.of(query, 2))
+        index = DenseIndex.init_ram(library, DenseOptions(2))
+        holders = Int(streamed.count())
+        pulled = len(stream.next(1, arena).query_keys(0))
+    except:
+        _skipped("search streaming is refused on this machine")
+        return
+    assert_equal(holders, 2, "the stream shares the replaced index")
+    assert_equal(pulled, 1, "and pulls its matches")
+
+
 def test_gpu_arenas_live_where_their_residency_says() raises:
     """Memory the host may not read is refused as `DEVICE`; Apple's shared memory reads fine."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
     var library = Library()
+    var streams: List[Int] = [1 << 12]
+    var mismatched = Status.SUCCESS
+    try:
+        _ = Executor.for_vram(library, streams=streams)
+    except error:
+        mismatched = error.status
+    assert_true(mismatched == Status.SHAPE_MISMATCH, "streams beside no named device must be refused")
     var gpu: Executor
     try:
         gpu = Executor.for_vram(library)
@@ -497,6 +580,7 @@ def test_gpu_arenas_live_where_their_residency_says() raises:
     devices.append(GPUDevice())
     _ = library.gpu_devices(devices)
     var empty = DenseIndex.init_vram(library, DenseOptions(2))
+    assert_true(gpu.residency() == Residency.VRAM, "a GPU executor computes in VRAM")
     var device = Arena(gpu, Residency.VRAM)
     var query = [Float32(1), 0]
     var matches = empty.on(gpu).search(RowsView.of(query, 2), 1, device)
@@ -850,7 +934,7 @@ def test_nvme_executors_open_the_named_engine() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    _ = Executor.for_nvme(library, threads=1, nvme_class=NVMeClass.POSIX)
+    _ = Executor.for_nvme(library, threads=1, nvme_class=NVMEClass.POSIX)
     var status = Status.SUCCESS
     try:
         _ = Executor.for_nvme(library, cpu_class_ceiling=CPUClass(11))
@@ -868,7 +952,7 @@ def test_reshards_in_place_and_loads_only_manifests() raises:
     var parts = List[DenseIndex]()
     parts.append(_basis(library))
     var executor = Executor.for_ram(library, threads=2)
-    var recut = dense_reshard_deferred(executor, parts, parts, DenseReshardConfig(ram=RamOptions(), shard_capacity=8))
+    var recut = dense_reshard_deferred(executor, parts, parts, DenseReshardConfig(ram=RAMOptions(), shard_capacity=8))
     _ = recut.wait()
     assert_equal(Int(parts[0].describe().size), 2, "every entry stays")
     var directory = mkdtemp(prefix="usearch-mojo-")
@@ -2087,6 +2171,8 @@ def main() raises:
     suite.test[test_arena_is_reused_and_results_outlive_the_call]()
     suite.test[test_results_read_in_loops_keep_their_memory]()
     suite.test[test_gpu_devices_answer_to_their_names]()
+    suite.test[test_a_receiver_keeps_a_replaced_executor]()
+    suite.test[test_a_replaced_index_outlives_what_was_made_from_it]()
     suite.test[test_gpu_arenas_live_where_their_residency_says]()
     suite.test[test_arena_survives_a_failed_call]()
     suite.test[test_caller_thread_executor_drives_every_verb]()

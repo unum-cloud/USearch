@@ -12,6 +12,7 @@
 package usearch
 
 import (
+	"runtime"
 	"slices"
 	"unsafe"
 )
@@ -484,6 +485,7 @@ func (index *ShapesIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
+	defer runtime.KeepAlive(index)
 	C.usearch_shapes_close(index.handle)
 	return nil
 }
@@ -534,11 +536,11 @@ func ShapesInitVram(options ShapesOptions, devices []int32) (*ShapesIndex, error
 // manifest of a sharded checkpoint or a single .safegraphs monolith.
 func ShapesLoadRam(path string, config *ShapesLoadRamConfig) (*ShapesIndex, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.usearch_shapes_index_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_load_ram_t](&call)
 	*arguments = C.usearch_shapes_load_ram_t{
 		index:             call.result,
@@ -560,11 +562,11 @@ func ShapesLoadRam(path string, config *ShapesLoadRamConfig) (*ShapesIndex, erro
 // placement rules of ShapesLoadRam.
 func ShapesLoadVram(path string, config *ShapesLoadVramConfig) (*ShapesIndex, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.usearch_shapes_index_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_load_vram_t](&call)
 	*arguments = C.usearch_shapes_load_vram_t{
 		index:             call.result,
@@ -586,11 +588,11 @@ func ShapesLoadVram(path string, config *ShapesLoadVramConfig) (*ShapesIndex, er
 // ShapesLoadRam does a path.
 func ShapesLoadRamBuffer(buffer []byte, config *ShapesLoadRamBufferConfig) (*ShapesIndex, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.usearch_shapes_index_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_load_ram_buffer_t](&call)
 	*arguments = C.usearch_shapes_load_ram_buffer_t{
 		index:             call.result,
@@ -611,11 +613,11 @@ func ShapesLoadRamBuffer(buffer []byte, config *ShapesLoadRamBufferConfig) (*Sha
 // ShapesLoadVramBuffer copies a monolith from a buffer into a new, mutable index in device memory.
 func ShapesLoadVramBuffer(buffer []byte, config *ShapesLoadVramBufferConfig) (*ShapesIndex, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.usearch_shapes_index_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_load_vram_buffer_t](&call)
 	*arguments = C.usearch_shapes_load_vram_buffer_t{
 		index:             call.result,
@@ -651,11 +653,11 @@ func ShapesViewRam(path string) (*ShapesIndex, error) {
 // submission rings, as a read-only index.
 func ShapesViewNvme(path string, config *ShapesViewNvmeConfig) (*ShapesIndex, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[C.usearch_shapes_index_t]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_view_nvme_t](&call)
 	*arguments = C.usearch_shapes_view_nvme_t{
 		index:             call.result,
@@ -673,11 +675,11 @@ func ShapesViewNvme(path string, config *ShapesViewNvmeConfig) (*ShapesIndex, er
 // ShapesMetadataRead reads a checkpoint's metric and geometry without loading it.
 func ShapesMetadataRead(path string, config *ShapesMetadataReadConfig) (ShapesMetadata, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[ShapesMetadata]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return ShapesMetadata{}, err
 	}
-	var call callWithResult[ShapesMetadata]
 	arguments := open[C.usearch_shapes_metadata_read_t](&call)
 	*arguments = C.usearch_shapes_metadata_read_t{
 		executor: executor,
@@ -692,11 +694,11 @@ func ShapesMetadataRead(path string, config *ShapesMetadataReadConfig) (ShapesMe
 // ShapesMetadataReadBuffer reads the metric and geometry out of a serialized monolith buffer.
 func ShapesMetadataReadBuffer(buffer []byte, config *ShapesMetadataReadBufferConfig) (ShapesMetadata, error) {
 	options := configOf(config)
-	executor, err := options.Executor.lower()
+	var call callWithResult[ShapesMetadata]
+	executor, err := options.Executor.lower(&call.kept)
 	if err != nil {
 		return ShapesMetadata{}, err
 	}
-	var call callWithResult[ShapesMetadata]
 	arguments := open[C.usearch_shapes_metadata_read_buffer_t](&call)
 	*arguments = C.usearch_shapes_metadata_read_buffer_t{
 		executor: executor,
@@ -758,7 +760,7 @@ func (on ShapesIndexOn) Reserve(entries, points uint) error {
 // Reserve submits ShapesIndexOn.Reserve.
 func (on ShapesIndexDeferredOn) Reserve(entries, points uint) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.held(nil), on.reserve(&deferred.call, C.usearch_completion_deferred_k, entries, points))
+	return submitted(deferred, on.reserve(&deferred.call, C.usearch_completion_deferred_k, entries, points))
 }
 
 // Clear erases all entries, keeping the reserved capacity. No other verb may overlap it on the
@@ -772,7 +774,7 @@ func (on ShapesIndexOn) Clear() error {
 // Clear submits ShapesIndexOn.Clear.
 func (on ShapesIndexDeferredOn) Clear() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.held(nil), on.clear(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.clear(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Describe reports the frozen metadata and the current counters in one call.
@@ -784,7 +786,7 @@ func (on ShapesIndexOn) Describe() (ShapesIndexDescription, error) {
 // Describe submits ShapesIndexOn.Describe.
 func (on ShapesIndexDeferredOn) Describe() (*Deferred[ShapesIndexDescription], error) {
 	deferred := new(Deferred[ShapesIndexDescription])
-	return submitted(deferred, on.held(nil), on.describe(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.describe(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Count reports how many entries are stored under a key, with the extent of their points.
@@ -796,7 +798,7 @@ func (on ShapesIndexOn) Count(key Key) (ShapesKeyStats, error) {
 // Count submits ShapesIndexOn.Count.
 func (on ShapesIndexDeferredOn) Count(key Key) (*Deferred[ShapesKeyStats], error) {
 	deferred := new(Deferred[ShapesKeyStats])
-	return submitted(deferred, on.held(nil), on.count(&deferred.call, C.usearch_completion_deferred_k, key))
+	return submitted(deferred, on.count(&deferred.call, C.usearch_completion_deferred_k, key))
 }
 
 // Contains reports whether the index holds at least one entry under a key, as a nonzero Count.
@@ -818,7 +820,7 @@ func (on ShapesIndexOn) Get(key Key, outputsScalar Scalar, arena *Arena) (TapeVi
 // Get submits ShapesIndexOn.Get.
 func (on ShapesIndexDeferredOn) Get(key Key, outputsScalar Scalar, arena *Arena) (*Deferred[TapeView], error) {
 	deferred := new(Deferred[TapeView])
-	return submitted(deferred, on.held(arena), on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsScalar, arena))
+	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsScalar, arena))
 }
 
 // Insert adds a tape of shapes under their keys - the native batch operation, where a single
@@ -834,7 +836,7 @@ func (on ShapesIndexOn) Insert(keys []Key, shapes Tape, config *ShapesInsertConf
 func (on ShapesIndexDeferredOn) Insert(keys []Key, shapes Tape, config *ShapesInsertConfig) (*Deferred[struct{}],
 	error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.held(nil), on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, shapes, config))
+	return submitted(deferred, on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, shapes, config))
 }
 
 // Refine re-selects the neighbors of every stored entry against the finished graph, as the dense
@@ -847,7 +849,7 @@ func (on ShapesIndexOn) Refine(config *ShapesRefineConfig) (RefineReport, error)
 // Refine submits ShapesIndexOn.Refine.
 func (on ShapesIndexDeferredOn) Refine(config *ShapesRefineConfig) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.held(nil), on.refine(&deferred.call, C.usearch_completion_deferred_k, config))
+	return submitted(deferred, on.refine(&deferred.call, C.usearch_completion_deferred_k, config))
 }
 
 // Health measures how much of the graph a search reaches from the root. Read-only.
@@ -859,7 +861,7 @@ func (on ShapesIndexOn) Health() (Reachability, error) {
 // Health submits ShapesIndexOn.Health.
 func (on ShapesIndexDeferredOn) Health() (*Deferred[Reachability], error) {
 	deferred := new(Deferred[Reachability])
-	return submitted(deferred, on.held(nil), on.health(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.health(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Search resolves a tape of queries into up to wanted nearest matches apiece, written into arena,
@@ -874,7 +876,7 @@ func (on ShapesIndexOn) Search(queries Tape, wanted uint, arena *Arena, config *
 func (on ShapesIndexDeferredOn) Search(queries Tape, wanted uint, arena *Arena,
 	config *ShapesSearchConfig) (*Deferred[MatchesView], error) {
 	deferred := new(Deferred[MatchesView])
-	return submitted(deferred, on.held(arena), on.search(&deferred.call, C.usearch_completion_deferred_k, queries, wanted, arena,
+	return submitted(deferred, on.search(&deferred.call, C.usearch_completion_deferred_k, queries, wanted, arena,
 		config))
 }
 
@@ -891,7 +893,7 @@ func (on ShapesIndexOn) Reshard(sources, targets []*ShapesIndex, config *ShapesR
 func (on ShapesIndexDeferredOn) Reshard(sources, targets []*ShapesIndex,
 	config *ShapesReshardConfig) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.held(nil), on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
+	return submitted(deferred, on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
 }
 
 // RefinePlanFinish closes a live refine plan and reports what the whole plan did to the graph.
@@ -905,7 +907,7 @@ func (on ShapesIndexOn) RefinePlanFinish(plan *ShapesRefinePlan) (RefineReport, 
 // RefinePlanFinish submits ShapesIndexOn.RefinePlanFinish.
 func (on ShapesIndexDeferredOn) RefinePlanFinish(plan *ShapesRefinePlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.held(nil), on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
+	return submitted(deferred, on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
 }
 
 // ReshardPlanFinish closes a live reshard plan on this receiver's executor and reports what the
@@ -918,7 +920,7 @@ func (on ShapesIndexOn) ReshardPlanFinish(plan *ShapesReshardPlan) (RefineReport
 // ReshardPlanFinish submits ShapesIndexOn.ReshardPlanFinish.
 func (on ShapesIndexDeferredOn) ReshardPlanFinish(plan *ShapesReshardPlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.held(nil), on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
+	return submitted(deferred, on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
 }
 
 // Sample draws up to wanted keys around the config's Focus, or across the whole index, each
@@ -932,7 +934,7 @@ func (on ShapesIndexOn) Sample(wanted uint, arena *Arena, config *ShapesSampleCo
 func (on ShapesIndexDeferredOn) Sample(wanted uint, arena *Arena, config *ShapesSampleConfig) (*Deferred[DenseDraws],
 	error) {
 	deferred := new(Deferred[DenseDraws])
-	return submitted(deferred, on.held(arena), on.sample(&deferred.call, C.usearch_completion_deferred_k, wanted, arena, config))
+	return submitted(deferred, on.sample(&deferred.call, C.usearch_completion_deferred_k, wanted, arena, config))
 }
 
 // Save writes the index under a path, in the layout its extension picks - one .safegraphs
@@ -946,7 +948,7 @@ func (on ShapesIndexOn) Save(path string, config *ShapesSaveConfig) error {
 // Save submits ShapesIndexOn.Save.
 func (on ShapesIndexDeferredOn) Save(path string, config *ShapesSaveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.held(nil), on.save(&deferred.call, C.usearch_completion_deferred_k, path, config))
+	return submitted(deferred, on.save(&deferred.call, C.usearch_completion_deferred_k, path, config))
 }
 
 // SaveBuffer serializes the index as one monolith into arena.
@@ -958,7 +960,7 @@ func (on ShapesIndexOn) SaveBuffer(arena *Arena, config *ShapesSaveBufferConfig)
 // SaveBuffer submits ShapesIndexOn.SaveBuffer.
 func (on ShapesIndexDeferredOn) SaveBuffer(arena *Arena, config *ShapesSaveBufferConfig) (*Deferred[Monolith], error) {
 	deferred := new(Deferred[Monolith])
-	return submitted(deferred, on.held(arena), on.saveBuffer(&deferred.call, C.usearch_completion_deferred_k, arena, config))
+	return submitted(deferred, on.saveBuffer(&deferred.call, C.usearch_completion_deferred_k, arena, config))
 }
 
 // endregion: Receivers
@@ -967,7 +969,7 @@ func (on ShapesIndexDeferredOn) SaveBuffer(arena *Arena, config *ShapesSaveBuffe
 
 func (receiver shapesReceiver) reserve(call *callWithResult[struct{}], completion C.usearch_completion_t, entries,
 	points uint) error {
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -985,7 +987,7 @@ func (receiver shapesReceiver) reserve(call *callWithResult[struct{}], completio
 }
 
 func (receiver shapesReceiver) clear(call *callWithResult[struct{}], completion C.usearch_completion_t) error {
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1001,7 +1003,7 @@ func (receiver shapesReceiver) clear(call *callWithResult[struct{}], completion 
 }
 
 func (receiver shapesReceiver) describe(call *callWithResult[ShapesIndexDescription], completion C.usearch_completion_t) error {
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1018,7 +1020,7 @@ func (receiver shapesReceiver) describe(call *callWithResult[ShapesIndexDescript
 }
 
 func (receiver shapesReceiver) count(call *callWithResult[ShapesKeyStats], completion C.usearch_completion_t, key Key) error {
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1037,7 +1039,7 @@ func (receiver shapesReceiver) count(call *callWithResult[ShapesKeyStats], compl
 
 func (receiver shapesReceiver) get(call *callWithResult[TapeView], completion C.usearch_completion_t, key Key,
 	outputsScalar Scalar, arena *Arena) error {
-	index, executor, outputs, err := receiver.lowerInto(arena)
+	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -1062,7 +1064,7 @@ func (receiver shapesReceiver) get(call *callWithResult[TapeView], completion C.
 func (receiver shapesReceiver) insert(call *callWithResult[struct{}], completion C.usearch_completion_t, keys []Key, shapes Tape,
 	config *ShapesInsertConfig) error {
 	options := configOf(config)
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1090,7 +1092,7 @@ func (receiver shapesReceiver) insert(call *callWithResult[struct{}], completion
 func (receiver shapesReceiver) refine(call *callWithResult[RefineReport], completion C.usearch_completion_t,
 	config *ShapesRefineConfig) error {
 	options := configOf(config)
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1121,7 +1123,7 @@ func (receiver shapesReceiver) refine(call *callWithResult[RefineReport], comple
 
 func (receiver shapesReceiver) refinePlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
 	plan *ShapesRefinePlan) error {
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1143,7 +1145,7 @@ func (receiver shapesReceiver) refinePlanFinish(call *callWithResult[RefineRepor
 }
 
 func (receiver shapesReceiver) health(call *callWithResult[Reachability], completion C.usearch_completion_t) error {
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1162,7 +1164,7 @@ func (receiver shapesReceiver) health(call *callWithResult[Reachability], comple
 func (receiver shapesReceiver) search(call *callWithResult[MatchesView], completion C.usearch_completion_t, queries Tape,
 	wanted uint, arena *Arena, config *ShapesSearchConfig) error {
 	options := configOf(config)
-	index, executor, outputs, err := receiver.lowerInto(arena)
+	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -1193,11 +1195,10 @@ func (receiver shapesReceiver) reshard(call *callWithResult[RefineReport], compl
 	targets []*ShapesIndex, config *ShapesReshardConfig) error {
 	options := configOf(config)
 	// A reshard names its handles in its lists, so the receiver passes only its executor.
-	executor, err := receiver.executor.lower()
+	executor, err := receiver.executor.lower(&call.kept)
 	if err != nil {
 		return err
 	}
-	sourceHandles, targetHandles := shapesHandles(sources), shapesHandles(targets)
 	plan, err := options.Plan.lower(func(handle C.usearch_shapes_reshard_plan_t) { C.usearch_shapes_reshard_plan_free(handle) },
 		slices.Clone(sources), slices.Clone(targets), receiver.executor)
 	if err != nil {
@@ -1205,10 +1206,10 @@ func (receiver shapesReceiver) reshard(call *callWithResult[RefineReport], compl
 	}
 	arguments := open[C.usearch_shapes_reshard_t](call)
 	*arguments = C.usearch_shapes_reshard_t{
-		sources_count: C.size_t(len(sourceHandles)),
-		sources:       (*C.usearch_shapes_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(sourceHandles)), len(sourceHandles))),
-		targets_count: C.size_t(len(targetHandles)),
-		targets:       (*C.usearch_shapes_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(targetHandles)), len(targetHandles))),
+		sources_count: C.size_t(len(sources)),
+		sources:       call.shapesHandles(sources),
+		targets_count: C.size_t(len(targets)),
+		targets:       call.shapesHandles(targets),
 		executor:      executor,
 		outcome:       call.outcome(),
 		completion:    completion,
@@ -1227,19 +1228,19 @@ func (receiver shapesReceiver) reshard(call *callWithResult[RefineReport], compl
 	return nil
 }
 
-// shapesHandles lists the handles of indexes.
-func shapesHandles(indexes []*ShapesIndex) []C.usearch_shapes_index_t {
+// shapesHandles lists the handles of indexes, keeping every index until the call settles.
+func (call *call) shapesHandles(indexes []*ShapesIndex) *C.usearch_shapes_index_t {
 	handles := make([]C.usearch_shapes_index_t, len(indexes))
 	for position, index := range indexes {
-		handles[position] = index.handle
+		handles[position] = (*ShapesIndex)(call.pin(unsafe.Pointer(index))).handle
 	}
-	return handles
+	return (*C.usearch_shapes_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(handles)), len(handles)))
 }
 
 func (receiver shapesReceiver) reshardPlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
 	plan *ShapesReshardPlan) error {
 	// A reshard names its handles in its lists, so the receiver passes only its executor.
-	executor, err := receiver.executor.lower()
+	executor, err := receiver.executor.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1262,7 +1263,7 @@ func (receiver shapesReceiver) reshardPlanFinish(call *callWithResult[RefineRepo
 func (receiver shapesReceiver) sample(call *callWithResult[DenseDraws], completion C.usearch_completion_t, wanted uint,
 	arena *Arena, config *ShapesSampleConfig) error {
 	options := configOf(config)
-	index, executor, outputs, err := receiver.lowerInto(arena)
+	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -1301,7 +1302,7 @@ func (receiver shapesReceiver) sample(call *callWithResult[DenseDraws], completi
 func (receiver shapesReceiver) save(call *callWithResult[struct{}], completion C.usearch_completion_t, path string,
 	config *ShapesSaveConfig) error {
 	options := configOf(config)
-	index, executor, err := receiver.lower()
+	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
 		return err
 	}
@@ -1321,7 +1322,7 @@ func (receiver shapesReceiver) save(call *callWithResult[struct{}], completion C
 func (receiver shapesReceiver) saveBuffer(call *callWithResult[Monolith], completion C.usearch_completion_t, arena *Arena,
 	config *ShapesSaveBufferConfig) error {
 	options := configOf(config)
-	index, executor, outputs, err := receiver.lowerInto(arena)
+	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}
@@ -1371,11 +1372,11 @@ func (on ShapesCursorOn) On(executor *Executor) ShapesCursorOn {
 // with them, the start keys' own entries first in order, then the entries those link to
 // breadth-first, each once.
 func (index *ShapesIndex) Cursor(starts ...Key) (*ShapesCursor, error) {
-	handle, _, err := index.lower()
+	var call callWithResult[C.usearch_shapes_cursor_t]
+	handle, _, err := index.lower(&call.kept)
 	if err != nil {
 		return nil, err
 	}
-	var call callWithResult[C.usearch_shapes_cursor_t]
 	arguments := open[C.usearch_shapes_cursor_init_t](&call)
 	*arguments = C.usearch_shapes_cursor_init_t{
 		index:        handle,
@@ -1410,7 +1411,7 @@ func (on ShapesCursorOn) NextLinks(wanted uint, arena *Arena) (DenseBatch, error
 
 // next pulls a batch, exporting each entry's links into the slot links picks, if any.
 func (on ShapesCursorOn) next(call *callWithResult[DenseBatch], wanted uint, arena *Arena, links batchLinks) error {
-	cursor, index, executor, outputs, err := on.lowerInto(arena)
+	cursor, index, executor, outputs, err := on.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
 	}

@@ -43,7 +43,7 @@ func TestQuickstart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	executor, err := usearch.ExecutorForRam(nil, usearch.CPUClassUnknown, 0, 0)
+	executor, err := usearch.ExecutorForRam(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func ExampleDenseIndexOn_Deferred() {
 		log.Fatal(err)
 	}
 	defer index.Close()
-	executor, err := usearch.ExecutorForRam(nil, usearch.CPUClassUnknown, 0, 0)
+	executor, err := usearch.ExecutorForRam(nil)
 	if err != nil {
 		log.Fatal(err)
 	}

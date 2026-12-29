@@ -53,12 +53,13 @@
  *  Input bytes the structure points to stay allocated and unchanged, and output storage stays
  *  allocated and is read only after the final outcome is acquired, until the call is final.
  *
- *  A call lets go of its arena and of the handles it names, then of its executor, and only then
- *  stores the message and the final status with release ordering. A caller that reads the status
+ *  A call lets go of its arena, then of its executor, then stores the message and the final status
+ *  with release ordering, and lets go of the handles it names last. A caller that reads the status
  *  final with acquire ordering may reuse the arena, submit the next call or free any handle at
- *  once. Waits, drains and frees only wait: the pool or a stream's callback finishes every call.
- *  A free waits for the calls naming its handle, so one issued from a callback of such a call waits
- *  on itself. A call stops early only when its progress handler returns @c usearch_cancel_k.
+ *  once, as a free waits for the calls still naming it. Waits, drains and frees only wait: the pool
+ *  or a stream's callback finishes every call. A free issued from a callback of a call naming its
+ *  handle waits on itself. A call stops early only when its progress handler returns
+ *  @c usearch_cancel_k.
  *
  *  One thread keeps several executors busy by giving each a deferred call and polling the statuses:
  *
@@ -378,7 +379,9 @@ typedef enum usearch_status_t {
     /** A file could not be opened, read, written, or parsed. */
     usearch_status_io_k = 7,
 
-    /** A device could not be selected, or its memory could not be claimed. */
+    /** A device could not be selected, or its memory could not be claimed, or it failed the work.
+     *  A failed device may still use the buffers its call was given, so neither free nor reuse them
+     *  until @ref usearch_executor_drain succeeds. */
     usearch_status_device_k = 8,
 
     /** A caller-supplied representation could not be decoded - a malformed key, a truncated
@@ -1704,10 +1707,10 @@ USEARCH_EXPORT void usearch_executor_accepts(usearch_executor_accepts_t* argumen
  *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
  *      small shell; @c NULL and a second close do nothing.
  *
- *  Waits until no call holds the executor and its devices finished their work, then joins its
- *  threads and releases its devices, streams, NVMe queues and scratch at once, or, while an arena
- *  made with it is alive, once the last such arena is freed. Never call it from a callback of a
- *  call it holds. Close exists for languages that share references, where the last owner is
+ *  Waits until the outcome of every call on the executor is final and its devices finished, then
+ *  joins its threads and releases its devices, streams, NVMe queues and scratch at once, or, while
+ *  an arena made with it is alive, once the last such arena is freed. Never call it from a callback
+ *  of a call it holds. Close exists for languages that share references, where the last owner is
  *  unknown; C, C++ and Rust may call @ref usearch_executor_free alone.
  */
 USEARCH_EXPORT void usearch_executor_close(usearch_executor_t executor);
@@ -1791,25 +1794,26 @@ USEARCH_EXPORT void usearch_arena_init(usearch_arena_init_t* arguments);
  *
  *  Does the work of @ref usearch_arena_close first unless a close ran, then deletes the shell; it
  *  waits out every executor call naming the handle, so never call it from their callbacks.
- *  Close every export of its outputs with @ref usearch_arena_export_close first, and free a GPU
- *  arena once the caller's own device work on its outputs has finished, keeping the rule
- *  @ref usearch_arena_t notes.
+ *  Never refusing, it frees outputs an open export reads, so close every export of them with @ref
+ *  usearch_arena_export_close first, and free a GPU arena once the caller's own device work on its
+ *  outputs has finished, keeping the rule @ref usearch_arena_t notes.
  */
 USEARCH_EXPORT void usearch_arena_free(usearch_arena_t arena);
 
 /**
  *  @brief Closes @p arena: every later call naming it answers @c usearch_status_uninitialized_k,
  *      and its host and device memory is released, leaving a small shell its free deletes; @c NULL
- *      and a second close do nothing.
+ *      and a second close do nothing, and no close returns while another still releases memory.
  *
- *  Waits out every executor call naming the handle; never call it from a callback of a call naming
- *  it. Close every export of its outputs first, as for @ref usearch_arena_free, which an arena
- *  still needs after its close, and which may follow its executor's close.
+ *  Waits out every call naming the handle; never call it from a callback of a call naming it. An
+ *  arena still needs @ref usearch_arena_free after its close, which may come after its executor's.
  *
  *  @par Statuses:
- *  - @c usearch_status_device_k Memory of the arena could not be freed: the driver refused its
- *    device, or failed the wait for a copy that may still write a page-locked chunk. The arena is
- *    closed all the same.
+ *  - @c usearch_status_contended_k An export of its outputs is open. The arena stays open, its
+ *    outputs and later calls on it untouched, so close it again once the export closed.
+ *  - @c usearch_status_device_k Memory of the arena could not be freed, even an older block a
+ *    successful call outgrew: the driver refused its device, or failed the wait for a copy that may
+ *    still write a page-locked chunk. The arena is closed all the same.
  */
 USEARCH_EXPORT usearch_status_t usearch_arena_close(usearch_arena_t arena);
 
@@ -1817,12 +1821,12 @@ USEARCH_EXPORT usearch_status_t usearch_arena_close(usearch_arena_t arena);
  *  @brief Counts one more live export of the outputs @p arena holds now, which a binding opens when
  *      it hands a view of them to a consumer, so no call rewinds them.
  *
- *  While any export is open, every call naming the arena answers @c usearch_status_contended_k
- *  before it claims its executor. Close each export once, from the view's deleter or release
+ *  While any export is open, every call naming the arena and its close answer
+ *  @c usearch_status_contended_k. Close each export once, from the view's deleter or release
  *  callback, and before @ref usearch_arena_free.
  *
  *  @par Statuses:
- *  - @c usearch_status_contended_k A call holds the arena.
+ *  - @c usearch_status_contended_k A call or a close holds the arena.
  *  - @c usearch_status_uninitialized_k A @c NULL or closed arena.
  *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX exports.
  */
@@ -1840,6 +1844,11 @@ USEARCH_EXPORT uint64_t usearch_arena_generation(usearch_arena_t arena);
 /** The residency @p arena was made with, which neither a call holding it nor its close changes, or
  *  @c usearch_residency_unknown_k for @c NULL. */
 USEARCH_EXPORT usearch_residency_t usearch_arena_residency(usearch_arena_t arena);
+
+/** Where the calls of @p executor compute: @c usearch_residency_vram_k when it drives GPUs, or
+ *  @c usearch_residency_ram_k for a RAM or an NVMe executor and for @c NULL, the calling thread.
+ *  Fixed at creation, so it also answers while a call holds the executor and once it is closed. */
+USEARCH_EXPORT usearch_residency_t usearch_executor_residency(usearch_executor_t executor);
 
 /** Where an export of @p arena 's outputs says they are: Arrow's device type and the vendor's
  *  ordinal, with -1 for plain host pages and Apple's RAM. The host reads every type but
@@ -2000,22 +2009,6 @@ USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void);
  *      no class this build compiled, as a monoversioned build on an older CPU.
  */
 USEARCH_EXPORT char const* usearch_capabilities_available(void);
-
-/** The address @p bytes past @p address , the one step by bytes in C, C++ and GPU kernels. */
-#if defined(__CUDACC__) || defined(__HIP__)
-__host__ __device__
-#endif
-    static inline void* usearch_advance_bytes_(void* address, size_t bytes) {
-    return (usearch_byte_t*)address + bytes;
-}
-
-/** The same as @c usearch_advance_bytes_ over memory the caller only reads. */
-#if defined(__CUDACC__) || defined(__HIP__)
-__host__ __device__
-#endif
-    static inline void const* usearch_advance_bytes_const_(void const* address, size_t bytes) {
-    return (usearch_byte_t const*)address + bytes;
-}
 
 #ifdef __cplusplus
 }

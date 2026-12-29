@@ -83,18 +83,18 @@ from .types import (
     Matches,
     Monolith,
     Mood,
-    NVMeClass,
-    NvmeOptions,
+    NVMEClass,
+    NVMEOptions,
     PredicateArguments,
     PredicateCost,
     ProgressArguments,
-    RamOptions,
+    RAMOptions,
     Residency,
     RowsView,
     ScalarKind,
     Status,
     Traversal,
-    VramOptions,
+    VRAMOptions,
 )
 
 # dense

@@ -21,6 +21,7 @@ extern fn usearch_executor_for_vram(arguments: *usearch_executor_for_vram_t) voi
 extern fn usearch_gpu_devices(arguments: *usearch_gpu_devices_t) void;
 extern fn usearch_executor_drain(arguments: *usearch_executor_drain_t) void;
 extern fn usearch_executor_free(executor: ?*anyopaque) void;
+extern fn usearch_executor_residency(executor: ?*anyopaque) Residency;
 extern fn usearch_arena_init(arguments: *usearch_arena_init_t) void;
 extern fn usearch_arena_free(arena: ?*anyopaque) void;
 extern fn usearch_arena_export_open(arena: ?*anyopaque) Status;
@@ -558,11 +559,13 @@ pub const ArenaWrite = struct {
         return .{ .handle = handle, .generation = usearch_arena_generation(handle) + 1 };
     }
 
-    /// Holds an export of the arena, so no call takes it until `close`, and answers
-    /// `Error.Contended` when a later call took it since the result was written, or one holds it.
+    /// Holds an export of the arena, so no call takes it until `close`, and answers the error the
+    /// engine refused it with, or `Error.Contended` when a later call took it since the result was
+    /// written.
     pub fn open(self: ArenaWrite) Error!void {
         if (self.handle == null) return;
-        if (usearch_arena_export_open(self.handle) != .success) return Error.Contended;
+        const opened = usearch_arena_export_open(self.handle);
+        if (opened != .success) return refuse(opened);
         if (usearch_arena_generation(self.handle) != self.generation) {
             usearch_arena_export_close(self.handle);
             return Error.Contended;
@@ -986,9 +989,6 @@ pub const Executor = struct {
     /// The opaque `usearch_executor_t` the ABI hands back.
     handle: ?*anyopaque,
 
-    /// Whether it drives GPUs, so that its arenas serve its calls alone.
-    drives_gpus: bool = false,
-
     /// Creates an executor of host threads for RAM-resident indexes across the domains local to
     /// `memory_domains`, which should be the very slice the indexes were placed with.
     ///
@@ -1044,9 +1044,7 @@ pub const Executor = struct {
             .scratch_limit = config.scratch_limit,
         };
         usearch_executor_for_vram(&arguments);
-        var executor = try adopt(handle, outcome, config.diagnostics);
-        executor.drives_gpus = true;
-        return executor;
+        return adopt(handle, outcome, config.diagnostics);
     }
 
     fn adopt(handle: ?*anyopaque, outcome: Outcome, diagnostics: ?*Outcome) Error!Executor {
@@ -1066,11 +1064,17 @@ pub const Executor = struct {
     }
 
     /// Waits out the call holding it, releases the scratch and the streams it owns, and frees the
-    /// executor, which is invalid afterwards. Every arena made with it must be deinitialized first.
-    /// Calls `usearch_executor_free`.
+    /// executor, whose second `deinit` does nothing. Every arena made with it must be deinitialized
+    /// first. Calls `usearch_executor_free`.
     pub fn deinit(self: *Executor) void {
         usearch_executor_free(self.handle);
-        self.* = undefined;
+        self.handle = null;
+    }
+
+    /// Where its calls compute: `.vram` when it drives GPUs, whose arenas serve only its own calls,
+    /// else `.ram`. Calls `usearch_executor_residency`.
+    pub fn residency(self: Executor) Residency {
+        return usearch_executor_residency(self.handle);
     }
 };
 
@@ -1115,7 +1119,7 @@ pub const Arena = struct {
         var device_id: i64 = undefined;
         usearch_arena_export_device(arena.handle, &device_type, &device_id);
         if (!hostReads(device_type)) return Error.Device;
-        if (executor) |chosen| if (chosen.drives_gpus) {
+        if (executor) |chosen| if (chosen.residency() == .vram) {
             arena.vram_executor = chosen.handle;
         };
         return arena;
@@ -1311,6 +1315,7 @@ test "a GPU executor's outputs read back from page-locked memory" {
     var arena = try Arena.init(executor, .ram);
     defer arena.deinit();
     try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
+    try std.testing.expectEqual(Residency.vram, executor.residency());
     var other = try Executor.forVram(.{ .devices = &.{0} });
     defer other.deinit();
     try std.testing.expect(arena.serves(executor.handle) and !arena.serves(other.handle));
