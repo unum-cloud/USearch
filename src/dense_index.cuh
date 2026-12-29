@@ -1088,8 +1088,8 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
             if (!hints_of_view(arguments.hints, count, residency, hints, outcome) ||
                 !accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome))
                 return;
-            usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                              residency, {arguments.queries.data}, outcome);
+            usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor, residency,
+                                                               {arguments.queries.data}, outcome);
             if (!arena) return;
             if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
             if (!wanted || !punned.verbs.size(punned.index)) {
@@ -1141,8 +1141,8 @@ inline static prepared_call_t serve_dense_get(usearch_dense_get_t& arguments) no
             std::size_t const dimensions = punned.verbs.geometry(punned.index).dimensions;
             nk_dtype_t const target_dtype = rows_dtype_of(scalar, dimensions, outcome);
             if (target_dtype == nk_dtype_unknown_k) return;
-            usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                              punned.verbs.residency(punned.index, 0), {}, outcome);
+            usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor,
+                                                               punned.verbs.residency(punned.index, 0), {}, outcome);
             if (!arena) return;
             typename punned_dense_index<residency_>::executor_t call_executor;
             typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
@@ -1248,8 +1248,8 @@ inline static prepared_call_t serve_dense_cursor_next(usearch_dense_cursor_next_
         *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
             using key_t = typename dense_verbs<residency_>::key_t;
             static_assert(sizeof(key_t) == sizeof(usearch_key_t), "Keys land in the arena as the walk reads them");
-            usearch_arena_handle_t* const arena = claim_arena(
-                arguments.arena, arguments.outcome, arguments.executor,
+            usearch_arena_handle_t* const arena = rewind_arena(
+                arguments.arena, arguments.executor,
                 staging_residency(arguments.arena, punned.verbs.residency(punned.index, 0)), {}, outcome);
             if (!arena) return;
             if (!wanted) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
@@ -1340,8 +1340,8 @@ inline static prepared_call_t serve_dense_sample(usearch_dense_sample_t& argumen
             if (!executor) return;
             // The draws land on the arena's host pages wherever it lives; a device index
             // refuses them below.
-            usearch_arena_handle_t* const arena = claim_arena(
-                arguments.arena, arguments.outcome, arguments.executor, punned.verbs.residency(punned.index, 0),
+            usearch_arena_handle_t* const arena = rewind_arena(
+                arguments.arena, arguments.executor, punned.verbs.residency(punned.index, 0),
                 {arguments.shown.data, arguments.shown_coordinates.data, arguments.focus.data}, outcome);
             if (!arena) return;
             auto const [inputs, view_status] = view_sample<key_t>(arguments, arena->memory);
@@ -1383,8 +1383,8 @@ inline static prepared_call_t serve_dense_multiply(usearch_dense_multiply_t& arg
                 return propagate_error(usearch_status_config_mismatch_k, outcome,
                                        "A product is a dot, so the kind must be inner product"),
                        void();
-            usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                              residency, {arguments.left.data}, outcome);
+            usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor, residency,
+                                                               {arguments.left.data}, outcome);
             if (!arena) return;
             if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
             // The scored counts stay on the host, where the written and required totals sum.
@@ -1451,8 +1451,8 @@ inline static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& argumen
             return propagate_error(usearch_status_config_mismatch_k, outcome,
                                    "Late interaction sums maxima over logits, so the kind must be inner product"),
                    void();
-        usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                          residency, {arguments.queries.data}, outcome);
+        usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor, residency,
+                                                           {arguments.queries.data}, outcome);
         if (!arena) return;
         if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
         // Uniform queries become offsets in the arena, so every residency reads one layout.
@@ -1601,23 +1601,23 @@ inline static prepared_call_t serve_dense_save_buffer(usearch_dense_save_buffer_
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     if (rejects_index(arguments.index, outcome)) return prepared;
-    visit_punned(
-        *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-            usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                              punned.verbs.residency(punned.index, 0), {}, outcome);
-            if (!arena) return;
-            typename punned_dense_index<residency_>::executor_t call_executor;
-            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                punned, arguments.executor, call_executor, outcome);
-            if (!executor) return;
-            progress_ticks_t ticks {arguments.progress, punned.verbs.shards_count(punned.index)};
-            save_into_arena(
-                *arena, punned.verbs.storage_requirements(punned.index),
-                [&](util::bytes_span_t checkpoint) noexcept {
-                    return punned.verbs.save_buffer(punned.index, checkpoint, *executor, ticks);
-                },
-                *arguments.monolith, outcome);
-        });
+    visit_punned(*arguments.index,
+                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+                     usearch_arena_handle_t* const arena = rewind_arena(
+                         arguments.arena, arguments.executor, punned.verbs.residency(punned.index, 0), {}, outcome);
+                     if (!arena) return;
+                     typename punned_dense_index<residency_>::executor_t call_executor;
+                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                         punned, arguments.executor, call_executor, outcome);
+                     if (!executor) return;
+                     progress_ticks_t ticks {arguments.progress, punned.verbs.shards_count(punned.index)};
+                     save_into_arena(
+                         *arena, punned.verbs.storage_requirements(punned.index),
+                         [&](util::bytes_span_t checkpoint) noexcept {
+                             return punned.verbs.save_buffer(punned.index, checkpoint, *executor, ticks);
+                         },
+                         *arguments.monolith, outcome);
+                 });
     return prepared;
 }
 

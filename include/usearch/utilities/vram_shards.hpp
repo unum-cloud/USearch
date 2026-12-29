@@ -218,15 +218,27 @@ struct vram_shard_fanout {
      *  sleeps on it, an acquire on the host, before reading any output or counter. The staging is
      *  a DMA target until that wait returns, so nothing returns before it, and a staging carve is
      *  reused only by a later window or call, both submitted after this wait.
+     *
+     *  That wait cannot see another device fail, so each shard on another stream is then asked how
+     *  it ended. Once one failed, every paired stream's scratch is given up, and the caller must
+     *  neither reuse nor free the outputs the shards wrote.
+     *
+     *  @par Statuses:
+     *  - @c device_k A device failed the submitted work, ahead of any refusal to submit.
      */
     expected<search_result_t> await_submitted(submitted_shards_t const& submission) noexcept {
         status_t awaited = status_code_t::success_k;
-        if (succeeded(submission.followed)) awaited = traversals_[0]->wait();
+        if (succeeded(submission.followed)) {
+            awaited = traversals_[0]->wait();
+            for (std::size_t shard = 1; shard < submission.shards; ++shard)
+                if (status_t const ended = ended_(shard); succeeded(awaited)) awaited = ended;
+        }
         else
             for (std::size_t shard = 0; shard != submission.shards; ++shard)
                 if (status_t const drained = traversals_[shard]->wait(); succeeded(awaited)) awaited = drained;
-        status_t status = submission.submitted;
-        if (succeeded(status)) status = succeeded(submission.followed) ? awaited : submission.followed;
+        if (failed(awaited)) abandon_written_();
+        status_t status = failed(awaited) ? awaited : submission.submitted;
+        if (succeeded(status)) status = submission.followed;
 
         search_result_t merged;
         if (succeeded(awaited))
@@ -300,12 +312,11 @@ struct vram_shard_fanout {
         };
         auto shard_ids = [&](std::size_t shard) noexcept { return reinterpret_cast<node_id_t*>(staged(shard)); };
         auto shard_scores = [&](std::size_t shard) noexcept {
-            return static_cast<shard_score_t*>(usearch_advance_bytes_(staged(shard), shard_entries * sizeof(u64_t)));
+            return advance_bytes<shard_score_t>(staged(shard), shard_entries * sizeof(u64_t));
         };
         auto shard_counts = [&](std::size_t shard) noexcept {
-            return std::span<std::size_t>(
-                static_cast<std::size_t*>(usearch_advance_bytes_(staged(shard), 2 * shard_entries * sizeof(u64_t))),
-                queries_count);
+            return std::span<std::size_t>(advance_bytes<std::size_t>(staged(shard), 2 * shard_entries * sizeof(u64_t)),
+                                          queries_count);
         };
         auto submit_shard = [&](std::size_t shard, traversal_context_t& traversal,
                                 std::size_t visible) noexcept -> status_t {
@@ -365,6 +376,26 @@ struct vram_shard_fanout {
             if (failed(submitted)) return {shard + 1, submitted};
         }
         return {shards, status_code_t::success_k};
+    }
+
+    /** How shard @p shard 's submission ended, slept on only where the first shard's stream
+     *  finished ahead of it; one on that stream was awaited with it. */
+    status_t ended_(std::size_t shard) noexcept {
+        if (&stream_of_(shard) == &lead()) return status_code_t::success_k;
+        status_t const polled = traversals_[shard]->finished();
+        return polled == status_code_t::deferred_k ? traversals_[shard]->wait() : polled;
+    }
+
+    /** Gives up what a failed device may still write, which the next window or call would reuse:
+     *  the staging on one stream, whose order covers the rest, or every paired stream's scratch,
+     *  as each shard writes the first one's. The contexts stay readable, as nothing frees them. */
+    void abandon_written_() noexcept {
+        bool one_stream = true;
+        for (std::size_t shard = 1; shard < traversals_.size(); ++shard)
+            one_stream = one_stream && &stream_of_(shard) == &lead();
+        for (std::size_t shard = 0; shard != traversals_.size(); ++shard)
+            if (one_stream) traversals_[shard]->results.entries_.abandon();
+            else stream_of_(shard).memory.abandon_run();
     }
 
     /** The widest shard's traversal bytes for @p usage, which every shard's context is sized for;

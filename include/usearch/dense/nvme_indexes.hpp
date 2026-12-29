@@ -2532,9 +2532,8 @@ struct nvme_indexes {
                 std::size_t const position = find(
                     safegraphs_widened_key<key_t>(fetched[0] + row * part.key_row_bytes, part.key_dtype));
                 if (position == admitted) continue;
-                vector_view_t const values {
-                    static_cast<scalar_t const*>(usearch_advance_bytes_const_(fetched[1], row * part.value_row_bytes)),
-                    part.dimensions};
+                vector_view_t const values {advance_bytes<scalar_t>(fetched[1], row * part.value_row_bytes),
+                                            part.dimensions};
                 fold_quads<quads_kit_t>(values, index_t::norms_(kernel_, values), query_rows, query_norms,
                                         to_span(maxima.row(position).as_vector()),
                                         [](dot_result_t& maximum, dot_result_t dot) noexcept {

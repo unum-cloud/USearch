@@ -800,8 +800,14 @@ struct vram_apple_graph {
     std::size_t claimed_() const noexcept { return claims_.claimed(size()); }
 
     /** Closes the claim word at the watermark, so every claim refuses until @ref reopen_; refused
-     *  while a batch or load is in flight. */
-    status_t close_() noexcept { return claims_.close(); }
+     *  while a batch or load is in flight, or once a failure was kept. */
+    status_t close_() noexcept {
+        status_t const closed = claims_.close();
+        status_t const kept = status();
+        if (succeeded(kept)) return closed;
+        if (succeeded(closed)) reopen_();
+        return kept;
+    }
 
     /** Reopens the claim word its caller closed, at the watermark past every node a gather or a
      *  split published meanwhile. */
@@ -888,6 +894,9 @@ struct vram_apple_graph {
                                               insert_config_t config) noexcept {
         std::size_t const entries = tape.size();
         auto const refuse = [&](status_t failure) noexcept -> expected<insert_result_t> {
+            // Sketches encoded before the refusal write the claimed nodes, until a wait ends them
+            if (context && context.device() == device_.ordinal) [[maybe_unused]]
+                status_t const drained = context.event_.wait();
             unclaim_(entries);
             return {{}, failure};
         };
@@ -1127,15 +1136,15 @@ struct vram_apple_graph {
         byte_t* const staging = context.staging_.host;
         std::memcpy(staging, queries.elements + queries.offsets[0], batch_bytes);
         std::memset(staging + batch_bytes, 0, offsets_at - batch_bytes);
-        u64_t* const staged_offsets = static_cast<u64_t*>(usearch_advance_bytes_(staging, offsets_at));
+        u64_t* const staged_offsets = advance_bytes<u64_t>(staging, offsets_at);
         for (std::size_t query = 0; query <= queries_count; ++query)
             staged_offsets[query] = queries.offsets[query] - queries.offsets[0];
         std::memset(context.counters_.host, 0, context.counters_.bytes);
         if (seeds_count) std::memset(staging + seed_counters_at, 0, metal_counters_bytes_k);
         if (scanning) std::memset(staging + finished_ranges_at, 0, queries_count * sizeof(u32_t));
 
-        node_id_t* const ids = static_cast<node_id_t*>(usearch_advance_bytes_(staging, ids_at));
-        distance_t* const distances = static_cast<distance_t*>(usearch_advance_bytes_(staging, distances_at));
+        node_id_t* const ids = advance_bytes<node_id_t>(staging, ids_at);
+        distance_t* const distances = advance_bytes<distance_t>(staging, distances_at);
         // Each walk counts into its own words, as nothing on a stream zeroes one between two
         // launches: the search into the context's counters, its seeding walk into a staged
         // block of counters.
@@ -1555,14 +1564,12 @@ struct vram_apple_graph {
 
         /** The counter words the passes count into, read over unified memory once a pass
          *  finished. */
-        u32_t* counters() const noexcept {
-            return static_cast<u32_t*>(usearch_advance_bytes_(columns_, layout.counters));
-        }
+        u32_t* counters() const noexcept { return advance_bytes<u32_t>(columns_, layout.counters); }
 
         /** The column at @p offset of the round buffer as @p value_type_ values. */
         template <typename value_type_>
         value_type_* column(std::size_t offset) const noexcept {
-            return static_cast<value_type_*>(usearch_advance_bytes_(columns_, offset));
+            return advance_bytes<value_type_>(columns_, offset);
         }
 
       private:
@@ -1740,6 +1747,9 @@ struct vram_apple_graph {
             case phase_t::reach_k: status_ = index_->queue_reach_(*this, context); break;
             default: break;
             }
+            // Launches encoded before a refusal write the graph, until a wait ends them
+            if (failed(status_)) [[maybe_unused]]
+                status_t const drained = context.event_.wait();
             return status_;
         }
 
@@ -3360,8 +3370,7 @@ struct vram_apple_graph {
     static void fold_counters_(traversal_context_t& context, byte_t const* blocks, std::size_t launches) noexcept {
         u32_t* const into = metal_words(context.counters_);
         for (std::size_t launch = 0; launch != launches; ++launch) {
-            u32_t const* const words = static_cast<u32_t const*>(
-                usearch_advance_bytes_const_(blocks, launch * metal_counters_bytes_k));
+            u32_t const* const words = advance_bytes<u32_t>(blocks, launch * metal_counters_bytes_k);
             for (u32_t const tally :
                  {metal_hops_k, metal_scored_k, metal_restarts_k, metal_lock_attempts_k, metal_lock_skips_k,
                   metal_reselections_k, metal_locked_drops_k, metal_saturations_k, metal_tail_compactions_k,
@@ -4143,9 +4152,9 @@ struct vram_apple_graph {
         byte_t* const scratch = split.device_bytes.host;
         std::memset(scratch, 0xFF, layout.frontier);
         std::memset(scratch + layout.frontier, 0, layout.device_bytes - layout.frontier);
-        u32_t* const node_parts = static_cast<u32_t*>(usearch_advance_bytes_(scratch, layout.node_parts));
-        u32_t* const frontier = static_cast<u32_t*>(usearch_advance_bytes_(scratch, layout.frontier));
-        u32_t* const part_sizes = static_cast<u32_t*>(usearch_advance_bytes_(scratch, layout.part_sizes));
+        u32_t* const node_parts = advance_bytes<u32_t>(scratch, layout.node_parts);
+        u32_t* const frontier = advance_bytes<u32_t>(scratch, layout.frontier);
+        u32_t* const part_sizes = advance_bytes<u32_t>(scratch, layout.part_sizes);
         for (std::size_t part = 0; part != min_of(parts, entries); ++part) {
             std::size_t const root = seeded_bijection(part, entries, seed);
             node_parts[root] = static_cast<u32_t>(part);
@@ -4198,8 +4207,7 @@ struct vram_apple_graph {
      *  its batch finished. */
     static bool placing_(split_t const& split, std::size_t parts) noexcept {
         split_layout_t const layout = split_layout_(split.entries, parts);
-        u32_t const* const placed = static_cast<u32_t const*>(
-            usearch_advance_bytes_const_(split.device_bytes.host, layout.placed));
+        u32_t const* const placed = advance_bytes<u32_t>(split.device_bytes.host, layout.placed);
         return placed[(split.next_round - 1) & 1u] != 0;
     }
 
@@ -4207,10 +4215,8 @@ struct vram_apple_graph {
      *  smallest at its turn, the lowest-indexed among equals, as the CUDA pass does on a block. */
     static void place_islands_(split_t& split, std::size_t parts) noexcept {
         split_layout_t const layout = split_layout_(split.entries, parts);
-        u32_t* const node_parts = static_cast<u32_t*>(
-            usearch_advance_bytes_(split.device_bytes.host, layout.node_parts));
-        u32_t* const part_sizes = static_cast<u32_t*>(
-            usearch_advance_bytes_(split.device_bytes.host, layout.part_sizes));
+        u32_t* const node_parts = advance_bytes<u32_t>(split.device_bytes.host, layout.node_parts);
+        u32_t* const part_sizes = advance_bytes<u32_t>(split.device_bytes.host, layout.part_sizes);
         for (std::size_t node = 0; node != split.entries; ++node) {
             if (node_parts[node] != (std::numeric_limits<u32_t>::max)()) continue;
             std::size_t smallest = 0;

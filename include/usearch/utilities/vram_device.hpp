@@ -250,9 +250,10 @@ struct pinned_arena {
     using pages_t = growing_arena<pinned_allocator_t>;
 
     /** Rides the first stream of @p executor, as the device arena it holds does; @p executor stays
-     *  in place until the arena dies. */
-    explicit pinned_arena(executor_type_& executor) noexcept
-        : executor_(&executor), device_arena_(executor.stream(0)), pages_(pinned_allocator_t {executor.stream(0)}) {}
+     *  in place until the arena dies, as does @p refused, where a refused free is reported. */
+    explicit pinned_arena(executor_type_& executor, status_t* refused = nullptr) noexcept
+        : executor_(&executor), device_arena_(executor.stream(0), refused),
+          pages_(pinned_allocator_t {executor.stream(0), refused}) {}
     pinned_arena(pinned_arena&& other) noexcept
         : executor_(std::exchange(other.executor_, nullptr)), device_arena_(std::move(other.device_arena_)),
           pages_(std::move(other.pages_)), copies_(std::exchange(other.copies_, status_code_t::success_k)) {}
@@ -302,8 +303,9 @@ struct pinned_arena {
         return {};
     }
 
-    /** Frees every chunk, and answers @c device_k where the device cannot be selected, or where a
-     *  copy may still write the page-locked ones, which leaves those allocated for good. */
+    /** Frees every chunk, and answers @c device_k where the driver refused a free, or where the
+     *  device cannot be selected or a copy may still write the page-locked ones, which leaves
+     *  those allocated for good. */
     status_t release() noexcept {
         // Device memory frees in the stream's order, behind the copies that read it
         status_t const released = device_arena_.release();
@@ -315,9 +317,15 @@ struct pinned_arena {
             return settled;
         }
         // The driver frees pages under any context, but not without one
-        if (failed(executor_->stream(0).bind())) return status_code_t::device_k;
+        if (failed(executor_->stream(0).bind())) return pages_.abandon(), status_code_t::device_k;
         pages_.reset();
-        return released;
+        return failed(released) ? released : pages_.upstream().refused();
+    }
+
+    /** Forgets every chunk in either memory, as the device arena does. */
+    void abandon() noexcept {
+        device_arena_.abandon(), pages_.abandon();
+        copies_ = status_code_t::success_k;
     }
 
     /** Queues a copy of @p bytes of host memory at @p source to the device, for kernels to read. */
@@ -387,13 +395,15 @@ struct gpu_arena_t {
                  metal_unified_arena_t>
         arena;
 
-    /** Places the arena on @p executor 's vendor and first stream; none for no GPU. */
-    static gpu_arena_t on(gpu_executor_t& executor) noexcept {
+    /** Places the arena on @p executor 's vendor and first stream; none for no GPU. A free the
+     *  driver refuses is reported by @ref release and through @p refused, which outlives it. */
+    static gpu_arena_t on(gpu_executor_t& executor, status_t* refused = nullptr) noexcept {
         gpu_arena_t placed;
         std::visit(
             [&]<typename executor_type_>(executor_type_& typed) noexcept {
                 if constexpr (!std::is_same_v<executor_type_, std::monostate>)
-                    placed.arena.template emplace<typename gpu_arena_of<executor_type_>::type>(typed.stream(0));
+                    placed.arena.template emplace<typename gpu_arena_of<executor_type_>::type>(typed.stream(0),
+                                                                                               refused);
             },
             executor);
         return placed;
@@ -401,13 +411,13 @@ struct gpu_arena_t {
 
     /** Places the arena where @ref on does, for outputs the host reads: page-locked RAM, or Apple's
      *  shared memory, which it reads already. */
-    static gpu_arena_t in_ram_beside(gpu_executor_t& executor) noexcept {
+    static gpu_arena_t in_ram_beside(gpu_executor_t& executor, status_t* refused = nullptr) noexcept {
         gpu_arena_t placed;
         if (cuda_executor_t* const cuda = std::get_if<cuda_executor_t>(&executor))
-            placed.arena.emplace<cuda_pinned_arena_t>(*cuda);
+            placed.arena.emplace<cuda_pinned_arena_t>(*cuda, refused);
         else if (hip_executor_t* const hip = std::get_if<hip_executor_t>(&executor))
-            placed.arena.emplace<hip_pinned_arena_t>(*hip);
-        else return on(executor);
+            placed.arena.emplace<hip_pinned_arena_t>(*hip, refused);
+        else return on(executor, refused);
         return placed;
     }
 
@@ -534,6 +544,19 @@ struct gpu_arena_t {
                     arena.emplace<std::monostate>();
                     return released;
                 }
+            },
+            arena);
+    }
+
+    /** Forgets the arena's memory, as a failed device may still write it, asking nothing of the
+     *  driver; the arena then grows anew. Metal's stays, as no wait there returns before the device
+     *  is done, failed or not. */
+    void abandon() noexcept {
+        std::visit(
+            []<typename arena_type_>(arena_type_& typed) noexcept {
+                if constexpr (!std::is_same_v<arena_type_, std::monostate> &&
+                              !std::is_same_v<arena_type_, metal_unified_arena_t>)
+                    typed.abandon();
             },
             arena);
     }

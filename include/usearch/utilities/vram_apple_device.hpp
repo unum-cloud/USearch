@@ -1146,8 +1146,8 @@ struct metal_executor_t {
         /** Waits for an owned queue, then releases the memory; the queue is released after. A
          *  record owning none, a placeholder or the device's default queue, waits for nothing. */
         ~stream_t() noexcept {
-            [[maybe_unused]] status_t const ready = handle.owned() ? wait() : bind();
-            memory.release(*this);
+            // After a failed wait the members free themselves, as command buffers retain bindings
+            if (handle.owned() && wait().succeeded()) memory.release(*this);
         }
 
         /**
@@ -1447,7 +1447,7 @@ struct metal_unified_bytes_allocator {
         if (!opened) return nullptr;
         byte_t* const header = opened.host;
         new (header) metal_buffer_t {std::move(opened)};
-        return static_cast<value_type*>(usearch_advance_bytes_(header, header_bytes_k));
+        return advance_bytes<value_type>(header, header_bytes_k);
     }
     void deallocate(value_type* pointer, std::size_t) noexcept {
         if (!pointer) return;
@@ -1476,9 +1476,9 @@ struct metal_unified_bytes_allocator {
 struct metal_unified_arena_t {
 
     /** Grows on the device of the executor's @p stream; a template only because that @c stream_t
-     *  is declared after it. */
+     *  is declared after it. Metal refuses no free, so nothing is ever reported. */
     template <typename stream_type_>
-    explicit metal_unified_arena_t(stream_type_ const& stream) noexcept
+    explicit metal_unified_arena_t(stream_type_ const& stream, status_t* = nullptr) noexcept
         : memory_(metal_unified_bytes_allocator<> {stream.handle.context()}),
           device_(static_cast<int>(stream.ordinal)) {}
 

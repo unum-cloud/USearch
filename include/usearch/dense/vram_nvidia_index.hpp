@@ -659,12 +659,12 @@ struct vram_nvidia_kernels {
                                         outputs_bytes, visible);
         if (!staged) return {{}, staged.status};
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged.value.outputs);
-        distance_t* const device_distances = wants_distances ? static_cast<distance_t*>(usearch_advance_bytes_(
-                                                                   staged.value.outputs, ids_bytes))
-                                                             : nullptr;
-        u32_t* const device_counts = counts.empty() ? nullptr
-                                                    : static_cast<u32_t*>(usearch_advance_bytes_(
-                                                          staged.value.outputs, ids_bytes + distances_bytes));
+        distance_t* const device_distances = wants_distances
+                                                 ? advance_bytes<distance_t>(staged.value.outputs, ids_bytes)
+                                                 : nullptr;
+        u32_t* const device_counts = counts.empty()
+                                         ? nullptr
+                                         : advance_bytes<u32_t>(staged.value.outputs, ids_bytes + distances_bytes);
         cuda_stream_handle_t const stream = context.stream();
         status_t const launched = scans ? launch_scan_(core, *kernels, staged.value,
                                                        staged.value.outputs + scratch_offset, device_ids,
@@ -720,9 +720,8 @@ struct vram_nvidia_kernels {
                                         ids_bytes + products_bytes + rows_count * sizeof(u32_t), visible);
         if (!staged) return {{}, staged.status};
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged.value.outputs);
-        dot_t* const device_products = static_cast<dot_t*>(usearch_advance_bytes_(staged.value.outputs, ids_bytes));
-        u32_t* const device_counts = static_cast<u32_t*>(
-            usearch_advance_bytes_(staged.value.outputs, ids_bytes + products_bytes));
+        dot_t* const device_products = advance_bytes<dot_t>(staged.value.outputs, ids_bytes);
+        u32_t* const device_counts = advance_bytes<u32_t>(staged.value.outputs, ids_bytes + products_bytes);
         cuda_stream_handle_t const stream = context.stream();
         if (status_t const launched = launch_multiply_(core, *kernels, staged.value, device_ids, device_products,
                                                        device_counts, static_cast<u32_t>(wanted), context);
@@ -1216,8 +1215,9 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  Ensures the index can host at least @p config.capacity entries - a hint, since every claim
-     *  grows the storage it needs; the first growth binds the device.
+     *  @brief Ensures the index can host at least @p config.capacity entries - a hint, since every
+     *      claim grows the storage it needs; the first growth binds the device. Holds the claim
+     *      word for the call, unless @p holder is a caller that closed it.
      *
      *  @par Statuses:
      *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
@@ -1227,7 +1227,9 @@ struct vram_nvidia_index {
      *  - @c contended_k A batch or load is in flight.
      *  - @c overflow_k The capacity passes the ID space or the reserved range.
      */
-    expected<std::size_t> reserve(reserve_capacity_t config) noexcept { return core_.reserve(config); }
+    expected<std::size_t> reserve(reserve_capacity_t config, claim_holder_t holder = claim_holder_t::plan_k) noexcept {
+        return core_.reserve(config, holder);
+    }
 
     /** Grows @p context 's insert staging for batches of up to @p insert_rows rows of the stored
      *  scalar until the capacity, and its arena for inserts under @p config, so no such insert on

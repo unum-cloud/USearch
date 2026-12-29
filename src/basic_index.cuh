@@ -724,9 +724,9 @@ prepared_call_t serve_basic_search(arguments_type_& arguments) noexcept {
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         arena_residency_t const residency = punned.verbs.residency(punned.variant);
         if (!accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome)) return;
-        usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                          staging_residency(arguments.arena, residency),
-                                                          {address_of(arguments.queries)}, outcome);
+        usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor,
+                                                           staging_residency(arguments.arena, residency),
+                                                           {address_of(arguments.queries)}, outcome);
         if (!arena) return;
         if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
         if (!traits_t::accepts(arguments, outcome)) return;
@@ -769,9 +769,9 @@ prepared_call_t serve_basic_within(arguments_type_& arguments) noexcept {
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         arena_residency_t const residency = punned.verbs.residency(punned.variant);
         if (!accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome)) return;
-        usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                          staging_residency(arguments.arena, residency),
-                                                          {address_of(arguments.queries)}, outcome);
+        usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor,
+                                                           staging_residency(arguments.arena, residency),
+                                                           {address_of(arguments.queries)}, outcome);
         if (!arena) return;
         if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
         if (!traits_t::accepts(arguments, outcome)) return;
@@ -815,8 +815,8 @@ prepared_call_t serve_basic_get(arguments_type_& arguments) noexcept {
     if constexpr (an_exporting_traits<traits_t, arguments_type_>)
         if (!traits_t::exports(arguments, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
-        usearch_arena_handle_t* const arena = claim_arena(
-            arguments.arena, arguments.outcome, arguments.executor,
+        usearch_arena_handle_t* const arena = rewind_arena(
+            arguments.arena, arguments.executor,
             staging_residency(arguments.arena, punned.verbs.residency(punned.variant)), {}, outcome);
         if (!arena) return;
         typename punned_type_::executor_t call_executor;
@@ -884,8 +884,8 @@ prepared_call_t serve_basic_cursor_next(arguments_type_& arguments) noexcept {
     if (fu::standard_atomic_ref<util::u32_t>(cursor.busy).fetch_test_and_set_bit(0, std::memory_order_acquire))
         return propagate_error(usearch_status_contended_k, outcome, "Another pull holds the cursor"), prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
-        usearch_arena_handle_t* const arena = claim_arena(
-            arguments.arena, arguments.outcome, arguments.executor,
+        usearch_arena_handle_t* const arena = rewind_arena(
+            arguments.arena, arguments.executor,
             staging_residency(arguments.arena, punned.verbs.residency(punned.variant)), {}, outcome);
         if (!arena) return;
         typename punned_type_::executor_t call_executor;
@@ -939,8 +939,8 @@ prepared_call_t serve_basic_save_buffer(arguments_type_& arguments) noexcept {
     usearch_outcome_t* const outcome = &prepared.outcome;
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
-        usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                          punned.verbs.residency(punned.variant), {}, outcome);
+        usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor,
+                                                           punned.verbs.residency(punned.variant), {}, outcome);
         if (!arena) return;
         typename punned_type_::executor_t call_executor;
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
@@ -971,8 +971,8 @@ prepared_call_t serve_basic_sample(arguments_type_& arguments) noexcept {
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
                                                                         outcome);
         if (!executor) return;
-        usearch_arena_handle_t* const arena = claim_arena(
-            arguments.arena, arguments.outcome, arguments.executor, punned.verbs.residency(punned.variant),
+        usearch_arena_handle_t* const arena = rewind_arena(
+            arguments.arena, arguments.executor, punned.verbs.residency(punned.variant),
             {arguments.shown.data, arguments.shown_coordinates.data, arguments.focus.data}, outcome);
         if (!arena) return;
         auto const [inputs, view_status] = view_sample<key_t>(arguments, arena->memory);

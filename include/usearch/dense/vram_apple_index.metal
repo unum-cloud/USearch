@@ -2277,10 +2277,10 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
                                           arguments.slice_bytes);
     metal_stitch_t stitch;
     stitch.sorted = (device ulong*)slice;
-    stitch.mates = (device ulong*)usearch_advance_bytes_metal_(slice, 16 * connectivity);
-    stitch.ids = (device uint*)usearch_advance_bytes_metal_(slice, 24 * connectivity);
-    stitch.distances = (device float*)usearch_advance_bytes_metal_(slice, 32 * connectivity);
-    stitch.kept = (device uint*)usearch_advance_bytes_metal_(slice, 40 * connectivity);
+    stitch.mates = advance_bytes<ulong>(slice, 16 * connectivity);
+    stitch.ids = advance_bytes<uint>(slice, 24 * connectivity);
+    stitch.distances = advance_bytes<float>(slice, 32 * connectivity);
+    stitch.kept = advance_bytes<uint>(slice, 40 * connectivity);
     uint added = 0, dropped = 0, changed_rows = 0;
     for (;;) {
         if (thread_index == 0) claimed = warp_t::fetch_add_relaxed(counters + metal_round_claimed_k, 1u);

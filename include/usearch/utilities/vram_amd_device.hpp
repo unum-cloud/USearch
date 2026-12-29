@@ -975,9 +975,9 @@ struct hip_device_allocator {
     /** Rides the executor's @p stream on the device it names; a template only because that
      *  @c stream_t holds a run of this allocator, so it is declared after it. */
     template <typename stream_type_>
-    explicit hip_device_allocator(stream_type_ const& stream) noexcept
+    explicit hip_device_allocator(stream_type_ const& stream, status_t* refused = nullptr) noexcept
         : api_(&stream.handle.api()), stream_(&stream.handle), device_(static_cast<int>(stream.ordinal)),
-          pinned_slots_(stream.memory.pinned_slots.get()), kernel_tables_(stream.kernels) {}
+          pinned_slots_(stream.memory.pinned_slots.get()), kernel_tables_(stream.kernels), refused_(refused) {}
 
     /** Rides the stream @p carver carves for, placing in that stream's pool what must outlive the
      *  rewinds of its run. */
@@ -988,7 +988,7 @@ struct hip_device_allocator {
     template <typename other_>
     hip_device_allocator(hip_device_allocator<other_> const& other) noexcept
         : api_(other.api_), stream_(other.owner()), device_(other.device()), pinned_slots_(other.pinned_slots()),
-          kernel_tables_(other.kernels()) {}
+          kernel_tables_(other.kernels()), refused_(other.refused_) {}
 
     value_type* allocate(std::size_t count) noexcept {
         void* pointer = nullptr;
@@ -997,7 +997,8 @@ struct hip_device_allocator {
                    : nullptr;
     }
     void deallocate(value_type* pointer, std::size_t) noexcept {
-        if (api_) api_->free_async(pointer, stream());
+        if (pointer && api_->free_async(pointer, stream()) != hip_success_k && refused_)
+            *refused_ = {status_code_t::device_k, "The driver refused to free a chunk"};
     }
     hip_api_t const& api() const noexcept { return *api_; }
     hip_stream_handle_t stream() const noexcept {
@@ -1014,6 +1015,9 @@ struct hip_device_allocator {
     /** The code objects the process loaded, which a context launches through. */
     kernel_tables<hip_module_t>* kernels() const noexcept { return kernel_tables_; }
 
+    /** The last free the driver refused, or success where none was or nobody asked to hear. */
+    status_t refused() const noexcept { return refused_ ? *refused_ : status_t {}; }
+
     /** Whether both free onto one stream of one device. */
     template <typename other_>
     bool operator==(hip_device_allocator<other_> const& other) const noexcept {
@@ -1029,6 +1033,9 @@ struct hip_device_allocator {
     int device_ = 0;
     hip_pinned_slots_t* pinned_slots_ = nullptr;
     kernel_tables<hip_module_t>* kernel_tables_ = nullptr;
+
+    /** Where a refused free is reported, or null for nowhere. */
+    status_t* refused_ = nullptr;
 };
 
 /** The byte specialization device storage is placed through. */
@@ -1145,12 +1152,13 @@ struct hip_pinned_allocator {
 
     /** Takes the identity of the executor's @p stream and the device it names. */
     template <typename stream_type_>
-    explicit hip_pinned_allocator(stream_type_ const& stream) noexcept
+    explicit hip_pinned_allocator(stream_type_ const& stream, status_t* refused = nullptr) noexcept
         : api_(&stream.handle.api()), stream_(&stream.handle), device_(static_cast<int>(stream.ordinal)),
-          memory_domain_(stream.handle.api().memory_domains[stream.ordinal]) {}
+          memory_domain_(stream.handle.api().memory_domains[stream.ordinal]), refused_(refused) {}
     template <typename other_>
     hip_pinned_allocator(hip_pinned_allocator<other_> const& other) noexcept
-        : api_(other.api_), stream_(other.owner()), device_(other.device()), memory_domain_(other.memory_domain_) {}
+        : api_(other.api_), stream_(other.owner()), device_(other.device()), memory_domain_(other.memory_domain_),
+          refused_(other.refused_) {}
 
     value_type* allocate(std::size_t count) noexcept {
         if (!api_) return nullptr;
@@ -1168,9 +1176,13 @@ struct hip_pinned_allocator {
     }
     void deallocate(value_type* pointer, std::size_t count) noexcept {
         if (!api_ || !pointer) return;
-        if (memory_domain_ == no_memory_domain_k) return void(api_->host_free(pointer));
-        api_->host_unregister(pointer);
-        forkunion_allocator_t {memory_domain_}.deallocate(reinterpret_cast<byte_t*>(pointer), pinned_bytes_(count));
+        bool const placed = memory_domain_ != no_memory_domain_k;
+        if ((placed ? api_->host_unregister(pointer) : api_->host_free(pointer)) != hip_success_k) {
+            if (refused_) *refused_ = {status_code_t::device_k, "The driver refused to free a chunk"};
+            return;
+        }
+        if (placed)
+            forkunion_allocator_t {memory_domain_}.deallocate(reinterpret_cast<byte_t*>(pointer), pinned_bytes_(count));
     }
     hip_api_t const& api() const noexcept { return *api_; }
     hip_stream_handle_t stream() const noexcept {
@@ -1180,6 +1192,9 @@ struct hip_pinned_allocator {
     /** The owner of the stream it rides, null for the null legacy one. */
     hip_stream_t const* owner() const noexcept { return stream_; }
     int device() const noexcept { return device_; }
+
+    /** The last free the driver refused, or success where none was or nobody asked to hear. */
+    status_t refused() const noexcept { return refused_ ? *refused_ : status_t {}; }
 
     /** Whether both unpin beside one device and release to one memory domain. */
     template <typename other_>
@@ -1197,6 +1212,9 @@ struct hip_pinned_allocator {
 
     /** Where the pages sit, @c no_memory_domain_k where the runtime allocates them. */
     fu_memory_domain_id_t memory_domain_ = no_memory_domain_k;
+
+    /** Where a refused free is reported, or null for nowhere. */
+    status_t* refused_ = nullptr;
 
     /** The bytes @p count values pin: whole pages, since two registrations sharing a page refuse
      *  each other. */
@@ -1255,8 +1273,8 @@ struct hip_device_arena_t {
     /** Rides the executor's @p stream on the device it names, and drains through its event; a
      *  template only because that @c stream_t is declared after it. */
     template <typename stream_type_>
-    explicit hip_device_arena_t(stream_type_& stream) noexcept
-        : memory_(hip_device_allocator_t {stream}), stream_(&stream.handle), event_(&stream.event),
+    explicit hip_device_arena_t(stream_type_& stream, status_t* refused = nullptr) noexcept
+        : memory_(hip_device_allocator_t {stream, refused}), stream_(&stream.handle), event_(&stream.event),
           device_(static_cast<int>(stream.ordinal)) {}
 
     /** Carves @p count values on the arena's device, or null when it cannot grow. */
@@ -1281,13 +1299,19 @@ struct hip_device_arena_t {
         return {};
     }
 
-    /** Frees every chunk, or answers @c device_k as @ref clear does; no chunks select no device. */
+    /** Frees every chunk, or answers @c device_k where the device cannot be selected, which leaves
+     *  them allocated for good, or where the driver refused a free; no chunks select no device. */
     status_t release() noexcept {
-        if (!memory_.capacity()) return {};
-        if (hip_set_device(stream_->api(), device_) != hip_success_k) return status_code_t::device_k;
-        memory_.reset();
-        return {};
+        if (memory_.capacity()) {
+            if (hip_set_device(stream_->api(), device_) != hip_success_k)
+                return memory_.abandon(), status_code_t::device_k;
+            memory_.reset();
+        }
+        return memory_.upstream().refused();
     }
+
+    /** Forgets every chunk, as a failed device may still write them, without asking the driver. */
+    void abandon() noexcept { memory_.abandon(); }
 
     /** Queues a copy of @p bytes of host memory at @p source to @p destination in the arena behind
      *  the call's work; @p source must stay alive until @ref wait. */
@@ -1528,10 +1552,15 @@ struct hip_traversal_context {
     hip_traversal_context(hip_traversal_context const&) = delete;
     hip_traversal_context& operator=(hip_traversal_context const&) = delete;
 
-    /** Every owned resource frees in stream order on the context's device, so a move is a
-     *  member-wise steal and destruction needs no drain. */
+    /** Every device buffer frees in stream order on the context's device, so a move is a
+     *  member-wise steal. The pinned results alone free at once, so they wait for the stream, and
+     *  stay allocated where it failed. */
     hip_traversal_context(hip_traversal_context&&) noexcept = default;
-    ~hip_traversal_context() noexcept { hip_set_device(api(), device()); }
+    ~hip_traversal_context() noexcept {
+        bool const bound = hip_set_device(api(), device()) == hip_success_k;
+        if (results.entries_.capacity() && (!bound || api().stream_synchronize(stream()) != hip_success_k))
+            results.entries_.abandon();
+    }
 
     hip_api_t const& api() const noexcept { return allocator_.api(); }
     hip_stream_handle_t stream() const noexcept { return allocator_.stream(); }
@@ -1821,11 +1850,20 @@ struct hip_scratch_t {
      *  scratch queued nothing and skips the wait, which would stall every blocking stream. */
     template <typename stream_type_>
     void release(stream_type_& stream) noexcept {
-        if (!stream.handle && (contexts.size() || arena.capacity())) {
-            [[maybe_unused]] status_t const drained = stream.wait();
-        }
+        if (!stream.handle && (contexts.size() || arena.capacity()))
+            if (status_t const drained = stream.wait(); drained.failed()) return abandon();
         contexts.reset();
         arena.reset();
+    }
+
+    /** Forgets the contexts and the run, as another device that failed may still write them, so the
+     *  next @ref reserve opens both anew; the pinned slots stay, written by this stream alone. */
+    void abandon_run() noexcept { contexts.abandon(), arena.abandon(); }
+
+    /** Forgets all the scratch, as a failed device may still write it. */
+    void abandon() noexcept {
+        abandon_run();
+        [[maybe_unused]] hip_pinned_slots_t* const kept = pinned_slots.release();
     }
 };
 
@@ -1895,12 +1933,12 @@ struct hip_executor_t {
         stream_t(stream_t const&) = delete;
         stream_t& operator=(stream_t const&) = delete;
 
-        /** Drains an owned stream, then releases the memory in its order with the device bound;
-         *  the event and the stream close after. A record owning none, a placeholder or the
-         *  device's legacy stream, has nothing of its own to drain. */
+        /** Drains an owned stream, then releases the memory in its order with the device bound, or
+         *  gives it up when the drain fails; the event and the stream close after. A record owning
+         *  none, a placeholder or the device's legacy stream, has nothing of its own to drain. */
         ~stream_t() noexcept {
-            [[maybe_unused]] status_t const ready = handle ? wait() : bind();
-            memory.release(*this);
+            if (status_t const ready = handle ? wait() : bind(); ready.failed()) memory.abandon();
+            else memory.release(*this);
         }
 
         /**
@@ -2074,19 +2112,16 @@ struct hip_executor_t {
         return {std::move(executor), status_code_t::success_k};
     }
 
-    /** Waits for everything queued on every stream - the fleet's completion - marking each stream
-     *  with its device bound, then sleeping on each mark in turn. */
+    /** Waits for everything queued on every stream - the fleet's completion - keeping the first
+     *  failure while every stream drains. */
     status_t wait() noexcept {
         if (!streams_count_) return {};
         hip_caller_device_t const caller {streams_[0]->handle.api()};
-        for (std::size_t index = 0; index != streams_count_; ++index) {
-            stream_t& opened = *streams_[index];
-            if (status_t const bound = opened.bind(); bound.failed()) return bound;
-            if (status_t const recorded = opened.event.record(opened.handle); recorded.failed()) return recorded;
-        }
+        status_t first;
         for (std::size_t index = 0; index != streams_count_; ++index)
-            if (status_t const drained = streams_[index]->event.wait(); drained.failed()) return drained;
-        return {};
+            if (status_t const drained = streams_[index]->wait(); drained.failed() && first.succeeded())
+                first = drained;
+        return first;
     }
 
     /** The stream at @p index, in the order the devices were named. */
@@ -2261,6 +2296,11 @@ struct hip_vendor_t {
     static status_t fill_words(api_t const& api, void* to, u32_t value, std::size_t count,
                                stream_handle_t stream) noexcept {
         return verdict_(api.fill_words_async(to, static_cast<int>(value), count, stream));
+    }
+
+    /** Sleeps until everything queued on @p stream finished. */
+    static status_t synchronize(api_t const& api, stream_handle_t stream) noexcept {
+        return verdict_(api.stream_synchronize(stream));
     }
 
     /** Queues on @p stream a wait for everything @p event recorded last. */

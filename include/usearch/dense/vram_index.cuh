@@ -222,9 +222,8 @@ __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t con
     constexpr f32_t bottom_k = dtype_ == nk_i8_k ? -128.0f : dtype_ == nk_i4_k ? -8.0f : 0.0f;
     constexpr f32_t top_k = dtype_ == nk_i8_k ? 127.0f : dtype_ == nk_u8_k ? 255.0f : dtype_ == nk_i4_k ? 7.0f : 15.0f;
     for (nk_size_t row = blockIdx.x; row < arguments.vectors; row += gridDim.x) {
-        f32_t const* const x = static_cast<f32_t const*>(
-            usearch_advance_bytes_const_(arguments.x, row * arguments.x_stride));
-        nk_u8_t* const y = reinterpret_cast<nk_u8_t*>(arguments.y + row * arguments.y_stride);
+        f32_t const* const x = advance_bytes<f32_t>(arguments.x, row * arguments.x_stride);
+        nk_u8_t* const y = advance_bytes<nk_u8_t>(arguments.y, row * arguments.y_stride);
         u32_t const largest_bits = vram_block_absmax<warp_type_, dtype_>(x, arguments.columns);
         f32_t const largest = __uint_as_float(largest_bits);
         // Dividing first keeps rows under about 3.7e-37, whose reciprocal overflows, finite
@@ -1904,7 +1903,7 @@ struct vram_ranking_view_t {
     __device__ __forceinline__ vram_ranking_view_t shifted(std::size_t bytes) const noexcept {
         vram_ranking_view_t next = *this;
         next.keys += bytes, next.scores += bytes;
-        next.counts = static_cast<std::size_t*>(usearch_advance_bytes_(counts, bytes));
+        next.counts = advance_bytes<std::size_t>(counts, bytes);
         return next;
     }
 };
@@ -2211,8 +2210,7 @@ __device__ __forceinline__ void vram_merge_ranges(vram_search_view<kit_> const& 
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
     u32_t const ranges = view.scan_ranges, count = sink.wanted;
     scored_t const* const matches = reinterpret_cast<scored_t const*>(view.arena);
-    u32_t* const taken = static_cast<u32_t*>(
-        usearch_advance_bytes_(view.arena, vram_scan_matches_bytes(view.queries_count, ranges, count)));
+    u32_t* const taken = advance_bytes<u32_t>(view.arena, vram_scan_matches_bytes(view.queries_count, ranges, count));
     for (u32_t query = warp.index; query < view.queries_count; query += warp.count) {
         scored_t const* const query_matches = matches + std::size_t {query} * ranges * count;
         u32_t* const query_taken = taken + std::size_t {query} * ranges;
@@ -2504,8 +2502,7 @@ __device__ __forceinline__ void vram_maxsim_fold(typename kit_::dot_t const* par
         for (u32_t row = warp.lane; row < rows; row += warp_type_::width_k) {
             dot_t best = std::numeric_limits<dot_t>::lowest();
             for (u32_t shard = 0; shard != shards; ++shard) {
-                dot_t const* const own = static_cast<dot_t const*>(
-                    usearch_advance_bytes_const_(partials, shard * block_bytes));
+                dot_t const* const own = advance_bytes<dot_t>(partials, shard * block_bytes);
                 dot_t const partial = own[std::size_t {nominee} * rows_stride + row];
                 if (partial > best) best = partial;
             }

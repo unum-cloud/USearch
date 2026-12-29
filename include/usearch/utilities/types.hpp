@@ -177,6 +177,26 @@ constexpr std::optional<u64_t> identity_of(uuid128_t const& key) noexcept {
 using byte_t = std::byte;
 static_assert(sizeof(byte_t) == sizeof(usearch_byte_t), "One raw byte on both sides of the C interface");
 
+/** The @p value_type_ stored @p bytes past @p address, on the host and in kernels alike. */
+template <typename value_type_>
+#if defined(__CUDACC__) || defined(__HIP__)
+__host__ __device__
+#endif
+    inline value_type_* advance_bytes(void* address, std::size_t bytes) noexcept {
+    byte_t* const stepped = static_cast<byte_t*>(address) + bytes;
+    return reinterpret_cast<value_type_*>(stepped);
+}
+
+/** The same over memory the caller only reads, which stays read-only. */
+template <typename value_type_>
+#if defined(__CUDACC__) || defined(__HIP__)
+__host__ __device__
+#endif
+    inline value_type_ const* advance_bytes(void const* address, std::size_t bytes) noexcept {
+    byte_t const* const stepped = static_cast<byte_t const*>(address) + bytes;
+    return reinterpret_cast<value_type_ const*>(stepped);
+}
+
 /** A mutable run of raw bytes - the staging & carve currency of writers. */
 using bytes_span_t = std::span<byte_t>;
 

@@ -1007,9 +1007,13 @@ struct [[nodiscard]] shard_load_plan {
         // grows to its own part's rows or its share of the config's, under the bound.
         typename index_t::reserve_capacity_t per_shard {};
         per_shard.ceiling = bound;
+        // A device shard's claim word is held from `gate_` on, while a host one grows under its own
+        auto reserve_shard = [&](std::size_t shard) noexcept -> status_t {
+            if constexpr (a_run_loading_index<index_t>) return shards[shard].index->reserve(per_shard).status;
+            else return shards[shard].index->reserve(per_shard, claim_holder_t::caller_k).status;
+        };
         for (std::size_t shard = 0; shard != shards.size(); ++shard)
-            if (status_t const reserved = shards[shard].index->reserve(per_shard).status; failed(reserved))
-                return reserved;
+            if (status_t const reserved = reserve_shard(shard); failed(reserved)) return reserved;
         for (std::size_t part = 0; part != parts_.size(); ++part)
             if (status_t const opened = residency_.open_shard_for_part(shards, part); failed(opened)) return opened;
         std::size_t const shards_count = shards.size();
@@ -1020,8 +1024,7 @@ struct [[nodiscard]] shard_load_plan {
         auto reserve_live = [&](auto capacity_of) noexcept -> status_t {
             for (std::size_t shard = retired; shard != shards_count; ++shard) {
                 per_shard.capacity = capacity_of(shard - retired);
-                if (status_t const reserved = shards[shard].index->reserve(per_shard).status; failed(reserved))
-                    return reserved;
+                if (status_t const reserved = reserve_shard(shard); failed(reserved)) return reserved;
             }
             return status_code_t::success_k;
         };

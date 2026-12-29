@@ -1920,9 +1920,8 @@ void test_nvme_rewrites_refine(u64_t seed) {
         std::vector<byte_t> bytes(mapping.view().begin(), mapping.view().end());
         std::size_t const connectivity = regular_width(header.neighbors.shape).value_or(0);
         nk::matrix_span<node_id_t> const neighbors {
-            static_cast<node_id_t*>(
-                usearch_advance_bytes_(bytes.data(), header.data_offset + header.neighbors.data.first)),
-            rewrite_entries_k, connectivity};
+            advance_bytes<node_id_t>(bytes.data(), header.data_offset + header.neighbors.data.first), rewrite_entries_k,
+            connectivity};
         for (std::size_t row = 0; row != rewrite_entries_k; ++row) {
             if (row) neighbors[row, 0] = 0;
             for (std::size_t slot = 1; slot != connectivity; ++slot) neighbors[row, slot] = node_id_unknown_k;

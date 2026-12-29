@@ -263,14 +263,14 @@ struct vram_apple_indexes {
     }
 
     /**
-     *  @brief Empties every shard in place, keeping its placement, geometry and capacity; a kept
-     *      failure drops with the rows.
+     *  @brief Empties every shard in place, keeping its placement, geometry and capacity.
      *
      *  Takes the gate alone and closes every shard first; a search it overlaps is retried once.
      *
      *  @par Statuses:
      *  - @c contended_k A call in flight, a batch or load holding claims, or a plan holding the
      *    index closed.
+     *  - Whatever @ref status keeps.
      */
     status_t clear() noexcept {
         unique_lock_t const held {gate_, std::try_to_lock};

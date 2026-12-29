@@ -26,11 +26,14 @@
 
 #include <algorithm>   // `std::nth_element` - the oracle's nearest
 #include <array>       // `std::array` - the templates
+#include <atomic>      // `std::atomic` - when a held stream may go on
+#include <chrono>      // `std::chrono::milliseconds` - how long a stream is held busy
 #include <limits>      // `std::numeric_limits` - the node-ID type's sentinel
 #include <memory>      // `std::unique_ptr` - a sharded index's shards
 #include <new>         // `std::nothrow` - a sharded index's shards
 #include <string>      // `std::string` - the tape and the generated strings
 #include <string_view> // `std::string_view` - a case label's arguments
+#include <thread>      // `std::this_thread::sleep_for` - a stream held busy
 #include <vector>      // `std::vector` - strings, offsets, matches
 
 #include <usearch_features.h> // `sequence_metric_compiled` - the sequence metrics a build keeps
@@ -906,6 +909,55 @@ static void test_sequence_vram_rounds(u64_t seed, cell_vendor_t::executor_t& exe
     expect_equal(miscounted, std::size_t {0});
 }
 
+/** A save refused as its offsets changed under the plan leaves no copy running into the pages the
+ *  dying plan unpins: its second half queues behind a stream held busy, and has landed by then. */
+static void test_sequence_vram_refused_save(u64_t seed, cell_vendor_t::executor_t& executor) {
+    using vram_index_t = cell_vendor_t::index_t<usearch_sequence_metric_protein_alignment_k, u32_t>;
+    constexpr u32_t entries_k = 64, expansion_k = 64;
+    std::vector<std::string> strings = generate_nucleotides(entries_k, 100, seed);
+    store_as_cell<usearch_sequence_metric_protein_alignment_k>(strings);
+    stored_tape_t const stored {strings, default_sketch_bytes(usearch_sequence_metric_protein_alignment_k)};
+    tape_view<byte_t const> const sequences = stored.view(0, entries_k);
+    std::vector<uuid128_t> keys(entries_k);
+    for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
+
+    vram_index_t index {cell_vendor_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
+    configure_cell<usearch_sequence_metric_protein_alignment_k>(index);
+    expect_equal(index.reserve({entries_k, connectivity_32_k, stored.bytes()}).status, status_code_t::success_k);
+    vram_index_t::insert_config_t const insert_config {expansion_k};
+    expect_equal(reserve_scratch(executor.stream(0), index.traversal_memory_usage(sequences, insert_config)),
+                 status_code_t::success_k);
+    vram_index_t::traversal_context_t context {cell_vendor_t::arena(executor)};
+    if (!expect_equal(index.insert(keys, sequences, context, insert_config).status, status_code_t::success_k)) return;
+
+    auto const [extents, extents_status] = index.columns_extents(context);
+    if (!expect_equal(extents_status, status_code_t::success_k)) return;
+    std::vector<uuid128_t> saved_keys(extents.nodes);
+    std::vector<u64_t> neighbor_offsets(extents.nodes + 1), value_offsets(extents.nodes + 1);
+    std::vector<u32_t> neighbors(extents.neighbors);
+    std::vector<byte_t> values(extents.value_bytes);
+    auto const& api = executor.stream(0).handle.api();
+    std::atomic<bool> refused = false;
+    {
+        auto [plan, plan_status] = index.plan_save({saved_keys, neighbor_offsets, neighbors, value_offsets, values},
+                                                   context);
+        if (!expect_equal(plan_status, status_code_t::success_k)) return;
+        expect_equal(plan.save({0, entries_k / 2}), status_code_t::success_k);
+        neighbor_offsets.assign(neighbor_offsets.size(), 0);
+        // Lingers past the refusal, so a plan dying without a wait leaves the stream busy
+        auto const hold = [](auto, auto, void* released) {
+            static_cast<std::atomic<bool>*>(released)->wait(false);
+            std::this_thread::sleep_for(std::chrono::milliseconds {100});
+        };
+        expect_true(static_cast<int>(api.stream_add_callback(executor.stream(0).handle, hold, &refused, 0)) == 0);
+        expect_equal(plan.save({entries_k / 2, entries_k}), status_code_t::config_mismatch_k);
+        expect_true(static_cast<int>(api.stream_query(executor.stream(0).handle)) != 0, "The stream was not held busy");
+        refused = true;
+        refused.notify_one();
+    }
+    expect_true(static_cast<int>(api.stream_query(executor.stream(0).handle)) == 0);
+}
+
 /** A reshard of the sharded index into one other index, neither a gather into it nor a cut of it,
  *  is refused and leaves it whole: its size and the count of every key stay as inserted. */
 static void test_sequence_vram_cut_refused(u64_t seed, cell_vendor_t::executor_t& executor) {
@@ -1359,11 +1411,9 @@ static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor
                 nk_u32_t sketched = 0;
                 [[maybe_unused]] nk_status_t const measured =
                     sequence_kit<usearch_sequence_metric_protein_alignment_k, sz_cap_serial_k>::sketch_distance(
-                        static_cast<nk_i8_t const*>(
-                            usearch_advance_bytes_const_(sketches.data(), 3 * task * sketch_bytes_k)),
-                        static_cast<nk_i8_t const*>(
-                            usearch_advance_bytes_const_(sketches.data(), slot * sketch_bytes_k)),
-                        sketch_bytes_k, &sketched, nullptr);
+                        advance_bytes<nk_i8_t>(sketches.data(), 3 * task * sketch_bytes_k),
+                        advance_bytes<nk_i8_t>(sketches.data(), slot * sketch_bytes_k), sketch_bytes_k, &sketched,
+                        nullptr);
                 expect_true(sketched > (u32_t {1} << 24));
                 expect_equal(distances[6 * task + 4 + candidate], sketched, "gap {}, task {}, candidate {}", gap, task,
                              candidate);
@@ -1474,6 +1524,8 @@ void run_sequence_vram_cases<cell_vendor_t::executor_t>(gpu_device_t const& devi
                         [&] { test_sequence_vram_sharded(stream_key(seed, "plural"), executor); });
     run_case<aligned_k>("test_sequence_vram_rounds", "",
                         [&] { test_sequence_vram_rounds(stream_key(seed, "rounds"), executor); });
+    run_case<aligned_k>("test_sequence_vram_refused_save", "",
+                        [&] { test_sequence_vram_refused_save(stream_key(seed, "refused_save"), executor); });
     run_case<aligned_k>("test_sequence_vram_cut_refused", "",
                         [&] { test_sequence_vram_cut_refused(stream_key(seed, "cut_refused"), executor); });
     run_case<containment_k>("test_sequence_vram_get", "", [&] {

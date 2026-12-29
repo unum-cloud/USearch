@@ -695,10 +695,15 @@ struct vram_amd_indexes {
                                                                  refine_config_t {}, widest);
                 failed(ready))
                 return {{}, ready};
-            // The contexts serve the next call, so a refusal drains whatever this one queued first.
+            // The contexts serve the next call, so a refusal drains whatever this one queued first;
+            // a shard the device may still read keeps the failure.
             auto drained_failure = [&](status_t failure) noexcept -> expected<reachability_t> {
-                for (std::size_t stream = 0; stream != executor.size(); ++stream) [[maybe_unused]]
-                    status_t const drained = executor.stream(stream).wait();
+                for (std::size_t shard = 0; shard != traversals.size(); ++shard) {
+                    graph_t& graph = shards_[shard].index->graph_;
+                    if (status_t const drained = graph.drain_failed_(*traversals[shard]); failed(drained))
+                        [[maybe_unused]]
+                        status_t const kept = graph.fail_(drained);
+                }
                 return {{}, failure};
             };
             growing_buffer<health_plan_t, forkunion_allocator_t> checks {shards_.allocator()};

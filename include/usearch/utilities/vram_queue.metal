@@ -15,15 +15,19 @@
 #include <metal_stdlib>
 using namespace metal;
 
-/** The address @p bytes past @p address , as @c usearch_advance_bytes_ steps in the C header, which
- *  MSL cannot include. */
-inline device void* usearch_advance_bytes_metal_(device void* address, ulong bytes) {
-    return (device uchar*)address + bytes;
+/** The @p value_type_ stored @p bytes past @p address, as @c advance_bytes answers in C++, whose
+ *  header MSL cannot include. */
+template <typename value_type_>
+inline device value_type_* advance_bytes(device void* address, ulong bytes) {
+    device uchar* const stepped = (device uchar*)address + bytes;
+    return (device value_type_*)stepped;
 }
 
-/** The same as @c usearch_advance_bytes_metal_ over memory the kernel only reads. */
-inline device void const* usearch_advance_bytes_const_metal_(device void const* address, ulong bytes) {
-    return (device uchar const*)address + bytes;
+/** The same over memory the kernel only reads, which stays read-only. */
+template <typename value_type_>
+inline device value_type_ const* advance_bytes(device void const* address, ulong bytes) {
+    device uchar const* const stepped = (device uchar const*)address + bytes;
+    return (device value_type_ const*)stepped;
 }
 
 namespace unum::usearch::utilities {

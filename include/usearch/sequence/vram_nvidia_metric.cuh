@@ -533,8 +533,7 @@ struct u8_ampere_banded_overlap_kit_t {
             query.complement_symbols = image, counters = complement_span + table_bytes;
         }
         query.votes = reinterpret_cast<u32_t*>(counters);
-        query.cells = static_cast<u32_t*>(
-            usearch_advance_bytes_(counters, cuda_banded_overlap_votes_bytes(sequence.bytes)));
+        query.cells = advance_bytes<u32_t>(counters, cuda_banded_overlap_votes_bytes(sequence.bytes));
         return query;
     }
 

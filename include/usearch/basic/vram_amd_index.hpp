@@ -873,8 +873,14 @@ struct vram_amd_ragged_graph {
     std::size_t claimed_() const noexcept { return claims_.claimed(size()); }
 
     /** Closes the claim word at the watermark, so every claim refuses until @ref reopen_; refused
-     *  while a batch or load is in flight. */
-    status_t close_() noexcept { return claims_.close(); }
+     *  while a batch or load is in flight, or once a failure was kept. */
+    status_t close_() noexcept {
+        status_t const closed = claims_.close();
+        status_t const kept = status();
+        if (succeeded(kept)) return closed;
+        if (succeeded(closed)) reopen_();
+        return kept;
+    }
 
     /** Reopens the claim word its caller closed, at the watermark past every node a gather or a
      *  split published meanwhile. */
@@ -978,13 +984,17 @@ struct vram_amd_ragged_graph {
     }
 
     /** Launches the nodes claimed from @p first_id under @p keys, as @ref insert describes, without
-     *  publishing them; every refusal before the launch gives the claim back. */
+     *  publishing them; every refusal before the launch gives the claim back, once the copies it
+     *  queued out of the caller's tape and into those nodes ended. */
     expected<insert_result_t> launch_claimed_(node_id_t first_id, std::span<key_t const> keys,
                                               tape_view<byte_t const> tape, traversal_context_t& context,
                                               insert_config_t config) noexcept {
         std::size_t const entries = tape.size();
         auto const refuse = [&](status_t failure) noexcept -> expected<insert_result_t> {
-            unclaim_(entries);
+            // Where the device may still write the nodes, the claim stays and refuses later batches
+            if (status_t const drained = drain_failed_(context); failed(drained)) [[maybe_unused]]
+                status_t const kept = fail_(drained);
+            else unclaim_(entries);
             return {{}, failure};
         };
         if (!connectivity()) return refuse(status_code_t::uninitialized_k);
@@ -1049,7 +1059,7 @@ struct vram_amd_ragged_graph {
         build.telemetry = context.telemetry_.get();
         build.assigned_nodes = context.assigned_nodes_.get();
         // Every chain starts empty, and each back-link launch empties the ones it merged.
-        build.link_heads = static_cast<node_id_t*>(usearch_advance_bytes_(staging, offsets_bytes_(entries)));
+        build.link_heads = advance_bytes<node_id_t>(staging, offsets_bytes_(entries));
         build.link_next = build.link_heads + total_nodes;
         build.touched_ids = build.link_next + entries * connectivity();
         build.touched_count = reinterpret_cast<u32_t*>(build.touched_ids + entries * connectivity());
@@ -1232,7 +1242,7 @@ struct vram_amd_ragged_graph {
         byte_t* const arena = context.arena_.get();
         byte_t* const staging = context.staging_.get();
         std::size_t const tape_bytes = round_up_to_multiple<std::size_t>(batch_bytes + tape_margin_k, sizeof(u64_t));
-        u64_t* const staged_offsets = static_cast<u64_t*>(usearch_advance_bytes_(staging, tape_bytes));
+        u64_t* const staged_offsets = advance_bytes<u64_t>(staging, tape_bytes);
         distance_t* const device_distances = reinterpret_cast<distance_t*>(staged_offsets + queries_count + 1);
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(device_distances + results_count);
         std::size_t const seeds_count = scanning ? 0 : seeds_count_(config);
@@ -1241,8 +1251,8 @@ struct vram_amd_ragged_graph {
         byte_t* const range_matches = staging +
                                       round_up_to_multiple<std::size_t>(
                                           search_staging_bytes_(queries_count, batch_bytes, config, 0), sizeof(u64_t));
-        u32_t* const finished_ranges = static_cast<u32_t*>(usearch_advance_bytes_(
-            range_matches, queries_count * ranges * config.count * gpu_scored_node_bytes<node_id_t, distance_t>));
+        u32_t* const finished_ranges = advance_bytes<u32_t>(
+            range_matches, queries_count * ranges * config.count * gpu_scored_node_bytes<node_id_t, distance_t>);
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
         auto const [epoch_base, epochs_status] = context.take_epochs(
             (seeds_count ? 2 : 1) * queries_count, searching.arena_shape.template slice_bytes<node_id_t, distance_t>(),
@@ -1750,6 +1760,7 @@ struct vram_amd_ragged_graph {
             default: return status_code_t::success_k;
             }
             if (succeeded(status_)) status_ = context.record();
+            if (failed(status_)) drain_failed_phase_(context);
             return status_;
         }
 
@@ -1757,7 +1768,9 @@ struct vram_amd_ragged_graph {
          *  the rows it changed off the telemetry the context copied behind it. */
         status_t wait(traversal_context_t& context) noexcept {
             if (!index_ || phase_ == phase_t::done_k) return status_;
-            if (succeeded(status_)) status_ = context.event_.wait();
+            if (failed(status_)) return status_;
+            status_ = context.event_.wait();
+            if (failed(status_)) drain_failed_phase_(context);
             if (succeeded(status_) && phase_ == phase_t::reach_k) tally_.changed_nodes += context.spent().changed_nodes;
             return status_;
         }
@@ -1886,6 +1899,13 @@ struct vram_amd_ragged_graph {
       private:
         friend struct vram_amd_ragged_graph;
         friend reshard_plan_t;
+
+        /** Waits out @p context 's stream after a phase failed; where that fails too, the device
+         *  may still write the graph, so the index keeps the failure past the plan. */
+        void drain_failed_phase_(traversal_context_t& context) noexcept {
+            if (status_t const drained = index_->drain_failed_(context); failed(drained)) [[maybe_unused]]
+                status_t const kept = index_->fail_(drained);
+        }
 
         /** Opens the health check following @p phase from the root the last one kept. */
         void verify_(phase_t phase) noexcept {
@@ -2123,13 +2143,16 @@ struct vram_amd_ragged_graph {
             else if (split_.next_round) status = source.queue_rounds_(*graph_kernels, split_, targets_.size(), stream);
             else status = source.queue_partition_end_(*graph_kernels, split_, targets_.size(), stream);
             if (succeeded(status)) status = context.record();
+            if (failed(status)) drain_failed_move_(context);
             return status;
         }
 
         /** Sleeps until the queued phase finished, on @p context 's event. */
         status_t wait(traversal_context_t& context) noexcept {
             if (!moving()) return rounds_.index_ ? rounds_.wait(context) : rounds_.status_;
-            if (succeeded(rounds_.status_)) rounds_.status_ = context.event_.wait();
+            if (failed(rounds_.status_)) return rounds_.status_;
+            rounds_.status_ = context.event_.wait();
+            if (failed(rounds_.status_)) drain_failed_move_(context);
             return rounds_.status_;
         }
 
@@ -2213,6 +2236,16 @@ struct vram_amd_ragged_graph {
       private:
         friend struct vram_amd_ragged_graph;
 
+        /** Waits out @p context 's stream after a move failed; where that fails too, the device may
+         *  still read the source and write the targets, so each keeps the failure past the plan. */
+        void drain_failed_move_(traversal_context_t& context) noexcept {
+            status_t const drained = split_.source->drain_failed_(context);
+            if (succeeded(drained)) return;
+            [[maybe_unused]] status_t const source_kept = split_.source->fail_(drained);
+            for (vram_amd_ragged_graph* const target : targets_) [[maybe_unused]]
+                status_t const kept = target->fail_(drained);
+        }
+
         /** Binds the round to the next target holding entries; a target after a stop heals and
          *  verifies alone. Past the last, reports the folded rounds and answers false. */
         bool bind_target_() noexcept {
@@ -2243,9 +2276,8 @@ struct vram_amd_ragged_graph {
             std::size_t const entries = split_.entries, parts = targets_.size();
             split_layout_t const layout = split_layout_(entries, parts);
             u32_t* const slots = reinterpret_cast<u32_t*>(split_.host_bytes);
-            u64_t* const offsets = static_cast<u64_t*>(usearch_advance_bytes_(split_.host_bytes, layout.host_offsets));
-            u64_t const* const starts = static_cast<u64_t const*>(
-                usearch_advance_bytes_const_(split_.host_bytes, layout.host_starts));
+            u64_t* const offsets = advance_bytes<u64_t>(split_.host_bytes, layout.host_offsets);
+            u64_t const* const starts = advance_bytes<u64_t>(split_.host_bytes, layout.host_starts);
             for (std::size_t part = 0; part != parts; ++part) split_.parts[part] = {};
             for (std::size_t node = 0; node != entries; ++node) ++split_.parts[slots[node]].entries;
             for (std::size_t part = 0, first = 0; part != parts; ++part) {
@@ -2421,6 +2453,8 @@ struct vram_amd_ragged_graph {
         if (status_t const refused = graph_kernels_(context).status; failed(refused)) return {std::move(plan), refused};
         status_t const opened = gathering ? open_gather_(plan, sources, graph, config, context)
                                           : open_cut_(plan, targets, graph, config, context);
+        // A refused cut may have queued work over the graphs its plan reopens.
+        if (failed(opened) && plan.split_.source) plan.drain_failed_move_(context);
         return {std::move(plan), opened};
     }
 
@@ -2463,7 +2497,12 @@ struct vram_amd_ragged_graph {
         if (status_t const carved = carve_health_(plan, context, {entries}); failed(carved)) return {{}, carved};
         plan.rebind(*this, static_cast<node_id_t>(entries));
         do
-            if (failed(plan.queue(context)) || failed(plan.wait(context))) break;
+            if (failed(plan.queue(context)) || failed(plan.wait(context))) {
+                // The device may still read the graph, so it keeps the failure.
+                if (status_t const drained = drain_failed_(context); failed(drained)) [[maybe_unused]]
+                    status_t const kept = fail_(drained);
+                break;
+            }
         while (plan.advance());
         return plan.finish();
     }
@@ -2529,12 +2568,17 @@ struct vram_amd_ragged_graph {
         save_plan_t(save_plan_t const&) = delete;
         save_plan_t& operator=(save_plan_t const&) = delete;
 
-        /** A save owns nothing but its bounce, so a dying plan awaits the copies into its pending
-         *  half and reopens the claim word. */
+        /** A save owns nothing but its bounce, so a dying plan awaits every copy it queued, a
+         *  refused call's included, and reopens the claim word. Where the device failed, the copies
+         *  may still run, so the bounce is given up and the claim word stays closed. */
         ~save_plan_t() noexcept {
-            if (!pending_.empty()) [[maybe_unused]]
-                status_t const drained = crossed_[pending_half_].wait();
-            if (index_) index_->reopen_();
+            if (!index_) return;
+            if (bounce_.capacity() && (hip_set_device(index_->api(), index_->device_.ordinal) != hip_success_k ||
+                                       index_->api().stream_synchronize(stream_) != hip_success_k)) {
+                bounce_.abandon();
+                [[maybe_unused]] status_t const kept = index_->fail_(status_code_t::device_k);
+            }
+            else index_->reopen_();
         }
 
         /**
@@ -2818,16 +2862,22 @@ struct vram_amd_ragged_graph {
         load_plan_t(load_plan_t const&) = delete;
         load_plan_t& operator=(load_plan_t const&) = delete;
 
-        /** An unfinished plan awaits every slot's work, so the next grow fills its nodes again, and
-         *  gives its claim back. */
+        /** An unfinished plan awaits every copy it queued, a refused call's included, so the next
+         *  grow fills its nodes again, and gives its claim back. */
         ~load_plan_t() noexcept {
             if (!index_) return;
+            status_t drained;
             if (chunks_) {
-                [[maybe_unused]] status_t const first_drained = drained_[0].wait();
-                [[maybe_unused]] status_t const second_drained = drained_[1].wait();
+                drained = hip_set_device(index_->api(), index_->device_.ordinal) == hip_success_k
+                              ? drained_[0].record(stream_)
+                              : status_t {status_code_t::device_k};
+                if (succeeded(drained)) drained = drained_[0].wait();
             }
             index_->filled_nodes_ = min_of(index_->filled_nodes_, static_cast<std::size_t>(base));
-            index_->unclaim_(entries);
+            // Where the device may still write the nodes, the claim stays and refuses later batches
+            if (failed(drained)) [[maybe_unused]]
+                status_t const kept = index_->fail_(drained);
+            else index_->unclaim_(entries);
         }
 
         /**
@@ -3111,7 +3161,8 @@ struct vram_amd_ragged_graph {
         std::size_t const staging_bytes = (plan.run_bytes_(0, entries) > plan.slot_bytes_ ? 2 : 1) * plan.slot_bytes_;
         plan.staging_ = hip_make_unique(hip_device_allocator_t {context.allocator()}, staging_bytes);
         if (!plan.staging_) return {std::move(plan), status_code_t::out_of_memory_k};
-        plan.device_malformed_ = hip_make_unique(hip_device_allocator<u64_t> {api()}, 1);
+        plan.device_malformed_ = hip_make_unique(
+            hip_device_allocator<u64_t> {hip_device_allocator_t {context.allocator()}}, 1);
         if (!plan.device_malformed_) return {std::move(plan), status_code_t::out_of_memory_k};
         if (failed(hip_vendor_t::fill(api(), plan.device_malformed_.get(), 0, sizeof(u64_t), stream)))
             return {std::move(plan), status_code_t::device_k};
@@ -3161,7 +3212,8 @@ struct vram_amd_ragged_graph {
         auto const [graph_kernels, graph_status] = graph_kernels_(context);
         if (failed(graph_status)) return graph_status;
         if (status_t const closed = close_(); failed(closed)) return closed;
-        hip_unique_ptr<u64_t> const malformed = hip_make_unique(hip_device_allocator<u64_t> {api()}, 1);
+        hip_unique_ptr<u64_t> const malformed = hip_make_unique(
+            hip_device_allocator<u64_t> {hip_device_allocator_t {context.allocator()}}, 1);
         vram_graph<node_id_t> graph;
         graph.neighbors = reinterpret_cast<node_id_t*>(neighbors_matrix_.base());
         graph.connectivity = static_cast<u32_t>(connectivity());
@@ -3180,6 +3232,10 @@ struct vram_amd_ragged_graph {
              failed(context.wait()) ||
              api().copy(&refused, malformed.get(), sizeof(u64_t), hip_copy_default_k) != hip_success_k))
             adopted = status_code_t::device_k;
+        // The device may still write the rows, so the index refuses every later batch.
+        if (failed(adopted))
+            if (status_t const drained = drain_failed_(context); failed(drained)) [[maybe_unused]]
+                status_t const kept = fail_(drained);
         reopen_();
         if (failed(adopted)) return adopted;
         return refused ? status_code_t::malformed_k : status_code_t::success_k;
@@ -3504,10 +3560,24 @@ struct vram_amd_ragged_graph {
         return failure;
     }
 
+    /** Waits out the stream of @p context, when it rides this device, after a failure. */
+    status_t drain_failed_(traversal_context_t& context) const noexcept {
+        if (!context || context.device() != device_.ordinal) return status_code_t::success_k;
+        if (hip_set_device(api(), device_.ordinal) != hip_success_k) return status_code_t::device_k;
+        return api().stream_synchronize(context.stream()) == hip_success_k ? status_code_t::success_k
+                                                                           : status_code_t::device_k;
+    }
+
     /** Holds the claim word and claims @p nodes from the watermark, which succeeds only with no
      *  batch or load in flight, so its holder alone grows, launches and publishes them. */
     expected<node_id_t> claim_(std::size_t nodes) noexcept {
         auto const [first_id, claim_status] = claims_.claim(nodes, ceiling_nodes_);
+        if (failed(claim_status)) return {{}, claim_status};
+        // A failure kept since the caller's own check came before the hold this claim follows.
+        if (status_t const kept = status(); failed(kept)) {
+            unclaim_(nodes);
+            return {{}, kept};
+        }
         return {static_cast<node_id_t>(first_id), claim_status};
     }
 
@@ -3923,39 +3993,39 @@ struct vram_amd_ragged_graph {
         if (scratch) {
             vram_health_t& health = scratch->health;
             scratch->words = words;
-            health.counters = static_cast<round_counters_t*>(usearch_advance_bytes_(device, counters));
-            health.depth_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, depth_entries));
-            health.reached.words = static_cast<u32_t*>(usearch_advance_bytes_(device, bitsets));
+            health.counters = advance_bytes<round_counters_t>(device, counters);
+            health.depth_entries = advance_bytes<u32_t>(device, depth_entries);
+            health.reached.words = advance_bytes<u32_t>(device, bitsets);
             health.reaches_root.words = health.reached.words + words;
             health.two_ways_to_root.words = health.reaches_root.words + words;
             health.changed.words = health.two_ways_to_root.words + words;
             health.depths_from_root = reinterpret_cast<u8_t*>(device + depths);
             health.depths_to_root = health.depths_from_root + entries;
-            health.in_links = static_cast<u32_t*>(usearch_advance_bytes_(device, links));
+            health.in_links = advance_bytes<u32_t>(device, links);
             health.shallower_in_links = health.in_links + entries;
-            health.island_entries = static_cast<u64_t*>(usearch_advance_bytes_(device, island_entries));
-            health.island_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, island_columns));
+            health.island_entries = advance_bytes<u64_t>(device, island_entries);
+            health.island_nodes = advance_bytes<u32_t>(device, island_columns);
             health.island_components = health.island_nodes + entries;
             health.island_parents = health.island_components + entries;
             health.island_roles = health.island_parents + entries;
-            health.island_labels = static_cast<u32_t*>(usearch_advance_bytes_(device, island_labels));
-            scratch->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[0]));
-            scratch->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[1]));
-            scratch->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[2]));
-            scratch->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(device, round_columns[3]));
-            scratch->run_items = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[4]));
-            scratch->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(device, round_columns[5]));
+            health.island_labels = advance_bytes<u32_t>(device, island_labels);
+            scratch->neighborhood_entries = advance_bytes<u32_t>(device, round_columns[0]);
+            scratch->neighborhood_offsets = advance_bytes<u32_t>(device, round_columns[1]);
+            scratch->hub_nodes = advance_bytes<u32_t>(device, round_columns[2]);
+            scratch->runs = advance_bytes<vram_neighborhood_run_t>(device, round_columns[3]);
+            scratch->run_items = advance_bytes<u32_t>(device, round_columns[4]);
+            scratch->entry_neighborhoods = advance_bytes<u16_t>(device, round_columns[5]);
         }
         cursor = 0;
         std::array<std::size_t, 6> const mirrored = take_round_columns();
         layout.host_bytes = cursor;
         if (mirrors) {
-            mirrors->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[0]));
-            mirrors->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[1]));
-            mirrors->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[2]));
-            mirrors->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(host, mirrored[3]));
-            mirrors->run_entries = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[4]));
-            mirrors->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(host, mirrored[5]));
+            mirrors->neighborhood_entries = advance_bytes<u32_t>(host, mirrored[0]);
+            mirrors->neighborhood_offsets = advance_bytes<u32_t>(host, mirrored[1]);
+            mirrors->hub_nodes = advance_bytes<u32_t>(host, mirrored[2]);
+            mirrors->runs = advance_bytes<vram_neighborhood_run_t>(host, mirrored[3]);
+            mirrors->run_entries = advance_bytes<u32_t>(host, mirrored[4]);
+            mirrors->entry_neighborhoods = advance_bytes<u16_t>(host, mirrored[5]);
         }
         return layout;
     }
@@ -3999,10 +4069,10 @@ struct vram_amd_ragged_graph {
         std::size_t const touched_ids = take(min_of(entries, picks) * sizeof(node_id_t));
         std::size_t const touched_count = take(sizeof(u32_t));
         if (build) {
-            build->link_heads = static_cast<node_id_t*>(usearch_advance_bytes_(bytes, link_heads));
-            build->link_next = static_cast<node_id_t*>(usearch_advance_bytes_(bytes, link_next));
-            build->touched_ids = static_cast<node_id_t*>(usearch_advance_bytes_(bytes, touched_ids));
-            build->touched_count = static_cast<u32_t*>(usearch_advance_bytes_(bytes, touched_count));
+            build->link_heads = advance_bytes<node_id_t>(bytes, link_heads);
+            build->link_next = advance_bytes<node_id_t>(bytes, link_next);
+            build->touched_ids = advance_bytes<node_id_t>(bytes, touched_ids);
+            build->touched_count = advance_bytes<u32_t>(bytes, touched_count);
         }
         return cursor;
     }
@@ -4440,7 +4510,16 @@ struct vram_amd_ragged_graph {
         if (failed(packed)) {
             // The nodes past the watermark hold whatever was copied, so the next grow refills them.
             filled_nodes_ = min_of(filled_nodes_, base);
-            reopen_sources();
+            status_t const drained = drain_failed_(context);
+            if (succeeded(drained)) {
+                reopen_sources();
+                return packed;
+            }
+            // The device may still read the sources and write here, so their claim words stay
+            // closed and every graph refuses later batches.
+            [[maybe_unused]] status_t const kept = fail_(drained);
+            for (std::size_t source = 0; source != closed_sources; ++source) [[maybe_unused]]
+                status_t const source_kept = (sources[source]->*graph).fail_(drained);
             return packed;
         }
         // The closed claim words make this call every map's one writer.
@@ -4579,8 +4658,8 @@ struct vram_amd_ragged_graph {
         carved.round_counts = carved.part_sizes + parts;
         carved.placed = carved.round_counts + parts;
         carved.roots = carved.placed + 2;
-        carved.part_bases = static_cast<byte_t**>(
-            usearch_advance_bytes_(split.device_bytes.get(), split_layout_(entries, parts).device_bases));
+        carved.part_bases = advance_bytes<byte_t*>(split.device_bytes.get(),
+                                                   split_layout_(entries, parts).device_bases);
         return carved;
     }
 
@@ -4599,8 +4678,8 @@ struct vram_amd_ragged_graph {
             return status_code_t::out_of_memory_k;
         split.host_bytes = bytes_of(pinned.data(), pinned.size()).data();
         split_scratch_t const carved = split_scratch_(split, parts);
-        byte_t** const bases = static_cast<byte_t**>(usearch_advance_bytes_(split.host_bytes, layout.host_bases));
-        u32_t* const roots = static_cast<u32_t*>(usearch_advance_bytes_(split.host_bytes, layout.host_roots));
+        byte_t** const bases = advance_bytes<byte_t*>(split.host_bytes, layout.host_bases);
+        u32_t* const roots = advance_bytes<u32_t>(split.host_bytes, layout.host_roots);
         for (std::size_t part = 0; part != parts; ++part) {
             vram_amd_ragged_graph& target = *targets[part];
             bases[part] = target.neighbors_matrix_.base();
@@ -4705,7 +4784,7 @@ struct vram_amd_ragged_graph {
      *  follow. */
     static bool placing_(split_t const& split, std::size_t parts) noexcept {
         std::size_t const host_assigned = split_layout_(split.entries, parts).host_assigned;
-        return *static_cast<u32_t const*>(usearch_advance_bytes_const_(split.host_bytes, host_assigned)) != 0;
+        return *advance_bytes<u32_t>(split.host_bytes, host_assigned) != 0;
     }
 
     /** Queues the end of @p split 's partition once no round places anything: the nodes no round
@@ -4729,8 +4808,7 @@ struct vram_amd_ragged_graph {
                             std::span<vram_amd_ragged_graph* const> targets, hip_stream_handle_t stream) noexcept {
         byte_t const* const host_bytes = split.host_bytes;
         std::size_t const parts = targets.size();
-        u64_t const* const offsets = static_cast<u64_t const*>(
-            usearch_advance_bytes_const_(host_bytes, split_layout_(split.entries, parts).host_offsets));
+        u64_t const* const offsets = advance_bytes<u64_t>(host_bytes, split_layout_(split.entries, parts).host_offsets);
         if (failed(hip_vendor_t::copy(api(), split_scratch_(split, parts).node_parts, host_bytes,
                                       split.entries * sizeof(u32_t), stream)))
             return status_code_t::device_k;

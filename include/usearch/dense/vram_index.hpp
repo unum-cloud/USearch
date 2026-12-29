@@ -580,6 +580,10 @@ struct vram_attend_heads_t {
  *  ahead of its launch and files the keys after its drain, so the map has one writer and a reader
  *  filtering by the watermark it acquired finds a key exactly when its node is visible.
  *
+ *  A call that fails drains its stream before it returns. One answering @c device_k may not have,
+ *  so the device may still read or write the buffers it was given: the caller neither frees nor
+ *  reuses them until a wait on that stream succeeds, or for the process's life where none does.
+ *
  *  @tparam vendor_type_ The vendor's runtime types and calls, @c cuda_vendor_t or @c hip_vendor_t.
  *  @tparam kernels_type_ The vendor's kernels, held as a member: they load and launch the kernels,
  *      stage the walks and queue a refinement's passes over the core they are handed.
@@ -700,6 +704,13 @@ struct vram_shard_core {
     }
     vram_shard_core(vram_shard_core const&) = delete;
     vram_shard_core& operator=(vram_shard_core const&) = delete;
+
+    /** Gives the key staging up where the device failed the copies out of it. */
+    ~vram_shard_core() noexcept {
+        if (keys_staging_.capacity() && (failed(vendor_t::select(api(), device_.ordinal)) ||
+                                         failed(keys_crossed_[0].wait()) || failed(keys_crossed_[1].wait())))
+            keys_staging_.abandon();
+    }
 
 #pragma region Measures
 
@@ -938,8 +949,8 @@ struct vram_shard_core {
      *  @brief Ensures the index can host at least @p config.capacity entries and answers the
      *      capacity now in effect - a hint, since every claim grows the storage it needs.
      *
-     *  Holds the claim word for the call. The first growth binds the device and the
-     *  virtual-address ceiling, and later ones only map slabs.
+     *  Holds the claim word for the call, unless @p holder is a caller that closed it. The first
+     *  growth binds the device and the virtual-address ceiling, and later ones only map slabs.
      *
      *  @par Statuses:
      *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
@@ -948,12 +959,13 @@ struct vram_shard_core {
      *  - @c contended_k A batch or load is in flight.
      *  - @c overflow_k The capacity passes the ID space or the reserved range.
      */
-    expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
+    expected<std::size_t> reserve(reserve_capacity_t config, claim_holder_t holder = claim_holder_t::plan_k) noexcept {
         if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
         // Held like a batch's claim, so the growth has one writer.
-        if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
+        if (holder == claim_holder_t::plan_k)
+            if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
         status_t const mapped = map_nodes_(config.capacity, config.ceiling);
-        reopen_();
+        if (holder == claim_holder_t::plan_k) reopen_();
         return {capacity(), mapped};
     }
 
@@ -1055,6 +1067,7 @@ struct vram_shard_core {
      *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
      *    bits address, or @ref status keeps it.
      *  - @c cancelled_k The index keeps it, as @ref status says.
+     *  - @c device_k A launch or a copy failed, or the device may still read @p new_rows.
      *
      *  With @c deferred_k returns once queued, the rows invisible until @ref publish.
      */
@@ -1075,12 +1088,13 @@ struct vram_shard_core {
         if (failed(claim_status)) return {{}, claim_status};
         auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, node_ids, context, config);
         if (failed(insert_status)) {
-            drain_failed_(context);
+            // Where the device may still write the rows, the claim stays and refuses later batches.
+            if (status_t const drained = drain_failed_(context); failed(drained)) return {inserted, fail_(drained)};
             unclaim_(rows_count);
             return {inserted, insert_status};
         }
         if (failed(context.record()) || failed(batch_built_.record(context.stream()))) {
-            drain_failed_(context);
+            [[maybe_unused]] status_t const undrained = drain_failed_(context);
             return {{inserted.new_size, inserted.first_id}, fail_(status_code_t::device_k)};
         }
         if (completion == completion_t::deferred_k) return {inserted, insert_status};
@@ -1111,7 +1125,7 @@ struct vram_shard_core {
             return {status_code_t::config_mismatch_k, "Batch not in flight"};
         if (!rows_count) return status_code_t::success_k;
         if (status_t const drained = batch_built_.wait(); failed(drained)) {
-            drain_failed_(context);
+            [[maybe_unused]] status_t const undrained = drain_failed_(context);
             return fail_(drained);
         }
         publish_keys_({inserted.first_id, static_cast<node_id_t>(inserted.new_size)});
@@ -1179,6 +1193,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or query rows sit
      *    closer than one packed row apart.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c device_k A launch or a copy failed, or the device may still use the caller's buffers.
      */
     expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
                                      nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
@@ -1207,6 +1222,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or query or head
      *    rows sit closer than one packed row apart.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c device_k A launch or a copy failed, or the device may still use the caller's buffers.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
                                      nk::matrix_span<node_id_t> node_ids, nk::matrix_span<distance_t> distances,
@@ -1339,6 +1355,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or rows sit closer
      *    than one packed row apart.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c device_k A launch or a copy failed, or the device may still use the caller's buffers.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                        nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
@@ -1400,6 +1417,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
      *  - @c shape_mismatch_k The @p heads_count is zero or does not divide the rows.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c device_k A launch or a copy failed, or the device may still use the caller's buffers.
      */
     template <an_attend_sink sink_type_>
     expected<search_result_t> attend(rows_view_t queries, std::size_t heads_count, sink_type_ const& sink,
@@ -1801,13 +1819,16 @@ struct vram_shard_core {
             default: return status_code_t::success_k;
             }
             if (succeeded(status_)) status_ = context.record();
+            if (failed(status_)) drain_failed_phase_(context);
             return status_;
         }
 
         /** Sleeps until the queued phase finished, on @p context 's event. */
         status_t wait(traversal_context_t& context) noexcept {
             if (!index_ || phase_ == phase_t::done_k) return status_;
-            if (succeeded(status_)) status_ = context.event_.wait();
+            if (failed(status_)) return status_;
+            status_ = context.event_.wait();
+            if (failed(status_)) drain_failed_phase_(context);
             return status_;
         }
 
@@ -1929,6 +1950,13 @@ struct vram_shard_core {
       private:
         friend struct vram_shard_core;
         friend reshard_plan_t;
+
+        /** Waits out @p context 's stream after a phase failed; where that fails too, the device
+         *  may still write the graph, so the index keeps the failure past the plan. */
+        void drain_failed_phase_(traversal_context_t& context) noexcept {
+            if (status_t const drained = index_->drain_failed_(context); failed(drained)) [[maybe_unused]]
+                status_t const kept = index_->fail_(drained);
+        }
 
         /** Opens the health check following @p phase from the root the last one kept. */
         void verify_(phase_t phase) noexcept {
@@ -2166,13 +2194,16 @@ struct vram_shard_core {
                 status = split_.next_round ? source.queue_rounds_(*kernels, split_, stream)
                                            : source.queue_partition_islands_(*kernels, split_, stream);
             if (succeeded(status)) status = context.record();
+            if (failed(status)) drain_failed_move_(context);
             return status;
         }
 
         /** Sleeps until the queued phase finished, on @p context 's event. */
         status_t wait(traversal_context_t& context) noexcept {
             if (!moving()) return rounds_.wait(context);
-            if (succeeded(rounds_.status_)) rounds_.status_ = context.event_.wait();
+            if (failed(rounds_.status_)) return rounds_.status_;
+            rounds_.status_ = context.event_.wait();
+            if (failed(rounds_.status_)) drain_failed_move_(context);
             return rounds_.status_;
         }
 
@@ -2247,6 +2278,15 @@ struct vram_shard_core {
 
       private:
         friend struct vram_shard_core;
+
+        /** Waits out @p context 's stream after a move failed; where that fails too, the device may
+         *  still write the targets, so every one keeps the failure past the plan. */
+        void drain_failed_move_(traversal_context_t& context) noexcept {
+            status_t const drained = split_.source->drain_failed_(context);
+            if (failed(drained))
+                for (vram_shard_core* const target : split_.targets) [[maybe_unused]]
+                    status_t const kept = target->fail_(drained);
+        }
 
         /** Assigns every source node its slot in place in the pinned host bytes, in ID order
          *  within each part. */
@@ -2533,10 +2573,13 @@ struct vram_shard_core {
         save_plan_t& operator=(save_plan_t const&) = delete;
 
         /** A save owns nothing but its bounce, so a dying plan leaves the index as it found it,
-         *  once the copies into its pending half finished. */
+         *  once every copy it queued finished, a refused call's included, giving the bounce up
+         *  where the device failed. */
         ~save_plan_t() noexcept {
-            if (!pending_.index_nodes.empty()) [[maybe_unused]]
-                status_t const drained = crossed_[pending_half_].wait();
+            if (!index_ || staging.empty()) return;
+            if (failed(vendor_t::select(index_->api(), index_->device_specs().ordinal)) ||
+                failed(crossed_[0].record(stream)) || failed(crossed_[0].wait()))
+                bounce.abandon();
         }
 
         /** One task of the plan: one bounce-sized batch of the rows under the watermark. */
@@ -2744,6 +2787,7 @@ struct vram_shard_core {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, @p columns are too short
      *    for the rows, or @p staging holds less than two rows.
+     *  - @c device_k A copy failed, or the device may still write @p staging.
      */
     status_t save(columns_t columns, synchronization_t synchronization, typename executor_t::stream_t const& stream,
                   bytes_span_t staging) const noexcept {
@@ -2755,8 +2799,8 @@ struct vram_shard_core {
         for (typename save_plan_t::task_t const task : plan.tasks())
             if (status_t const saved = plan.save(task); failed(saved)) {
                 // A refused task may leave copies into the caller's staging queued.
-                drain_failed_(plan.stream);
-                return saved;
+                status_t const drained = drain_failed_(plan.stream);
+                return failed(drained) ? drained : saved;
             }
         return plan.finish();
     }
@@ -2816,15 +2860,19 @@ struct vram_shard_core {
         load_plan_t& operator=(load_plan_t const&) = delete;
 
         /** An unfinished plan gives its claim back, marking its stream so the next grow follows
-         *  every copy it queued, and awaiting that mark before its staging frees. */
+         *  every copy it queued, and awaiting that mark before its staging frees; one whose wait
+         *  failed keeps the claim and leaves the index that failure. */
         ~load_plan_t() noexcept {
             if (!index_ || !rows) return;
-            if (succeeded(vendor_t::select(index_->api(), index_->device_specs().ordinal)) &&
-                succeeded(index_->grown_.record(stream)) && chunks_) [[maybe_unused]]
-                status_t const drained = index_->grown_.wait();
+            status_t drained = vendor_t::select(index_->api(), index_->device_specs().ordinal);
+            if (succeeded(drained)) drained = index_->grown_.record(stream);
+            if (succeeded(drained) && chunks_) drained = index_->grown_.wait();
             // Under the claim or the closed word, which every reader of the filled extent holds.
             index_->filled_rows_ = min_of(index_->filled_rows_, static_cast<std::size_t>(base));
-            if (holder_ == claim_holder_t::plan_k) index_->unclaim_(rows);
+            // The device may still write the rows, so the index refuses every later batch.
+            if (failed(drained)) [[maybe_unused]]
+                status_t const kept = index_->fail_(drained);
+            else if (holder_ == claim_holder_t::plan_k) index_->unclaim_(rows);
         }
 
         /** One task of the plan: one batch of the appended nodes. */
@@ -3217,7 +3265,7 @@ struct vram_shard_core {
         if (failed(context.reserve_staging(links_offset + insert_links_bytes_(rows, total_nodes))))
             return {{}, {status_code_t::out_of_memory_k, "No room for the staging buffer"}};
         byte_t* const staging = context.staging_.get();
-        u32_t* const link_heads = static_cast<u32_t*>(usearch_advance_bytes_(staging, links_offset));
+        u32_t* const link_heads = advance_bytes<u32_t>(staging, links_offset);
         if (failed(vendor_t::fill(api(), link_heads, 0xFF, total_nodes * sizeof(u32_t), stream)))
             return {{}, {status_code_t::device_k, "Link heads fill failed"}};
         if ((import_bytes || packed_row_bytes() != row_bytes()) &&
@@ -3472,25 +3520,25 @@ struct vram_shard_core {
 
     /** Blocking drains the context's stream, adds the telemetry the walks spent and sums the
      *  @p counts the walks wrote, when any; deferred records the submission for
-     *  @c context.finished and returns it as queued. A failure drains the stream first, so no
-     *  transfer queued ahead of it still reads or writes the caller's buffers. */
+     *  @c context.finished and returns it as queued. A failure drains the stream first, answering
+     *  @c device_k where that fails too, as the device may still use the caller's buffers. */
     expected<search_result_t> settle_(expected<search_result_t> submitted, std::size_t rows,
                                       std::span<u32_t const> counts, traversal_context_t& context,
                                       completion_t completion) noexcept {
         if (!submitted) {
-            drain_failed_(context);
-            return {{}, submitted.status};
+            status_t const drained = drain_failed_(context);
+            return {{}, failed(drained) ? drained : submitted.status};
         }
         if (!rows) return submitted;
         if (completion == completion_t::deferred_k) {
             if (status_t const recorded = context.record(); failed(recorded)) {
-                drain_failed_(context);
-                return {{}, recorded};
+                status_t const drained = drain_failed_(context);
+                return {{}, failed(drained) ? drained : recorded};
             }
             return submitted;
         }
         if (status_t const drained = context.wait(); failed(drained)) {
-            drain_failed_(context);
+            [[maybe_unused]] status_t const undrained = drain_failed_(context);
             return {{}, drained};
         }
         vram_telemetry_block_t const spent = context.spent();
@@ -3506,13 +3554,15 @@ struct vram_shard_core {
 
     /** Waits out the stream of @p context, when it rides this device, after a failed submission,
      *  straight on the stream so the wait queues no copy or event of its own. */
-    void drain_failed_(traversal_context_t& context) const noexcept {
-        if (context && context.device() == device_.ordinal) drain_failed_(context.stream());
+    status_t drain_failed_(traversal_context_t& context) const noexcept {
+        if (!context || context.device() != device_.ordinal) return status_code_t::success_k;
+        return drain_failed_(context.stream());
     }
 
     /** Waits out @p stream of this device after a failed submission. */
-    void drain_failed_(stream_handle_t stream) const noexcept {
-        if (succeeded(vendor_t::select(api(), device_.ordinal))) static_cast<void>(api().stream_synchronize(stream));
+    status_t drain_failed_(stream_handle_t stream) const noexcept {
+        if (status_t const selected = vendor_t::select(api(), device_.ordinal); failed(selected)) return selected;
+        return vendor_t::synchronize(api(), stream);
     }
 
 #pragma endregion Search
@@ -3647,40 +3697,40 @@ struct vram_shard_core {
         if (scratch) {
             vram_health_t& health = scratch->health;
             scratch->words = words;
-            health.counters = static_cast<round_counters_t*>(usearch_advance_bytes_(device, counters));
-            health.depth_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, depth_entries));
-            health.reached.words = static_cast<u32_t*>(usearch_advance_bytes_(device, bitsets));
+            health.counters = advance_bytes<round_counters_t>(device, counters);
+            health.depth_entries = advance_bytes<u32_t>(device, depth_entries);
+            health.reached.words = advance_bytes<u32_t>(device, bitsets);
             health.reaches_root.words = health.reached.words + words;
             health.two_ways_to_root.words = health.reaches_root.words + words;
             health.changed.words = health.two_ways_to_root.words + words;
             health.depths_from_root = reinterpret_cast<u8_t*>(device + depths);
             health.depths_to_root = health.depths_from_root + entries;
-            health.in_links = static_cast<u32_t*>(usearch_advance_bytes_(device, links));
+            health.in_links = advance_bytes<u32_t>(device, links);
             health.shallower_in_links = health.in_links + entries;
-            health.island_entries = static_cast<u64_t*>(usearch_advance_bytes_(device, island_entries));
-            health.island_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, island_columns));
+            health.island_entries = advance_bytes<u64_t>(device, island_entries);
+            health.island_nodes = advance_bytes<u32_t>(device, island_columns);
             health.island_components = health.island_nodes + entries;
             health.island_parents = health.island_components + entries;
             health.island_roles = health.island_parents + entries;
-            health.island_labels = static_cast<u32_t*>(usearch_advance_bytes_(device, island_labels));
-            scratch->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[0]));
-            scratch->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[1]));
-            scratch->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[2]));
-            scratch->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(device, round_columns[3]));
-            scratch->run_items = static_cast<u32_t*>(usearch_advance_bytes_(device, round_columns[4]));
-            scratch->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(device, round_columns[5]));
+            health.island_labels = advance_bytes<u32_t>(device, island_labels);
+            scratch->neighborhood_entries = advance_bytes<u32_t>(device, round_columns[0]);
+            scratch->neighborhood_offsets = advance_bytes<u32_t>(device, round_columns[1]);
+            scratch->hub_nodes = advance_bytes<u32_t>(device, round_columns[2]);
+            scratch->runs = advance_bytes<vram_neighborhood_run_t>(device, round_columns[3]);
+            scratch->run_items = advance_bytes<u32_t>(device, round_columns[4]);
+            scratch->entry_neighborhoods = advance_bytes<u16_t>(device, round_columns[5]);
             scratch->mates = device + mates;
         }
         cursor = 0;
         std::array<std::size_t, 6> const mirrored = take_round_columns();
         layout.host_bytes = cursor;
         if (mirrors) {
-            mirrors->neighborhood_entries = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[0]));
-            mirrors->neighborhood_offsets = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[1]));
-            mirrors->hub_nodes = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[2]));
-            mirrors->runs = static_cast<vram_neighborhood_run_t*>(usearch_advance_bytes_(host, mirrored[3]));
-            mirrors->run_items = static_cast<u32_t*>(usearch_advance_bytes_(host, mirrored[4]));
-            mirrors->entry_neighborhoods = static_cast<u16_t*>(usearch_advance_bytes_(host, mirrored[5]));
+            mirrors->neighborhood_entries = advance_bytes<u32_t>(host, mirrored[0]);
+            mirrors->neighborhood_offsets = advance_bytes<u32_t>(host, mirrored[1]);
+            mirrors->hub_nodes = advance_bytes<u32_t>(host, mirrored[2]);
+            mirrors->runs = advance_bytes<vram_neighborhood_run_t>(host, mirrored[3]);
+            mirrors->run_items = advance_bytes<u32_t>(host, mirrored[4]);
+            mirrors->entry_neighborhoods = advance_bytes<u16_t>(host, mirrored[5]);
         }
         return layout;
     }
@@ -4016,8 +4066,8 @@ struct vram_shard_core {
         carved.round_counts = carved.part_sizes + parts;
         carved.placed = carved.round_counts + parts;
         carved.roots = carved.placed + 2;
-        carved.part_columns = static_cast<u32_t**>(
-            usearch_advance_bytes_(split.device_bytes.get(), split_layout_(entries, parts).device_columns));
+        carved.part_columns = advance_bytes<u32_t*>(split.device_bytes.get(),
+                                                    split_layout_(entries, parts).device_columns);
         return carved;
     }
 
@@ -4036,8 +4086,8 @@ struct vram_shard_core {
         if (pinned.size() * sizeof(scored_node_t) < bytes.host_bytes)
             return {status_code_t::out_of_memory_k, "Pinned results too small for the split"};
         split.host_bytes = bytes_of(pinned.data(), pinned.size()).data();
-        u32_t** const columns = static_cast<u32_t**>(usearch_advance_bytes_(split.host_bytes, bytes.host_columns));
-        u32_t* const roots = static_cast<u32_t*>(usearch_advance_bytes_(split.host_bytes, bytes.host_roots));
+        u32_t** const columns = advance_bytes<u32_t*>(split.host_bytes, bytes.host_columns);
+        u32_t* const roots = advance_bytes<u32_t>(split.host_bytes, bytes.host_roots);
         for (std::size_t part = 0; part != parts; ++part) {
             vram_shard_core const& target = *split.targets[part];
             columns[part] = target.neighbor_rows_();
@@ -4141,8 +4191,8 @@ struct vram_shard_core {
                 return launched;
         }
         split.next_round = 2 * first_round;
-        u32_t* const assigned_count = static_cast<u32_t*>(
-            usearch_advance_bytes_(split.host_bytes, split_layout_(split.entries, split.targets.size()).host_assigned));
+        u32_t* const assigned_count = advance_bytes<u32_t>(
+            split.host_bytes, split_layout_(split.entries, split.targets.size()).host_assigned);
         return failed(vendor_t::copy(api(), assigned_count, carved.placed + ((2 * first_round - 1) & 1u), sizeof(u32_t),
                                      stream))
                    ? status_code_t::device_k
@@ -4152,7 +4202,7 @@ struct vram_shard_core {
     /** Whether the last growth round of @p split placed anything, so more rounds follow. */
     static bool placing_(split_t const& split) noexcept {
         std::size_t const host_assigned = split_layout_(split.entries, split.targets.size()).host_assigned;
-        return *static_cast<u32_t const*>(usearch_advance_bytes_const_(split.host_bytes, host_assigned)) != 0;
+        return *advance_bytes<u32_t>(split.host_bytes, host_assigned) != 0;
     }
 
     /** Queues the end of @p split 's partition once no round places anything: the nodes no round
@@ -4215,6 +4265,12 @@ struct vram_shard_core {
      *  batch or load in flight, so its holder alone grows, launches and publishes them. */
     expected<node_id_t> claim_(std::size_t rows) noexcept {
         auto const [first_id, claim_status] = claims_.claim(rows, ceiling_nodes_);
+        if (failed(claim_status)) return {{}, claim_status};
+        // A failure kept since the caller's own check came before the hold this claim follows.
+        if (status_t const kept = status(); failed(kept)) {
+            unclaim_(rows);
+            return {{}, kept};
+        }
         return {static_cast<node_id_t>(first_id), claim_status};
     }
 
@@ -4222,8 +4278,15 @@ struct vram_shard_core {
     void unclaim_(std::size_t rows) noexcept { claims_.unclaim(rows); }
 
     /** Closes the claim word at the watermark, so every claim refuses until @ref reopen_; refused
-     *  while a batch or load is in flight. */
-    status_t close_() noexcept { return claims_.close(); }
+     *  while a batch or load is in flight, or once a failure was kept, as a device that failed its
+     *  drain may still write the storage. */
+    status_t close_() noexcept {
+        status_t const closed = claims_.close();
+        status_t const kept = status();
+        if (succeeded(kept)) return closed;
+        if (succeeded(closed)) reopen_();
+        return kept;
+    }
 
     /** Reopens the claim word its caller closed at the watermark, past every row a load published
      *  meanwhile. */

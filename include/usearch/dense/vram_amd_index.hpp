@@ -522,12 +522,12 @@ struct vram_amd_kernels {
                                         outputs_bytes, visible);
         if (!staged) return {{}, staged.status};
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged.value.outputs);
-        distance_t* const device_distances = wants_distances ? static_cast<distance_t*>(usearch_advance_bytes_(
-                                                                   staged.value.outputs, ids_bytes))
-                                                             : nullptr;
-        u32_t* const device_counts = counts.empty() ? nullptr
-                                                    : static_cast<u32_t*>(usearch_advance_bytes_(
-                                                          staged.value.outputs, ids_bytes + distances_bytes));
+        distance_t* const device_distances = wants_distances
+                                                 ? advance_bytes<distance_t>(staged.value.outputs, ids_bytes)
+                                                 : nullptr;
+        u32_t* const device_counts = counts.empty()
+                                         ? nullptr
+                                         : advance_bytes<u32_t>(staged.value.outputs, ids_bytes + distances_bytes);
         hip_stream_handle_t const stream = context.stream();
         vram_search_sink_t const sink {device_ids, device_distances, device_counts, config.count, core.kernel_};
         status_t const launched = scans ? launch_scan_(core, *kernels, staged.value,
@@ -583,8 +583,7 @@ struct vram_amd_kernels {
         if (!staged) return {{}, staged.status};
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged.value.outputs);
         byte_t* const device_products = staged.value.outputs + ids_bytes;
-        u32_t* const device_counts = static_cast<u32_t*>(
-            usearch_advance_bytes_(staged.value.outputs, ids_bytes + products_bytes));
+        u32_t* const device_counts = advance_bytes<u32_t>(staged.value.outputs, ids_bytes + products_bytes);
         hip_stream_handle_t const stream = context.stream();
         vram_multiply_sink_t const sink {device_ids, device_products, device_counts, static_cast<u32_t>(wanted)};
         if (status_t const launched = launch_walk_(core, *kernels, staged.value, sink, stream); failed(launched))
@@ -981,8 +980,9 @@ struct vram_amd_index {
     }
 
     /**
-     *  Ensures the index can host at least @p config.capacity entries - a hint, since every claim
-     *  grows the storage it needs; the first growth binds the device.
+     *  @brief Ensures the index can host at least @p config.capacity entries - a hint, since every
+     *      claim grows the storage it needs; the first growth binds the device. Holds the claim
+     *      word for the call, unless @p holder is a caller that closed it.
      *
      *  @par Statuses:
      *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
@@ -992,7 +992,9 @@ struct vram_amd_index {
      *  - @c contended_k A batch or load is in flight.
      *  - @c overflow_k The capacity passes the ID space or the reserved range.
      */
-    expected<std::size_t> reserve(reserve_capacity_t config) noexcept { return core_.reserve(config); }
+    expected<std::size_t> reserve(reserve_capacity_t config, claim_holder_t holder = claim_holder_t::plan_k) noexcept {
+        return core_.reserve(config, holder);
+    }
 
     /** Grows @p context 's insert staging for batches of up to @p insert_rows rows of the stored
      *  scalar until the capacity, and its arena for inserts under @p config, so no such insert on
