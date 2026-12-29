@@ -1381,7 +1381,7 @@ USearch provides Swift bindings through the [Swift Package Manager](https://swif
 Swift 6.4 or newer is required, as `Package.swift` declares.
 
 SwiftPM links the C library prebuilt, as the `USearchC` XCFramework on Apple platforms and as an SE-0482 artifact bundle elsewhere, which the `swift` preset builds for the host.
-`USEARCH_SWIFT_ARTIFACT` points `Package.swift` at it, relative to the package root, and `NUMKONG_SWIFT_ARTIFACT` points the `numkong/` checkout at the one its own `swift` preset builds; without them, SwiftPM downloads the releases':
+`USEARCH_SWIFT_ARTIFACT` points `Package.swift` at it, relative to the package root, and `NUMKONG_SWIFT_ARTIFACT` points NumKong's package at the one the `numkong/` submodule's own `swift` preset builds, relative to SwiftPM's checkout in `.build/checkouts/NumKong`; without them, SwiftPM downloads the releases':
 
 ```sh
 (cd numkong && cmake --preset swift && cmake --build --preset swift)
@@ -1389,7 +1389,7 @@ cmake --preset swift
 cmake --build --preset swift
 
 export USEARCH_SWIFT_ARTIFACT=build_swift/USearchC.xcframework # USearchC.artifactbundle off Apple platforms
-export NUMKONG_SWIFT_ARTIFACT=build_swift/NumKongC.xcframework # NumKongC.artifactbundle off Apple platforms
+export NUMKONG_SWIFT_ARTIFACT=../../../numkong/build_swift/NumKongC.xcframework # NumKongC.artifactbundle off Apple platforms
 swift build
 swift test
 ```

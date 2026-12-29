@@ -12,7 +12,7 @@ import PackageDescription
 //
 // NumKong is a source dependency rather than a header one: its matrix views are the batch
 // currency of every verb here, and its low-precision types are how a caller builds an `E4M3` row
-// in the first place.
+// in the first place. Its revision is the commit `cmake/usearch_siblings.cmake` pins.
 let release = "https://github.com/unum-cloud/USearch/releases/download/v3.0.0-rc.1"
 let appleChecksum = "0000000000000000000000000000000000000000000000000000000000000000"
 let portableChecksum = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -57,12 +57,12 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(path: "numkong")
+        .package(url: "https://github.com/ashvardanian/NumKong", revision: "59c6dd5184d00883bc2da6612acac6e80bffbb75")
     ],
     targets: library + [
         .target(
             name: "USearch",
-            dependencies: libraryDependencies + [.product(name: "NumKong", package: "numkong")],
+            dependencies: libraryDependencies + [.product(name: "NumKong", package: "NumKong")],
             path: "swift",
             exclude: ["README.md", "Test.swift", "ModalitiesTest.swift"],
             sources: [
@@ -77,7 +77,7 @@ let package = Package(
         ),
         .testTarget(
             name: "USearchTestsSwift",
-            dependencies: ["USearch", .product(name: "NumKong", package: "numkong")],
+            dependencies: ["USearch", .product(name: "NumKong", package: "NumKong")],
             path: "swift",
             exclude: [
                 "README.md", "Types.swift", "DenseIndex.swift", "BasicIndexes.swift", "SequenceIndex.swift",

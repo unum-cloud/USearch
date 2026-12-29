@@ -27,7 +27,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      NUMKONG_SWIFT_ARTIFACT: build_swift/NumKongC.xcframework
+      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.xcframework
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -85,7 +85,7 @@ jobs:
       matrix:
         arch: [x86_64, arm64]
     env:
-      NUMKONG_SWIFT_ARTIFACT: build_swift/NumKongC.artifactbundle
+      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7

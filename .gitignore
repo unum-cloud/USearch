@@ -59,6 +59,7 @@ wasi-sdk-*
 # Swift
 .build
 .swiftpm
+Packages/
 Package.resolved
 
 # Java
