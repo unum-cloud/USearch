@@ -1043,9 +1043,11 @@ void check_batch_sees_every_device_fail(typename vendor_type_::api_t const& api,
     expect_equal(run_stand_in_batch(shards, executor).status, status_code_t::success_k);
     expect_equal(stand_in.polls, polls);
     shards.count = 2;
+    expect_equal(run_stand_in_batch(shards, executor).status, status_code_t::success_k);
+    expect_equal(stand_in.polls, polls + 1);
+    // Where `malloc` aligned the first run's chunk too little, this one drops it for a wider one.
     auto const [warm, warm_status] = run_stand_in_batch(shards, executor);
     expect_equal(warm_status, status_code_t::success_k);
-    expect_equal(stand_in.polls, polls + 1);
 
     std::size_t const chunks = stand_in.chunks, device_chunks = stand_in.device_chunks;
     for (std::size_t device : {0, 1})
