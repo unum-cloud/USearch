@@ -21,7 +21,7 @@ import {
   CompiledSearchStream,
   CompiledVectors,
   compiled,
-} from "./library";
+} from "./library.js";
 import {
   Arena,
   Deferred,
@@ -43,7 +43,7 @@ import {
   normalizeKey,
   normalizeKeys,
   dtypeCodes,
-} from "./types";
+} from "./types.js";
 
 /**
  *  Enumeration representing the metric kinds used to score the dissimilarity of two vectors.

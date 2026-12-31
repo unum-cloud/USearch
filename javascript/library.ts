@@ -13,7 +13,7 @@ import build from "node-gyp-build";
 import * as path from "path";
 import { existsSync } from "fs";
 import { getFileName, getRoot } from "bindings";
-import type { GPUDevice } from "./types";
+import type { GPUDevice } from "./types.js";
 
 /** The C `usearch_completion_t` a verb is submitted with: `0` blocks, `1` defers. */
 export type Completion = 0 | 1;

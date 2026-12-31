@@ -14,7 +14,7 @@ import {
   CompiledRows,
   CompiledTapeRows,
   compiled,
-} from "./library";
+} from "./library.js";
 
 // region: Errors
 

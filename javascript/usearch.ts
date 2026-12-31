@@ -31,7 +31,7 @@ export {
   keyBytes,
   keyFromInteger,
   parseKey,
-} from "./types";
+} from "./types.js";
 export type {
   ArenaConstructor,
   ExecutorConstructor,
@@ -44,7 +44,7 @@ export type {
   KeysLike,
   StatusError,
   Vector,
-} from "./types";
+} from "./types.js";
 
 export {
   DenseCursor,
@@ -62,7 +62,7 @@ export {
   DenseSearchStream,
   DenseTraversalStats,
   DenseVectors,
-} from "./dense_index";
+} from "./dense_index.js";
 export type {
   DenseCursorNextConfig,
   DenseGetConfig,
@@ -88,7 +88,7 @@ export type {
   DenseSearchStreamInitConfig,
   DenseViewNVMEConfig,
   RefineVerdict,
-} from "./dense_index";
+} from "./dense_index.js";
 
 export {
   SequenceIndex,
@@ -97,7 +97,7 @@ export {
   SequenceMetric,
   SequenceRefinePlan,
   SequenceReshardPlan,
-} from "./sequence_index";
+} from "./sequence_index.js";
 export type {
   SequenceCosts,
   SequenceIndexDescription,
@@ -111,7 +111,7 @@ export type {
   SequenceReshardConfig,
   SequenceViewNVMEConfig,
   SequencesLike,
-} from "./sequence_index";
+} from "./sequence_index.js";
 
 export {
   ShapesIndex,
@@ -120,7 +120,7 @@ export {
   ShapesMetric,
   ShapesRefinePlan,
   ShapesReshardPlan,
-} from "./shapes_index";
+} from "./shapes_index.js";
 export type {
   ShapesGetConfig,
   ShapesIndexDescription,
@@ -134,7 +134,7 @@ export type {
   ShapesRefineConfig,
   ShapesReshardConfig,
   ShapesViewNVMEConfig,
-} from "./shapes_index";
+} from "./shapes_index.js";
 
 export {
   GeospatialIndex,
@@ -144,7 +144,7 @@ export {
   GeospatialRelation,
   GeospatialReshardPlan,
   observationsOf,
-} from "./geospatial_index";
+} from "./geospatial_index.js";
 export type {
   GeospatialIndexDescription,
   GeospatialKeyStats,
@@ -159,4 +159,4 @@ export type {
   GeospatialSearchConfig,
   GeospatialViewNVMEConfig,
   GeospatialWithinConfig,
-} from "./geospatial_index";
+} from "./geospatial_index.js";
