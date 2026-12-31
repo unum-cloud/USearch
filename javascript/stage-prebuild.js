@@ -9,7 +9,7 @@ const fs = require("fs");
 const path = require("path");
 
 const [, , buildDirectory = "build_node", architecture = process.arch] = process.argv;
-const source = path.join(buildDirectory, "Release", "usearch.node");
+const source = path.join(buildDirectory, "usearch.node");
 const target = path.join("prebuilds", `${process.platform}-${architecture}`);
 
 fs.mkdirSync(target, { recursive: true });
