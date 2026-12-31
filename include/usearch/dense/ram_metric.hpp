@@ -2625,13 +2625,17 @@ using e4m3_neon_rmscast_kit_t = uncompiled_kit_t;
 
 /** Casts the row of @p from_dtype at @p from into the stored @p target through
  *  @p elementwise_kit_type_: a block-scaled target as its planar reference, any other as its
- *  values. Refuses a width that ends mid storage value, and a block-scaled source, which only ever
- *  arrives as the stored scalar itself and is copied. */
+ *  values. Refuses a width that ends mid storage value. */
 template <typename elementwise_kit_type_, nk::a_dtype scalar_type_>
 nk_status_t cast_into(void const* from, nk_dtype_t from_dtype, nk::vector_span<scalar_type_> target) noexcept {
     std::size_t const dimensions = target.size();
     if (dimensions % nk_dimensions_per_value(from_dtype)) return nk_unexpected_dimensions_k;
-    if (nk_dtype_is_block_scaled(from_dtype)) return nk_missing_kernel_k;
+    // Every block-scaled reference opens with these two pointers
+    nk_nvfp4_cref_t const from_planar {
+        static_cast<nk_e2m1x2_t const*>(from),
+        advance_bytes<nk_ue4m3_t>(from, scales_offset(from_dtype, dimensions)),
+    };
+    if (nk_dtype_is_block_scaled(from_dtype)) from = &from_planar;
     if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
         typename scalar_type_::ref_t planar = target.ref();
         return elementwise_kit_type_::cast(from, from_dtype, &planar, scalar_type_::dtype(), dimensions, nullptr);
@@ -2645,7 +2649,11 @@ template <typename elementwise_kit_type_, nk::a_dtype scalar_type_>
 nk_status_t cast_from(nk::vector_view<scalar_type_> source, void* to, nk_dtype_t to_dtype) noexcept {
     std::size_t const dimensions = source.size();
     if (dimensions % nk_dimensions_per_value(to_dtype)) return nk_unexpected_dimensions_k;
-    if (nk_dtype_is_block_scaled(to_dtype)) return nk_missing_kernel_k;
+    nk_nvfp4_ref_t to_planar {
+        static_cast<nk_e2m1x2_t*>(to),
+        advance_bytes<nk_ue4m3_t>(to, scales_offset(to_dtype, dimensions)),
+    };
+    if (nk_dtype_is_block_scaled(to_dtype)) to = &to_planar;
     if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
         typename scalar_type_::cref_t const planar = source.cref();
         return elementwise_kit_type_::cast(&planar, scalar_type_::dtype(), to, to_dtype, dimensions, nullptr);

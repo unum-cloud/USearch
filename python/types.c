@@ -470,13 +470,14 @@ PyObject* usearch_py_enum_to_object(usearch_py_enum_t const* mirrored, int value
  *  integers descending, then unsigned - the order every dtype-indexed list in the
  *  project takes. */
 static dtype_naming_t const dtype_namings[] = {
-    {usearch_dtype_f64_k, "<f8", "d", 1, 8},   {usearch_dtype_f32_k, "<f4", "f", 1, 4},
-    {usearch_dtype_bf16_k, "<V2", NULL, 1, 2}, {usearch_dtype_f16_k, "<f2", "e", 1, 2},
-    {usearch_dtype_e5m2_k, "|V1", NULL, 1, 1}, {usearch_dtype_e4m3_k, "|V1", NULL, 1, 1},
-    {usearch_dtype_e3m2_k, "|V1", NULL, 1, 1}, {usearch_dtype_e2m3_k, "|V1", NULL, 1, 1},
-    {usearch_dtype_i32_k, "<i4", "i", 1, 4},   {usearch_dtype_i8_k, "|i1", "b", 1, 1},
-    {usearch_dtype_i4x2_k, "|V1", NULL, 2, 1}, {usearch_dtype_u8_k, "|u1", "B", 1, 1},
-    {usearch_dtype_u4x2_k, "|V1", NULL, 2, 1}, {usearch_dtype_u1x8_k, "|V1", "?", 8, 1},
+    {usearch_dtype_f64_k, "<f8", "d", 1, 8},    {usearch_dtype_f32_k, "<f4", "f", 1, 4},
+    {usearch_dtype_bf16_k, "<V2", NULL, 1, 2},  {usearch_dtype_f16_k, "<f2", "e", 1, 2},
+    {usearch_dtype_e5m2_k, "|V1", NULL, 1, 1},  {usearch_dtype_e4m3_k, "|V1", NULL, 1, 1},
+    {usearch_dtype_e3m2_k, "|V1", NULL, 1, 1},  {usearch_dtype_e2m3_k, "|V1", NULL, 1, 1},
+    {usearch_dtype_i32_k, "<i4", "i", 1, 4},    {usearch_dtype_i8_k, "|i1", "b", 1, 1},
+    {usearch_dtype_i4x2_k, "|V1", NULL, 2, 1},  {usearch_dtype_u8_k, "|u1", "B", 1, 1},
+    {usearch_dtype_u4x2_k, "|V1", NULL, 2, 1},  {usearch_dtype_u1x8_k, "|V1", "?", 8, 1},
+    {usearch_dtype_nvfp4_k, NULL, NULL, 16, 9},
 };
 
 /** The dtype names an `__array_interface__` exporter reports, resolved after the table. */

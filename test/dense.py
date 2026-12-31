@@ -1418,6 +1418,26 @@ def test_get_leaves_unformattable_kinds_as_bytes(executor, seed: int):
     assert view.shape == (1, 16)
 
 
+def test_get_exports_nvfp4_codes_and_scales():
+    """A `bf16` row leaves as `nvfp4` codes with their block scales after them."""
+    index = DenseIndex.init_ram(dimensions=32, metric=DenseMetric.INNER, quantization=DType.BF16)
+    magnitudes = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=np.float32)
+    index.insert([1], np.tile(np.concatenate([magnitudes, -magnitudes]), 2).reshape(1, 32))
+    exported = bytes(index.get(1, Arena(), outputs_dtype=DType.NVFP4))
+    assert exported == bytes.fromhex("1032547698badcfe" * 2 + "38" * 2)
+
+
+def test_insert_decodes_nvfp4_rows():
+    """An `nvfp4` row decodes into a `bf16` index, and matches itself as a query."""
+    index = DenseIndex.init_ram(dimensions=32, metric=DenseMetric.EUCLIDEAN, quantization=DType.BF16)
+    row = np.frombuffer(bytes.fromhex("1032547698badcfe" * 2 + "3840"), dtype="V9").reshape(1, 2)
+    index.insert([1], row, dtype=DType.NVFP4)
+    magnitudes = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=np.float32)
+    block = np.concatenate([magnitudes, -magnitudes])
+    np.testing.assert_array_equal(np.asarray(index.get(1, Arena())), [np.concatenate([block, 2 * block])])
+    assert index.search(row, 1, dtype=DType.NVFP4)[0][0].distance == 0
+
+
 def test_outputs_export_dlpack_in_place(executor, seed: int):
     """An output exports a DLPack tensor over its arena's own memory, on the device the arena sits on."""
     index, _ = build_index(4, 8, executor, seed=seed)
