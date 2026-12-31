@@ -266,6 +266,31 @@ def test_sequence_containment_finds_the_holding_text():
         SequenceIndex.init_ram(SequenceMetric.UTF8_CONTAINMENT, similarities=nucleotide_similarities(2, 0), gap=2)
 
 
+@requires_member(SequenceMetric.UTF8_CONTAINMENT)
+@pytest.mark.parametrize("short_query", ["", "abc", "abcd", "\u212a" * 4])
+def test_sequence_containment_requires_a_window_in_every_query(short_query):
+    """Queries under five folded bytes are refused."""
+    index = SequenceIndex.init_ram(SequenceMetric.UTF8_CONTAINMENT)
+    index.insert([1, 2, 3], ["cat", "abc", "café"])
+    arena = Arena()
+    with pytest.raises(InvalidArgumentError):
+        index.search(["CAFÉ", short_query], 1, arena)
+
+    matches = index.search(["CAFÉ"], 1, arena)
+    assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [3]
+    assert np.asarray(matches.distances)[0, 0] == 0
+
+
+@requires_member(SequenceMetric.DNA_OVERLAP)
+def test_sequence_overlap_requires_two_windows_in_every_query():
+    """Queries under thirteen letters are refused."""
+    index = SequenceIndex.init_ram(SequenceMetric.DNA_OVERLAP)
+    index.insert([1], ["GATTACACCGTAGCATTGCA"])
+    with pytest.raises(InvalidArgumentError):
+        index.search(["GATTACACCGTAG", "GATTACACCGTA"], 1, Arena())
+    assert index.search(["GATTACACCGTAG"], 1, Arena())[0][0].distance < 0.5
+
+
 @requires_member(ShapesMetric.CHAMFER)
 def test_shapes_search_finds_the_inserted_entry(seed: int):
     """Shapes of different point counts share one batch, and each finds itself first."""

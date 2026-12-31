@@ -1128,7 +1128,8 @@ typedef struct usearch_sequence_search_t {
  *  @par Statuses:
  *  - @c usearch_status_unsupported_k A @c predicate on a VRAM handle, or @c hints on any handle but
  *    a RAM one.
- *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys.
+ *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys, or a
+ *    query too short to match.
  *  - @c usearch_status_shape_mismatch_k A hinted query counts more keys than the hints' columns.
  *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */

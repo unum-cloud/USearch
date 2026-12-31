@@ -75,6 +75,22 @@ std::size_t fold_text_into(std::string_view text, char* folded) noexcept {
     return length;
 }
 
+/** Whether @p text holds a window once folded, which keeps at least a third of its bytes. */
+inline bool holds_containment_window(std::string_view text) noexcept {
+    constexpr auto& widths = us::sequence::containment_window_widths_k;
+    constexpr std::size_t foldable_k = 3 * widths[0];
+    if (text.size() >= foldable_k) return true;
+    char folded[3 * foldable_k];
+    std::size_t const bytes = fold_text_into<us::sequence::utf8_serial_containment_kit_t>(text, folded);
+    return sz_ngrams_count(bytes, widths, std::size(widths)) != 0;
+}
+
+/** Whether @p text holds enough windows for an overlap. */
+inline bool holds_overlap_votes(std::string_view text) noexcept {
+    constexpr auto& widths = us::sequence::banded_overlap_window_widths_k;
+    return sz_ngrams_count(text.size(), widths, std::size(widths)) >= us::sequence::banded_overlap_votes_k;
+}
+
 /**
  *  @brief Folds the case of every text of @p texts through the fold @p kit_type_ binds, back to
  *      back in @p memory, on @p threads where there are any and on the caller otherwise.
@@ -1197,6 +1213,20 @@ struct variant_bodies<sequence_traits_t> {
                index.sketch_bytes == other.sketch_bytes &&
                std::memcmp(&variant.costs, &source.costs, sizeof(costs_t)) == 0 &&
                std::memcmp(&variant.alphabet, &source.alphabet, sizeof(alphabet_t)) == 0;
+    }
+
+    /** Refuses queries too short to match any entry. */
+    template <typename variant_type_>
+    static util::status_t serves_search(variant_type_ const& variant, counted_tape_t const& queries) noexcept {
+        usearch_sequence_metric_t const metric = variant.geometry.metric;
+        for (std::size_t entry = 0; entry != queries.count(); ++entry) {
+            std::string_view const query = chars_at(queries, entry);
+            if (metric == usearch_sequence_metric_utf8_containment_k && !holds_containment_window(query))
+                return {util::status_code_t::invalid_argument_k, "A containment query needs 5 bytes of folded text"};
+            if (metric == usearch_sequence_metric_dna_overlap_k && !holds_overlap_votes(query))
+                return {util::status_code_t::invalid_argument_k, "A DNA overlap query needs 13 letters"};
+        }
+        return util::status_code_t::success_k;
     }
 
     /**
