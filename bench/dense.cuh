@@ -213,23 +213,23 @@ int dispatch_value(decltype(value_) runtime, auto on_value, auto on_unknown) {
     else return dispatch_value<rest_...>(runtime, on_value, on_unknown);
 }
 
-/** Whether the build compiles @p dtype as storage: a member of @c USEARCH_DENSE_DTYPES, and the f32
- *  reference only the benchmarks store. */
+/** Whether the build compiles @p dtype as storage: a member of @c USEARCH_DENSE_DTYPES, and the
+ *  f32 reference only the benchmarks store. */
 constexpr bool stored_dtype_compiled(nk_dtype_t dtype) noexcept {
     switch (dtype) {
     case nk_f32_k: return true;
-    case nk_bf16_k: return dense_dtype_compiled(usearch_scalar_bf16_k);
-    case nk_u1_k: return dense_dtype_compiled(usearch_scalar_u1x8_k);
-    case nk_i8_k: return dense_dtype_compiled(usearch_scalar_i8_k);
-    case nk_e4m3_k: return dense_dtype_compiled(usearch_scalar_e4m3_k);
-    case nk_f16_k: return dense_dtype_compiled(usearch_scalar_f16_k);
-    case nk_u8_k: return dense_dtype_compiled(usearch_scalar_u8_k);
-    case nk_e5m2_k: return dense_dtype_compiled(usearch_scalar_e5m2_k);
-    case nk_i4_k: return dense_dtype_compiled(usearch_scalar_i4x2_k);
-    case nk_u4_k: return dense_dtype_compiled(usearch_scalar_u4x2_k);
-    case nk_e3m2_k: return dense_dtype_compiled(usearch_scalar_e3m2_k);
-    case nk_e2m3_k: return dense_dtype_compiled(usearch_scalar_e2m3_k);
-    case nk_nvfp4_k: return dense_dtype_compiled(usearch_scalar_nvfp4_k);
+    case nk_bf16_k: return dense_dtype_compiled(usearch_dtype_bf16_k);
+    case nk_u1_k: return dense_dtype_compiled(usearch_dtype_u1x8_k);
+    case nk_i8_k: return dense_dtype_compiled(usearch_dtype_i8_k);
+    case nk_e4m3_k: return dense_dtype_compiled(usearch_dtype_e4m3_k);
+    case nk_f16_k: return dense_dtype_compiled(usearch_dtype_f16_k);
+    case nk_u8_k: return dense_dtype_compiled(usearch_dtype_u8_k);
+    case nk_e5m2_k: return dense_dtype_compiled(usearch_dtype_e5m2_k);
+    case nk_i4_k: return dense_dtype_compiled(usearch_dtype_i4x2_k);
+    case nk_u4_k: return dense_dtype_compiled(usearch_dtype_u4x2_k);
+    case nk_e3m2_k: return dense_dtype_compiled(usearch_dtype_e3m2_k);
+    case nk_e2m3_k: return dense_dtype_compiled(usearch_dtype_e2m3_k);
+    case nk_nvfp4_k: return dense_dtype_compiled(usearch_dtype_nvfp4_k);
     default: return false;
     }
 }
@@ -517,13 +517,13 @@ template <typename names_type_>
 
 /** The NumKong dtype of the vectors a RetriEval @p path holds, by its extension, or unknown. */
 inline nk_dtype_t dtype_of_extension(std::string_view path) noexcept {
-    switch (tools::scalar_of_extension(path)) {
-    case usearch_scalar_f32_k: return nk_f32_k;
-    case usearch_scalar_bf16_k: return nk_bf16_k;
-    case usearch_scalar_f16_k: return nk_f16_k;
-    case usearch_scalar_i8_k: return nk_i8_k;
-    case usearch_scalar_u8_k: return nk_u8_k;
-    case usearch_scalar_u1x8_k: return nk_u1_k;
+    switch (tools::dtype_of_extension(path)) {
+    case usearch_dtype_f32_k: return nk_f32_k;
+    case usearch_dtype_bf16_k: return nk_bf16_k;
+    case usearch_dtype_f16_k: return nk_f16_k;
+    case usearch_dtype_i8_k: return nk_i8_k;
+    case usearch_dtype_u8_k: return nk_u8_k;
+    case usearch_dtype_u1x8_k: return nk_u1_k;
     default: return nk_dtype_unknown_k;
     }
 }
@@ -674,8 +674,8 @@ std::string checkpoint_path_of(settings_t const& settings, index_type_ const& in
  *  the index keeps norms, @c unknown_k where it keeps none. */
 template <typename index_type_>
 dtype_t checkpoint_norms_dtype(index_type_ const& index) noexcept {
-    using dot_result_t = typename index_type_::scalar_t::dot_result_t;
-    return index.stores_norms() ? usearch::dense::dtype_of(dot_result_t::dtype()) : dtype_t::unknown_k;
+    using dot_output_t = typename index_type_::scalar_t::dot_output_t;
+    return index.stores_norms() ? usearch::dense::dtype_of(dot_output_t::dtype()) : dtype_t::unknown_k;
 }
 
 /** Maps the CLI neighbor-list degree onto the closed @c connectivity_t tiling set. */
@@ -820,7 +820,7 @@ void widen_row(nk::vector_view<scalar_type_> row, std::span<f32_t> widened) noex
                                                              nk_f32_k, widened.size(), nullptr);
 }
 
-/** @p rows in @c f32, multiplied by @p scale and cast to the stored scalar, which is the staging
+/** @p rows in @c f32, multiplied by @p scale and cast to the stored dtype, which is the staging
  *  every row goes through. */
 template <typename scalar_type_>
 std::vector<scalar_type_> stage_widened(std::vector<f32_t> rows, f32_t scale) {
@@ -831,7 +831,7 @@ std::vector<scalar_type_> stage_widened(std::vector<f32_t> rows, f32_t scale) {
     return staged;
 }
 
-/** Every row of @p rows cast to the stored scalar under @p scale, row-major. */
+/** Every row of @p rows cast to the stored dtype under @p scale, row-major. */
 template <typename scalar_type_, typename dataset_scalar_type_>
 std::vector<scalar_type_> stage_rows(nk::matrix_view<dataset_scalar_type_> rows, f32_t scale) {
     std::size_t const dimensions = rows.extent(1);
@@ -858,7 +858,7 @@ nk::status_t stage_row(nk::vector_view<from_type_> source, float scale, nk::vect
  *
  *  The staging matrix holds one batched call's rows, or a row per thread for one-row calls, never a
  *  whole-dataset copy; each thread rotates through its own contiguous area, so concurrent tasks
- *  never share a row. When the file scalar matches the stored one the staging is empty and every
+ *  never share a row. When the file dtype matches the stored one the staging is empty and every
  *  access is a zero-copy view into the mapping.
  */
 template <typename dataset_scalar_type_, typename bench_context_type_>
@@ -878,7 +878,7 @@ struct streamed_dataset {
     /** The index-side state both phases feed - punned through the pool callbacks. */
     bench_context_type_& bench;
 
-    /** The @b [rows,dimensions] mapped source rows, in the file's own scalar. */
+    /** The @b [rows,dimensions] mapped source rows, in the file's own dtype. */
     nk::matrix_view<dataset_scalar_type_> vectors;
 
     /** The @b [queries,dimensions] mapped query rows - or a prefix of @c vectors. */
@@ -1068,7 +1068,7 @@ struct bench_launch {
     ram_executor<fu::pool_t>& executor;
 };
 
-/** Opens the RetriEval matrix @p path, or the parts its glob pattern names, in the scalar its
+/** Opens the RetriEval matrix @p path, or the parts its glob pattern names, in the dtype its
  *  extension names, the hop lowering the file's dtype to the C++ wrapper a run is instantiated
  *  over, with the rows of @p queries_path and @p neighbors_path when named, and exits with what
  *  @p on_dataset makes of it. */

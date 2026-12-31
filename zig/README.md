@@ -29,7 +29,7 @@ An index owns entries; an `Executor` owns the threads or streams a verb runs on;
 ```zig
 const usearch = @import("usearch");
 
-var index = try usearch.DenseIndex.initRam(.{
+var index = try usearch.DenseIndex.initRAM(.{
     .dimensions = 4,
     .metric = .angular,
     .quantization = .i8,
@@ -47,19 +47,19 @@ defer arena.deinit();
 const matches = try index.search(try .of(f32, &query, 4), 10, &arena, .{}); // up to 10 matches per query
 for (matches.query(0).keys) |key| std.debug.print("{f}\n", .{key});
 
-var executor = try usearch.Executor.forRam(.{});
+var executor = try usearch.Executor.forRAM(.{});
 defer executor.deinit();
 _ = try index.on(executor).search(try .of(f32, &query, 4), 10, &arena, .{}); // the same verb, on an executor
 ```
 
 ## Dense Indexes
 
-### Rows & Scalars
+### Rows & DTypes
 
 Every batch input is a run of rows given by a base pointer, a row count, a column count, and a byte stride, so a memory-mapped dataset feeds the index with no reshape and no copy.
 The scalar type of the input is independent of the stored quantization, so the `f32` slab of the Quickstart lands in an `i8` index and nothing needs converting before insertion.
 `RowsView.of` reads a packed slab; a dataset whose rows are padded to a wider pitch fills the struct directly, setting `stride` to the pitch; a zero `stride` repeats the first row for every one of them.
-The encodings Zig has no primitive for, `usearch.Scalar.BF16`, `E5M2`, `E4M3`, `E3M2`, `E2M3`, and the packed `I4x2`, `U4x2` and `U1x8`, travel as their raw bits, and a packed kind counts columns in dimensions, so 128 dimensions of `Scalar.U1x8` take sixteen values a row.
+The encodings Zig has no primitive for, `usearch.DType.BF16`, `E5M2`, `E4M3`, `E3M2`, `E2M3`, and the packed `I4x2`, `U4x2` and `U1x8`, travel as their raw bits, and a packed kind counts columns in dimensions, so 128 dimensions of `DType.U1x8` take sixteen values a row.
 Lengths that cannot be read as a whole number of rows are refused with `Error.ShapeMismatch` rather than asserted, so the check survives `ReleaseFast`.
 The column count travels with the rows, and the engine refuses one that differs from the frozen geometry with the same error.
 
@@ -115,7 +115,7 @@ const even = try index.on(executor).search(try .of(f32, queries, 768), 10, &aren
 ```
 
 It runs once per scored candidate, far more often than the "k" asked for, and concurrently from the executor's threads, so it belongs on your fast path and must tolerate that.
-A VRAM index refuses a predicate with `Error.Device`, since a host callback cannot narrow a device walk.
+A VRAM index refuses a predicate with `Error.Unsupported`, since a host callback cannot narrow a device walk.
 
 Every long verb, namely `insert`, `refine`, `search`, `reshard`, `multiply`, `maxsim`, `save`, `saveBuffer` and every load, takes a `ProgressCallback` in its config, called with the units finished so far and the units the call finishes if it runs to the end.
 Answering `.cancel` stops the call at the next increment boundary, except an `insert`, which ignores it.
@@ -153,7 +153,7 @@ const vectors = try index.get(f32, key, &arena);
 for (0..vectors.rows) |row| consume(vectors.row(row));
 ```
 
-`DenseVectors(Element).view` holds the byte pitch of each row as `stride` and its dimensions as `columns`, as the call reported them, which is how a sub-byte kind like `Scalar.U1x8` is read without arithmetic on its packing.
+`DenseVectors(Element).view` holds the byte pitch of each row as `stride` and its dimensions as `columns`, as the call reported them, which is how a sub-byte kind like `DType.U1x8` is read without arithmetic on its packing.
 
 A cursor walks the index contents, reading each shard's publication watermark as it enters that shard, so an entry once passed is never revisited.
 Without start keys it yields every entry as stored; with them, the starts' own entries first, then the entries those link to breadth-first, each once.
@@ -286,8 +286,11 @@ Read an index's size, memory, dispatched class and shards, the kernels compiled 
 const description = try index.describe();
 std.debug.print("{d} entries in {d} bytes\n", .{ description.size, description.memory_usage });
 std.debug.print("dispatched to {s} across {d} shards\n", .{ description.cpuClassName(), description.shards_count });
-std.debug.print("compiled for {s}\n", .{usearch.capabilitiesCompiled()});
-std.debug.print("available here {s}\n", .{usearch.capabilitiesAvailable()});
+var names = try allocator.alloc(u8, 64);
+defer allocator.free(names);
+while (usearch.capabilitiesCompiled(names).len + 1 >= names.len) names = try allocator.realloc(names, 2 * names.len);
+std.debug.print("compiled for {s}\n", .{usearch.capabilitiesCompiled(names)}); // room for what the machine offers too
+std.debug.print("available here {s}\n", .{usearch.capabilitiesAvailable(names)});
 
 const reachability = try index.on(executor).health();
 std.debug.print("{d} of {d} entries reachable\n", .{ reachability.reachable, reachability.audited });
@@ -302,7 +305,7 @@ A `SequenceIndex` searches proteins under alignment, DNA and RNA under shifted o
 Its sequences cross as one `TapeView`, the Apache Arrow `Binary` layout of bytes end to end around one more offset than entries, so the two buffers of an Arrow column feed it as they are, with `u32` or `u64` offsets.
 
 ```zig
-var index = try usearch.SequenceIndex.initRam(.{ .metric = .utf8_containment }, &.{});
+var index = try usearch.SequenceIndex.initRAM(.{ .metric = .utf8_containment }, &.{});
 defer index.deinit();
 const keys = [_]usearch.Key{ .fromInteger(1), .fromInteger(2), .fromInteger(3) };
 const offsets = [_]u64{ 0, 19, 29, 40 };
@@ -326,13 +329,13 @@ A DNA overlap keeps no sketch and refuses any.
 var similarities = std.mem.zeroes([256][256]i8);
 for ("ACGT") |base| similarities[base][base] = 2;
 const costs: usearch.SequenceCosts = .{ .similarities = &similarities, .gap = 2 };
-var reads = try usearch.SequenceIndex.initRam(.{ .metric = .dna_overlap, .costs = &costs }, &.{});
+var reads = try usearch.SequenceIndex.initRAM(.{ .metric = .dna_overlap, .costs = &costs }, &.{});
 defer reads.deinit();
 ```
 
 Text folds its case inside the engine, so inputs are raw bytes and there is nothing to pack.
 A checkpoint records the costs, so loads and views take none.
-`get` writes a key's sequences into an arena as `TapeEntries(u8)`, and `count` answers a `SequenceKeyStats` with the key's entries and their total and largest byte lengths.
+`get` writes a key's sequences into an arena as `Tape(u8)`, and `count` answers a `SequenceKeyStats` with the key's entries and their total and largest byte lengths.
 Offsets that reach past the elements are refused with `Error.ShapeMismatch` before the call crosses, since the C interface reads no element count to catch them.
 The receivers, reports and plans work as the dense ones do: `refine` and `reshard` take a `SequenceRefinePlan` or a `SequenceReshardPlan` and answer a `DenseRefineReport`.
 `reshard` gathers several sources into one target or cuts one source into several, while one handle as its only source and target answers `Error.Unsupported`, as these indexes take no placement to recut into.
@@ -343,7 +346,7 @@ A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers
 Its tape holds `[3]` points end to end, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```zig
-var index = try usearch.ShapesIndex.initRam(.{}, &.{}); // Chamfer over f32 points
+var index = try usearch.ShapesIndex.initRAM(.{}, &.{}); // Chamfer over f32 points
 defer index.deinit();
 const points = [_][3]f32{ .{ 0, 0, 0 }, .{ 1.1, 0, 0 }, .{ 0, 0, 0 }, .{ 1.5, 0, 0 }, .{ 0, 1.5, 0 } };
 const offsets = [_]u64{ 0, 2, 5 };
@@ -352,7 +355,7 @@ try index.insert(&.{ .fromInteger(1), .fromInteger(2) }, try .of([3]f32, u64, &p
 const probe = [_][3]f32{ .{ 0, 0, 0 }, .{ 1, 0, 0 } };
 const matches = try index.search(try .of([3]f32, u64, &probe, &.{ 0, 2 }), 1, &arena, .{});
 const hits = try matches.query(0);
-const pair = try index.get(f32, hits.keys[0], &arena); // `TapeEntries([3]f32)`
+const pair = try index.get(f32, hits.keys[0], &arena); // `Tape([3]f32)`
 ```
 
 The metrics are `.chamfer`, `.hausdorff`, `.gromov_wasserstein`, `.wasserstein_procrustes` and `.warping_procrustes`, over `.f16` or `.f32` storage, whatever scalar the points arrive in.
@@ -366,7 +369,7 @@ A `GeospatialIndex` searches observations on and above the Earth, like photos, v
 `GeospatialObservation` is the library's own eleven doubles, so a slice of them crosses with no copy; a field no device recorded stays NaN, which only widens the tests that read it, and `GeospatialObservation.at` leaves every field but the position that way:
 
 ```zig
-var index = try usearch.GeospatialIndex.initRam(.{}, &.{});
+var index = try usearch.GeospatialIndex.initRAM(.{}, &.{});
 defer index.deinit();
 const stops = [_]usearch.GeospatialObservation{ .at(51.5308, -0.1238), .at(51.5320, -0.1233), .at(51.5033, -0.1196) };
 try index.insert(&.{ .fromInteger(1), .fromInteger(2), .fromInteger(3) }, &stops, .{});
@@ -399,15 +402,15 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each names the hardware its shards are placed across, and an empty slice derives one from the machine.
+Each names the hardware its shards are placed across, and an empty slice derives it from the machine, except the devices of `initVRAM`, which you always name.
 
 ```zig
 // One graph per socket.
-var in_memory = try usearch.DenseIndex.initRam(.{ .dimensions = 768 }, &.{ 0, 1 });
+var in_memory = try usearch.DenseIndex.initRAM(.{ .dimensions = 768 }, &.{ 0, 1 });
 // Sharded across the devices, never replicated.
-var on_device = try usearch.DenseIndex.initVram(.{ .dimensions = 768 }, &.{ 0, 1 });
+var on_device = try usearch.DenseIndex.initVRAM(.{ .dimensions = 768 }, &.{ 0, 1 });
 // Served in place, read-only, and sized past RAM.
-var on_disk = try usearch.DenseIndex.viewNvme("index.safegraphs.json", .{
+var on_disk = try usearch.DenseIndex.viewNVME("index.safegraphs.json", .{
     .executor = nvme_executor,
     .paths = &.{.of("/mnt/nvme0")},
     .key_table_limit = 1 << 30,
@@ -415,7 +418,7 @@ var on_disk = try usearch.DenseIndex.viewNvme("index.safegraphs.json", .{
 ```
 
 A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Error.Unsupported`.
-`loadNvme` takes the same config and opens a manifest writable for `refine`.
+`loadNVME` takes the same config and opens a manifest writable for `refine`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization
@@ -424,12 +427,12 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 
 ```zig
 try index.on(executor).save("index.safegraphs", .{});
-var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .executor = executor, .values_per_key = 1 });
-var uploaded = try usearch.DenseIndex.loadVram("index.safegraphs", .{ .executor = gpu, .devices = &.{0} });
-var mapped = try usearch.DenseIndex.viewRam("index.safegraphs");               // read-only, served in place
+var copy = try usearch.DenseIndex.loadRAM("index.safegraphs", .{ .executor = executor, .values_per_key = 1 });
+var uploaded = try usearch.DenseIndex.loadVRAM("index.safegraphs", &.{0}, .{ .executor = gpu });
+var mapped = try usearch.DenseIndex.viewRAM("index.safegraphs");               // read-only, served in place
 const metadata = try usearch.DenseIndex.metadataRead("index.safegraphs", .{}); // without loading a shard
 const monolith = try index.saveBuffer(&arena, .{});                            // one monolith, in memory
-var restored = try usearch.DenseIndex.loadRamBuffer(monolith.bytes(), .{});
+var restored = try usearch.DenseIndex.loadRAMBuffer(monolith.bytes(), .{});
 ```
 
 The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
@@ -466,15 +469,15 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 There is an executor constructor per C one, each taking a config of exactly what its C structure takes:
 
 ```zig
-var sockets = try usearch.Executor.forRam(.{ .memory_domains = &.{ 0, 1 }, .threads = 0 });
-var gpus = try usearch.Executor.forVram(.{ .devices = &.{ 0, 1 }, .streams = null, .scratch_limit = 0 });
-var drives = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .threads = 0 });
-var uring = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .nvme_class = .linux_uring });
+var sockets = try usearch.Executor.forRAM(.{ .memory_domains = &.{ 0, 1 }, .threads = 0 });
+var gpus = try usearch.Executor.forVRAM(.{ .devices = &.{ 0, 1 }, .streams = null, .scratch_limit = 0 });
+var drives = try usearch.Executor.forNVME(.{ .paths = &.{.of("/mnt/nvme0")}, .threads = 0 });
+var uring = try usearch.Executor.forNVME(.{ .paths = &.{.of("/mnt/nvme0")}, .nvme_class = .linux_uring });
 ```
 
-`forVram` takes no thread count, and adopts your `.streams`, one CUDA or HIP stream or Metal command queue per device, when given.
+`forVRAM` takes no thread count, and adopts your `.streams`, one CUDA or HIP stream or Metal command queue per device, when given.
 Its `.devices` are positions in the listing `gpuDevices` fills, and `deviceFromName("rocm:0")` reads one position from its vendor's name for the device.
-`forNvme` submits through its `nvme_class`, opened exactly or refused, while `.unknown` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch as.
+`forNVME` submits through its `nvme_class`, opened exactly or refused, while `.unknown` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads wait with, never an index.
 `drain(mood)` lets the threads go `.parked` or stay `.spinning` once idle.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
@@ -517,11 +520,11 @@ _ = index.on(executor).diagnosed(&outcome).search(queries, 10, &arena, .{}) catc
     std.log.err("{s}: {s}", .{ @errorName(failure), outcome.text() });
     return failure;
 };
-var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .diagnostics = &outcome });
+var copy = try usearch.DenseIndex.loadRAM("index.safegraphs", .{ .diagnostics = &outcome });
 ```
 
 One error set covers every verb, since nothing in the ABI bounds which status a given call may report.
-`Status`, `Scalar`, `Mood`, `Residency` and `DenseMetric` carry the C enumerators' values, and their `name` and `fromName` spell them through the C name tables, `fromName` answering null for text no table spells, as `usearch.DenseMetric.fromName("inner")` does.
+`Status`, `DType`, `Mood`, `Residency` and `DenseMetric` carry the C enumerators' values, and their `name` and `fromName` spell them through the C name tables, `fromName` answering null for text no table spells, as `usearch.DenseMetric.fromName("inner")` does.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound

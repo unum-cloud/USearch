@@ -55,7 +55,7 @@ An index owns entries; an `Executor` owns the threads or streams a call runs on;
 Insertions and searches overlap freely on one handle: a search never writes to the graph, and an insertion publishes an entry only once it is reachable.
 `multiply` and `maxsim` treat the index as a sparse operand, folding their arithmetic into the walk instead of materializing a match list, and need logits rather than distances, so they run on `DenseMetric.INNER` alone and refuse other metrics with `Status.CONFIG_MISMATCH`.
 
-### Rows & Scalars
+### Rows & DTypes
 
 Every verb is a batch over strided rows, so a memory-mapped dataset reaches the index with no reshape and no copy, and a single vector is a one-row view.
 A `RowsView` views a caller-owned run as rows of equal width, and it is the shape every batch argument takes.
@@ -257,16 +257,16 @@ print(library.version_name(), library.capabilities_available())
 ## Sequence Indexes
 
 A `SequenceIndex` searches proteins under alignment, DNA and RNA under shifted overlap, and UTF-8 text under window containment.
-Its sequences cross as a `TapeView`, the Apache Arrow `Binary` layout of bytes end to end around one more offset than entries: a `Tape` packs separate entries, and `TapeView.of` wraps the two runs of an Arrow column as they are.
+Its sequences cross as a `TapeView`, the Apache Arrow `Binary` layout of bytes end to end around one more offset than entries: a `TapeBuilder` packs separate entries, and `TapeView.of` wraps the two runs of an Arrow column as they are.
 
 ```mojo
 var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))
-var words = Tape[DType.uint8]()
+var words = TapeBuilder[DType.uint8]()
 for word in ["The quick brown fox", "A lazy dog", "Pack my box"]:
     words.append(word)
 index.insert([Key(integer=1), Key(integer=2), Key(integer=3)], words.view())
 
-var query = Tape[DType.uint8]()
+var query = TapeBuilder[DType.uint8]()
 query.append("BROWN FOX")
 var matches = index.search(query.view(), 1, arena)
 print(matches.key(0, 0), matches.distance(0, 0))  # 1, whatever the case
@@ -279,7 +279,7 @@ Optional `SequenceCosts` give 256 × 256 similarities between raw bytes and a ga
 A DNA overlap keeps no sketch and refuses any.
 Text folds its case inside the engine, so inputs are raw bytes and there is nothing to pack.
 A checkpoint records the costs, so loads and views take none.
-`get` writes a key's sequences into an arena as `TapeEntries`, and `count` reports a key's entries with their total and largest byte lengths.
+`get` writes a key's sequences into an arena as a `Tape`, and `count` reports a key's entries with their total and largest byte lengths.
 The verbs come from `SequenceVerbs`, and the receivers, reports and plans work as the dense ones do: `refine` and `sequence_reshard` take a `SequenceRefinePlan` or a `SequenceReshardPlan` and answer a `DenseRefineReport`.
 
 ## Shape Indexes
@@ -289,12 +289,12 @@ Its tape holds `x`, `y` and `z` of every point end to end, with offsets that cou
 
 ```mojo
 var index = ShapesIndex.init_ram(library)  # Chamfer over f32 points
-var clouds = Tape[DType.float32, 3]()
+var clouds = TapeBuilder[DType.float32, 3]()
 clouds.append([Float32(0), 0, 0, 1.1, 0, 0])
 clouds.append([Float32(0), 0, 0, 1.5, 0, 0, 0, 1.5, 0])
 index.insert([Key(integer=1), Key(integer=2)], clouds.view())
 
-var probe = Tape[DType.float32, 3]()
+var probe = TapeBuilder[DType.float32, 3]()
 probe.append([Float32(0), 0, 0, 1, 0, 0])
 print(index.search(probe.view(), 1, arena).key(0, 0))  # 1
 ```
@@ -342,7 +342,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, and leaving it out derives one.
+Each takes only the placement its own hardware has, and leaving it out derives one, except that a VRAM index names its devices.
 
 ```mojo
 var domains = [Int32(0), Int32(1)]
@@ -426,7 +426,7 @@ var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMEClass.LINUX_URI
 threads.drain(Mood.SPINNING)                                                # waits out the holding call, then keeps spinning
 ```
 
-`for_nvme` takes an `NVMEClass` to submit through, opened exactly or refused, while `NVMEClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
+`for_nvme` takes an `NVMEClass` to submit through, opened exactly or refused, while `NVMEClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads wait with, never an index.
 `for_vram` takes positions in the listing `library.gpu_devices(devices)` fills, and `library.device_from_name("rocm:0")` reads one position from its vendor's name for the device.
 Threads that genuinely overlap take one executor apiece, while index handles stay freely concurrent.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
@@ -500,5 +500,5 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
   Every output whose length scales with the call lands in an arena the caller passes, and a view's origin keeps that arena and its executor alive.
 - __Nothing costs anything until it is used.__
   A blocking call keeps its outcome and outputs in stack slots and a deferred one inside its `Deferred`, so submitting allocates nothing, and an arena allocates only when a call writes into it.
-- __`ScalarKind`, not `Scalar`.__
-  Types drop `usearch_` and `_t` from their C names, except `ScalarKind`, which keeps clear of Mojo's built-in `Scalar`.
+- __`ScalarKind`, not `DType`.__
+  Types drop `usearch_` and `_t` from their C names, except `ScalarKind`, which keeps clear of Mojo's built-in `DType`.

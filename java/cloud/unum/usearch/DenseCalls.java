@@ -31,6 +31,7 @@ import cloud.unum.usearch.DenseIndex.RefineReport;
 import cloud.unum.usearch.DenseIndex.Sample;
 import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.Call;
+import cloud.unum.usearch.Types.DType;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.Handle;
 import cloud.unum.usearch.Types.Key;
@@ -38,9 +39,8 @@ import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.Progress;
 import cloud.unum.usearch.Types.RowsView;
-import cloud.unum.usearch.Types.Scalar;
 import cloud.unum.usearch.Types.Status;
-import cloud.unum.usearch.Types.USearchException;
+import cloud.unum.usearch.Types.StatusException;
 import cloud.unum.usearch.Types.Verb;
 
 /**
@@ -89,10 +89,10 @@ final class DenseCalls {
         });
     }
 
-    static Request<DenseVectors> getting(Key key, Scalar outputsScalar, Arena arena) {
+    static Request<DenseVectors> getting(Key key, DType outputsDType, Arena arena) {
         return new Request<>(DenseIndex.GET, call -> {
             call.key(DenseIndex.GET_KEY, key);
-            call.enumeration(DenseIndex.GET_OUTPUTS_SCALAR, outputsScalar.code());
+            call.enumeration(DenseIndex.GET_OUTPUTS_DTYPE, outputsDType.code());
             MemorySegment vectors = call.output(DenseIndex.GET_VECTORS, Library.ROWS_VIEW);
             MemorySegment written = call.output(DenseIndex.GET_WRITTEN, Library.SIZE);
             call.arena(DenseIndex.GET_ARENA, arena);
@@ -103,7 +103,7 @@ final class DenseCalls {
     static Request<Void> inserting(Key[] keys, RowsView vectors, DenseInsertConfig config) {
         // The call has one count, so only this side sees the keys and the rows disagree.
         if (keys.length != vectors.rows()) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the key count does not match the vector row count");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the key count does not match the vector row count");
         }
         return new Request<>(DenseIndex.INSERT, call -> {
             call.size(DenseIndex.INSERT_COUNT, keys.length);
@@ -169,7 +169,7 @@ final class DenseCalls {
     static Request<DenseProducts> scoring(RowsView queries, long rowsPerQuery, DenseMaxsimConfig config, Arena arena) {
         // The call counts queries, so only this side sees the token rows fail to divide into them.
         if (rowsPerQuery <= 0 || queries.rows() % rowsPerQuery != 0) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the token rows do not divide into whole queries");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the token rows do not divide into whole queries");
         }
         int count = Types.Extents.toIndex(queries.rows() / rowsPerQuery, "the query count");
         return new Request<>(DenseIndex.MAXSIM, call -> {

@@ -8,7 +8,6 @@
 import {
   Completion,
   CompiledPhaseProgress,
-  CompiledPlan,
   CompiledSequenceDescription,
   CompiledSequenceIndex,
   CompiledSequenceKeyStats,
@@ -26,8 +25,9 @@ import {
   KeysLike,
   Matches,
   Monolith,
+  Plan,
   RowsView,
-  Scalar,
+  DType,
   Status,
   Tape,
   crossing,
@@ -73,12 +73,12 @@ export enum SequenceMetric {
    *  half a transversion and a gap of 2, unless the index names its own. The query also scores as
    *  its reverse complement, and the lower distance counts. A stored sequence reads back as its
    *  class codes, one byte apiece. */
-  DnaOverlap = "dna-overlap",
+  DNAOverlap = "dna-overlap",
   /** Window containment of UTF-8 text: the share of the query's distinct windows the stored side
    *  lacks, whatever the case. A text is case-folded as Unicode folds it before it is stored or
    *  scored, which may lengthen it up to three times. Asymmetric, and exact at every radius. A
    *  stored text reads back folded. Takes no costs. */
-  Utf8Containment = "utf8-containment",
+  UTF8Containment = "utf8-containment",
 }
 
 /** How alike two bytes are and the cost of leaving one unaligned, where an index scores by other
@@ -114,16 +114,16 @@ export interface SequenceOptions {
   shardCapacity?: number;
 }
 
-/** Optional settings of a load from a path or a buffer. */
-export interface SequenceLoadConfig {
+/** Where a checkpoint loaded into host memory lands, read from a path or a buffer. */
+export interface SequenceLoadRAMConfig {
   /** The workers the read fans out over; absent reads on the calling thread. */
   executor?: Executor;
-  /** NUMA node IDs for a RAM load, or GPU positions for a VRAM one; absent derives them. */
-  placement?: number[];
+  /** NUMA node IDs to place the parts on; absent spreads them over every node. */
+  memoryDomains?: number[];
   /** Entries one key may hold; absent is unbounded. */
   valuesPerKey?: number;
-  /** The newest CPU or GPU class dispatch may pick, by canonical name; absent means no ceiling. */
-  classCeiling?: string;
+  /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
+  cpuClassCeiling?: string;
   /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's; absent keeps the checkpoint's. */
@@ -133,8 +133,16 @@ export interface SequenceLoadConfig {
   sketchBytes?: number;
 }
 
+/** Where a checkpoint loaded into device memory lands, read from a path or a buffer. */
+export interface SequenceLoadVRAMConfig extends Omit<SequenceLoadRAMConfig, "memoryDomains" | "cpuClassCeiling"> {
+  /** GPU positions to place the parts on; an empty list throws `invalid-argument`. */
+  devices: number[];
+  /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
+  gpuClassCeiling?: string;
+}
+
 /** Optional settings of a view from NVMe drives. */
-export interface SequenceViewNvmeConfig {
+export interface SequenceViewNVMEConfig {
   /** The NVMe executor whose rings read the checkpoint. */
   executor?: Executor;
   /** The drives to serve the parts from; absent serves each where its manifest points. */
@@ -173,38 +181,12 @@ export type SequenceKeyStats = CompiledSequenceKeyStats;
 export type SequencePhaseProgress = CompiledPhaseProgress;
 
 /** One refine continued across calls; a receiver's `refinePlanFinish` closes it. Until then, or
- *  until a dropped plan is collected, the index admits no insertion and no save. */
-export class SequenceRefinePlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its round ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): SequencePhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  until `close` or the collector frees it, the index admits no insertion and no save. */
+export class SequenceRefinePlan extends Plan {}
 
 /** One reshard continued across calls; a receiver's `reshardPlanFinish` closes it. Until then,
- *  or until a dropped plan is collected, every index it names admits no insertion and no save. */
-export class SequenceReshardPlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): SequencePhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  or until `close` or the collector frees it, no index it names admits an insertion or a save. */
+export class SequenceReshardPlan extends Plan {}
 
 /** Optional per-call settings of a refinement round. */
 export type SequenceRefineConfig = Omit<DenseRefineConfig, "plan"> & {
@@ -234,7 +216,7 @@ function metadataOf(read: CompiledSequenceMetadata): SequenceMetadata {
   };
 }
 
-const answerTape = (outputs: CompiledTape): Tape => new Tape(outputs.data as Uint8Array, outputs.offsets, Scalar.U8);
+const answerTape = (outputs: CompiledTape): Tape => new Tape(outputs.data as Uint8Array, outputs.offsets, DType.U8);
 
 function sequenceReserve(
   index: CompiledSequenceIndex,
@@ -764,8 +746,10 @@ export class SequenceIndex implements Disposable {
   }
 
   /** Waits out the calls running on the index, then releases its memory and files at once, so every
-   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
-   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`;
+   *  closing again does nothing, and the collector frees the small handle left. Throws
+   *  `Status.Device`, the index closed all the same, if a GPU did not finish an earlier change,
+   *  health check or save of it. */
   close(): void {
     this.compiled.close();
   }
@@ -784,11 +768,11 @@ export class SequenceIndex implements Disposable {
    *  @param options - The scoring.
    *  @param memoryDomains - NUMA node IDs to shard over; absent spreads over every node.
    */
-  static initRam(options: SequenceOptions = {}, memoryDomains?: number[]): SequenceIndex {
+  static initRAM(options: SequenceOptions = {}, memoryDomains?: number[]): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.initRam(
-        options.metric ?? SequenceMetric.Utf8Containment,
+      compiled.CompiledSequenceIndex.initRAM(
+        options.metric ?? SequenceMetric.UTF8Containment,
         options.costs?.similarities,
         options.costs?.gap,
         options.connectivity,
@@ -804,13 +788,13 @@ export class SequenceIndex implements Disposable {
   /**
    *  Creates an empty, mutable index in device memory, one shard per named GPU.
    *  @param options - The scoring.
-   *  @param devices - GPU positions to shard over; absent takes device zero.
+   *  @param devices - GPU positions to shard over; an empty list throws `invalid-argument`.
    */
-  static initVram(options: SequenceOptions = {}, devices?: number[]): SequenceIndex {
+  static initVRAM(options: SequenceOptions, devices: number[]): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.initVram(
-        options.metric ?? SequenceMetric.Utf8Containment,
+      compiled.CompiledSequenceIndex.initVRAM(
+        options.metric ?? SequenceMetric.UTF8Containment,
         options.costs?.similarities,
         options.costs?.gap,
         options.connectivity,
@@ -824,15 +808,15 @@ export class SequenceIndex implements Disposable {
   }
 
   /** Copies a checkpoint into a new, mutable index in host memory. */
-  static loadRam(path: string, config: SequenceLoadConfig = {}): SequenceIndex {
+  static loadRAM(path: string, config: SequenceLoadRAMConfig = {}): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.loadRam(
+      compiled.CompiledSequenceIndex.loadRAM(
         path,
         config.executor,
-        config.placement,
+        config.memoryDomains,
         config.valuesPerKey,
-        config.classCeiling,
+        config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
         config.sketchBytes,
@@ -841,15 +825,15 @@ export class SequenceIndex implements Disposable {
   }
 
   /** Copies a checkpoint into a new, mutable index in device memory. */
-  static loadVram(path: string, config: SequenceLoadConfig = {}): SequenceIndex {
+  static loadVRAM(path: string, config: SequenceLoadVRAMConfig): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.loadVram(
+      compiled.CompiledSequenceIndex.loadVRAM(
         path,
         config.executor,
-        config.placement,
+        config.devices,
         config.valuesPerKey,
-        config.classCeiling,
+        config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
         config.sketchBytes,
@@ -858,15 +842,15 @@ export class SequenceIndex implements Disposable {
   }
 
   /** Copies a monolith held in memory into a new, mutable index in host memory. */
-  static loadRamBuffer(buffer: Uint8Array | Monolith, config: SequenceLoadConfig = {}): SequenceIndex {
+  static loadRAMBuffer(buffer: Uint8Array | Monolith, config: SequenceLoadRAMConfig = {}): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.loadRamBuffer(
+      compiled.CompiledSequenceIndex.loadRAMBuffer(
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
-        config.placement,
+        config.memoryDomains,
         config.valuesPerKey,
-        config.classCeiling,
+        config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
         config.sketchBytes,
@@ -875,15 +859,15 @@ export class SequenceIndex implements Disposable {
   }
 
   /** Copies a monolith held in memory into a new, mutable index in device memory. */
-  static loadVramBuffer(buffer: Uint8Array | Monolith, config: SequenceLoadConfig = {}): SequenceIndex {
+  static loadVRAMBuffer(buffer: Uint8Array | Monolith, config: SequenceLoadVRAMConfig): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.loadVramBuffer(
+      compiled.CompiledSequenceIndex.loadVRAMBuffer(
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
-        config.placement,
+        config.devices,
         config.valuesPerKey,
-        config.classCeiling,
+        config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
         config.sketchBytes,
@@ -892,15 +876,15 @@ export class SequenceIndex implements Disposable {
   }
 
   /** Serves a checkpoint in place through a memory mapping, as a read-only index. */
-  static viewRam(path: string, config: { cpuClassCeiling?: string } = {}): SequenceIndex {
-    return new SequenceIndex(indexSeal, compiled.CompiledSequenceIndex.viewRam(path, config.cpuClassCeiling));
+  static viewRAM(path: string, config: { cpuClassCeiling?: string } = {}): SequenceIndex {
+    return new SequenceIndex(indexSeal, compiled.CompiledSequenceIndex.viewRAM(path, config.cpuClassCeiling));
   }
 
   /** Serves a checkpoint in place from NVMe drives, as a read-only index. */
-  static viewNvme(path: string, config: SequenceViewNvmeConfig = {}): SequenceIndex {
+  static viewNVME(path: string, config: SequenceViewNVMEConfig = {}): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.viewNvme(
+      compiled.CompiledSequenceIndex.viewNVME(
         path,
         config.executor,
         config.paths,

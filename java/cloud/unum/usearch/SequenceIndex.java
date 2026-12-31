@@ -37,12 +37,13 @@ import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.GPUClass;
 import cloud.unum.usearch.Types.Handle;
 import cloud.unum.usearch.Types.Key;
+import cloud.unum.usearch.Types.LoadPath;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.PhaseProgress;
 import cloud.unum.usearch.Types.Progress;
 import cloud.unum.usearch.Types.Status;
-import cloud.unum.usearch.Types.USearchException;
+import cloud.unum.usearch.Types.StatusException;
 import cloud.unum.usearch.Types.Verb;
 
 /**
@@ -58,9 +59,9 @@ import cloud.unum.usearch.Types.Verb;
  * run on the executor's threads and must not throw; an exception escaping one terminates the process.
  *
  * <pre>{@code
- * try (Executor pool = Executor.forRam(new int[0], null, 0);
+ * try (Executor pool = Executor.forRAM(new int[0], null, 0);
  *         Arena arena = new Arena(pool, Residency.RAM);
- *         SequenceIndex index = SequenceIndex.initRam(new SequenceOptions(), new int[0])) {
+ *         SequenceIndex index = SequenceIndex.initRAM(new SequenceOptions(), new int[0])) {
  *     index.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, Tape.ofStrings("MKTAYIAKQR", "MKSAYIAKQR"));
  *     Matches matches = index.on(pool).search(Tape.ofStrings("MKSAYIAKQR"), 1, arena);
  *     System.out.println(matches.key(0, 0));
@@ -137,7 +138,7 @@ public final class SequenceIndex implements AutoCloseable {
          * Reads a kind back from the spelling {@link #toString} gives it. Calls
          * {@code usearch_sequence_metric_from_name}.
          *
-         * @throws USearchException INVALID_ARGUMENT on a name the library does not spell.
+         * @throws StatusException INVALID_ARGUMENT on a name the library does not spell.
          */
         public static SequenceMetric fromName(String name) {
             return of(BasicCalls.fromName(METRIC_FROM_NAME, name));
@@ -158,11 +159,11 @@ public final class SequenceIndex implements AutoCloseable {
         /**
          * Checks the table holds every byte, which C reads whole.
          *
-         * @throws USearchException SHAPE_MISMATCH unless the similarities hold 256x256 scores.
+         * @throws StatusException SHAPE_MISMATCH unless the similarities hold 256x256 scores.
          */
         public SequenceCosts {
             if (similarities.length != 256 * 256) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "similarities hold 256x256 scores");
+                throw new StatusException(Status.SHAPE_MISMATCH, "similarities hold 256x256 scores");
             }
         }
 
@@ -284,18 +285,20 @@ public final class SequenceIndex implements AutoCloseable {
      * @param size the stored entries.
      * @param capacity the entries hosted without growing again.
      * @param memoryUsage the bytes the handle holds, payload storage included.
-     * @param cpuClass the CPU class dispatch picked, as {@code usearch_cpu_class_name} spells it.
-     * @param gpuClass the GPU class dispatch picked; "unknown" for a host index.
+     * @param cpuClass the CPU class dispatch picked on this machine; null on VRAM.
+     * @param gpuClass the GPU class dispatch picked on the index's devices; null for a host index.
      * @param shardsCount the live shards.
+     * @param loadPath how the last load from a path read the parts onto the devices.
      */
     public record SequenceIndexDescription(
             SequenceMetadata metadata,
             long size,
             long capacity,
             long memoryUsage,
-            String cpuClass,
-            String gpuClass,
-            long shardsCount) {
+            @Nullable CPUClass cpuClass,
+            @Nullable GPUClass gpuClass,
+            long shardsCount,
+            LoadPath loadPath) {
 
         static SequenceIndexDescription lift(MemorySegment description) {
             return new SequenceIndexDescription(
@@ -303,9 +306,10 @@ public final class SequenceIndex implements AutoCloseable {
                     (long) DESCRIPTION_SIZE.get(description, 0L),
                     (long) DESCRIPTION_CAPACITY.get(description, 0L),
                     (long) DESCRIPTION_MEMORY_USAGE.get(description, 0L),
-                    Library.text(CPU_CLASS_NAME, (int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
-                    Library.text(GPU_CLASS_NAME, (int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
-                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L));
+                    CPUClass.of((int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
+                    GPUClass.of((int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
+                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L),
+                    LoadPath.of((int) DESCRIPTION_LOAD_PATH.get(description, 0L)));
         }
     }
 
@@ -772,7 +776,7 @@ public final class SequenceIndex implements AutoCloseable {
      *
      * @param entries the desired total number of entries, including the current size.
      * @param payloadBytes the desired total sequence bytes.
-     * @throws USearchException READ_ONLY on a view.
+     * @throws StatusException READ_ONLY on a view.
      */
     public void reserve(long entries, long payloadBytes) {
         block(reserving(entries, payloadBytes));
@@ -806,7 +810,7 @@ public final class SequenceIndex implements AutoCloseable {
      * {@code usearch_sequence_get}.
      *
      * @return the tape read in place, of no entries when the key holds nothing.
-     * @throws USearchException CONTENDED when the arena serves another call.
+     * @throws StatusException CONTENDED when the arena serves another call.
      */
     public Tape get(Key key, Arena arena) {
         return block(getting(key, arena));
@@ -815,7 +819,7 @@ public final class SequenceIndex implements AutoCloseable {
     /**
      * Inserts sequences under their keys, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #insert(Key[], Tape, DenseInsertConfig)} names.
+     * @throws StatusException the statuses {@link #insert(Key[], Tape, DenseInsertConfig)} names.
      */
     public void insert(Key[] keys, Tape sequences) {
         block(inserting(keys, sequences, new DenseInsertConfig()));
@@ -825,7 +829,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Inserts a tape of sequences under their keys - all-or-nothing per call. Calls
      * {@code usearch_sequence_insert}.
      *
-     * @throws USearchException SHAPE_MISMATCH when the key count and the tape's entries disagree,
+     * @throws StatusException SHAPE_MISMATCH when the key count and the tape's entries disagree,
      *     READ_ONLY on a view, and OVERFLOW when a key already holds {@code valuesPerKey} entries.
      */
     public void insert(Key[] keys, Tape sequences, DenseInsertConfig config) {
@@ -835,7 +839,7 @@ public final class SequenceIndex implements AutoCloseable {
     /**
      * Runs one round over every stored entry, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #refine(SequenceRefineConfig)} names.
+     * @throws StatusException the statuses {@link #refine(SequenceRefineConfig)} names.
      */
     public RefineReport refine() {
         return block(BasicCalls.refining(FAMILY, new SequenceRefineConfig().rounds(), this));
@@ -845,7 +849,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Re-selects the neighbors of every stored entry against the finished graph, as
      * {@link DenseIndex#refine(DenseIndex.DenseRefineConfig)} does. Calls {@code usearch_sequence_refine}.
      *
-     * @throws USearchException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
+     * @throws StatusException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
      */
     public RefineReport refine(SequenceRefineConfig config) {
         return block(BasicCalls.refining(FAMILY, config.rounds(), this));
@@ -855,7 +859,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Closes the round a cancel left in hand and reopens the index; a refused call leaves the plan
      * live for another try. Calls {@code usearch_sequence_refine_plan_finish}.
      *
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one.
      */
     public RefineReport refinePlanFinish(SequenceRefinePlan plan) {
@@ -871,7 +875,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Resolves a tape of queries into up to {@code wanted} nearest matches apiece, with every other
      * knob derived.
      *
-     * @throws USearchException the statuses {@link #search(Tape, DenseSearchConfig, Arena)} names.
+     * @throws StatusException the statuses {@link #search(Tape, DenseSearchConfig, Arena)} names.
      */
     public Matches search(Tape queries, long wanted, Arena arena) {
         return block(searching(queries, new DenseSearchConfig(wanted), arena));
@@ -881,7 +885,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Performs k-Nearest Neighbors Search for a tape of queries, by a walk or an exact scan. Calls
      * {@code usearch_sequence_search}.
      *
-     * @throws USearchException CONTENDED when the arena serves another call.
+     * @throws StatusException CONTENDED when the arena serves another call.
      */
     public Matches search(Tape queries, DenseSearchConfig config, Arena arena) {
         return block(searching(queries, config, arena));
@@ -891,7 +895,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Moves the entries of {@code sources} into {@code targets}, then runs a round on every target that
      * took entries, as {@link DenseIndex#reshard} does. Calls {@code usearch_sequence_reshard}.
      *
-     * @throws USearchException INVALID_ARGUMENT on no sources or targets or an index named twice,
+     * @throws StatusException INVALID_ARGUMENT on no sources or targets or an index named twice,
      *     CONFIG_MISMATCH on another kind or a target neither a source nor empty, and UNSUPPORTED on
      *     one index as its own only source and target.
      */
@@ -903,7 +907,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Closes the rounds a cancel stopped and reopens every index the plan names; a refused call leaves
      * the plan live for another try. Calls {@code usearch_sequence_reshard_plan_finish}.
      *
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one.
      */
     public RefineReport reshardPlanFinish(SequenceReshardPlan plan) {
@@ -922,7 +926,7 @@ public final class SequenceIndex implements AutoCloseable {
      * Writes the index under a path: one monolith for a lone shard, or a manifest beside one part per
      * shard. Calls {@code usearch_sequence_save}.
      *
-     * @throws USearchException IO when the destination cannot be written.
+     * @throws StatusException IO when the destination cannot be written.
      */
     public void save(String path) {
         block(DenseCalls.saving(FAMILY.save(), path, null));
@@ -945,10 +949,10 @@ public final class SequenceIndex implements AutoCloseable {
      * Creates an empty, mutable index in host memory. Calls {@code usearch_sequence_init_ram}.
      *
      * @param memoryDomains NUMA node ids to place shards on; an empty list derives every node.
-     * @throws USearchException UNKNOWN_KIND on an unknown metric, and CONFIG_MISMATCH on costs
+     * @throws StatusException UNKNOWN_KIND on an unknown metric, and CONFIG_MISMATCH on costs
      *     the library refuses.
      */
-    public static SequenceIndex initRam(SequenceOptions options, int[] memoryDomains) {
+    public static SequenceIndex initRAM(SequenceOptions options, int[] memoryDomains) {
         return create(INIT_RAM, null, call -> {
             options.fill(call);
             call.ram(call.arguments, INIT_RAM.at("ram"), memoryDomains);
@@ -962,9 +966,10 @@ public final class SequenceIndex implements AutoCloseable {
     /**
      * Creates an empty, mutable index in device memory. Calls {@code usearch_sequence_init_vram}.
      *
-     * @throws USearchException DEVICE when no device answers or the build has no GPU kernels.
+     * @throws StatusException INVALID_ARGUMENT for an empty list of devices, and DEVICE when no device
+     *     answers or the build has no GPU kernels.
      */
-    public static SequenceIndex initVram(SequenceOptions options, int[] devices) {
+    public static SequenceIndex initVRAM(SequenceOptions options, int[] devices) {
         return create(INIT_VRAM, null, call -> {
             options.fill(call);
             call.vram(call.arguments, INIT_VRAM.at("vram"), devices);
@@ -982,9 +987,9 @@ public final class SequenceIndex implements AutoCloseable {
      * @param connectivity the neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
      * @param sketchBytes the bytes of the sketch in front of each stored sequence, a multiple of four,
      *     written afresh as the sequences load; zero keeps the checkpoint's.
-     * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
+     * @throws StatusException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
      */
-    public static SequenceIndex loadRam(
+    public static SequenceIndex loadRAM(
             String path,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -996,13 +1001,20 @@ public final class SequenceIndex implements AutoCloseable {
         return create(
                 LOAD_RAM,
                 executor,
-                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, sketchBytes,
+                call -> loading(
+                                call,
+                                true,
+                                memoryDomains,
+                                valuesPerKey,
+                                shardCapacity,
+                                connectivity,
+                                sketchBytes,
                                 progress)
                         .path(LOAD_SOURCE, path));
     }
 
     /** Copies a monolith from a buffer into a new index in host memory. Calls {@code usearch_sequence_load_ram_buffer}. */
-    public static SequenceIndex loadRamBuffer(
+    public static SequenceIndex loadRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -1014,13 +1026,20 @@ public final class SequenceIndex implements AutoCloseable {
         return create(
                 LOAD_RAM_BUFFER,
                 executor,
-                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, sketchBytes,
+                call -> loading(
+                                call,
+                                true,
+                                memoryDomains,
+                                valuesPerKey,
+                                shardCapacity,
+                                connectivity,
+                                sketchBytes,
                                 progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
     /** Copies a checkpoint into a new index in device memory. Calls {@code usearch_sequence_load_vram}. */
-    public static SequenceIndex loadVram(
+    public static SequenceIndex loadVRAM(
             String path,
             @Nullable Executor executor,
             int[] devices,
@@ -1037,7 +1056,7 @@ public final class SequenceIndex implements AutoCloseable {
     }
 
     /** Copies a monolith from a buffer into a new index in device memory. Calls {@code usearch_sequence_load_vram_buffer}. */
-    public static SequenceIndex loadVramBuffer(
+    public static SequenceIndex loadVRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] devices,
@@ -1057,9 +1076,9 @@ public final class SequenceIndex implements AutoCloseable {
      * Serves a checkpoint in place through a memory mapping, as a read-only index. Calls
      * {@code usearch_sequence_view_ram}.
      *
-     * @throws USearchException UNSUPPORTED where the engine maps no sequence checkpoint.
+     * @throws StatusException UNSUPPORTED where the engine maps no sequence checkpoint.
      */
-    public static SequenceIndex viewRam(String path) {
+    public static SequenceIndex viewRAM(String path) {
         return create(VIEW_RAM, null, call -> call.path(VIEW_RAM.at("path"), path));
     }
 
@@ -1074,7 +1093,7 @@ public final class SequenceIndex implements AutoCloseable {
      * @param sketchBytes the bytes of the sketch each fetched sequence is sketched into as it lands, a
      *     multiple of four; zero keeps the checkpoint's.
      */
-    public static SequenceIndex viewNvme(
+    public static SequenceIndex viewNVME(
             String path,
             @Nullable Executor executor,
             String[] paths,
@@ -1115,13 +1134,15 @@ public final class SequenceIndex implements AutoCloseable {
     /**
      * Waits out the calls running on the index, then releases its memory and files at once, so
      * every later call on it and on its cursors, plans and streams fails with
-     * {@code UNINITIALIZED}. It never throws and closing again does nothing; the cleaner frees the
-     * small handle left once the index and every cursor made from it are unreachable. Calls
-     * {@code usearch_sequence_close}.
+     * {@code UNINITIALIZED}. Closing again does nothing; the cleaner frees the small handle left once
+     * the index and every cursor made from it are unreachable. Calls {@code usearch_sequence_close}.
+     *
+     * @throws StatusException DEVICE, the index closed all the same, when a GPU did not finish an
+     *     earlier change, health check or save of it.
      */
     @Override
     public void close() {
-        Library.release(FAMILY.close(), handle.address());
+        Library.settle(FAMILY.close(), handle.address());
         Reference.reachabilityFence(this);
     }
 
@@ -1160,7 +1181,7 @@ public final class SequenceIndex implements AutoCloseable {
     private static Request<Void> inserting(Key[] keys, Tape sequences, DenseInsertConfig config) {
         // The call has one count, so only this side sees the keys and the tape disagree.
         if (keys.length != sequences.count()) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the key count does not match the tape's entries");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the key count does not match the tape's entries");
         }
         return new Request<>(INSERT, call -> {
             call.size(INSERT_COUNT, keys.length);
@@ -1277,6 +1298,7 @@ public final class SequenceIndex implements AutoCloseable {
     private static final VarHandle DESCRIPTION_CPU_CLASS = Library.field(DESCRIPTION, "cpu_class");
     private static final VarHandle DESCRIPTION_GPU_CLASS = Library.field(DESCRIPTION, "gpu_class");
     private static final VarHandle DESCRIPTION_SHARDS_COUNT = Library.field(DESCRIPTION, "shards_count");
+    private static final VarHandle DESCRIPTION_LOAD_PATH = Library.field(DESCRIPTION, "load_path");
 
     /** {@code usearch_sequence_key_stats_t}. */
     private static final StructLayout KEY_STATS = MemoryLayout.structLayout(
@@ -1437,6 +1459,4 @@ public final class SequenceIndex implements AutoCloseable {
 
     private static final MethodHandle METRIC_NAME = Library.namer("usearch_sequence_metric_name");
     private static final MethodHandle METRIC_FROM_NAME = BasicCalls.nameReader("usearch_sequence_metric_from_name");
-    private static final MethodHandle CPU_CLASS_NAME = Library.namer("usearch_cpu_class_name");
-    private static final MethodHandle GPU_CLASS_NAME = Library.namer("usearch_gpu_class_name");
 }

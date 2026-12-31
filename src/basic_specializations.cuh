@@ -152,6 +152,10 @@ using row_kit_of = typename row_kit_for_cpu_class<cpu_class_>::type;
 
 #pragma region Fan Outs
 
+/** The metric a factory of @p make_metric_type_ builds over a thread's arena. */
+template <typename make_metric_type_>
+using made_metric = typename std::invoke_result_t<make_metric_type_&, thread_allocator_t const&, std::size_t>::value_t;
+
 /** Runs @p per_task over @p tasks taken in ascending order by the executor's threads, answering the
  *  fan-out's refusal rather than running them on one thread, which would hide a held executor. */
 template <template <typename> class atomic_ref_template_, typename per_task_type_>
@@ -168,10 +172,6 @@ util::status_t drain_in_order(util::ram_executor<fu::pool_t>& executor, std::siz
     };
     return executor.for_threads(drain);
 }
-
-/** The metric a factory of @p make_metric_type_ builds over a thread's arena. */
-template <typename make_metric_type_>
-using made_metric = typename std::invoke_result_t<make_metric_type_&, thread_allocator_t const&, std::size_t>::value_t;
 
 /** One call's per-thread scratch: a traversal context and a metric per executor thread, both over
  *  that thread's arena, so the fan-out never allocates and never shares scratch, and the round
@@ -775,7 +775,7 @@ util::expected<util::sample_result_t> sample_entries(variant_type_& variant, mak
 
 #pragma endregion Fan Outs
 
-#pragma region Lookups and Cursors
+#pragma region Lookups
 
 /** Whether @p traits_type_ measures a key's entries from the values of @p value_type_ a variant of
  *  @p variant_type_ holds, which a count then reads. */
@@ -890,27 +890,7 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
     return {held, variant_bodies<traits_type_>::write_values(variant, held, kept_at, memory, outputs)};
 }
 
-/** Pulls the next keys of a variant's walk into @p memory, gathering their links into @p links
- *  where named; an NVMe walk reads through the one @p executor, the others take none. */
-template <typename variant_type_, typename... executor_types_>
-util::expected<std::span<usearch_key_t const>> pull_entries(variant_type_& variant,
-                                                            typename variant_type_::index_t::cursor_t& walk,
-                                                            links_outputs_t* links, std::size_t wanted,
-                                                            util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                            executor_types_&... executor) noexcept {
-    using key_t = typename variant_type_::index_t::key_t;
-    static_assert(sizeof(key_t) == sizeof(usearch_key_t), "Keys land in the arena as the walk reads them");
-    // No more entries remain than every shard publishes now, so the carve never outgrows the read.
-    std::size_t const taking = util::min_of(variant.index.size(), wanted);
-    usearch_key_t* const keys = carve<usearch_key_t>(memory, taking);
-    if (taking && !keys) return {{}, util::status_code_t::out_of_memory_k};
-    auto const [written, status] = walk.pull(variant.index, std::span<key_t> {reinterpret_cast<key_t*>(keys), taking},
-                                             links ? &links->keys : nullptr, links ? &links->offsets : nullptr,
-                                             executor...);
-    return {{keys, written}, status};
-}
-
-#pragma endregion Lookups and Cursors
+#pragma endregion Lookups
 
 #if USEARCH_ARCH_CUDA_
 #pragma region GPU Variants
@@ -1503,40 +1483,6 @@ util::expected<std::size_t> get_entries(variant_type_&, usearch_key_t, typename 
  *  first source, with every other gathered into it, split into several targets. */
 enum class reshard_shape_t : util::u8_t { pack_k, split_k };
 
-/** Whether a reshard plan of @p plan_type_ tells which variant of @p variant_type_ it emptied. */
-template <typename plan_type_, typename variant_type_>
-concept an_emptied_naming_plan = requires(plan_type_ const& plan, variant_type_ const& variant) {
-    plan.moved(&variant.index);
-};
-
-/** Whether a variant of @p variant_type_ folds the counts of a source a pack emptied into it. */
-template <typename variant_type_>
-concept a_pack_folding_variant = requires(variant_type_& driven, variant_type_& source) {
-    driven.count_packed_source(source);
-};
-
-/** Whether a variant of @p variant_type_ names the case folding of its class. */
-template <typename variant_type_>
-concept a_variant_folding_texts = requires { variant_type_::fold_texts; };
-
-/** Whether a geometry of @p geometry_type_ names the metric to score by. */
-template <typename geometry_type_>
-concept a_geometry_naming_metric = requires(geometry_type_ const& geometry) { geometry.metric; };
-
-/** Whether a variant of @p variant_type_ counts the part each target of its split took. */
-template <typename variant_type_>
-concept a_split_counting_variant = requires(variant_type_& driven, variant_type_& target) {
-    driven.count_split_target(target);
-};
-
-/** Whether a variant of @p variant_type_ pins one scalar type, which its verb table reports. */
-template <typename variant_type_>
-concept a_dtype_pinning_variant = requires { variant_type_::dtype_k; };
-
-/** Whether a variant of @p variant_type_ pins one metric, which its verb table reports. */
-template <typename variant_type_>
-concept a_metric_pinning_variant = requires { variant_type_::metric_k; };
-
 /** A refine plan in flight: the variant whose rounds it drives, and the engine plan, which also
  *  says where the calls stand. */
 template <typename variant_type_, typename plan_type_>
@@ -1560,6 +1506,56 @@ struct basic_reshard_plan {
     reshard_shape_t shape = reshard_shape_t::pack_k;
     plan_type_ plan;
 };
+
+/** Pulls the next keys of a variant's walk into @p memory, gathering their links into @p links
+ *  where named; an NVMe walk reads through the one @p executor, the others take none. */
+template <typename variant_type_, typename... executor_types_>
+util::expected<std::span<usearch_key_t const>> pull_entries(variant_type_& variant,
+                                                            typename variant_type_::index_t::cursor_t& walk,
+                                                            links_outputs_t* links, std::size_t wanted,
+                                                            util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                            executor_types_&... executor) noexcept {
+    using key_t = typename variant_type_::index_t::key_t;
+    static_assert(sizeof(key_t) == sizeof(usearch_key_t), "Keys land in the arena as the walk reads them");
+    // No more entries remain than every shard publishes now, so the carve never outgrows the read.
+    std::size_t const taking = util::min_of(variant.index.size(), wanted);
+    usearch_key_t* const keys = carve<usearch_key_t>(memory, taking);
+    if (taking && !keys) return {{}, util::status_code_t::out_of_memory_k};
+    auto const [written, status] = walk.pull(variant.index, std::span<key_t> {reinterpret_cast<key_t*>(keys), taking},
+                                             links ? &links->keys : nullptr, links ? &links->offsets : nullptr,
+                                             executor...);
+    return {{keys, written}, status};
+}
+
+/** Whether a reshard plan of @p plan_type_ tells which variant of @p variant_type_ it emptied. */
+template <typename plan_type_, typename variant_type_>
+concept an_emptied_naming_plan = requires(plan_type_ const& plan, variant_type_ const& variant) {
+    plan.moved(&variant.index);
+};
+
+/** Whether a variant of @p variant_type_ folds the counts of a source a pack emptied into it. */
+template <typename variant_type_>
+concept a_pack_folding_variant = requires(variant_type_& driven, variant_type_& source) {
+    driven.count_packed_source(source);
+};
+
+/** Whether a variant of @p variant_type_ names the case folding of its class. */
+template <typename variant_type_>
+concept a_variant_folding_texts = requires { variant_type_::fold_texts; };
+
+/** Whether a variant of @p variant_type_ counts the part each target of its split took. */
+template <typename variant_type_>
+concept a_split_counting_variant = requires(variant_type_& driven, variant_type_& target) {
+    driven.count_split_target(target);
+};
+
+/** Whether a variant of @p variant_type_ pins one dtype, which its verb table reports. */
+template <typename variant_type_>
+concept a_dtype_pinning_variant = requires { variant_type_::dtype_k; };
+
+/** Whether a variant of @p variant_type_ pins one metric, which its verb table reports. */
+template <typename variant_type_>
+concept a_metric_pinning_variant = requires { variant_type_::metric_k; };
 
 /**
  *  @brief One basic variant's bodies, every one a static member its verb table points at, taking
@@ -1601,8 +1597,11 @@ struct specialized_variant {
             return {nullptr, adopting};
         return {created.release(), util::status_code_t::success_k};
     }
-    static void destroy(void* variant) noexcept {
+    static util::status_t destroy(void* variant) noexcept {
+        util::status_t finished;
+        if constexpr (is_vram_index<variant_t>) finished = of(variant).index.status();
         util::allocated_pointer<variant_t, st::default_allocator_t> {static_cast<variant_t*>(variant)}.reset();
+        return finished;
     }
     static void bound_shards(void* variant, std::size_t nodes) noexcept {
         if constexpr (requires(variant_t& typed) { typed.index.bound_shards(nodes); })
@@ -2066,6 +2065,10 @@ struct specialized_variant {
     }
 };
 
+/** Whether a geometry of @p geometry_type_ names the metric to score by. */
+template <typename geometry_type_>
+concept a_geometry_naming_metric = requires(geometry_type_ const& geometry) { geometry.metric; };
+
 /** The verb tables of the variants in the list, in its order. */
 template <typename traits_type_, vendored_residency_t residency_, typename... variant_types_>
 static consteval std::array<basic_verbs<traits_type_, residency_>, sizeof...(variant_types_)> basic_tables_for(
@@ -2073,7 +2076,7 @@ static consteval std::array<basic_verbs<traits_type_, residency_>, sizeof...(var
     return {specialized_variant<traits_type_, variant_types_>::verbs()...};
 }
 
-/** Whether the variant @p verbs serves @p geometry: it stores values in the scalar the geometry
+/** Whether the variant @p verbs serves @p geometry: it stores values in the dtype the geometry
  *  names, if it fixes one, and scores by the metric the geometry names, if it fixes one. */
 template <typename traits_type_, vendored_residency_t residency_>
 bool serves_geometry(basic_verbs<traits_type_, residency_> const& verbs,

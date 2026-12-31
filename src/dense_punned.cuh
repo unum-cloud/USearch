@@ -7,7 +7,7 @@
  *
  *  It includes no tower: the dispatch unit sees a variant only through its residency's verb table,
  *  and @c dense_specializations.cuh, which every class unit includes, fills those tables from the
- *  towers. The scalar tables, the CPU classes and the call scaffolding every modality shares come
+ *  towers. The dtype tables, the CPU classes and the call scaffolding every modality shares come
  *  from @c lib.hpp.
  */
 #pragma once
@@ -30,6 +30,17 @@
 
 namespace util = unum::usearch::utilities;
 
+/** Where a ranking writes: @c wanted keys and scores per query, distances or products, and how
+ *  many each kept. */
+using ranked_matches_span_t = dense::ranked_matches_span<util::uuid128_t, util::f64_t>;
+
+/** The keys each query's walk starts from, as a ranking's keys and counts lay them out. */
+using ranked_hints_view_t = dense::ranked_hints_view<util::uuid128_t>;
+
+/** Where a product or MaxSim writes, in the arena's memory for its residency: each query's keys
+ *  and the ABI's scores from its offset, as the C tape reads them. */
+using products_tape_t = dense::products_tape<util::uuid128_t, usearch_distance_t>;
+
 /** A kernel kind lifted back onto the C metric vocabulary. */
 inline usearch_dense_metric_t usearch_metric_of(nk_kernel_kind_t kernel) noexcept {
     switch (kernel) {
@@ -41,17 +52,6 @@ inline usearch_dense_metric_t usearch_metric_of(nk_kernel_kind_t kernel) noexcep
     default: return usearch_dense_metric_unknown_k;
     }
 }
-
-/** Where a ranking writes: @c wanted keys and scores per query, distances or products, and how
- *  many each kept. */
-using ranked_matches_span_t = dense::ranked_matches_span<util::uuid128_t, util::f64_t>;
-
-/** The keys each query's walk starts from, as a ranking's keys and counts lay them out. */
-using ranked_hints_view_t = dense::ranked_hints_view<util::uuid128_t>;
-
-/** Where a product or MaxSim writes, in the arena's memory for its residency: each query's keys
- *  and the ABI's scores from its offset, as the C tape reads them. */
-using products_tape_t = dense::products_tape<util::uuid128_t, usearch_distance_t>;
 
 /** Queries of many rows each: the rows, the offsets cutting them, one more than the queries, and
  *  the keys every row's walks of a query start from, empty for none. */
@@ -93,7 +93,7 @@ struct dense_verbs {
     using rows_view_t = dense::rows_view_t;
     using rows_span_t = dense::rows_span_t;
 
-    /** The scalar the variant stores rows in. */
+    /** The dtype the variant stores rows in. */
     nk_dtype_t dtype;
 
     /** The CPU class a host or storage variant's kits compile for; unknown on a device. */
@@ -103,8 +103,11 @@ struct dense_verbs {
     gpu_class_t gpu_class;
 
     // Lifetime
-    void* (*create)(nk_kernel_kind_t kernel, dense::geometry_t geometry, util::forkunion_allocator_t tables) noexcept;
-    void (*destroy)(void* index) noexcept;
+    util::expected<void*> (*create)(nk_kernel_kind_t kernel, dense::geometry_t geometry,
+                                    util::forkunion_allocator_t tables) noexcept;
+
+    /** Destroys the index, answering whether its devices finished what its calls queued. */
+    util::status_t (*destroy)(void* index) noexcept;
     void (*bound_shards)(void* index, std::size_t nodes) noexcept;
 
     /** Appends one shard on a device, or on RAM on @p memory_domain. */
@@ -113,12 +116,12 @@ struct dense_verbs {
     /** Opens a checkpoint in place, with a nonzero @p key_table_limit a key table in that many
      *  bytes filled on @p executor, on its memory domain. */
     util::status_t (*view)(void* index, std::string_view path, std::span<std::string_view const> paths,
-                           std::size_t key_table_limit, usearch_executor_t executor) noexcept;
+                           std::size_t key_table_limit, executor_t* executor) noexcept;
 
     /** Opens a checkpoint's manifest as a writable index, with a key table as @c view holds one;
      *  only the NVMe table opens one. */
     util::status_t (*load_nvme)(void* index, std::string_view path, std::size_t key_table_limit,
-                                usearch_executor_t executor) noexcept;
+                                executor_t* executor) noexcept;
 
     // Shape
     nk_kernel_kind_t (*kernel)(void const* index) noexcept;
@@ -136,7 +139,6 @@ struct dense_verbs {
     std::size_t (*size)(void const* index) noexcept;
     std::size_t (*capacity)(void const* index) noexcept;
     std::size_t (*memory_usage)(void const* index) noexcept;
-    util::expected<std::size_t> (*storage_requirements)(void const* index) noexcept;
 
     // Writes
 
@@ -167,7 +169,7 @@ struct dense_verbs {
     util::status_t (*count)(void* index, std::span<key_t const> keys, std::span<std::size_t> entries,
                             executor_t& executor) noexcept;
 
-    /** Reads up to @p wanted entries of @p keys into @p outputs, cast into their scalar where the
+    /** Reads up to @p wanted entries of @p keys into @p outputs, cast into their dtype where the
      *  index lives, on the device for a GPU one. */
     util::status_t (*get)(void* index, std::span<key_t const> keys, rows_span_t outputs, std::span<std::size_t> entries,
                           std::size_t wanted, executor_t& executor) noexcept;
@@ -220,12 +222,13 @@ struct dense_verbs {
                                                     executor_t& executor) noexcept;
 
     // Persistence
-    util::status_t (*save)(void* index, std::string_view path, executor_t& executor, progress_ticks_t& ticks) noexcept;
-    util::status_t (*save_buffer)(void* index, util::bytes_span_t buffer, executor_t& executor,
-                                  progress_ticks_t& ticks) noexcept;
     util::status_t (*load)(void* index, std::string_view path, executor_t& executor, progress_ticks_t& ticks) noexcept;
     util::status_t (*load_buffer)(void* index, util::checkpoint_source_t source, executor_t& executor,
                                   progress_ticks_t& ticks) noexcept;
+    util::status_t (*save)(void* index, std::string_view path, executor_t& executor, progress_ticks_t& ticks) noexcept;
+    util::status_t (*save_buffer)(void* index, util::bytes_span_t buffer, executor_t& executor,
+                                  progress_ticks_t& ticks) noexcept;
+    util::expected<std::size_t> (*storage_requirements)(void const* index) noexcept;
 };
 
 /** The variants one class unit compiles for one residency: @c find answers the verb table of a

@@ -34,38 +34,6 @@
 
 namespace util = unum::usearch::utilities;
 
-/** The engine's form of a C observation, field by field. */
-inline us::geospatial::geodetic_observation_t geodetic_of(
-    usearch_geospatial_observation_t const& observation) noexcept {
-    return {observation.latitude_degrees,
-            observation.longitude_degrees,
-            observation.altitude_metres,
-            observation.accuracy_metres,
-            observation.heading_degrees,
-            observation.pitch_degrees,
-            observation.heading_accuracy_degrees,
-            observation.field_of_view_degrees,
-            observation.range_metres,
-            observation.begin_seconds,
-            observation.end_seconds};
-}
-
-/** The C form of an engine observation, field by field. */
-inline usearch_geospatial_observation_t observation_of(
-    us::geospatial::geodetic_observation_t const& observation) noexcept {
-    return {observation.latitude_degrees,
-            observation.longitude_degrees,
-            observation.altitude_metres,
-            observation.accuracy_metres,
-            observation.heading_degrees,
-            observation.pitch_degrees,
-            observation.heading_accuracy_degrees,
-            observation.field_of_view_degrees,
-            observation.range_metres,
-            observation.begin_seconds,
-            observation.end_seconds};
-}
-
 /** One containment match before it is written: the query it answers, the entry's key and its chord
  *  in metres. */
 struct geospatial_within_match_t {
@@ -488,6 +456,22 @@ void geospatial_terrain<cpu_class_>::ask_relation_values(relation_t relation, us
                                ? util::admission_t::admit_k
                                : util::admission_t::reject_k;
     if (relation != relation_t::near_k && !grid.empty()) clear_sight_(relation, query, entries, admissions, sight);
+}
+
+/** The engine's form of a C observation, field by field. */
+inline us::geospatial::geodetic_observation_t geodetic_of(
+    usearch_geospatial_observation_t const& observation) noexcept {
+    return {observation.latitude_degrees,
+            observation.longitude_degrees,
+            observation.altitude_metres,
+            observation.accuracy_metres,
+            observation.heading_degrees,
+            observation.pitch_degrees,
+            observation.heading_accuracy_degrees,
+            observation.field_of_view_degrees,
+            observation.range_metres,
+            observation.begin_seconds,
+            observation.end_seconds};
 }
 
 template <cpu_class_t cpu_class_>
@@ -2308,6 +2292,22 @@ struct geospatial_variants_of<vendored_residency_t::vram_amd_k, class_> {
     using type = type_list<geospatial_vram_amd_variant<class_>>;
 };
 #endif
+
+/** The C form of an engine observation, field by field. */
+inline usearch_geospatial_observation_t observation_of(
+    us::geospatial::geodetic_observation_t const& observation) noexcept {
+    return {observation.latitude_degrees,
+            observation.longitude_degrees,
+            observation.altitude_metres,
+            observation.accuracy_metres,
+            observation.heading_degrees,
+            observation.pitch_degrees,
+            observation.heading_accuracy_degrees,
+            observation.field_of_view_degrees,
+            observation.range_metres,
+            observation.begin_seconds,
+            observation.end_seconds};
+}
 
 /** The engine's form of a C terrain; a path is refused before it gets here. */
 inline us::geospatial::terrain_t terrain_of(usearch_geospatial_terrain_t const& terrain) noexcept {

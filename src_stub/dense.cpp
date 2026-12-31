@@ -22,18 +22,18 @@
  *  A test double this lossy invites false confidence, so its limits are worth stating plainly.
  *  Entries are stored as @c double whatever the @c quantization, so quantization loss is invisible
  *  and an @c i8 index round-trips exactly, though the quantization itself is refused as the engine
- *  refuses it: @c f32, @c f64 and @c i32 are never stored, and a dtype the build's
- *  @c USEARCH_DENSE_DTYPES leaves out is unsupported. Every scalar kind the engine stores is
- *  decoded, the mini-floats and the packed nibble and bit kinds among them, so a row's byte extent
- *  is computed here exactly as the engine computes it and a binding sizing rows wrongly for a
- *  narrow float or a sub-byte kind fails on the shape instead of passing quietly, while @c i32, the
- *  geospatial coordinate, is refused as the engine refuses it. The metric and the quantization are
- *  never checked against each other, so the bit-set kinds read whatever rows they are handed where
- *  the engine admits @c u1x8 alone. @c values_per_key bounds nothing - a key holds as many entries
- *  as it is handed, the header naming no failure for exceeding it. A walk and a scan rank alike,
- *  both being exact here, and both ask the predicate about every entry, a quad at a time or all at
- *  once by its cost, where the engine's scan asks only about entries closer than the worst match a
- *  query already holds.
+ *  refuses it: @c f32, @c f64 and @c i32 are never stored, and a dtype the build leaves out of
+ *  @c USEARCH_DENSE_DTYPES is unsupported. Every dtype the engine stores is decoded, the
+ *  mini-floats and the packed nibble and bit kinds among them, so a row's byte extent is computed
+ *  here exactly as the engine computes it and a binding sizing rows wrongly for a narrow float or a
+ *  sub-byte kind fails on the shape instead of passing quietly, while @c i32, the geospatial
+ *  coordinate, is refused as the engine refuses it. The metric and the quantization are never
+ *  checked against each other, so the bit-set kinds read whatever rows they are handed where the
+ *  engine admits @c u1x8 alone. @c values_per_key bounds nothing - a key holds as many entries as
+ *  it is handed, the header naming no failure for exceeding it. A walk and a scan rank alike, both
+ *  being exact here, and both ask the predicate about every entry, a quad at a time or all at once
+ *  by its cost, where the engine's scan asks only about entries closer than the worst match a query
+ *  already holds.
  *  Refinement keeps no edges to re-select, so its @c changed is a constant zero rather than a
  *  settling signal, and a caller must not read it as one. Residency and huge pages are inert, a
  *  view copies its checkpoint rather than mapping it, and only the RAM verbs answer - every VRAM
@@ -88,8 +88,8 @@ struct dense_index_options_t {
     /** What entries are compared by. */
     usearch_dense_metric_t metric;
 
-    /** The scalar kind vectors were frozen at, which metadata reports back. */
-    usearch_scalar_t quantization;
+    /** The dtype vectors were frozen at, which metadata reports back. */
+    usearch_dtype_t quantization;
 
     /** The frozen row width. */
     std::size_t dimensions;
@@ -105,103 +105,18 @@ using dense_index_t = handle<dense_payload_t, dense_index_options_t>;
 
 using dense_cursor_t = graph_cursor<dense_index_t>;
 
-struct dense_search_stream_t {
-
-    /** The handle the stream was opened on, which counts it as a child, compared with the one each
-     *  pull passes. */
-    dense_index_t* opened_on;
-
-    /** Every scored match, nearest first - a snapshot, so it needs no further locking. */
-    std::vector<match_t> ranked;
-
-    /** The next match to hand out. */
-    std::size_t position;
-
-    /** Bit zero is set while a pull runs, so an overlapping pull is refused instead of racing. */
-    util::u32_t pulling = 0;
-};
-
-/** Rejects a kind naming no scalar, @c i32, which only geospatial points take, and a sub-byte kind
- *  whose row of @p dimensions ends inside a byte, as every rows view promises whole bytes. */
-static bool reject_vector_scalar(usearch_scalar_t kind, std::size_t dimensions, usearch_outcome_t* outcome) {
-    if (reject_scalar(kind, outcome)) return true;
-    if (reject_if(kind == usearch_scalar_i32_k, usearch_status_unknown_kind_k, "Vectors hold no i32", outcome))
-        return true;
-    return reject_if(dimensions % dimensions_per_value(kind), usearch_status_shape_mismatch_k,
-                     "Sub-byte rows come in whole bytes", outcome);
-}
-
-/**
- *  @brief Checks a run of input rows against the frozen geometry, answering whether to refuse it.
- *
- *  The view's width must be the index's own, and a stride narrower than it is where an over-read
- *  becomes an error. A zero stride repeats the first row.
- */
-static bool reject_view(usearch_rows_view_t const& rows, std::size_t count, dense_index_t const& index,
-                        usearch_outcome_t* outcome) {
-    if (reject_if(!rows.data && count, usearch_status_invalid_argument_k, "The rows must name storage", outcome))
-        return true;
-    if (reject_if(count && rows.columns != index.options.dimensions, usearch_status_shape_mismatch_k,
-                  "The rows' width differs from the index's", outcome))
-        return true;
-    if (reject_vector_scalar(rows.scalar, index.options.dimensions, outcome)) return true;
-    std::size_t const natural = row_extent(rows.scalar, index.options.dimensions);
-    return reject_if(rows.stride && rows.stride < natural, usearch_status_unsupported_layout_k,
-                     "The stride is shorter than one row", outcome);
-}
-
-/** Refuses a quantization the engine never stores - f32, f64, i32 or no scalar at all - and one
+/** Refuses a quantization the engine never stores - f32, f64, i32 or no dtype at all - and one
  *  its build's @c USEARCH_DENSE_DTYPES leaves out, as the engine does. */
-static bool reject_unstored(usearch_scalar_t quantization, usearch_outcome_t* outcome) {
-    static constexpr usearch_scalar_t ladder_k[] = {usearch_scalar_bf16_k, usearch_scalar_u1x8_k, usearch_scalar_i8_k,
-                                                    usearch_scalar_e4m3_k, usearch_scalar_f16_k,  usearch_scalar_u8_k,
-                                                    usearch_scalar_e5m2_k, usearch_scalar_i4x2_k, usearch_scalar_u4x2_k,
-                                                    usearch_scalar_e3m2_k, usearch_scalar_e2m3_k};
-    for (usearch_scalar_t const stored : ladder_k)
+static bool reject_unstored(usearch_dtype_t quantization, usearch_outcome_t* outcome) {
+    static constexpr usearch_dtype_t ladder_k[] = {usearch_dtype_bf16_k, usearch_dtype_u1x8_k, usearch_dtype_i8_k,
+                                                   usearch_dtype_e4m3_k, usearch_dtype_f16_k,  usearch_dtype_u8_k,
+                                                   usearch_dtype_e5m2_k, usearch_dtype_i4x2_k, usearch_dtype_u4x2_k,
+                                                   usearch_dtype_e3m2_k, usearch_dtype_e2m3_k};
+    for (usearch_dtype_t const stored : ladder_k)
         if (stored == quantization)
             return reject_if(!dense_dtype_compiled(quantization), usearch_status_unsupported_k,
                              "This build's USEARCH_DENSE_DTYPES leaves the quantization out", outcome);
     return reject_if(true, usearch_status_unknown_kind_k, "Unsupported quantization", outcome);
-}
-
-/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
- *  metric, quantization, width and connectivity. */
-static bool same_kind(dense_index_options_t const& index, dense_index_options_t const& other) {
-    return index.metric == other.metric && index.quantization == other.quantization &&
-           index.dimensions == other.dimensions && index.connectivity == other.connectivity;
-}
-
-#pragma endregion Storage
-
-#pragma region Scoring
-
-/** Scores one pair under the frozen kind. @c usearch_dense_init_ram refuses a kind this
- *  build does not know, so every enumerator reaching here is one of the five. */
-static double distance(usearch_dense_metric_t metric, std::span<double const> first, std::span<double const> second) {
-    double dot = 0, first_norm = 0, second_norm = 0, squared = 0;
-    std::size_t differing = 0, shared = 0, either = 0;
-    for (std::size_t position = 0; position != first.size(); ++position) {
-        dot += first[position] * second[position];
-        first_norm += first[position] * first[position];
-        second_norm += second[position] * second[position];
-        double const delta = first[position] - second[position];
-        squared += delta * delta;
-        differing += first[position] != second[position];
-        shared += first[position] != 0 && second[position] != 0;
-        either += first[position] != 0 || second[position] != 0;
-    }
-    switch (metric) {
-    case usearch_dense_metric_inner_k: return 1.0 - dot;
-    // The kind names L2 itself rather than its square, so the root is part of the answer.
-    case usearch_dense_metric_euclidean_k: return std::sqrt(squared);
-    case usearch_dense_metric_hamming_k: return static_cast<double>(differing);
-    case usearch_dense_metric_jaccard_k:
-        return either ? 1.0 - static_cast<double>(shared) / static_cast<double>(either) : 0.0;
-    default: {
-        double const denominator = std::sqrt(first_norm * second_norm);
-        return denominator > 0 ? 1.0 - dot / denominator : 1.0;
-    }
-    }
 }
 
 /** Whether the kind is one this build implements at all. */
@@ -211,56 +126,9 @@ static bool known_metric(usearch_dense_metric_t metric) {
            metric == usearch_dense_metric_jaccard_k;
 }
 
-static double dot_product(std::span<double const> first, std::span<double const> second) {
-    double dot = 0;
-    for (std::size_t position = 0; position != first.size(); ++position) dot += first[position] * second[position];
-    return dot;
-}
+#pragma endregion Storage
 
-/** The largest @c dot_product of @p query_row with the payload of any entry @p stored names. */
-static double best_dot_product(std::span<double const> query_row, std::span<std::size_t const> stored,
-                               std::span<dense_entry_t const> entries) {
-    double best = std::numeric_limits<double>::lowest();
-    for (std::size_t entry : stored) best = util::max_of(best, dot_product(query_row, entries[entry].payload));
-    return best;
-}
-
-/**
- *  @brief The body of a search, filtered when @p predicate is set.
- *  @return Queries answered, short of @p count exactly when the handler cancelled.
- */
-static std::size_t search_queries(dense_index_t& index, usearch_rows_view_t const& queries, std::size_t count,
-                                  matches_outputs_t const& outputs, std::size_t expansion_factor,
-                                  usearch_traversal_t traversal, usearch_traversal_stats_t* stats,
-                                  usearch_predicate_t predicate, usearch_progress_t progress) {
-    std::size_t const entries = index.entries.size();
-    std::size_t const dimensions = index.options.dimensions;
-    std::size_t const query_bytes = row_extent(queries.scalar, dimensions);
-    // A scan scores every entry, as the engine's does; the expansion factor moves a walk's work.
-    bool const scanning = traversal == usearch_traversal_scan_k;
-    if (stats) stats->computed_distances += scanning ? entries * count : expansion_factor * count;
-
-    std::vector<double> query_row(dimensions);
-    std::vector<match_t> ranked;
-    for (std::size_t query = 0; query != count; ++query) {
-        read_row(row_at<std::byte>(queries.data, query, queries.stride, query_bytes), queries.scalar, query_row);
-        rank<dense_payload_t>(
-            std::span<dense_entry_t const>(index.entries).first(entries), predicate,
-            [&](dense_payload_t const& payload) { return distance(index.options.metric, query_row, payload); }, ranked);
-        outputs.write(query, ranked);
-        if (stats) {
-            stats->visited_members += entries;
-            if (!scanning) stats->computed_distances += ranked.size();
-            stats->restarts += 1;
-        }
-        if (!keep_going(progress, query + 1, count)) return query;
-    }
-    return count;
-}
-
-#pragma endregion Scoring
-
-#pragma region Serialization
+#pragma region Checkpoints
 
 /** What @c load needs before it can read an entry. The blob is this file's own memory image
  *  rather than a format: no magic, no version, and nothing but the stand-in reads it back. */
@@ -278,38 +146,12 @@ struct dense_checkpoint_prefix_t {
     /** What entries are compared by. */
     usearch_dense_metric_t metric;
 
-    /** The scalar kind the vectors were frozen at, which metadata reports back. */
-    usearch_scalar_t quantization;
+    /** The dtype the vectors were frozen at, which metadata reports back. */
+    usearch_dtype_t quantization;
 };
 
 static std::size_t stored_entry_bytes(std::size_t dimensions) {
     return sizeof(usearch_key_t) + dimensions * sizeof(double);
-}
-
-/** The whole blob's extent, empty when that many entries could not be addressed. */
-static std::optional<std::size_t> serialized_bytes(dense_index_t const& index, std::size_t entries) {
-    return blob_bytes(sizeof(dense_checkpoint_prefix_t), entries, stored_entry_bytes(index.options.dimensions));
-}
-
-static void write_into(dense_index_t const& index, std::size_t entries, util::bytes_span_t target) {
-    dense_checkpoint_prefix_t prefix {};
-    prefix.dimensions = index.options.dimensions;
-    prefix.quantization = index.options.quantization;
-    prefix.connectivity = index.options.connectivity;
-    prefix.entries = entries;
-    prefix.metric = index.options.metric;
-    write_pod(target, prefix);
-
-    util::bytes_span_t cursor = target.subspan(sizeof(prefix));
-    for (std::size_t position = 0; position != entries; ++position) {
-        dense_entry_t const& entry = index.entries[position];
-        std::size_t const payload_bytes = entry.payload.size() * sizeof(double);
-        write_pod(cursor, entry.key);
-        cursor = cursor.subspan(sizeof(usearch_key_t));
-        [[maybe_unused]] util::status_t const copied = util::copy_bytes(
-            cursor.first(payload_bytes), util::bytes_of(entry.payload.data(), entry.payload.size()));
-        cursor = cursor.subspan(payload_bytes);
-    }
 }
 
 /** Reads the prefix and checks the blob is long enough for the entries it claims. */
@@ -320,21 +162,6 @@ static bool parse_prefix(dense_checkpoint_prefix_t& prefix, util::bytes_view_t b
     prefix = read_pod<dense_checkpoint_prefix_t>(blob);
     return fits_blob(blob, sizeof(dense_checkpoint_prefix_t), prefix.entries, stored_entry_bytes(prefix.dimensions),
                      outcome);
-}
-
-/**
- *  @brief Describes a checkpoint, answering whether its metric is one we know.
- *
- *  Narrower than @c adopt: this fills only what a checkpoint froze, where that restores a handle's
- *  whole configuration including the bounds its mutable state holds.
- */
-static bool describe(usearch_dense_metadata_t& metadata, dense_checkpoint_prefix_t const& prefix) {
-    if (!known_metric(prefix.metric)) return false;
-    metadata.dimensions = prefix.dimensions;
-    metadata.metric = prefix.metric;
-    metadata.connectivity = prefix.connectivity;
-    metadata.quantization = prefix.quantization;
-    return true;
 }
 
 /** Adopts a checkpoint's configuration, answering whether its metric is one we know. The bound
@@ -377,6 +204,164 @@ static bool read_from(dense_index_t& index, util::bytes_view_t blob, usearch_out
     return true;
 }
 
+/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
+template <typename index_type_>
+static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    index_type_* const index = new (std::nothrow) index_type_();
+    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
+    if (read_from(*index, blob, outcome)) return index;
+    delete index;
+    return nullptr;
+}
+
+#pragma endregion Checkpoints
+
+/** Rejects a kind naming no dtype, @c i32, which only geospatial points take, and a sub-byte kind
+ *  whose row of @p dimensions ends inside a byte, as every rows view promises whole bytes. */
+static bool reject_vector_dtype(usearch_dtype_t kind, std::size_t dimensions, usearch_outcome_t* outcome) {
+    if (reject_dtype(kind, outcome)) return true;
+    if (reject_if(kind == usearch_dtype_i32_k, usearch_status_unknown_kind_k, "Vectors hold no i32", outcome))
+        return true;
+    return reject_if(dimensions % dimensions_per_value(kind), usearch_status_shape_mismatch_k,
+                     "Sub-byte rows come in whole bytes", outcome);
+}
+
+/**
+ *  @brief Checks a run of input rows against the frozen geometry, answering whether to refuse it.
+ *
+ *  The view's width must be the index's own, and a stride narrower than it is where an over-read
+ *  becomes an error. A zero stride repeats the first row.
+ */
+static bool reject_view(usearch_rows_view_t const& rows, std::size_t count, dense_index_t const& index,
+                        usearch_outcome_t* outcome) {
+    if (reject_if(!rows.data && count, usearch_status_invalid_argument_k, "The rows must name storage", outcome))
+        return true;
+    if (reject_if(count && rows.columns != index.options.dimensions, usearch_status_shape_mismatch_k,
+                  "The rows' width differs from the index's", outcome))
+        return true;
+    if (reject_vector_dtype(rows.dtype, index.options.dimensions, outcome)) return true;
+    std::size_t const natural = row_extent(rows.dtype, index.options.dimensions);
+    return reject_if(rows.stride && rows.stride < natural, usearch_status_unsupported_layout_k,
+                     "The stride is shorter than one row", outcome);
+}
+
+#pragma region Scoring
+
+/** Scores one pair under the frozen kind. @c usearch_dense_init_ram refuses a kind this
+ *  build does not know, so every enumerator reaching here is one of the five. */
+static double distance(usearch_dense_metric_t metric, std::span<double const> first, std::span<double const> second) {
+    double dot = 0, first_norm = 0, second_norm = 0, squared = 0;
+    std::size_t differing = 0, shared = 0, either = 0;
+    for (std::size_t position = 0; position != first.size(); ++position) {
+        dot += first[position] * second[position];
+        first_norm += first[position] * first[position];
+        second_norm += second[position] * second[position];
+        double const delta = first[position] - second[position];
+        squared += delta * delta;
+        differing += first[position] != second[position];
+        shared += first[position] != 0 && second[position] != 0;
+        either += first[position] != 0 || second[position] != 0;
+    }
+    switch (metric) {
+    case usearch_dense_metric_inner_k: return 1.0 - dot;
+    // The kind names L2 itself rather than its square, so the root is part of the answer.
+    case usearch_dense_metric_euclidean_k: return std::sqrt(squared);
+    case usearch_dense_metric_hamming_k: return static_cast<double>(differing);
+    case usearch_dense_metric_jaccard_k:
+        return either ? 1.0 - static_cast<double>(shared) / static_cast<double>(either) : 0.0;
+    default: {
+        double const denominator = std::sqrt(first_norm * second_norm);
+        return denominator > 0 ? 1.0 - dot / denominator : 1.0;
+    }
+    }
+}
+
+/**
+ *  @brief The body of a search, filtered when @p predicate is set.
+ *  @return Queries answered, short of @p count exactly when the handler cancelled.
+ */
+static std::size_t search_queries(dense_index_t& index, usearch_rows_view_t const& queries, std::size_t count,
+                                  matches_outputs_t const& outputs, std::size_t expansion_factor,
+                                  usearch_traversal_t traversal, usearch_traversal_stats_t* stats,
+                                  usearch_predicate_t predicate, usearch_progress_t progress) {
+    std::size_t const entries = index.entries.size();
+    std::size_t const dimensions = index.options.dimensions;
+    std::size_t const query_bytes = row_extent(queries.dtype, dimensions);
+    // A scan scores every entry, as the engine's does; the expansion factor moves a walk's work.
+    bool const scanning = traversal == usearch_traversal_scan_k;
+    if (stats) stats->computed_distances += scanning ? entries * count : expansion_factor * count;
+
+    std::vector<double> query_row(dimensions);
+    std::vector<match_t> ranked;
+    for (std::size_t query = 0; query != count; ++query) {
+        read_row(row_at<std::byte>(queries.data, query, queries.stride, query_bytes), queries.dtype, query_row);
+        rank<dense_payload_t>(
+            std::span<dense_entry_t const>(index.entries).first(entries), predicate,
+            [&](dense_payload_t const& payload) { return distance(index.options.metric, query_row, payload); }, ranked);
+        outputs.write(query, ranked);
+        if (stats) {
+            stats->visited_members += entries;
+            if (!scanning) stats->computed_distances += ranked.size();
+            stats->restarts += 1;
+        }
+        if (!keep_going(progress, query + 1, count)) return query;
+    }
+    return count;
+}
+
+#pragma endregion Scoring
+
+/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
+ *  metric, quantization, width and connectivity. */
+static bool same_kind(dense_index_options_t const& index, dense_index_options_t const& other) {
+    return index.metric == other.metric && index.quantization == other.quantization &&
+           index.dimensions == other.dimensions && index.connectivity == other.connectivity;
+}
+
+struct dense_search_stream_t {
+
+    /** The handle the stream was opened on, which counts it as a child, compared with the one each
+     *  pull passes. */
+    dense_index_t* opened_on;
+
+    /** Every scored match, nearest first - a snapshot, so it needs no further locking. */
+    std::vector<match_t> ranked;
+
+    /** The next match to hand out. */
+    std::size_t position;
+
+    /** Bit zero is set while a pull runs, so an overlapping pull is refused instead of racing. */
+    util::u32_t pulling = 0;
+};
+
+#pragma region Serialization
+
+/** The whole blob's extent, empty when that many entries could not be addressed. */
+static std::optional<std::size_t> serialized_bytes(dense_index_t const& index, std::size_t entries) {
+    return blob_bytes(sizeof(dense_checkpoint_prefix_t), entries, stored_entry_bytes(index.options.dimensions));
+}
+
+static void write_into(dense_index_t const& index, std::size_t entries, util::bytes_span_t target) {
+    dense_checkpoint_prefix_t prefix {};
+    prefix.dimensions = index.options.dimensions;
+    prefix.quantization = index.options.quantization;
+    prefix.connectivity = index.options.connectivity;
+    prefix.entries = entries;
+    prefix.metric = index.options.metric;
+    write_pod(target, prefix);
+
+    util::bytes_span_t cursor = target.subspan(sizeof(prefix));
+    for (std::size_t position = 0; position != entries; ++position) {
+        dense_entry_t const& entry = index.entries[position];
+        std::size_t const payload_bytes = entry.payload.size() * sizeof(double);
+        write_pod(cursor, entry.key);
+        cursor = cursor.subspan(sizeof(usearch_key_t));
+        [[maybe_unused]] util::status_t const copied = util::copy_bytes(
+            cursor.first(payload_bytes), util::bytes_of(entry.payload.data(), entry.payload.size()));
+        cursor = cursor.subspan(payload_bytes);
+    }
+}
+
 /** Writes @p shard's whole image into @p blob; false once @p outcome records why not. */
 static bool serialize_shard(dense_index_t const& shard, std::vector<std::byte>& blob, usearch_outcome_t* outcome) {
     std::size_t const entries = shard.entries.size();
@@ -388,17 +373,36 @@ static bool serialize_shard(dense_index_t const& shard, std::vector<std::byte>& 
     return true;
 }
 
-/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
-template <typename index_type_>
-static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    index_type_* const index = new (std::nothrow) index_type_();
-    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
-    if (read_from(*index, blob, outcome)) return index;
-    delete index;
-    return nullptr;
+/**
+ *  @brief Describes a checkpoint, answering whether its metric is one we know.
+ *
+ *  Narrower than @c adopt: this fills only what a checkpoint froze, where that restores a handle's
+ *  whole configuration including the bounds its mutable state holds.
+ */
+static bool describe(usearch_dense_metadata_t& metadata, dense_checkpoint_prefix_t const& prefix) {
+    if (!known_metric(prefix.metric)) return false;
+    metadata.dimensions = prefix.dimensions;
+    metadata.metric = prefix.metric;
+    metadata.connectivity = prefix.connectivity;
+    metadata.quantization = prefix.quantization;
+    return true;
 }
 
 #pragma endregion Serialization
+
+static double dot_product(std::span<double const> first, std::span<double const> second) {
+    double dot = 0;
+    for (std::size_t position = 0; position != first.size(); ++position) dot += first[position] * second[position];
+    return dot;
+}
+
+/** The largest @c dot_product of @p query_row with the payload of any entry @p stored names. */
+static double best_dot_product(std::span<double const> query_row, std::span<std::size_t const> stored,
+                               std::span<dense_entry_t const> entries) {
+    double best = std::numeric_limits<double>::lowest();
+    for (std::size_t entry : stored) best = util::max_of(best, dot_product(query_row, entries[entry].payload));
+    return best;
+}
 
 } // namespace stub
 } // namespace usearch
@@ -464,7 +468,8 @@ void usearch_dense_init_vram(usearch_dense_init_vram_t* arguments) {
                   usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_unstored(arguments->quantization, outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -479,7 +484,7 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
         [&](util::bytes_view_t part) { return open_checkpoint<usearch_dense_index_handle_t>(part, outcome); }, outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    if (!keep_going(arguments->progress, 1, 1)) {
+    if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     }
@@ -489,7 +494,8 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
 void usearch_dense_load_vram(usearch_dense_load_vram_t* arguments) {
     if (through_executor<usearch_dense_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -500,7 +506,8 @@ void usearch_dense_load_ram_buffer(usearch_dense_load_ram_buffer_t* arguments) {
 void usearch_dense_load_vram_buffer(usearch_dense_load_vram_buffer_t* arguments) {
     if (through_executor<usearch_dense_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -543,7 +550,10 @@ void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments) {
     propagate_error(usearch_status_unsupported_k, outcome, "The stand-in copies parts in and has none to replace");
 }
 
-void usearch_dense_close(usearch_dense_index_t handle) { close_index(handle); }
+void usearch_dense_close(usearch_dense_close_t* arguments) {
+    close_index(arguments->index);
+    propagate_error(usearch_status_success_k, arguments->outcome, nullptr);
+}
 
 void usearch_dense_free(usearch_dense_index_t handle) { free_index(handle); }
 
@@ -570,26 +580,6 @@ void usearch_dense_clear(usearch_dense_clear_t* arguments) {
     index.reset();
 }
 
-void usearch_dense_describe(usearch_dense_describe_t* arguments) {
-    if (through_executor<usearch_dense_describe>(arguments)) return;
-    deferred_outcome_t outcome(arguments->outcome);
-    if (reject_index(arguments->index, outcome)) return;
-    usearch_dense_index_handle_t& index = *arguments->index;
-    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
-    std::shared_lock readers(index.mutex);
-    dense_index_options_t const& options = index.options;
-    *arguments->description = {
-        {options.metric, options.quantization, options.dimensions, options.connectivity},
-        index.entries.size(),
-        index.entries.capacity(),
-        index.entries.capacity() * stored_entry_bytes(options.dimensions),
-        usearch_cpu_class_serial_k,
-        usearch_gpu_class_unknown_k,
-        index.shards(),
-        usearch_load_path_none_k,
-    };
-}
-
 void usearch_dense_insert(usearch_dense_insert_t* arguments) {
     if (through_executor<usearch_dense_insert>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
@@ -609,11 +599,11 @@ void usearch_dense_insert(usearch_dense_insert_t* arguments) {
         return;
 
     std::size_t const dimensions = index.options.dimensions;
-    std::size_t const row_bytes = row_extent(vectors.scalar, dimensions);
+    std::size_t const row_bytes = row_extent(vectors.dtype, dimensions);
     std::vector<double> payload(dimensions);
     std::size_t published = 0;
     for (std::size_t offset = 0; offset != count; ++offset) {
-        read_row(row_at<std::byte>(vectors.data, offset, vectors.stride, row_bytes), vectors.scalar, payload);
+        read_row(row_at<std::byte>(vectors.data, offset, vectors.stride, row_bytes), vectors.dtype, payload);
         index.append(key_at(arguments->keys, offset), payload);
         ++published;
         // Every entry is claimed before the first report, so the handler only reports.
@@ -690,21 +680,21 @@ void usearch_dense_get(usearch_dense_get_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
-    usearch_scalar_t const scalar = arguments->outputs_scalar;
-    if (reject_keyless(index, outcome) || reject_vector_scalar(scalar, index.options.dimensions, outcome)) return;
+    usearch_dtype_t const dtype = arguments->outputs_dtype;
+    if (reject_keyless(index, outcome) || reject_vector_dtype(dtype, index.options.dimensions, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
     if (!arena) return;
     std::shared_lock readers(index.mutex);
     std::vector<std::size_t> const entries = nodes_of(index, arguments->key);
     if (entries.empty()) return;
     std::size_t const dimensions = index.options.dimensions;
-    std::size_t const row_bytes = row_extent(scalar, dimensions);
+    std::size_t const row_bytes = row_extent(dtype, dimensions);
     std::byte* const vectors = carve<std::byte>(*arena, entries.size() * row_bytes, outcome);
     if (!vectors) return;
     for (std::size_t found = 0; found != entries.size(); ++found)
-        write_row(row_at<std::byte>(vectors, found, row_bytes, row_bytes), scalar,
+        write_row(row_at<std::byte>(vectors, found, row_bytes, row_bytes), dtype,
                   index.entries[entries[found]].payload);
-    *arguments->vectors = {vectors, row_bytes, dimensions, scalar};
+    *arguments->vectors = {vectors, row_bytes, dimensions, dtype};
     if (arguments->written) *arguments->written = entries.size();
 }
 
@@ -739,7 +729,7 @@ void usearch_dense_reshard_plan_free(usearch_dense_reshard_plan_t plan) { free_p
 void usearch_dense_cursor_init(usearch_dense_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
-    if (reject_index(arguments->index, outcome)) return;
+    if (reject_index(arguments->index, outcome) || reject_closed(arguments->executor, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -808,7 +798,7 @@ void usearch_dense_search_stream_init(usearch_dense_search_stream_init_t* argume
     if (reject_if(!stream, usearch_status_out_of_memory_k, "The search stream could not be allocated", outcome)) return;
     std::size_t const dimensions = index.options.dimensions;
     std::vector<double> query_row(dimensions);
-    read_row(row_at<std::byte>(query.data, 0, query.stride, row_extent(query.scalar, dimensions)), query.scalar,
+    read_row(row_at<std::byte>(query.data, 0, query.stride, row_extent(query.dtype, dimensions)), query.dtype,
              query_row);
     {
         std::shared_lock readers(index.mutex);
@@ -882,6 +872,26 @@ void usearch_dense_metadata_read_buffer(usearch_dense_metadata_read_buffer_t* ar
     metadata_read_buffer<usearch_dense_metadata_read_buffer>(arguments, parse_prefix, describe);
 }
 
+void usearch_dense_describe(usearch_dense_describe_t* arguments) {
+    if (through_executor<usearch_dense_describe>(arguments)) return;
+    deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
+    usearch_dense_index_handle_t& index = *arguments->index;
+    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
+    std::shared_lock readers(index.mutex);
+    dense_index_options_t const& options = index.options;
+    *arguments->description = {
+        {options.metric, options.quantization, options.dimensions, options.connectivity},
+        index.entries.size(),
+        index.entries.capacity(),
+        index.entries.capacity() * stored_entry_bytes(options.dimensions),
+        usearch_cpu_class_serial_k,
+        usearch_gpu_class_unknown_k,
+        index.shards(),
+        usearch_load_path_none_k,
+    };
+}
+
 void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
     if (through_executor<usearch_dense_multiply>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
@@ -899,7 +909,7 @@ void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
     std::shared_lock readers(index.mutex);
     std::size_t const indexed = index.entries.size();
     std::size_t const dimensions = index.options.dimensions;
-    std::size_t const row_bytes = row_extent(left.scalar, dimensions);
+    std::size_t const row_bytes = row_extent(left.dtype, dimensions);
     // Each row asks the predicate again, as the engine's walk does; a rejected pair is not counted.
     usearch_predicate_t const predicate = arguments->predicate;
     std::vector<usearch_key_t> entry_keys;
@@ -916,7 +926,7 @@ void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
     std::vector<std::size_t> kept_offsets {0};
     std::size_t required = 0, multiplied = 0;
     for (std::size_t row = 0; row != rows_count; ++row) {
-        read_row(row_at<std::byte>(left.data, row, left.stride, row_bytes), left.scalar, left_row);
+        read_row(row_at<std::byte>(left.data, row, left.stride, row_bytes), left.dtype, left_row);
         if (predicate.callback) ask_predicate(predicate, entry_keys, admissions);
         // Without a predicate every entry is admitted, so a bounded row reads its first `wanted`.
         std::size_t admitted = indexed - entries_checked;
@@ -978,12 +988,12 @@ void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
     if (reject_view(queries, first_row(queries_count), index, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {queries.data}, outcome);
     if (!arena) return;
-    usearch_scalar_t const scalar_kind = queries.scalar;
+    usearch_dtype_t const dtype = queries.dtype;
 
     std::shared_lock readers(index.mutex);
 
     std::size_t const dimensions = index.options.dimensions;
-    std::size_t const row_bytes = row_extent(scalar_kind, dimensions);
+    std::size_t const row_bytes = row_extent(dtype, dimensions);
 
     // A document is one key holding its token entries, so the grouping happens here rather than in
     // the walk; a document's entries need no ordering and two documents need not share a token
@@ -1009,7 +1019,7 @@ void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
         std::size_t const begin = first_row(query), rows = first_row(query + 1) - begin;
         query_rows.resize(rows * dimensions);
         for (std::size_t row = 0; row != rows; ++row)
-            read_row(row_at<std::byte>(queries.data, begin + row, queries.stride, row_bytes), scalar_kind,
+            read_row(row_at<std::byte>(queries.data, begin + row, queries.stride, row_bytes), dtype,
                      std::span<double>(query_rows).subspan(row * dimensions, dimensions));
 
         ranked.clear();

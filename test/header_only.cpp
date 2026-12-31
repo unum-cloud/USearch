@@ -26,6 +26,9 @@ machine_t test::probe_machine() noexcept {
 /** Reads no class names, as this suite links no library to parse them. */
 test_settings_t test::read_test_settings(int argc, char** argv) noexcept { return read_host_settings(argc, argv); }
 
+/** Names no status, as this suite links no library; the C handles ask for a refusal's message. */
+char const* usearch_status_name(usearch_status_t) { return "unnamed"; }
+
 int main(int argc, char** argv) {
     start_test_run(argc, argv);
     test::utilities::run_ram_buffers_cases();

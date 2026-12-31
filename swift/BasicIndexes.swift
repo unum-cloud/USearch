@@ -22,22 +22,22 @@ extension CallState {
     func pass<Element: ScalarValue, Value>(
         tape entries: [[Element]],
         valuesPerElement: Int,
-        _ body: (usearch_tape_view_t) throws(USearchError) -> Value
-    ) throws(USearchError) -> Value {
+        _ body: (usearch_tape_view_t) throws(Error) -> Value
+    ) throws(Error) -> Value {
         // The tape holds elements, so only this side can see an entry holding part of one.
         guard entries.allSatisfy({ $0.count % valuesPerElement == 0 }) else {
-            throw USearchError(status: .shapeMismatch, message: "an entry holds a partial element")
+            throw Error(status: .shapeMismatch, message: "an entry holds a partial element")
         }
         var offsets: [UInt64] = [0]
         offsets.reserveCapacity(entries.count + 1)
         for entry in entries { offsets.append(offsets.last! + UInt64(entry.count / valuesPerElement)) }
-        return try pass(entries.flatMap { $0 }) { (values) throws(USearchError) -> Value in
-            try pass(offsets) { (offsets) throws(USearchError) -> Value in
+        return try pass(entries.flatMap { $0 }) { (values) throws(Error) -> Value in
+            try pass(offsets) { (offsets) throws(Error) -> Value in
                 var tape = usearch_tape_view_t()
                 tape.data = UnsafeRawPointer(values)
-                tape.layout = usearch_tape_u64_k
+                tape.layout = usearch_tape_layout_u64_k
                 tape.offsets.u64 = offsets
-                tape.scalar = Element.scalarKind.raw
+                tape.dtype = Element.dtype.raw
                 return try body(tape)
             }
         }
@@ -46,7 +46,7 @@ extension CallState {
 
 /// The entries `get` wrote into an arena as one tape, read in place as `Value` until the arena's
 /// next call: a sequence's bytes, or a shape's coordinates, `x`, `y` and `z` of each point in turn.
-public struct TapeEntries<Value: ScalarValue>: RandomAccessCollection {
+public struct Tape<Value: ScalarValue>: RandomAccessCollection {
     /// The arena the tape lives in, held so it outlives no release of it.
     let arena: ArenaWrite
     /// The tape the call wrote.
@@ -73,7 +73,7 @@ public struct TapeEntries<Value: ScalarValue>: RandomAccessCollection {
 
     /// The element an entry starts at, in whichever width the library wrote the offsets.
     private func offset(_ entry: Int) -> Int {
-        tape.layout == usearch_tape_u32_k ? Int(tape.offsets.u32[entry]) : Int(tape.offsets.u64[entry])
+        tape.layout == usearch_tape_layout_u32_k ? Int(tape.offsets.u32[entry]) : Int(tape.offsets.u64[entry])
     }
 }
 
@@ -165,8 +165,8 @@ public struct BasicReshardConfig<Plan: AnyObject> {
     }
 }
 
-/// The knobs of `viewNvme` on a sequence, shapes or geospatial index.
-public struct BasicViewNvmeConfig {
+/// The knobs of `viewNVME` on a sequence, shapes or geospatial index.
+public struct BasicViewNVMEConfig {
     /// The NVMe executor whose rings read the checkpoint's headers; nil reads on the calling
     /// thread.
     public var executor: Executor?
@@ -218,6 +218,6 @@ func shownPlaces(_ coordinates: UnsafePointer<Float>?) -> usearch_rows_view_t {
         data: UnsafeRawPointer(coordinates),
         stride: 3 * MemoryLayout<Float>.stride,
         columns: 3,
-        scalar: usearch_scalar_f32_k
+        dtype: usearch_dtype_f32_k
     )
 }

@@ -32,6 +32,21 @@ using emulated_machine_t = std::vector<profile_device_t>;
 static profile_device_t nvidia(std::string_view architecture) { return {gpu_vendor_t::nvidia_k, architecture}; }
 static profile_device_t amd(std::string_view architecture) { return {gpu_vendor_t::amd_k, architecture}; }
 
+struct outcome_t {
+    status_code_t status = status_code_t::success_k;
+    gpu_class_t gpu_class = gpu_class_t::unknown_k;
+
+    bool operator==(outcome_t const&) const noexcept = default;
+};
+
+static outcome_t outcome(gpu_class_t gpu_class) { return {status_code_t::success_k, gpu_class}; }
+static outcome_t outcome(status_code_t status) { return {status, gpu_class_t::unknown_k}; }
+
+static std::string format_as(outcome_t const& placed) {
+    return succeeded(placed.status) ? fmt::format("class {}", std::to_underlying(placed.gpu_class))
+                                    : std::string {status_to_string(placed.status)};
+}
+
 struct class_codes_t {
     gpu_class_t gpu_class;
     std::string_view codes;
@@ -68,21 +83,6 @@ static gpu_class_mask_t loaded_on(profile_device_t const& device) {
     return loaded;
 }
 
-struct outcome_t {
-    status_code_t status = status_code_t::success_k;
-    gpu_class_t gpu_class = gpu_class_t::unknown_k;
-
-    bool operator==(outcome_t const&) const noexcept = default;
-};
-
-static outcome_t outcome(gpu_class_t gpu_class) { return {status_code_t::success_k, gpu_class}; }
-static outcome_t outcome(status_code_t status) { return {status, gpu_class_t::unknown_k}; }
-
-static std::string format_as(outcome_t const& placed) {
-    return succeeded(placed.status) ? fmt::format("class {}", std::to_underlying(placed.gpu_class))
-                                    : std::string {status_to_string(placed.status)};
-}
-
 /** Resolves @p devices on @p machine, failing a placement that breaks what it promises as an
  *  internal error. */
 static outcome_t place(emulated_machine_t const& machine, std::initializer_list<std::int32_t> devices,
@@ -96,9 +96,8 @@ static outcome_t place(emulated_machine_t const& machine, std::initializer_list<
     vram.devices_count = devices.size();
     auto const [placement, status] = resolve_placement(table, loaded, vram, ceiling);
     if (failed(status)) return outcome(status.code);
-    bool placed = expect_true(devices.size() ? placement.positions.data() == devices.begin() &&
-                                                   placement.positions.size() == devices.size()
-                                             : placement.positions.size() == 1 && placement.positions[0] == 0);
+    bool placed = expect_true(placement.positions.data() == devices.begin() &&
+                              placement.positions.size() == devices.size());
     for (std::int32_t const position : placement.positions) {
         placed = expect_true(table[position].vendor == placement.vendor) && placed;
         placed = expect_true((loaded[position] & gpu_class_bit(placement.gpu_class)) != 0) && placed;
@@ -107,15 +106,15 @@ static outcome_t place(emulated_machine_t const& machine, std::initializer_list<
 }
 
 /** Three vendors' classes side by side: each pair of devices places on the newest class all of
- *  them load, a ceiling caps it, and mixed vendors, a device past the listing and foreign
- *  classes all refuse. */
+ *  them load, a ceiling caps it, and mixed vendors, a device past the listing, foreign classes
+ *  and naming no device all refuse. */
 static void test_placement_rtx_h100_cdna3() {
     emulated_machine_t const rtx_h100_cdna3 {nvidia("sm_120"), nvidia("sm_120"), nvidia("sm_90"),
                                              nvidia("sm_90"),  amd("gfx942"),    amd("gfx942")};
     expect_equal(place(rtx_h100_cdna3, {0, 1}), outcome(gpu_class_t::nvidia_blackwellrtx_k));
     expect_equal(place(rtx_h100_cdna3, {2, 3}), outcome(gpu_class_t::nvidia_hopper_k));
     expect_equal(place(rtx_h100_cdna3, {4, 5}), outcome(gpu_class_t::amd_cdna3_k));
-    expect_equal(place(rtx_h100_cdna3, {}), outcome(gpu_class_t::nvidia_blackwellrtx_k));
+    expect_equal(place(rtx_h100_cdna3, {}), outcome(status_code_t::invalid_argument_k));
     expect_equal(place(rtx_h100_cdna3, {1, 2}), outcome(gpu_class_t::nvidia_ada_k));
     expect_equal(place(rtx_h100_cdna3, {1, 2}, usearch_gpu_class_nvidia_ampere_k),
                  outcome(gpu_class_t::nvidia_ampere_k));

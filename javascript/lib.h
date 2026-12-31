@@ -67,11 +67,11 @@ enum {
     usearch_js_owned_k = 4,
 };
 
-/** The address @p bytes past @p address, which every file here steps through by bytes. */
-static inline void* usearch_js_advance_bytes_(void* address, size_t bytes) { return (usearch_byte_t*)address + bytes; }
-
 /** Element count of a statically-sized table, which every naming table asks for. */
 #define usearch_js_table_size_(table) (sizeof(table) / sizeof((table)[0]))
+
+/** The address @p bytes past @p address, which every file here steps through by bytes. */
+static inline void* usearch_js_advance_bytes_(void* address, size_t bytes) { return (usearch_byte_t*)address + bytes; }
 
 /** Everything the addon owns per environment: the constructors its verbs type-check
  *  against, reached through @c napi_get_instance_data rather than a namespace-scope global. */
@@ -119,7 +119,7 @@ typedef struct usearch_js_arena_t {
     usearch_arena_t handle;
 
     /** The strong reference keeping its executor's wrapper alive until the arena is freed, as the
-     *  engine refuses to free an executor under its arena; @c NULL when made without one. */
+     *  library reads the executor while it frees the arena; @c NULL when made without one. */
     napi_ref executor_reference;
 
     /** The handle of that executor when it drives a GPU, whose calls alone the arena serves;
@@ -127,8 +127,11 @@ typedef struct usearch_js_arena_t {
     usearch_executor_t vram_executor;
 
     /** Weak references to the @c ArrayBuffer of every view over the last call's outputs, detached
-     *  once the next call rewinds them or @c free releases them. */
+     *  once a later call rewinds them or @c free releases them. */
     napi_ref* views;
+
+    /** The library's generation of the outputs @c views show; a call rewinding them advances it. */
+    uint64_t generation;
 
     /** How many of @c views are held. */
     size_t views_count;
@@ -307,7 +310,7 @@ typedef struct usearch_js_index_call_t {
     usearch_bytes_view_t monolith;
 
     /** The kind the rows were asked in, which picks their element type even with none written. */
-    usearch_scalar_t scalar;
+    usearch_dtype_t dtype;
 
     /** The placements a reshard passes, over the ordinals and paths in the call's owned blocks. */
     usearch_ram_options_t ram;
@@ -315,8 +318,8 @@ typedef struct usearch_js_index_call_t {
     usearch_nvme_options_t nvme;
 } usearch_js_index_call_t;
 
-/** A plan's storage, which the library writes in place, and what an open plan reads until the
- *  collector frees it, finished or not. */
+/** A plan's storage, which the library writes in place, and what an open plan reads until a close
+ *  or the collector frees it, finished or not. */
 typedef struct usearch_js_plan_t {
 
     /** The refine plan a refine opened; @c NULL before. */
@@ -346,6 +349,9 @@ typedef struct usearch_js_plan_t {
 
     /** The call opening the plan, until that call is released. */
     usearch_js_call_t* opener;
+
+    /** Whether it was closed, which refuses every later call naming it. */
+    bool closed;
 } usearch_js_plan_t;
 
 /** Where a load reads its checkpoint from. */
@@ -433,14 +439,14 @@ bool usearch_js_gpu_class_from_value(napi_env env, napi_value value, usearch_gpu
 /** Reads a traversal from its canonical spelling, through the C name tables; absent walks. */
 bool usearch_js_traversal_from_value(napi_env env, napi_value value, char const* field, usearch_traversal_t* result);
 
-/** Reads a scalar kind as the code @c usearch_js_scalars published for its canonical spelling. */
-bool usearch_js_scalar_from_value(napi_env env, napi_value value, char const* field, usearch_scalar_t* result);
+/** Reads a dtype as the code @c usearch_js_dtypes published for its canonical spelling. */
+bool usearch_js_dtype_from_value(napi_env env, napi_value value, char const* field, usearch_dtype_t* result);
 
-/** Maps every scalar kind's canonical spelling to its code once, through the C name tables. */
-napi_value usearch_js_scalars(napi_env env);
+/** Maps every dtype's canonical spelling to its code once, through the C name tables. */
+napi_value usearch_js_dtypes(napi_env env);
 
-/** Bytes a row of @p columns values of @p scalar takes, sub-byte packing included; else zero. */
-size_t usearch_js_row_bytes(usearch_scalar_t scalar, size_t columns);
+/** Bytes a row of @p columns values of @p dtype takes, sub-byte packing included; else zero. */
+size_t usearch_js_row_bytes(usearch_dtype_t dtype, size_t columns);
 
 /**
  *  @brief Reads NUMA node IDs or GPU positions from an array of numbers.
@@ -476,7 +482,7 @@ bool usearch_js_bytes_from_value(napi_env env, napi_value value, char const* fie
 
 /**
  *  @brief Views a run of rows as five values: the @c TypedArray, its rows, its columns, the bytes
- *      between rows, and the scalar kind - the shape every row argument crosses in.
+ *      between rows, and the dtype - the shape every row argument crosses in.
  *  @param[out] count The rows the run holds, which every batch verb takes as its @c count.
  *  @return @c true on success, @c false with an exception pending otherwise.
  *
@@ -488,7 +494,7 @@ bool usearch_js_rows_from_value(napi_env env, napi_value const* arguments, char 
 
 /**
  *  @brief Views a ragged batch as three values: the elements' @c TypedArray, its Apache Arrow
- *      offsets as a @c Uint32Array or a @c BigUint64Array, and the elements' scalar kind.
+ *      offsets as a @c Uint32Array or a @c BigUint64Array, and the elements' dtype.
  *  @param[in] scalars_per_element Scalars one element holds: one byte of a sequence, three
  *      coordinates of a point.
  *  @param[out] count The entries the tape holds, one fewer than its offsets.
@@ -500,8 +506,8 @@ bool usearch_js_rows_from_value(napi_env env, napi_value const* arguments, char 
 bool usearch_js_tape_from_value(napi_env env, napi_value const* arguments, char const* field,
                                 size_t scalars_per_element, size_t* count, usearch_tape_view_t* view);
 
-/** The scalar kind a @c TypedArray's elements spell on their own; unknown for byte carriers. */
-usearch_scalar_t usearch_js_scalar_from_typedarray(napi_typedarray_type type);
+/** The dtype a @c TypedArray's elements spell on their own; unknown for byte carriers. */
+usearch_dtype_t usearch_js_dtype_from_typedarray(napi_typedarray_type type);
 
 /**
  *  @brief Reads a run of identities: a @c Uint8Array of sixteen bytes per key, viewed in place,
@@ -544,17 +550,17 @@ bool usearch_js_executor_from_value(napi_env env, napi_value value, usearch_exec
 /** Defines the @c Arena class; the module glue keeps the reference. */
 napi_value usearch_js_arena_define(napi_env env);
 
-/** Unwraps the @c arena a verb's outputs land in, detaching every view over its previous call's
- *  outputs, which this call rewinds; a freed one reads as @c NULL, for the library to refuse.
- *  Throws @c usearch_status_device_k over one serving another GPU executor than @p executor. */
+/** Unwraps the @c arena a verb's outputs land in, where a freed one reads as @c NULL, for the
+ *  library to refuse. Throws @c usearch_status_device_k over an arena serving another GPU executor
+ *  than @p executor , and leaves the views over its outputs alone. */
 bool usearch_js_arena_from_value(napi_env env, napi_value value, usearch_executor_t executor, usearch_arena_t* handle);
 
 /**
  *  @brief Views @p bytes an arena holds as a @c TypedArray of @p type, without copying.
  *
  *  The backing @c ArrayBuffer references @p arena, so the collector keeps the memory for as long as
- *  any view of it lives, and the arena remembers it, so its next call or its @c free detaches the
- *  view rather than leaving it dangling. An arena of CUDA or ROCm memory, which the host cannot
+ *  any view of it lives, and the arena remembers it, so a call rewinding it or its @c free detaches
+ *  the view rather than leaving it dangling. An arena of CUDA or ROCm memory, which the host cannot
  *  read, is refused with @c usearch_status_device_k.
  *
  *  @return The view, or @c NULL with an exception pending.
@@ -595,7 +601,8 @@ bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call
 
 /** Answers a submitted call: a blocking one's finished result, a deferred one's wrapper, whose
  *  result throws @c usearch_status_uninitialized_k once its arena was closed or freed, and
- *  @c usearch_status_contended_k once a later call took it. */
+ *  @c usearch_status_contended_k once a later call took it. The views of the call before it are
+ *  detached here, unless the library refused this one before it rewound the arena. */
 napi_value usearch_js_call_answer(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
                                   usearch_js_slots_t const* slots, napi_value deferred);
 
@@ -624,13 +631,13 @@ napi_value usearch_js_gpu_devices(napi_env env, napi_callback_info info);
 /** Answers with the position in the device listing of the GPU a name like @c "cuda:0" spells. */
 napi_value usearch_js_device_from_name(napi_env env, napi_callback_info info);
 
-/** Answers with the dense storage dtypes this build holds, bit @c n for scalar value @c n. */
+/** Answers with the dense storage dtypes this build holds, bit @c n for dtype value @c n. */
 napi_value usearch_js_dense_dtypes_compiled(napi_env env, napi_callback_info info);
 
 /** Answers with the shapes metrics this build holds, bit @c n for the metric of value @c n. */
 napi_value usearch_js_shapes_metrics_compiled(napi_env env, napi_callback_info info);
 
-/** Answers with the shapes storage widths this build holds, bit @c n for scalar value @c n. */
+/** Answers with the shapes storage widths this build holds, bit @c n for dtype value @c n. */
 napi_value usearch_js_shapes_dtypes_compiled(napi_env env, napi_callback_info info);
 
 /** Answers with the sequence metrics this build holds, bit @c n for the metric of value @c n. */
@@ -668,8 +675,8 @@ usearch_js_index_call_t* usearch_js_index_open(napi_env env, napi_value const* a
                                                usearch_js_index_call_t* local, usearch_executor_t* executor,
                                                usearch_completion_t* completion);
 
-/** Reads the plan a call names, whose handle @p release frees; an absent one reads as @c NULL, and
- *  one another call is still opening is refused as contended. */
+/** Reads the plan a call names, whose handle @p release frees; an absent one reads as @c NULL, a
+ *  closed one is refused as uninitialized, and one another call is still opening as contended. */
 bool usearch_js_plan_from_value(napi_env env, napi_value value, void (*release)(usearch_js_plan_t*),
                                 usearch_js_plan_t** plan);
 
@@ -683,6 +690,10 @@ napi_value usearch_js_index_plan(napi_env env, napi_callback_info info);
 /** <tt>planProgress(plan)</tt> → @c {phase, ordinal, completed, total}, where the plan's last call
  *  stopped, the phase by its canonical name. */
 napi_value usearch_js_index_plan_progress(napi_env env, napi_callback_info info);
+
+/** <tt>planClose(plan)</tt> - waits out the calls naming the plan, frees it, finished or not, and
+ *  refuses every later call naming it; a second close does nothing. */
+napi_value usearch_js_index_plan_close(napi_env env, napi_callback_info info);
 
 /** Reads the length of an array of indexes, or throws naming @p field. */
 bool usearch_js_handles_count(napi_env env, napi_value value, char const* field, uint32_t* count);
@@ -705,7 +716,7 @@ napi_value usearch_js_matches_object(napi_env env, napi_value arena, usearch_mat
                                      size_t count);
 
 /** The @c TypedArray a kind reads back as; kinds JavaScript spells no element for stay bytes. */
-napi_typedarray_type usearch_js_typedarray_of(usearch_scalar_t scalar, size_t* unit_bytes);
+napi_typedarray_type usearch_js_typedarray_of(usearch_dtype_t dtype, size_t* unit_bytes);
 
 /** Wraps one reachability audit. */
 napi_value usearch_js_reachability_object(napi_env env, usearch_reachability_t const* reachability);

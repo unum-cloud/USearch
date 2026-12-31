@@ -1,0 +1,3 @@
+# An index's gate and its shards' gates are taken in both orders, yet neither is ever waited for exclusively:
+# every exclusive hold is a `try_lock`, so no cycle of them can close.
+deadlock:usearch/basic/ram_indexes.hpp

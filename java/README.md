@@ -49,7 +49,7 @@ A source build compiles more when the environment names them at its first config
 ### Source Layout & Imports
 
 One source file mirrors one header.
-`Types.java` holds the shared vocabulary: `Key`, `Status`, `Scalar`, `Residency`, `Traversal`, `Executor`, `Arena`, `Mood`, `Deferred`, `USearchException`, `RowsView`, and the arena-backed `Matches` and `Monolith`.
+`Types.java` holds the shared vocabulary: `Key`, `Status`, `DType`, `Residency`, `Traversal`, `Executor`, `Arena`, `Mood`, `Deferred`, `StatusException`, `RowsView`, and the arena-backed `Matches` and `Monolith`.
 `DenseIndex.java` holds the dense modality: the index itself, its `On` and `DeferredOn` receivers, `DenseOptions`, `DenseMetric`, `DenseMetadata`, `DenseIndexDescription`, `DenseReachability`, `DenseTraversalStats`, the `Dense*Config` knobs, the arena-backed `DenseVectors`, `DenseProducts` and `DenseBatch`, and the `DenseCursor` and `DenseSearchStream` scans.
 `DenseCalls.java` writes each verb's body once, and the index, `On` and `DeferredOn` each run it blocking or deferred.
 `SequenceIndex.java`, `ShapesIndex.java` and `GeospatialIndex.java` carry the other modalities, `Tape.java` the ragged batch the first two take, and `BasicCalls.java` the verbs all three spell alike.
@@ -68,7 +68,7 @@ import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Residency;
 import cloud.unum.usearch.Types.RowsView;
-import cloud.unum.usearch.Types.Scalar;
+import cloud.unum.usearch.Types.DType;
 ```
 
 ## Quickstart
@@ -78,10 +78,10 @@ Build an angular `bf16` index of 3-dimensional vectors in RAM, insert two vector
 ```java
 public class Main {
     public static void main(String[] arguments) {
-        DenseOptions options = new DenseOptions().dimensions(3).metric(DenseMetric.ANGULAR).quantization(Scalar.BF16);
-        try (Executor pool = Executor.forRam(new int[0], null, 0);
+        DenseOptions options = new DenseOptions().dimensions(3).metric(DenseMetric.ANGULAR).quantization(DType.BF16);
+        try (Executor pool = Executor.forRAM(new int[0], null, 0);
                 Arena arena = new Arena(pool, Residency.RAM);
-                DenseIndex index = DenseIndex.initRam(options, new int[0])) {
+                DenseIndex index = DenseIndex.initRAM(options, new int[0])) {
 
             index.reserve(100); // Optional capacity hint; inserts grow on demand
             index.insert(
@@ -103,7 +103,7 @@ public class Main {
 
 `DenseIndex` holds the modality's options, metric, telemetry and per-call settings as nested types.
 
-### Rows & Scalars
+### Rows & DTypes
 
 Every verb is a batch over strided matrices, so a memory-mapped dataset reaches the index with no reshape and no copy, and a single vector is a one-row matrix.
 `RowsView` views a `MemorySegment`: a heap one, which the array factories wrap, or a native one for a memory-mapped dataset.
@@ -111,9 +111,9 @@ The scalar type of the input is independent of the stored quantization, and the 
 
 ```java
 RowsView packed = RowsView.of(new float[] {0, 1, 1, 0}, 2);
-RowsView padded = RowsView.strided(MemorySegment.ofArray(slab), rows, 768, 4096, Scalar.I8);
-RowsView mapped = RowsView.of(channel.map(MapMode.READ_ONLY, 0, size, java.lang.foreign.Arena.ofAuto()), 768, Scalar.U8);
-RowsView direct = RowsView.of(MemorySegment.ofBuffer(buffer), 768, Scalar.F32);
+RowsView padded = RowsView.strided(MemorySegment.ofArray(slab), rows, 768, 4096, DType.I8);
+RowsView mapped = RowsView.of(channel.map(MapMode.READ_ONLY, 0, size, java.lang.foreign.Arena.ofAuto()), 768, DType.U8);
+RowsView direct = RowsView.of(MemorySegment.ofBuffer(buffer), 768, DType.F32);
 ```
 
 A heap segment is copied across the boundary for the duration of one call, since holding the JVM's own storage in place would stall every collector thread for as long as the batch runs.
@@ -164,7 +164,7 @@ index.save("index.safegraphs", (completed, total) -> { bar.set(completed, total)
 `get` returns every vector the key holds, however many there turn out to be, at the natural width of the kind asked for, with the `columns` and `strideBytes` the library reported.
 
 ```java
-DenseVectors every = index.get(Key.of(42), Scalar.F32, arena);
+DenseVectors every = index.get(Key.of(42), DType.F32, arena);
 float[] values = every.segment().toArray(ValueLayout.JAVA_FLOAT);
 ```
 
@@ -223,7 +223,7 @@ DenseRefinePlan plan = new DenseRefinePlan();
 DenseRefineConfig resumable = new DenseRefineConfig().plan(plan).progress((completed, total) -> !paused());
 try {
     index.on(pool).refine(resumable);
-} catch (USearchException stopped) {
+} catch (StatusException stopped) {
     if (stopped.status() != Status.CANCELLED) throw stopped;
 }
 RefineReport report = index.on(pool).refinePlanFinish(plan);
@@ -268,7 +268,7 @@ Each query's keys land largest score first in the same ragged `DenseProducts` th
 
 ```java
 DenseOptions tokens = new DenseOptions().dimensions(128).metric(DenseMetric.INNER).valuesPerKey(512);
-try (DenseIndex index = DenseIndex.initRam(tokens, new int[0])) {
+try (DenseIndex index = DenseIndex.initRAM(tokens, new int[0])) {
     DenseProducts documents = index.on(pool).maxsim(queryTokens, 32, 10, arena);
     for (long rank = 0; rank < documents.count(0); ++rank) {
         System.out.println(documents.key(0, rank) + " scores " + documents.score(0, rank));
@@ -302,8 +302,8 @@ A sequence index searches proteins, DNA, RNA and UTF-8 text, each under the metr
 Variable-length entries cross as a `Tape`, the Apache Arrow layout: elements end to end and one more offset than entries, which `Tape.ofStrings` and `Tape.ofBytes` pack and `Tape.of` wraps a native segment in place:
 
 ```java
-try (Executor pool = Executor.forRam(new int[0], null, 0);
-        SequenceIndex words = SequenceIndex.initRam(
+try (Executor pool = Executor.forRAM(new int[0], null, 0);
+        SequenceIndex words = SequenceIndex.initRAM(
                 new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
         Arena arena = new Arena(pool, Residency.RAM)) {
     Key[] keys = {Key.of(1), Key.of(2), Key.of(3)};
@@ -340,13 +340,13 @@ A shape index searches 3D point clouds of any size, like molecules and conformer
 Its tape holds points end to end, `x`, `y` and `z` interleaved, with offsets that count points:
 
 ```java
-try (Executor pool = Executor.forRam(new int[0], null, 0);
+try (Executor pool = Executor.forRAM(new int[0], null, 0);
         ShapesIndex molecules =
-                ShapesIndex.initRam(new ShapesOptions().metric(ShapesMetric.HAUSDORFF), new int[0]);
+                ShapesIndex.initRAM(new ShapesOptions().metric(ShapesMetric.HAUSDORFF), new int[0]);
         Arena arena = new Arena(pool, Residency.RAM)) {
     Tape atoms = Tape.ofPoints(new float[] {0, 0, 0, 1.1f, 0, 0}, new float[] {0, 0, 0, 1.5f, 0, 0, 0, 1.5f, 0});
     molecules.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, atoms);
-    Tape stored = molecules.on(pool).get(Key.of(2), Scalar.F32, arena);
+    Tape stored = molecules.on(pool).get(Key.of(2), DType.F32, arena);
     System.out.println(stored.count() + " entry of " + stored.points(0).length / 3 + " points");
 }
 ```
@@ -362,8 +362,8 @@ A geospatial index searches observations on and above the Earth, like photos, vi
 An `Observation` is the library's own eleven doubles; a field no device recorded stays NaN, which only widens the tests that read it, and `Observation.at` fills every field but the position that way:
 
 ```java
-try (Executor pool = Executor.forRam(new int[0], null, 0);
-        GeospatialIndex places = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
+try (Executor pool = Executor.forRAM(new int[0], null, 0);
+        GeospatialIndex places = GeospatialIndex.initRAM(new GeospatialOptions(), new int[0]);
         Arena arena = new Arena(pool, Residency.RAM)) {
     Observation[] stops = {
         Observation.at(51.5308, -0.1238), Observation.at(51.5320, -0.1233), Observation.at(51.5033, -0.1196)
@@ -397,20 +397,20 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement, except of devices, which a VRAM index always names.
 
 ```java
-DenseIndex inRam = DenseIndex.initRam(options, new int[] {0, 1});             // one graph per socket
-DenseIndex inVram = DenseIndex.initVram(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
-DenseIndex copied = DenseIndex.loadRam("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
-DenseIndex uploaded = DenseIndex.loadVram("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
-DenseIndex mapped = DenseIndex.viewRam("index.safegraphs");
-DenseIndex served = DenseIndex.viewNvme("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
+DenseIndex inRAM = DenseIndex.initRAM(options, new int[] {0, 1});             // one graph per socket
+DenseIndex inVRAM = DenseIndex.initVRAM(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
+DenseIndex copied = DenseIndex.loadRAM("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
+DenseIndex uploaded = DenseIndex.loadVRAM("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
+DenseIndex mapped = DenseIndex.viewRAM("index.safegraphs");
+DenseIndex served = DenseIndex.viewNVME("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
 ```
 
 The `load` family takes the executor its read fans out over, or `null` for the calling thread.
-`viewNvme` holds a key table of up to as many bytes as its last argument names, and with zero, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
-`loadNvme` takes the same arguments and opens a manifest writable for `refine`.
+`viewNVME` holds a key table of up to as many bytes as its last argument names, and with zero, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
+`loadNVME` takes the same arguments and opens a manifest writable for `refine`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization
@@ -419,12 +419,12 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 
 ```java
 index.on(pool).save("index.safegraphs");
-DenseIndex loaded = DenseIndex.loadRam("index.safegraphs");
+DenseIndex loaded = DenseIndex.loadRAM("index.safegraphs");
 
 DenseMetadata described = DenseIndex.metadataRead("index.safegraphs", pool);
 
 Monolith monolith = index.saveBuffer(arena);
-DenseIndex copied = DenseIndex.loadRamBuffer(monolith.segment());
+DenseIndex copied = DenseIndex.loadRAMBuffer(monolith.segment());
 ```
 
 Only the call can size a monolith, so `saveBuffer` lands it in an arena, and `segment` reads it in place.
@@ -460,15 +460,15 @@ An executor owns the host threads or device streams a fanned-out verb runs on, w
 There is one factory per C constructor, and each takes every argument its C twin takes:
 
 ```java
-Executor.forRam(new int[] {0, 1}, null, 16);                             // two NUMA nodes, sixteen workers
-Executor.forRam(new int[0], CPUClass.INTEL_HASWELL, 0);                  // ceiling at Haswell
-Executor.forVram(new int[] {0, 1, 2, 3}, null, new MemorySegment[0], 0); // four devices, one stream each
-Executor.forNvme(new String[] {"/mnt/a", "/mnt/b"}, null, 8, null);      // two drives, eight submission rings
-Executor.forNvme(new String[0], null, 8, NVMeClass.LINUX_URING);         // io_uring or refused
+Executor.forRAM(new int[] {0, 1}, null, 16);                             // two NUMA nodes, sixteen workers
+Executor.forRAM(new int[0], CPUClass.INTEL_HASWELL, 0);                  // ceiling at Haswell
+Executor.forVRAM(new int[] {0, 1, 2, 3}, null, new MemorySegment[0], 0); // four devices, one stream each
+Executor.forNVME(new String[] {"/mnt/a", "/mnt/b"}, null, 8, null);      // two drives, eight submission rings
+Executor.forNVME(new String[0], null, 8, NVMEClass.LINUX_URING);         // io_uring or refused
 ```
 
-`forNvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
-`forVram` takes no thread count, and opens one stream per device or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+`forNVME` takes an `NVMEClass` to submit through, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
+`forVRAM` takes no thread count, and opens one stream per device or adopts your own CUDA or HIP streams or Metal command queues, one per device.
 Its devices are positions in `Types.gpuDevices()`, and `Types.deviceFromName("rocm:0")` reads one position from its vendor's name for the device.
 Handles may be shared across threads, and every call references the index it names through the FFM scope its handle lives in, so an index's `close()` waits out the calls running on it, deferred ones included.
 An index, executor, arena or deferred call the program drops without closing is released once it is unreachable, and never while a call naming it is unfinished.
@@ -491,7 +491,7 @@ try (Arena arena = new Arena(pool, Residency.RAM)) {
 try (Arena found = new Arena(); Arena fetched = new Arena()) {       // two live results, two arenas
     Matches hits = index.search(query, 10, found);
     for (int rank = 0; rank < hits.count(0); ++rank) {
-        rerank(hits.key(0, rank), index.get(hits.key(0, rank), Scalar.F32, fetched));
+        rerank(hits.key(0, rank), index.get(hits.key(0, rank), DType.F32, fetched));
     }
 }
 ```
@@ -502,7 +502,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 
 ## Errors
 
-Every failure is an unchecked `USearchException`, since nearly every verb can report one, and its `status()` is a `Status` mirroring the C interface's `usearch_status_*_k`.
+Every failure is an unchecked `StatusException`, since nearly every verb can report one, and its `status()` is a `Status` mirroring the C interface's `usearch_status_*_k`.
 The SDK checks only what the engine cannot see, such as a key count against a row count, since the C call holds one count; everything else is the engine's status, forwarded, and a code this build cannot name reads as `Status.INVALID_ARGUMENT`, as in C.
 `Status.DEFERRED` is the one non-final status, which only a `Deferred` reports before its call is final.
 Any verb on a closed executor, arena, cursor or deferred call raises `IllegalStateException` instead, while a closed index answers `Status.UNINITIALIZED`.
@@ -510,14 +510,14 @@ Any verb on a closed executor, arena, cursor or deferred call raises `IllegalSta
 ```java
 try {
     served.insert(keys, vectors);
-} catch (USearchException failure) {
+} catch (StatusException failure) {
     if (failure.status() != Status.READ_ONLY) {
         throw failure;
 }
 }
 ```
 
-`Status`, `Scalar`, `DenseMetric`, `Residency`, `Traversal` and `Mood` hold their C enumerators' values in `code()`, and their `toString` spells the names the C tables own, so nothing is compared as a string.
+`Status`, `DType`, `DenseMetric`, `Residency`, `Traversal` and `Mood` hold their C enumerators' values in `code()`, and their `toString` spells the names the C tables own, so nothing is compared as a string.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
@@ -554,7 +554,7 @@ The package is `@NullMarked`, so a Kotlin caller gets real non-null types across
 `AutoCloseable` is Kotlin's `use`, and a coroutine waits on a `Deferred` with `withContext(Dispatchers.IO)`:
 
 ```kotlin
-val index: DenseIndex = DenseIndex.initRam(DenseOptions().dimensions(2).quantization(Scalar.BF16), intArrayOf())
+val index: DenseIndex = DenseIndex.initRAM(DenseOptions().dimensions(2).quantization(DType.BF16), intArrayOf())
 index.use {
 Arena(pool, Residency.RAM).use { arena ->
     val matches = withContext(Dispatchers.IO) { index.deferred(pool).search(queries, 10, arena).use { it.join() } }

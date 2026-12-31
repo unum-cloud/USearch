@@ -48,8 +48,6 @@ std::span<gpu_device_t const> test::gpu_devices() noexcept {
     return {listing.devices, listing.count};
 }
 
-machine_t test::probe_machine() noexcept { return probe_library_machine(); }
-
 test_settings_t test::read_test_settings(int argc, char** argv) noexcept {
     test_settings_t settings = read_host_settings(argc, argv);
     read_session_settings(argc, argv, settings);
@@ -113,6 +111,8 @@ static void run_device_cases() {
                           [] { return case_result_t::skipped(no_gpu_device_k); });
         }
 }
+
+machine_t test::probe_machine() noexcept { return probe_library_machine(); }
 
 int main(int argc, char** argv) {
     start_test_run(argc, argv);

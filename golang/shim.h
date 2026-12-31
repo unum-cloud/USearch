@@ -3,8 +3,8 @@
  *  @author Ash Vardanian
  *  @date August 16, 2026
  *  @brief Declarations the Go binding needs and the C header cannot give it: the Go-side
- *      trampolines a filtered search and a progress handler install as C callbacks, and the
- *      release of Arrow structures.
+ *      trampolines a filtered search and a progress handler install as C callbacks, a hold on an
+ *      arena's outputs, and the release of Arrow structures.
  *
  *  The definitions live in @c shim.c because a Go file holding an @c //export directive may hold
  *  only declarations in its preamble.
@@ -35,6 +35,10 @@ usearch_continuation_t usearchContinues(size_t completed, size_t total, void* st
  *  wrapper rather than an address, so the pointers have to be taken on this side. */
 usearch_predicate_callback_t usearch_go_admits(void);
 usearch_progress_callback_t usearch_go_continues(void);
+
+/** Calls @c usearch_arena_hold_outputs with its outcome on the C stack, so that no read of an
+ *  output allocates and pins one. */
+usearch_status_t usearch_go_hold_outputs(usearch_arena_t arena);
 
 /** Hands an Arrow schema or array back to its producer through its release callback, which Go
  *  cannot call, and leaves a released one as it is. */

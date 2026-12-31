@@ -93,12 +93,12 @@ Index 10,000 vectors, then search the first 100 of them on an executor, into mem
 ```python
 import numpy as np
 import usearch
-from usearch import DenseIndex, DenseMetric, Scalar
+from usearch import DenseIndex, DenseMetric, DType
 
 index = DenseIndex.init_ram(
     dimensions=256,              # Scalars per vector
     metric=DenseMetric.ANGULAR,  # INNER, ANGULAR, EUCLIDEAN, HAMMING or JACCARD
-    quantization=Scalar.BF16,    # The stored scalar type: BF16...E2M3, I8, U8, U1X8
+    quantization=DType.BF16,     # The stored dtype: BF16...E2M3, I8, U8, U1X8
     connectivity=16,             # Connections per node; 0 derives it from the geometry
 )
 

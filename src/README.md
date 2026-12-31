@@ -119,8 +119,10 @@ Every call enters through `route<serve>`, and one call holds an executor at a ti
 - `rewind_arena` rewinds the arena and advances its generation in the body, so a call refused earlier leaves the outputs of the call before it readable.
 - `end_call` lets go of the arena, gives back the claims, publishes the message and the status, then lowers the counts, so a close waiting on a handle returns only once the outcome is final.
   A reshard, whose lists are the caller's arrays, and a call that half made a plan lower the counts before they publish.
-- `usearch_arena_close` holds the arena until its memory is gone and refuses while an export of its outputs is open; `usearch_arena_free` never refuses.
+- `usearch_arena_close` holds the arena until its memory is gone and refuses while its outputs are held; `usearch_arena_free` never refuses.
 - Drains and frees wait for the claim to fall free and take it in `take_idle_claim`, where a call would finish contended; a drain holds it through the park and the device drain, and one from a body's own thread answers contended.
+- A close records what its last drain found before it destroys the streams, and `finished` answers with that for an arena freed later, so memory a failed device may still write is never freed.
+- A call after one that answered `device` drains every stream before it reuses their scratch, as the stream callback that finished the failed one could make no driver call; a drain that fails gives the scratch of every stream up.
 - `usearch_executor_follow` tries the claim instead, answering `contended` while a call holds it, then takes the GPU executor's own claim, as a device Arrow export does.
 
 ## RAM

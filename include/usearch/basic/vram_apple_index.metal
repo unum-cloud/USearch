@@ -1262,6 +1262,9 @@ struct metal_query_of<kit_, role_, true> {
 template <metal_score_role_t role_>
 using metal_query = typename metal_query_of<metal_kit_t, role_>::type;
 
+/** Two distances of the kit's type. */
+using metal_distance2_t = vec<metal_distance_t, 2>;
+
 /** Lanes the kit scores one entry with for @p role_ on the rung @p rung : one for a sketch, its
  *  @c canonical_lanes_per_entry of the rung otherwise. */
 template <metal_score_role_t role_>
@@ -1338,9 +1341,6 @@ struct metal_basic_walk_t {
         return prepare<role_>(storage.data_of<role_>(node_id), storage.bytes_of<role_>(node_id), span);
     }
 };
-
-/** Two distances of the kit's type. */
-using metal_distance2_t = vec<metal_distance_t, 2>;
 
 /** The radius holding every distance within it: infinity for a float distance, the largest value
  *  for an integer one. */
@@ -2295,6 +2295,28 @@ inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_
 
 #pragma region Kernels
 
+#define USEARCH_METAL_BUILD                                                                                           \
+    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *,    \
+        device atomic_uint *, device uint *, device uint *, device uint *, device atomic_uint *, device uint const *, \
+        device uchar const *, uint, uint, uint
+#define USEARCH_METAL_SEARCH                                                                             \
+    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *,       \
+        device uchar const *, device uchar *, device atomic_uint *, device ulong const *, device uint *, \
+        device metal_distance_t *, device uint *, device uchar const *, device uchar const *, uint, uint, uint
+#define USEARCH_METAL_SCAN                                                                               \
+    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *,       \
+        device uchar const *, device uchar *, device atomic_uint *, device ulong const *, device uint *, \
+        device metal_distance_t *, device ulong *, device atomic_uint *, device uchar const *, uint, uint, uint
+#define USEARCH_METAL_GATHER                                                                                       \
+    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *, \
+        device atomic_uint *, device uint *, device ushort *, device uint const *, device uint const *,            \
+        device uint4 const *, device uint const *, device uchar const *, uint, uint, uint
+#define USEARCH_METAL_RESTITCH                                                                                     \
+    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *, \
+        device atomic_uint *, device uint *, device uchar *, device uchar *, device uint *, device uint *,         \
+        device uint *, device uint *, device uint *, device uint *, device uint const *, device uint const *,      \
+        device uchar const *, uint, uint, uint
+
 /** Opens the walk of the walker at @p slice over its arena slice, as the host's arena shape lays
  *  it out: the visited set, the spill tail, then the scratch's canonical scratch of every
  *  simdgroup the threadgroup runs, the query and pivot spans, the staged IDs and the selection
@@ -2816,28 +2838,6 @@ inline void metal_sketch_values(constant metal_basic_arguments_t& arguments, dev
 #if !defined(USEARCH_METAL_KIT_RUNGS) || USEARCH_METAL_KIT_RUNGS < 1 || USEARCH_METAL_KIT_RUNGS > 8
 #error "The host's prelude counts the kit's rungs, one to eight, in USEARCH_METAL_KIT_RUNGS"
 #endif
-
-#define USEARCH_METAL_BUILD                                                                                           \
-    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *,    \
-        device atomic_uint *, device uint *, device uint *, device uint *, device atomic_uint *, device uint const *, \
-        device uchar const *, uint, uint, uint
-#define USEARCH_METAL_SEARCH                                                                             \
-    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *,       \
-        device uchar const *, device uchar *, device atomic_uint *, device ulong const *, device uint *, \
-        device metal_distance_t *, device uint *, device uchar const *, device uchar const *, uint, uint, uint
-#define USEARCH_METAL_SCAN                                                                               \
-    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *,       \
-        device uchar const *, device uchar *, device atomic_uint *, device ulong const *, device uint *, \
-        device metal_distance_t *, device ulong *, device atomic_uint *, device uchar const *, uint, uint, uint
-#define USEARCH_METAL_GATHER                                                                                       \
-    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *, \
-        device atomic_uint *, device uint *, device ushort *, device uint const *, device uint const *,            \
-        device uint4 const *, device uint const *, device uchar const *, uint, uint, uint
-#define USEARCH_METAL_RESTITCH                                                                                     \
-    constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *, \
-        device atomic_uint *, device uint *, device uchar *, device uchar *, device uint *, device uint *,         \
-        device uint *, device uint *, device uint *, device uint *, device uint const *, device uint const *,      \
-        device uchar const *, uint, uint, uint
 
 template
     [[host_name("usearch_basic_insert_kernel_0_0")]] kernel void usearch_basic_insert_kernel<0, 0>(USEARCH_METAL_BUILD);

@@ -2,7 +2,7 @@
  *  @file csharp/src/Cloud.Unum.USearch/DenseIndex.cs
  *  @author Ash Vardanian
  *  @date September 8, 2026
- *  @brief The dense index handle, its metric and scalar kinds, and the verbs that run over it.
+ *  @brief The dense index handle, its metrics and dtypes, and the verbs that run over it.
  */
 using System;
 using System.Buffers;
@@ -122,8 +122,8 @@ public readonly struct DenseOptions
     /// <summary>The distance kind used between vectors.</summary>
     public DenseMetric Metric { get; init; }
 
-    /// <summary>The scalar type vectors are stored and quantized into.</summary>
-    public Scalar Quantization { get; init; }
+    /// <summary>The dtype vectors are stored and quantized into.</summary>
+    public DType Quantization { get; init; }
 
     /// <summary>The connections-per-node bound of the graph; zero derives.</summary>
     public ulong Connectivity { get; init; }
@@ -135,11 +135,11 @@ public readonly struct DenseOptions
     /// zero holds 2^32 - 2.</summary>
     public ulong ShardCapacity { get; init; }
 
-    /// <summary>An angular <see cref="Scalar.BF16"/> index, with every optional field derived.</summary>
+    /// <summary>An angular <see cref="DType.BF16"/> index, with every optional field derived.</summary>
     public static DenseOptions Default => new()
     {
         Metric = DenseMetric.Angular,
-        Quantization = Scalar.BF16,
+        Quantization = DType.BF16,
     };
 }
 
@@ -161,8 +161,8 @@ public readonly struct DenseMetadata
     /// <summary>The distance kind the checkpoint scores with.</summary>
     public DenseMetric Metric { get; init; }
 
-    /// <summary>The scalar type its vectors are stored and quantized into.</summary>
-    public Scalar Quantization { get; init; }
+    /// <summary>The dtype its vectors are stored and quantized into.</summary>
+    public DType Quantization { get; init; }
 
     /// <summary>The connections-per-node bound the graph was built with.</summary>
     public ulong Connectivity { get; init; }
@@ -198,14 +198,17 @@ public readonly struct DenseIndexDescription
     /// <summary>The bytes the handle holds; traversal scratch is the executor's.</summary>
     public ulong MemoryUsage { get; init; }
 
-    /// <summary>The CPU class dispatch picked on this machine, as <c>usearch_cpu_class_name</c> spells it.</summary>
-    public string CpuClass { get; init; }
+    /// <summary>The CPU class dispatch picked on this machine; null on VRAM.</summary>
+    public CPUClass? CPUClass { get; init; }
 
-    /// <summary>The GPU class dispatch picked on the index's devices; "unknown" for a host index.</summary>
-    public string GpuClass { get; init; }
+    /// <summary>The GPU class dispatch picked on the index's devices; null for a host index.</summary>
+    public GPUClass? GPUClass { get; init; }
 
     /// <summary>The live shards.</summary>
     public ulong ShardsCount { get; init; }
+
+    /// <summary>How the last load from a path read the parts onto the devices.</summary>
+    public LoadPath LoadPath { get; init; }
 }
 
 /// <summary>
@@ -456,14 +459,14 @@ public sealed unsafe class DenseIndex : IDisposable
     /// machine runs, so a class the machine lacks narrows rather than refuses; null means no
     /// ceiling.</param>
     /// <returns>The new index.</returns>
-    public static DenseIndex InitRam(
+    public static DenseIndex InitRAM(
         DenseOptions options, ReadOnlySpan<int> memoryDomains = default, CPUClass? cpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* domains = memoryDomains)
         {
-            NativeDenseInitRam arguments = new()
+            NativeDenseInitRAM arguments = new()
             {
                 Index = &created,
                 Outcome = &outcome,
@@ -472,11 +475,11 @@ public sealed unsafe class DenseIndex : IDisposable
                 Dimensions = (nuint)options.Dimensions,
                 Connectivity = (nuint)options.Connectivity,
                 ValuesPerKey = (nuint)options.ValuesPerKey,
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_dense_init_ram(&arguments);
@@ -488,20 +491,20 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <summary>Creates an empty, mutable index in device memory, one shard per named device, sharded
     /// and never replicated. Calls <c>usearch_dense_init_vram</c>.</summary>
     /// <param name="options">The geometry and metric the index freezes.</param>
-    /// <param name="devices">GPU positions to place one shard on apiece; empty takes device
-    /// zero.</param>
+    /// <param name="devices">GPU positions to place one shard on apiece; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
     /// class every named device loads; a ceiling no named device loads is refused as unsupported;
     /// null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static DenseIndex InitVram(
-        DenseOptions options, ReadOnlySpan<int> devices = default, GPUClass? gpuClassCeiling = null)
+    public static DenseIndex InitVRAM(
+        DenseOptions options, ReadOnlySpan<int> devices, GPUClass? gpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* ordinals = devices)
         {
-            NativeDenseInitVram arguments = new()
+            NativeDenseInitVRAM arguments = new()
             {
                 Index = &created,
                 Outcome = &outcome,
@@ -510,11 +513,11 @@ public sealed unsafe class DenseIndex : IDisposable
                 Dimensions = (nuint)options.Dimensions,
                 Connectivity = (nuint)options.Connectivity,
                 ValuesPerKey = (nuint)options.ValuesPerKey,
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_dense_init_vram(&arguments);
@@ -542,7 +545,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's, whose wider
     /// rows a refine fills; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static DenseIndex LoadRam(
+    public static DenseIndex LoadRAM(
         string path, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0, Executor? executor = null,
         CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
@@ -553,17 +556,17 @@ public sealed unsafe class DenseIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* domains = memoryDomains)
         {
-            NativeDenseLoadRam arguments = new()
+            NativeDenseLoadRAM arguments = new()
             {
                 Index = &created,
                 Executor = pool.Pointer,
                 Outcome = &outcome,
                 Path = View(data, encoded.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -575,10 +578,10 @@ public sealed unsafe class DenseIndex : IDisposable
     }
 
     /// <summary>Copies a checkpoint into a new, mutable index in device memory, placing its parts as
-    /// <see cref="LoadRam"/> does. Calls <c>usearch_dense_load_vram</c>.</summary>
+    /// <see cref="LoadRAM"/> does. Calls <c>usearch_dense_load_vram</c>.</summary>
     /// <param name="path">The checkpoint to read.</param>
     /// <param name="devices">Where the parts land, part <c>p</c> on device <c>p</c> modulo their
-    /// count; empty takes device zero.</param>
+    /// count; an empty list throws <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
@@ -589,8 +592,8 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps
     /// the checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static DenseIndex LoadVram(
-        string path, ReadOnlySpan<int> devices = default, ulong valuesPerKey = 0, Executor? executor = null,
+    public static DenseIndex LoadVRAM(
+        string path, ReadOnlySpan<int> devices, ulong valuesPerKey = 0, Executor? executor = null,
         GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -600,17 +603,17 @@ public sealed unsafe class DenseIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* ordinals = devices)
         {
-            NativeDenseLoadVram arguments = new()
+            NativeDenseLoadVRAM arguments = new()
             {
                 Index = &created,
                 Executor = pool.Pointer,
                 Outcome = &outcome,
                 Path = View(data, encoded.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -622,7 +625,7 @@ public sealed unsafe class DenseIndex : IDisposable
     }
 
     /// <summary>Copies a monolith from a buffer into a new, mutable index in host memory, as
-    /// <see cref="LoadRam"/> does a path. Calls <c>usearch_dense_load_ram_buffer</c>.</summary>
+    /// <see cref="LoadRAM"/> does a path. Calls <c>usearch_dense_load_ram_buffer</c>.</summary>
     /// <param name="buffer">The monolith's bytes, copied in before the call returns.</param>
     /// <param name="memoryDomains">The NUMA nodes to place shards on; the monolith lands whole on the first.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
@@ -635,7 +638,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the monolith's; zero keeps the
     /// monolith's.</param>
     /// <returns>The new index.</returns>
-    public static DenseIndex LoadRamBuffer(
+    public static DenseIndex LoadRAMBuffer(
         ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0,
         Executor? executor = null, CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
@@ -645,17 +648,17 @@ public sealed unsafe class DenseIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* domains = memoryDomains)
         {
-            NativeDenseLoadRamBuffer arguments = new()
+            NativeDenseLoadRAMBuffer arguments = new()
             {
                 Index = &created,
                 Executor = pool.Pointer,
                 Outcome = &outcome,
                 Buffer = View(source, buffer.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -669,7 +672,8 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <summary>Copies a monolith from a buffer into a new, mutable index in device memory. Calls
     /// <c>usearch_dense_load_vram_buffer</c>.</summary>
     /// <param name="buffer">The monolith's bytes, in host or device memory.</param>
-    /// <param name="devices">The devices to place shards on; the monolith lands whole on the first.</param>
+    /// <param name="devices">The devices to place shards on, the monolith whole on the first; an empty
+    /// list throws <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
@@ -680,8 +684,8 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the monolith's; zero keeps the
     /// monolith's.</param>
     /// <returns>The new index.</returns>
-    public static DenseIndex LoadVramBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices = default, ulong valuesPerKey = 0,
+    public static DenseIndex LoadVRAMBuffer(
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices, ulong valuesPerKey = 0,
         Executor? executor = null, GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -690,17 +694,17 @@ public sealed unsafe class DenseIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* ordinals = devices)
         {
-            NativeDenseLoadVramBuffer arguments = new()
+            NativeDenseLoadVRAMBuffer arguments = new()
             {
                 Index = &created,
                 Executor = pool.Pointer,
                 Outcome = &outcome,
                 Buffer = View(source, buffer.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -719,17 +723,17 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="path">The checkpoint to serve.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The read-only index.</returns>
-    public static DenseIndex ViewRam(string path, CPUClass? cpuClassCeiling = null)
+    public static DenseIndex ViewRAM(string path, CPUClass? cpuClassCeiling = null)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (byte* data = encoded)
         {
-            NativeDenseViewRam arguments = new()
+            NativeDenseViewRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Path = View(data, encoded.Length),
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
             };
             usearch_dense_view_ram(&arguments);
         }
@@ -753,7 +757,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="keyTableLimit">Bytes of a key table held on the executor's memory domain, which
     /// counts, reads, samples, MaxSim and hinted searches need; zero holds none.</param>
     /// <returns>The read-only index.</returns>
-    public static DenseIndex ViewNvme(
+    public static DenseIndex ViewNVME(
         string path, ReadOnlySpan<string> paths = default, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong keyTableLimit = 0)
     {
@@ -766,14 +770,14 @@ public sealed unsafe class DenseIndex : IDisposable
         {
             fixed (byte* data = encoded)
             {
-                NativeDenseViewNvme arguments = new()
+                NativeDenseViewNVME arguments = new()
                 {
                     Index = &created,
                     Executor = pool.Pointer,
                     Outcome = &outcome,
                     Path = View(data, encoded.Length),
-                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    NVME = new NativeNVMEOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                     KeyTableLimit = (nuint)keyTableLimit,
                 };
                 usearch_dense_view_nvme(&arguments);
@@ -803,9 +807,9 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
     /// machine runs, so a class the machine lacks narrows rather than refuses; null means no
     /// ceiling.</param>
-    /// <param name="keyTableLimit">Bytes of a key table, as <see cref="ViewNvme"/> takes them.</param>
+    /// <param name="keyTableLimit">Bytes of a key table, as <see cref="ViewNVME"/> takes them.</param>
     /// <returns>The writable index.</returns>
-    public static DenseIndex LoadNvme(
+    public static DenseIndex LoadNVME(
         string path, ReadOnlySpan<string> paths = default, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong keyTableLimit = 0)
     {
@@ -818,14 +822,14 @@ public sealed unsafe class DenseIndex : IDisposable
         {
             fixed (byte* data = encoded)
             {
-                NativeDenseLoadNvme arguments = new()
+                NativeDenseLoadNVME arguments = new()
                 {
                     Index = &created,
                     Executor = pool.Pointer,
                     Outcome = &outcome,
                     Path = View(data, encoded.Length),
-                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    NVME = new NativeNVMEOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                     KeyTableLimit = (nuint)keyTableLimit,
                 };
                 usearch_dense_load_nvme(&arguments);
@@ -1007,10 +1011,13 @@ public sealed unsafe class DenseIndex : IDisposable
 
     /// <summary>Waits out the calls running on the index, then releases its memory and files at once,
     /// so every later call on it and on its cursors, plans and streams fails with
-    /// <see cref="Status.Uninitialized"/>. It never throws and disposing again does nothing; the
-    /// finalizer frees the small handle left once nothing references the index or its cursors.
-    /// Calls <c>usearch_dense_close</c>.</summary>
-    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_dense_close);
+    /// <see cref="Status.Uninitialized"/>. Disposing again does nothing; the finalizer frees the small
+    /// handle left once nothing references the index or its cursors. Calls
+    /// <c>usearch_dense_close</c>.</summary>
+    /// <exception cref="StatusException"><see cref="Status.Device"/>, the index disposed all the same,
+    /// when a GPU did not finish an earlier change to it, or an NVIDIA or AMD one failed a copy out of
+    /// its host memory, which stays allocated.</exception>
+    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_dense_close).ThrowIfFailed();
 
     private static NativeBytesView View(byte* data, int length) =>
         new() { Data = (IntPtr)data, Length = (nuint)length };
@@ -1074,7 +1081,7 @@ public readonly unsafe struct DenseIndexOn
     /// order, converted to the kind asked for and as wide as the library reports. Calls
     /// <c>usearch_dense_get</c>.
     /// </summary>
-    /// <typeparam name="TScalar">The scalar type to export as.</typeparam>
+    /// <typeparam name="TScalar">The dtype to export as.</typeparam>
     /// <param name="key">The identity to look for.</param>
     /// <param name="arena">Where the rows land, rewound by the call.</param>
     /// <returns>The rows, none when the key is absent, readable until the arena's next call.</returns>
@@ -1086,7 +1093,7 @@ public readonly unsafe struct DenseIndexOn
     /// safely with concurrent searches on the same handle. Calls <c>usearch_dense_insert</c>.
     /// </summary>
     /// <remarks>
-    /// The input scalar type is independent of the stored quantization; the library converts on
+    /// The input dtype is independent of the stored quantization; the library converts on
     /// ingest. A batch is all-or-nothing: every fallible step runs before the first entry identity
     /// is claimed, so a rejected batch publishes nothing.
     /// </remarks>
@@ -1541,9 +1548,10 @@ internal unsafe struct DenseDescribeCall(CallHandles handles) : ICall<DenseIndex
             Size = lowered->Size,
             Capacity = lowered->Capacity,
             MemoryUsage = lowered->MemoryUsage,
-            CpuClass = Marshal.PtrToStringUTF8(usearch_cpu_class_name(lowered->CpuClass)) ?? "unknown",
-            GpuClass = Marshal.PtrToStringUTF8(usearch_gpu_class_name(lowered->GpuClass)) ?? "unknown",
+            CPUClass = lowered->CPUClass == 0 ? null : (CPUClass)lowered->CPUClass,
+            GPUClass = lowered->GPUClass == 0 ? null : (GPUClass)lowered->GPUClass,
             ShardsCount = lowered->ShardsCount,
+            LoadPath = lowered->LoadPath,
         };
     }
 }
@@ -1575,7 +1583,7 @@ internal unsafe struct DenseCountCall(CallHandles handles, Key key) : ICall<ulon
 }
 
 /// <summary>A retrieval; see <see cref="DenseIndex.Get"/>.</summary>
-internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, Scalar outputsScalar)
+internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, DType outputsDType)
     : ICall<DenseVectors>
 {
     public DenseVectors Result { get; private set; }
@@ -1589,7 +1597,7 @@ internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, S
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
             Key = key, Vectors = (NativeRowsView*)outputs->View, Written = &outputs->Written, Arena = passed.Pointer,
-            OutputsScalar = outputsScalar,
+            OutputsDType = outputsDType,
         };
         usearch_dense_get(&arguments);
     }
@@ -1618,7 +1626,7 @@ internal unsafe struct DenseInsertCall(
         // The call has one count, so only this side sees the keys and the rows disagree.
         if (keys.Length != vectors.Rows)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, "the key count does not match the row count it accompanies");
         }
 
@@ -1779,7 +1787,7 @@ internal unsafe struct DenseMaxsimCall(
         // The call counts queries, so only this side sees the rows fall short of a whole one.
         if (rowsPerQuery <= 0 || queries.Rows % rowsPerQuery != 0)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, "the token rows are not a whole multiple of the rows per query");
         }
 
@@ -1904,9 +1912,9 @@ internal unsafe struct DenseReshardCall(
     private MemoryHandle _pinnedSlots;
     private MemoryHandle _pinnedMemoryDomains;
     private MemoryHandle _pinnedDevices;
-    private NativeRamOptions* _ram;
-    private NativeVramOptions* _vram;
-    private NativeNvmeOptions* _nvme;
+    private NativeRAMOptions* _ram;
+    private NativeVRAMOptions* _vram;
+    private NativeNVMEOptions* _nvme;
     private Registration _progress;
     private PlanReference _plan;
 
@@ -1936,8 +1944,8 @@ internal unsafe struct DenseReshardCall(
         if (memoryDomains is not null)
         {
             this._pinnedMemoryDomains = memoryDomains.AsMemory().Pin();
-            this._ram = (NativeRamOptions*)NativeMemory.AllocZeroed((nuint)sizeof(NativeRamOptions));
-            *this._ram = new NativeRamOptions
+            this._ram = (NativeRAMOptions*)NativeMemory.AllocZeroed((nuint)sizeof(NativeRAMOptions));
+            *this._ram = new NativeRAMOptions
             {
                 MemoryDomains = (IntPtr)this._pinnedMemoryDomains.Pointer,
                 MemoryDomainsCount = (nuint)memoryDomains.Length,
@@ -1947,8 +1955,8 @@ internal unsafe struct DenseReshardCall(
         if (devices is not null)
         {
             this._pinnedDevices = devices.AsMemory().Pin();
-            this._vram = (NativeVramOptions*)NativeMemory.AllocZeroed((nuint)sizeof(NativeVramOptions));
-            *this._vram = new NativeVramOptions
+            this._vram = (NativeVRAMOptions*)NativeMemory.AllocZeroed((nuint)sizeof(NativeVRAMOptions));
+            *this._vram = new NativeVRAMOptions
             {
                 Devices = (IntPtr)this._pinnedDevices.Pointer, DevicesCount = (nuint)devices.Length,
             };
@@ -1956,8 +1964,8 @@ internal unsafe struct DenseReshardCall(
 
         if (paths is not null)
         {
-            this._nvme = (NativeNvmeOptions*)NativeMemory.AllocZeroed((nuint)sizeof(NativeNvmeOptions));
-            *this._nvme = new NativeNvmeOptions { Paths = (IntPtr)Paths.Encode(paths), PathsCount = (nuint)paths.Length };
+            this._nvme = (NativeNVMEOptions*)NativeMemory.AllocZeroed((nuint)sizeof(NativeNVMEOptions));
+            *this._nvme = new NativeNVMEOptions { Paths = (IntPtr)Paths.Encode(paths), PathsCount = (nuint)paths.Length };
         }
 
         IntPtr* slots = (IntPtr*)this._pinnedSlots.Pointer;
@@ -1966,7 +1974,7 @@ internal unsafe struct DenseReshardCall(
         {
             SourcesCount = (nuint)sources.Length, Sources = slots, TargetsCount = (nuint)targets.Length,
             Targets = slots + sources.Length, Executor = executor.Pointer, Outcome = &outputs->Outcome,
-            Completion = completion, Ram = this._ram, Vram = this._vram, Nvme = this._nvme,
+            Completion = completion, RAM = this._ram, VRAM = this._vram, NVME = this._nvme,
             ShardCapacity = (nuint)shardCapacity, Report = RefineReport.In(outputs),
             Refine = new() { ExpansionFactor = (nuint)expansionFactor, MemoryLimit = (nuint)memoryLimit },
             Seed = seed, Progress = this._progress.Progress(progress),
@@ -2060,7 +2068,7 @@ internal unsafe struct DenseSampleCall(CallHandles handles, int wanted, Arena ar
         // The call reads three coordinates per shown key, so only this side sees the two disagree.
         if (shownCoordinates.Length != shown.Length * 3)
         {
-            throw new USearchException(Status.ShapeMismatch, "every shown key needs three coordinates");
+            throw new StatusException(Status.ShapeMismatch, "every shown key needs three coordinates");
         }
 
         nuint bound = Calls.Bound(wanted);
@@ -2079,7 +2087,7 @@ internal unsafe struct DenseSampleCall(CallHandles handles, int wanted, Arena ar
             ShownCoordinates = new NativeRowsView
             {
                 Data = (IntPtr)this._shownCoordinates.Pointer, Stride = (nuint)(3 * sizeof(float)), Columns = 3,
-                Scalar = Scalar.F32,
+                DType = DType.F32,
             },
             FocusCount = (nuint)focus.Length,
             Focus = new NativeKeysView { Data = (IntPtr)this._focus.Pointer, Stride = (nuint)sizeof(Key) },
@@ -2203,7 +2211,7 @@ public readonly unsafe struct DenseVectors
         this.Rows = rows;
         this.StrideBytes = (int)view.Stride;
         this.Columns = (int)view.Columns;
-        this.Scalar = view.Scalar;
+        this.DType = view.DType;
     }
 
     /// <summary>How many rows the call wrote; zero for an absent key.</summary>
@@ -2215,8 +2223,8 @@ public readonly unsafe struct DenseVectors
     /// <summary>The values in each row, as the library reported them.</summary>
     public int Columns { get; }
 
-    /// <summary>The scalar type the rows hold.</summary>
-    public Scalar Scalar { get; }
+    /// <summary>The dtype the rows hold.</summary>
+    public DType DType { get; }
 
     /// <summary>Reads one row as values of a managed element type.</summary>
     /// <typeparam name="TScalar">The element type, <c>byte</c> for the packed kinds.</typeparam>
@@ -2229,8 +2237,8 @@ public readonly unsafe struct DenseVectors
             throw new ArgumentOutOfRangeException(nameof(row));
         }
 
-        using ArenaExport read = this._stamp.Open();
-        int values = (int)this.Scalar.RowBytes((ulong)this.Columns) / sizeof(TScalar);
+        using ArenaHold read = this._stamp.Hold();
+        int values = (int)this.DType.RowBytes((ulong)this.Columns) / sizeof(TScalar);
         return new ReadOnlySpan<TScalar>(this._data + ((long)row * this.StrideBytes), values);
     }
 }
@@ -2278,7 +2286,7 @@ public readonly unsafe struct DenseProducts
             throw new ArgumentOutOfRangeException(nameof(query));
         }
 
-        using ArenaExport read = this._stamp.Open();
+        using ArenaHold read = this._stamp.Hold();
         nuint begin = this._view.Offsets[query];
         return new(values + begin, (int)(this._view.Offsets[query + 1] - begin));
     }
@@ -2310,10 +2318,10 @@ public readonly unsafe struct Monolith
     {
         get
         {
-            using ArenaExport read = this._stamp.Open();
+            using ArenaHold read = this._stamp.Hold();
             return this.Length <= int.MaxValue
                 ? new ReadOnlySpan<byte>(this._data, (int)this.Length)
-                : throw new USearchException(Status.Overflow, "the monolith exceeds what one span can address");
+                : throw new StatusException(Status.Overflow, "the monolith exceeds what one span can address");
         }
     }
 }
@@ -2391,7 +2399,7 @@ public readonly unsafe struct Sample
 
     private ReadOnlySpan<TValue> Read<TValue>(TValue* values, int count) where TValue : unmanaged
     {
-        using ArenaExport read = this._stamp.Open();
+        using ArenaHold read = this._stamp.Hold();
         return new(values, count);
     }
 }
@@ -2426,7 +2434,7 @@ public readonly unsafe struct DenseBatch
     {
         get
         {
-            using ArenaExport read = this._stamp.Open();
+            using ArenaHold read = this._stamp.Hold();
             return new(this._keys, this.Count);
         }
     }
@@ -2447,7 +2455,7 @@ public readonly unsafe struct DenseBatch
             throw new ArgumentOutOfRangeException(nameof(entry));
         }
 
-        using ArenaExport read = this._stamp.Open();
+        using ArenaHold read = this._stamp.Hold();
         nuint begin = this._links.Offsets[entry];
         return new ReadOnlySpan<Key>(this._links.Keys + begin, (int)(this._links.Offsets[entry + 1] - begin));
     }
@@ -2599,8 +2607,8 @@ public sealed unsafe class DenseSearchStream : IDisposable
             NativeDenseSearchStreamInit arguments = new()
             {
                 Stream = &created,
-                Index = held.Pointer,
                 Outcome = &outcome,
+                Index = held.Pointer,
                 Query = query.AsView(row),
                 ExpansionFactor = (nuint)expansionFactor,
             };
@@ -2633,10 +2641,10 @@ public sealed unsafe class DenseSearchStream : IDisposable
         NativeMatchesView matches = default;
         NativeDenseSearchStreamNext arguments = new()
         {
+            Stream = stream.Pointer,
+            Outcome = &outcome,
             Index = this._handle.Index,
             Executor = this._handle.Executor,
-            Outcome = &outcome,
-            Stream = stream.Pointer,
             Matches = &matches,
             Arena = passed.Pointer,
             Wanted = bound,
@@ -2661,8 +2669,8 @@ internal struct NativeDenseMetadata
 {
     /// <summary>The metric kind the checkpoint scores with.</summary>
     public DenseMetric Metric;
-    /// <summary>The scalar type its vectors are stored and quantized into.</summary>
-    public Scalar Quantization;
+    /// <summary>The dtype its vectors are stored and quantized into.</summary>
+    public DType Quantization;
     /// <summary>The scalars per stored vector.</summary>
     public nuint Dimensions;
     /// <summary>The connections per node the graph was built with.</summary>
@@ -2677,10 +2685,10 @@ internal struct NativeDenseDescription
     public nuint Size;
     public nuint Capacity;
     public nuint MemoryUsage;
-    public int CpuClass;
-    public int GpuClass;
+    public int CPUClass;
+    public int GPUClass;
     public nuint ShardsCount;
-    public int LoadPath;
+    public LoadPath LoadPath;
 }
 
 /// <summary>Traversal telemetry, fully overwritten by the call it is passed to.</summary>
@@ -2764,48 +2772,48 @@ internal struct PlanCell
 
 /// <summary>The arguments of <c>usearch_dense_init_ram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseInitRam
+internal unsafe struct NativeDenseInitRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public DenseMetric Metric;
-    public Scalar Quantization;
+    public DType Quantization;
     public nuint Dimensions;
     public nuint Connectivity;
     public nuint ValuesPerKey;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
 }
 
 /// <summary>The arguments of <c>usearch_dense_init_vram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseInitVram
+internal unsafe struct NativeDenseInitVRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public DenseMetric Metric;
-    public Scalar Quantization;
+    public DType Quantization;
     public nuint Dimensions;
     public nuint Connectivity;
     public nuint ValuesPerKey;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
 }
 
 /// <summary>The arguments of <c>usearch_dense_load_ram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseLoadRam
+internal unsafe struct NativeDenseLoadRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -2815,15 +2823,15 @@ internal unsafe struct NativeDenseLoadRam
 
 /// <summary>The arguments of <c>usearch_dense_load_vram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseLoadVram
+internal unsafe struct NativeDenseLoadVRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint ValuesPerKey;
@@ -2832,15 +2840,15 @@ internal unsafe struct NativeDenseLoadVram
 
 /// <summary>The arguments of <c>usearch_dense_load_ram_buffer</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseLoadRamBuffer
+internal unsafe struct NativeDenseLoadRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -2850,15 +2858,15 @@ internal unsafe struct NativeDenseLoadRamBuffer
 
 /// <summary>The arguments of <c>usearch_dense_load_vram_buffer</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseLoadVramBuffer
+internal unsafe struct NativeDenseLoadVRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint ValuesPerKey;
@@ -2867,39 +2875,39 @@ internal unsafe struct NativeDenseLoadVramBuffer
 
 /// <summary>The arguments of <c>usearch_dense_view_ram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseViewRam
+internal unsafe struct NativeDenseViewRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeBytesView Path;
-    public int CpuClassCeiling;
+    public int CPUClassCeiling;
 }
 
 /// <summary>The arguments of <c>usearch_dense_view_nvme</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseViewNvme
+internal unsafe struct NativeDenseViewNVME
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeNvmeOptions Nvme;
-    public int CpuClassCeiling;
+    public NativeNVMEOptions NVME;
+    public int CPUClassCeiling;
     public nuint KeyTableLimit;
 }
 
 /// <summary>The arguments of <c>usearch_dense_load_nvme</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseLoadNvme
+internal unsafe struct NativeDenseLoadNVME
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeNvmeOptions Nvme;
-    public int CpuClassCeiling;
+    public NativeNVMEOptions NVME;
+    public int CPUClassCeiling;
     public nuint KeyTableLimit;
 }
 
@@ -3024,7 +3032,7 @@ internal unsafe struct NativeDenseGet
     public NativeRowsView* Vectors;
     public nuint* Written;
     public IntPtr Arena;
-    public Scalar OutputsScalar;
+    public DType OutputsDType;
 }
 
 /// <summary>The arguments of <c>usearch_dense_reshard</c>.</summary>
@@ -3038,11 +3046,11 @@ internal unsafe struct NativeDenseReshard
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
-    public NativeRamOptions* Ram;
-    public NativeVramOptions* Vram;
-    public NativeNvmeOptions* Nvme;
-    public int CpuClassCeiling;
-    public int GpuClassCeiling;
+    public NativeRAMOptions* RAM;
+    public NativeVRAMOptions* VRAM;
+    public NativeNVMEOptions* NVME;
+    public int CPUClassCeiling;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public NativeRefineReport* Report;
     public NativeRefineOptions Refine;
@@ -3094,23 +3102,23 @@ internal unsafe struct NativeDenseSample
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeDenseCursorInit
 {
+    public IntPtr* Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public nuint StartsCount;
     public Key* Starts;
-    public IntPtr* Cursor;
 }
 
 /// <summary>The arguments of <c>usearch_dense_cursor_next</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeDenseCursorNext
 {
+    public IntPtr Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public Completion Completion;
-    public IntPtr Cursor;
     public NativeKeysView* Keys;
     public NativeKeysTapeView* Links;
     public nuint* Written;
@@ -3123,8 +3131,8 @@ internal unsafe struct NativeDenseCursorNext
 internal unsafe struct NativeDenseSearchStreamInit
 {
     public IntPtr* Stream;
-    public IntPtr Index;
     public NativeOutcome* Outcome;
+    public IntPtr Index;
     public NativeRowsView Query;
     public nuint ExpansionFactor;
 }
@@ -3133,11 +3141,11 @@ internal unsafe struct NativeDenseSearchStreamInit
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeDenseSearchStreamNext
 {
+    public IntPtr Stream;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public Completion Completion;
-    public IntPtr Stream;
     public NativeMatchesView* Matches;
     public IntPtr Arena;
     public nuint Wanted;
@@ -3284,43 +3292,43 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_init_ram(NativeDenseInitRam* arguments);
+    internal static partial void usearch_dense_init_ram(NativeDenseInitRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_init_vram(NativeDenseInitVram* arguments);
+    internal static partial void usearch_dense_init_vram(NativeDenseInitVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_load_ram(NativeDenseLoadRam* arguments);
+    internal static partial void usearch_dense_load_ram(NativeDenseLoadRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_load_vram(NativeDenseLoadVram* arguments);
+    internal static partial void usearch_dense_load_vram(NativeDenseLoadVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_load_ram_buffer(NativeDenseLoadRamBuffer* arguments);
+    internal static partial void usearch_dense_load_ram_buffer(NativeDenseLoadRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_load_vram_buffer(NativeDenseLoadVramBuffer* arguments);
+    internal static partial void usearch_dense_load_vram_buffer(NativeDenseLoadVRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_view_ram(NativeDenseViewRam* arguments);
+    internal static partial void usearch_dense_view_ram(NativeDenseViewRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_view_nvme(NativeDenseViewNvme* arguments);
+    internal static partial void usearch_dense_view_nvme(NativeDenseViewNVME* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_load_nvme(NativeDenseLoadNvme* arguments);
+    internal static partial void usearch_dense_load_nvme(NativeDenseLoadNVME* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_close(IntPtr index);
+    internal static partial void usearch_dense_close(NativeClose* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

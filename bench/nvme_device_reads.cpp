@@ -141,30 +141,30 @@ struct column_reads_t {
     u64_t read_bytes = 0;
 };
 
-/** One queue a row reads through: its name, its transport, and the address it opens. */
+/** One queue a row reads through: its name, its NVMe class, and the address it opens. */
 struct queue_row_t {
     std::string_view name;
-    io_transport_t transport = io_transport_t::automatic_k;
+    nvme_class_t nvme_class = nvme_class_t::unknown_k;
     std::string address;
 };
 
 /** The @c fio line reading what @p plan reads through @p queue on @p threads threads. */
 inline std::string fio_line(queue_row_t const& queue, reads_plan_t const& plan, u64_t read_bytes, std::size_t threads,
                             std::string_view location, linux_uring_polling_t polling) {
-    std::string_view const ioengine = queue.transport == io_transport_t::blocking_k    ? "psync"
-                                      : queue.transport == io_transport_t::linux_aio_k ? "libaio"
-                                      : queue.transport == io_transport_t::linux_uring_nvme_k
+    std::string_view const ioengine = queue.nvme_class == nvme_class_t::posix_k       ? "psync"
+                                      : queue.nvme_class == nvme_class_t::linux_aio_k ? "libaio"
+                                      : queue.nvme_class == nvme_class_t::linux_uring_passthrough_k
                                           ? "io_uring_cmd --cmd_type=nvme"
                                           : "io_uring --fixedbufs --registerfiles";
     u64_t const offset = plan.column_begin - plan.column_begin % plan.block_bytes;
     u64_t const size = round_up_to_multiple<u64_t>(plan.column_begin + plan.rows * plan.row_bytes, plan.block_bytes) -
                        offset;
     // fio refuses direct=1 on a generic char node, which has no page cache to bypass.
-    std::string_view const direct = queue.transport == io_transport_t::linux_uring_nvme_k ? "" : " --direct=1";
+    std::string_view const direct = queue.nvme_class == nvme_class_t::linux_uring_passthrough_k ? "" : " --direct=1";
     return fmt::format("fio --name={} --filename={} --offset={} --size={}{} --ioengine={} --rw=randread " //
                        "--bs={} --iodepth={} --numjobs={} --number_ios={} --group_reporting{}",
                        queue.name, location, offset, size, direct, ioengine, read_bytes,
-                       queue.transport == io_transport_t::blocking_k ? 1 : plan.depth, threads, plan.reads / threads,
+                       queue.nvme_class == nvme_class_t::posix_k ? 1 : plan.depth, threads, plan.reads / threads,
                        polling == linux_uring_polling_t::polled_k ? " --hipri" : "");
 }
 
@@ -210,12 +210,12 @@ int bench_nvme_device_reads(int argc, char const* const* argv) {
     std::string const character_address = character_sibling(monolith);
     std::vector<queue_row_t> const queues =
         names_transport_id(monolith)
-            ? std::vector<queue_row_t> {{"spdk", io_transport_t::linux_spdk_k, std::string {monolith}}}
+            ? std::vector<queue_row_t> {{"spdk", nvme_class_t::linux_spdk_k, std::string {monolith}}}
             : std::vector<queue_row_t> {{
-                  {"blocking", io_transport_t::blocking_k, std::string {monolith}},
-                  {"aio", io_transport_t::linux_aio_k, std::string {monolith}},
-                  {"uring", io_transport_t::linux_uring_k, std::string {monolith}},
-                  {"passthrough", io_transport_t::linux_uring_nvme_k, character_address},
+                  {"blocking", nvme_class_t::posix_k, std::string {monolith}},
+                  {"aio", nvme_class_t::linux_aio_k, std::string {monolith}},
+                  {"uring", nvme_class_t::linux_uring_k, std::string {monolith}},
+                  {"passthrough", nvme_class_t::linux_uring_passthrough_k, character_address},
               }};
 
     fu_topology_t topology = nullptr;
@@ -247,10 +247,10 @@ int bench_nvme_device_reads(int argc, char const* const* argv) {
             }
         } const holds {media, executor};
         io_queue_config_t config;
-        config.transport = queue.transport;
+        config.nvme_class = queue.nvme_class;
         status_t open_status = status_code_t::success_k;
 #if USEARCH_WITH_LINUX_SPDK
-        if (queue.transport == io_transport_t::linux_spdk_k) {
+        if (queue.nvme_class == nvme_class_t::linux_spdk_k) {
             auto [name_space, spdk_status] = spdk_medium_t::open<fu::standard_yield_t>(queue.address);
             media[0] = nvme_executor_t::medium_t {std::move(name_space)}, open_status = spdk_status;
         }
@@ -350,7 +350,7 @@ int bench_nvme_device_reads(int argc, char const* const* argv) {
                          column.name, plan.row_bytes, column.read_bytes, static_cast<double>(plan.reads) / seconds,
                          static_cast<double>(bytes) / seconds / 1e9, percentile(latencies, 0.50) / 1e3,
                          percentile(latencies, 0.99) / 1e3);
-            fmt::println("  {}", queue.transport == io_transport_t::linux_spdk_k
+            fmt::println("  {}", queue.nvme_class == nvme_class_t::linux_spdk_k
                                      ? spdk_perf_line(plan, column.read_bytes, threads, queue_address)
                                      : fio_line(queue, plan, column.read_bytes, threads, queue_location,
                                                 nvme_polling<nvme_executor_t::medium_t>(media)));

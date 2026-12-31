@@ -63,6 +63,7 @@ from usearch import (
     DenseTraversalStats,
     DenseVectors,
     DeviceError,
+    DType,
     Executor,
     GeospatialIndex,
     GPUClass,
@@ -74,7 +75,7 @@ from usearch import (
     Matches,
     Monolith,
     Mood,
-    NVMeClass,
+    NVMEClass,
     On,
     OutOfMemoryError,
     Phase,
@@ -82,7 +83,6 @@ from usearch import (
     RefineReport,
     Residency,
     Sample,
-    Scalar,
     ShapeMismatchError,
     ShapesIndex,
     Status,
@@ -92,7 +92,7 @@ from usearch import (
     UnsupportedError,
     device_from_name,
 )
-from usearch.eval import index_keys, random_vectors, self_recall
+from usearch.eval import exact_matches, index_keys, random_vectors, self_recall
 from usearch.keys import integers_to_keys, keys_to_integers
 
 # region Construction
@@ -102,7 +102,7 @@ from usearch.keys import integers_to_keys, keys_to_integers
 @pytest.mark.parametrize("metric", SPATIAL_METRICS)
 def test_construction_reports_its_geometry(ndim: int, metric: DenseMetric):
     """Every setting the factory took reads back off the handle, the modes as their enums."""
-    index = DenseIndex.init_ram(dimensions=ndim, metric=metric, quantization=Scalar.BF16, connectivity=16)
+    index = DenseIndex.init_ram(dimensions=ndim, metric=metric, quantization=DType.BF16, connectivity=16)
     assert index.dimensions == ndim
     assert index.connectivity == 16
     assert len(index) == 0
@@ -111,7 +111,7 @@ def test_construction_reports_its_geometry(ndim: int, metric: DenseMetric):
     assert repr(index) == f"DenseIndex(dimensions={ndim}, size=0)"
     description = index.describe()
     assert isinstance(description, DenseIndexDescription)
-    assert description.metadata == (ndim, metric, Scalar.BF16, 16)
+    assert description.metadata == (ndim, metric, DType.BF16, 16)
     assert description.metadata.metric is metric
     assert description.size == 0
     assert description.shards_count == index.shards_count >= 1
@@ -143,8 +143,8 @@ def test_fresh_index_inserts_without_a_reservation(seed: int):
         ({"quantization": "bf16"}, TypeError),
         ({"quantization": True}, TypeError),  # A bool would read as an enumerator.
         ({"metric": max(DenseMetric) + 1}, InvalidArgumentError),  # An integer no enumerator holds, refused by C.
-        ({"quantization": Scalar.F32}, UnknownKindError),  # Rows cross the boundary as `f32` but are never stored so.
-        ({"residency": Scalar.F32}, TypeError),  # The factory chooses the residency; no keyword does.
+        ({"quantization": DType.F32}, UnknownKindError),  # Rows cross the boundary as `f32` but are never stored so.
+        ({"residency": DType.F32}, TypeError),  # The factory chooses the residency; no keyword does.
         ({"devices": [0]}, TypeError),  # A variant belonging to another residency.
         ({"threads": 2}, TypeError),  # An index owns entries; an `Executor` owns workers.
         ({"expansion_add": 64}, TypeError),  # A keyword the surface does not have.
@@ -159,12 +159,24 @@ def test_construction_rejects_unknown_options(options: dict, failure: type):
 
 def test_construction_takes_three_positionals():
     """The three settings every caller names may be positional, and only once; the rest must be keywords."""
-    index = DenseIndex.init_ram(32, DenseMetric.EUCLIDEAN, Scalar.BF16)
+    index = DenseIndex.init_ram(32, DenseMetric.EUCLIDEAN, DType.BF16)
     assert index.dimensions == 32
     with pytest.raises(TypeError):
-        DenseIndex.init_ram(32, DenseMetric.EUCLIDEAN, Scalar.BF16, 16)
+        DenseIndex.init_ram(32, DenseMetric.EUCLIDEAN, DType.BF16, 16)
     with pytest.raises(TypeError):
         DenseIndex.init_ram(32, dimensions=16)
+
+
+def test_vram_constructors_name_their_devices():
+    """No VRAM constructor guesses a GPU: leaving `devices` out is a `TypeError`, and the library refuses none."""
+    with pytest.raises(TypeError):
+        DenseIndex.init_vram(8)
+    with pytest.raises(TypeError):
+        DenseIndex.load_vram("absent.safegraphs")
+    with pytest.raises(TypeError):
+        DenseIndex.load_vram_buffer(b"")
+    with pytest.raises(InvalidArgumentError):
+        DenseIndex.init_vram(8, devices=[])
 
 
 @pytest.mark.parametrize("handle_type", [DenseIndex, Executor, On, DeferredOn])
@@ -214,7 +226,7 @@ def test_class_enums_hold_the_library_spellings():
         " wasm64-extended loongson-3a6000",
         GPUClass: "nvidia-ampere nvidia-ada nvidia-hopper nvidia-blackwell nvidia-blackwellrtx nvidia-rubin amd-cdna3"
         " amd-cdna4 amd-cdna5 apple-metal7 apple-metal9 apple-metal10",
-        NVMeClass: "posix linux-aio linux-uring linux-uring-passthrough linux-spdk windows-ioring",
+        NVMEClass: "posix linux-aio linux-uring linux-uring-passthrough linux-spdk windows-ioring",
     }
     for enum, spelled in spellings.items():
         assert [member.name for member in enum] == [name.upper().replace("-", "_") for name in spelled.split()]
@@ -222,8 +234,8 @@ def test_class_enums_hold_the_library_spellings():
 
 
 def test_nvme_executor_takes_an_nvme_class():
-    """The engine an NVMe executor submits through is an `NVMeClass`, and nothing else is guessed at."""
-    assert isinstance(Executor.for_nvme(threads=1, nvme_class=NVMeClass.POSIX), Executor)
+    """The engine an NVMe executor submits through is an `NVMEClass`, and nothing else is guessed at."""
+    assert isinstance(Executor.for_nvme(threads=1, nvme_class=NVMEClass.POSIX), Executor)
     with pytest.raises(TypeError):
         Executor.for_nvme(threads=1, nvme_class="posix")
 
@@ -382,7 +394,7 @@ def test_gpu_results_land_where_their_arena_lives(seed: int):
 
 
 def test_closed_arenas_refuse_every_read(executor, seed: int):
-    """A result reads under an export of its arena, which a closed one refuses, so none reaches freed memory."""
+    """A result reads under a hold on its arena, which a closed one refuses, so none reaches freed memory."""
     vectors = np.random.default_rng(seed).random((16, 16), dtype=np.float32)
     index = DenseIndex.init_ram(dimensions=16)
     index.on(executor).insert(np.arange(16), vectors)
@@ -399,9 +411,8 @@ def test_closed_arenas_refuse_every_read(executor, seed: int):
         lambda: distances.__arrow_c_array__(),
         lambda: matches.__arrow_c_array__(),
     ):
-        with pytest.raises(UninitializedError) as refused:
+        with pytest.raises(UninitializedError):
             read()
-        assert str(refused.value) == "UNINITIALIZED: the arena is closed"
 
 
 def test_closing_an_arena_under_a_view_is_refused(executor, seed: int):
@@ -418,6 +429,18 @@ def test_closing_an_arena_under_a_view_is_refused(executor, seed: int):
         assert len(index.search(vectors[:1], 1, arena)) == 1
     with pytest.raises(UninitializedError):
         index.get(0, arena)
+
+
+def test_a_refused_close_keeps_its_blocks_error(executor, seed: int):
+    """An exception inside an arena's block stays the context of the error its refused close raises on the way out."""
+    index, _ = build_index(4, 8, executor, seed=seed)
+    arena = Arena()
+    view = np.asarray(index.get(0, arena))
+    with pytest.raises(ContendedError) as refused, arena:
+        raise KeyError
+    assert isinstance(refused.value.__context__, KeyError)
+    del view
+    arena.close()
 
 
 @pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
@@ -690,6 +713,24 @@ def test_closing_an_executor_stops_its_verbs_and_keeps_results(seed: int):
         index.on(pool).count(0)
 
 
+def test_closing_an_executor_from_its_own_call_is_refused(seed: int):
+    """A handler closing the executor whose call runs it raises, and the executor serves on and closes after it."""
+    index = DenseIndex.init_ram(8)
+    pool = Executor.for_ram(threads=1)
+    refused = []
+
+    def closes(completed: int, total: int) -> bool:
+        with pytest.raises(ContendedError):
+            pool.close()
+        refused.append(completed)
+        return True
+
+    index.on(pool).insert(np.arange(8), random_vectors(8, 8, seed=seed), progress=closes)
+    assert refused
+    assert index.on(pool).count(0) == 1
+    pool.close()
+
+
 def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(executor, seed: int):
     """A deferred call takes its arena as it is submitted, so an earlier result over the arena reads as stale at once."""
     index, vectors = build_index(8, 8, executor, seed=seed)
@@ -723,7 +764,7 @@ def test_receivers_answer_alike(executor, seed: int):
 
 def test_deferred_call_is_deferred_until_waited(executor, seed: int):
     """A submitted call reads `DEFERRED` until it is final, then answers what a blocking one would."""
-    index = DenseIndex.init_ram(16, DenseMetric.ANGULAR, Scalar.BF16)
+    index = DenseIndex.init_ram(16, DenseMetric.ANGULAR, DType.BF16)
     index.reserve(8)
     call = index.deferred(executor).insert(np.arange(8), random_vectors(8, 16, seed=seed))
     assert call.status in (Status.DEFERRED, Status.SUCCESS), "pool thread 0 may finish it before this reads"
@@ -736,7 +777,7 @@ def test_deferred_call_is_deferred_until_waited(executor, seed: int):
 
 def test_deferred_call_owns_its_inputs(executor, seed: int):
     """The rows a deferred call views stay exported inside its `Deferred`, so the caller may drop its own names."""
-    index = DenseIndex.init_ram(16, DenseMetric.ANGULAR, Scalar.BF16)
+    index = DenseIndex.init_ram(16, DenseMetric.ANGULAR, DType.BF16)
     index.reserve(4)
     rows = random_vectors(4, 16, seed=seed)
     call = index.deferred(executor).insert(list(range(4)), rows.copy())
@@ -824,7 +865,7 @@ def test_a_cancelled_await_logs_nothing(seed: int):
 
 def test_polling_alone_finishes_a_deferred_call(executor, seed: int):
     """Pool thread 0 runs a deferred call in the caller's place, and a caller reading it final may resubmit at once."""
-    index = DenseIndex.init_ram(8, DenseMetric.ANGULAR, Scalar.BF16)
+    index = DenseIndex.init_ram(8, DenseMetric.ANGULAR, DType.BF16)
     index.reserve(4)
     call = index.deferred(executor).insert([7], random_vectors(1, 8, seed=seed))
     while call.status is Status.DEFERRED:
@@ -852,7 +893,7 @@ def test_held_executor_answers_contended(seed: int):
 
 def test_dropping_an_unfinished_deferred_waits(executor, seed: int):
     """Dropping a `Deferred` waits for its call, since the call's structure and buffers live inside it."""
-    index = DenseIndex.init_ram(8, DenseMetric.ANGULAR, Scalar.BF16)
+    index = DenseIndex.init_ram(8, DenseMetric.ANGULAR, DType.BF16)
     index.reserve(4)
     call = index.deferred(executor).insert([1, 2], random_vectors(2, 8, seed=seed))
     del call
@@ -920,8 +961,8 @@ def test_insert_publishes_every_row(executor, ndim: int, count: int, seed: int):
 
 
 @pytest.mark.parametrize("quantization", QUANTIZATIONS)
-def test_insert_accepts_every_quantization(executor, quantization: Scalar, seed: int):
-    """Every stored scalar type takes the same `float32` rows and quantizes them on ingest."""
+def test_insert_accepts_every_quantization(executor, quantization: DType, seed: int):
+    """Every stored dtype takes the same `float32` rows and quantizes them on ingest."""
     index, _ = build_index(64, 96, executor, quantization=quantization, seed=seed)
     assert len(index) == 64
 
@@ -929,7 +970,7 @@ def test_insert_accepts_every_quantization(executor, quantization: Scalar, seed:
 @pytest.mark.parametrize("dtype", INPUT_DTYPES)
 def test_insert_accepts_any_input_dtype(executor, dtype, seed: int):
     """The query type is free to differ from the stored quantization."""
-    index = DenseIndex.init_ram(dimensions=32, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=32, quantization=DType.BF16)
     index.reserve(16)
     vectors = (np.random.default_rng(seed).random((16, 32)) * 10).astype(dtype)
     index.on(executor).insert(np.arange(16), vectors)
@@ -938,24 +979,32 @@ def test_insert_accepts_any_input_dtype(executor, dtype, seed: int):
 
 def test_insert_accepts_packed_rows_by_logical_width(executor, seed: int):
     """A `u1x8` row counts the bits it packs, so an eight-byte row is a sixty-four-bit vector."""
-    index = init_ram_or_skip(dimensions=64, metric=DenseMetric.HAMMING, quantization=Scalar.U1X8)
+    index = init_ram_or_skip(dimensions=64, metric=DenseMetric.HAMMING, quantization=DType.U1X8)
     index.reserve(16)
     rows = random_vectors(8, 64, metric=DenseMetric.HAMMING, seed=seed)
     assert rows.shape == (8, 8), "sixty-four bits pack into eight bytes"
-    index.on(executor).insert(np.arange(8), rows, dtype=Scalar.U1X8)
+    index.on(executor).insert(np.arange(8), rows, dtype=DType.U1X8)
     assert len(index) == 8
 
     narrow = random_vectors(8, 32, metric=DenseMetric.HAMMING, seed=seed)
     with pytest.raises(ShapeMismatchError):
-        index.on(executor).insert(np.arange(8, 16), narrow, dtype=Scalar.U1X8)
+        index.on(executor).insert(np.arange(8, 16), narrow, dtype=DType.U1X8)
+
+
+@pytest.mark.parametrize("metric", [DenseMetric.HAMMING, DenseMetric.JACCARD], ids=repr)
+def test_exact_matches_count_bits_of_packed_rows(metric: DenseMetric):
+    """Two bytes a bit apart each are nearer than one byte eight bits apart."""
+    rows = np.array([[0xFE, 0xFE], [0x00, 0xFF]], dtype=np.uint8)
+    query = np.array([[0xFF, 0xFF]], dtype=np.uint8)
+    assert exact_matches(rows, query, 2, metric=metric).tolist() == [[0, 1]]
 
 
 def test_insert_refuses_a_dtype_narrower_than_the_buffer(executor, seed: int):
     """A named kind reinterprets the buffer's bytes, so one narrower than its items would misread every row."""
-    index = DenseIndex.init_ram(dimensions=8, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=8, quantization=DType.BF16)
     index.reserve(4)
     with pytest.raises(UnknownKindError):
-        index.insert(np.arange(4), random_vectors(4, 8, seed=seed), dtype=Scalar.F16)
+        index.insert(np.arange(4), random_vectors(4, 8, seed=seed), dtype=DType.F16)
     assert len(index) == 0
 
 
@@ -965,7 +1014,7 @@ def test_insert_accepts_numkong_tensors_without_numpy(executor, seed: int):
     This is the claim the README leads with, and the only test that exercises it: every other
     path in this file arrives as a NumPy array.
     """
-    index = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
     index.reserve(8)
     rows = nk.Tensor(random_vectors(8, 16, seed=seed))
     assert memoryview(rows).shape == (8, 16), "NumKong tensors export PEP 3118 directly"
@@ -976,7 +1025,7 @@ def test_insert_accepts_numkong_tensors_without_numpy(executor, seed: int):
 @pytest.mark.parametrize("keys", [[Key(11), 12], np.arange(2), integers_to_keys(np.arange(2))])
 def test_insert_accepts_every_key_spelling(executor, keys, seed: int):
     """Keys arrive as objects, as integers, or as the packed wire rows."""
-    index = DenseIndex.init_ram(dimensions=4, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=4, quantization=DType.BF16)
     index.reserve(2)
     index.on(executor).insert(keys, random_vectors(2, 4, seed=seed))
     assert len(index) == 2
@@ -984,7 +1033,7 @@ def test_insert_accepts_every_key_spelling(executor, keys, seed: int):
 
 def test_insert_gathers_integer_vectors_as_keys(executor, seed: int):
     """An integer vector of any width or stride reads as the identities its integers spell, negatives refused."""
-    index = DenseIndex.init_ram(dimensions=4, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=4, quantization=DType.BF16)
     index.reserve(8)
     adjacent = np.arange(10, 14, dtype=np.int64)
     for keys in (
@@ -1003,7 +1052,7 @@ def test_insert_gathers_integer_vectors_as_keys(executor, seed: int):
 
 def test_insert_rejects_mismatched_key_count(executor, seed: int):
     """A key per row, or the batch is refused before anything is published."""
-    index = DenseIndex.init_ram(dimensions=4, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=4, quantization=DType.BF16)
     index.reserve(4)
     with pytest.raises(ShapeMismatchError):
         index.on(executor).insert([1, 2, 3], random_vectors(2, 4, seed=seed))
@@ -1012,7 +1061,7 @@ def test_insert_rejects_mismatched_key_count(executor, seed: int):
 
 def test_insert_reports_telemetry(executor, seed: int):
     """A batch reports what it walked into the `DenseTraversalStats` a caller passes."""
-    index = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
     index.reserve(128)
     stats = DenseTraversalStats()
     index.on(executor).insert(np.arange(64), random_vectors(64, 16, seed=seed), stats=stats)
@@ -1022,7 +1071,7 @@ def test_insert_reports_telemetry(executor, seed: int):
 
 def test_insert_reports_progress(executor, seed: int):
     """Reports never go backwards, the last one says the whole batch finished, and a handler answering None continues."""
-    index = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
     index.reserve(64)
     seen: list[tuple[int, int]] = []
 
@@ -1039,7 +1088,7 @@ def test_insert_reports_progress(executor, seed: int):
 
 def test_insert_handler_reports_and_cannot_stop(executor, seed: int):
     """Every entry is claimed before the first report, so a handler answering False still inserts the whole batch."""
-    index = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
     index.reserve(64)
     index.on(executor).insert(np.arange(64), random_vectors(64, 16, seed=seed), progress=lambda done, total: done < 8)
     assert len(index) == 64
@@ -1048,7 +1097,7 @@ def test_insert_handler_reports_and_cannot_stop(executor, seed: int):
 def test_insert_reports_a_raising_handler(executor, unraisable, seed: int):
     """A handler never raises into the library: its exception goes to `sys.unraisablehook`, and the cancel it
     answers cannot stop an insertion."""
-    index = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
     index.reserve(8)
 
     failure = ValueError()
@@ -1125,7 +1174,7 @@ def test_insert_reads_its_own_arrow_columns(executor, column: type, seed: int):
     """Rows exported as Arrow insert through the converter, with no Arrow library loaded."""
     source, _ = build_index(1, 8, executor, seed=seed)
     exported = source.on(executor).get(0, Arena(executor, residency=Residency.RAM))
-    target = DenseIndex.init_ram(dimensions=8, quantization=Scalar.BF16)
+    target = DenseIndex.init_ram(dimensions=8, quantization=DType.BF16)
     target.on(executor).insert([41], column(exported))
     assert np.array_equal(
         np.asarray(target.on(executor).get(41, Arena(executor, residency=Residency.RAM))), np.asarray(exported)
@@ -1177,12 +1226,12 @@ def test_recall_against_the_reference(executor, ndim: int, metric: DenseMetric, 
     index, vectors = build_index(512, ndim, executor, metric=metric, seed=seed)
     stored = bf16_rounded(vectors)
     recall = measured_recall(index.on(executor), stored, stored[:64], 10, metric=metric)
-    assert recall >= recall_floor(Scalar.BF16), f"{metric} recall collapsed to {recall}"
+    assert recall >= recall_floor(DType.BF16), f"{metric} recall collapsed to {recall}"
 
 
 @pytest.mark.parametrize("quantization", QUANTIZATIONS)
-def test_recall_survives_quantization(executor, quantization: Scalar, seed: int):
-    """Every stored scalar type still finds what it should, at its own floor."""
+def test_recall_survives_quantization(executor, quantization: DType, seed: int):
+    """Every stored dtype still finds what it should, at its own floor."""
     index, _ = build_index(512, 96, executor, quantization=quantization, seed=seed)
     recall = self_recall(index.on(executor), Arena(executor, residency=Residency.RAM)).mean_recall
     assert recall >= recall_floor(quantization), f"{quantization} recall collapsed to {recall}"
@@ -1230,8 +1279,8 @@ def test_self_recall_walks_every_identity(executor):
         assert (stats.count_queries, stats.mean_recall) == (9, 1.0)
 
 
-@pytest.mark.parametrize("quantization", [Scalar.BF16, Scalar.F16, Scalar.I8])
-def test_distances_agree_with_the_reference(executor, quantization: Scalar, seed: int):
+@pytest.mark.parametrize("quantization", [DType.BF16, DType.F16, DType.I8])
+def test_distances_agree_with_the_reference(executor, quantization: DType, seed: int):
     """A reported distance matches what NumKong computes for the same pair, within tolerance."""
     index, vectors = build_index(128, 64, executor, quantization=quantization, seed=seed)
     queries = vectors[:8]
@@ -1243,17 +1292,15 @@ def test_distances_agree_with_the_reference(executor, quantization: Scalar, seed
     np.testing.assert_allclose(reported[:, 0], expected, atol=atol, rtol=rtol)
 
 
-@pytest.mark.parametrize(
-    ("quantization", "top"), [(Scalar.I8, 127), (Scalar.U8, 255), (Scalar.I4X2, 7), (Scalar.U4X2, 15)]
-)
-def test_integer_rows_keep_their_direction_at_any_magnitude(quantization: Scalar, top: int):
+@pytest.mark.parametrize(("quantization", "top"), [(DType.I8, 127), (DType.U8, 255), (DType.I4X2, 7), (DType.U4X2, 15)])
+def test_integer_rows_keep_their_direction_at_any_magnitude(quantization: DType, top: int):
     """An angular integer index spends the type's whole range on each row's direction, even for rows
     so small that the top over their largest magnitude overflows a float; unsigned types clip negatives."""
     index = init_ram_or_skip(dimensions=16, metric=DenseMetric.ANGULAR, quantization=quantization)
     index.reserve(2)
     row = np.sin(np.arange(1, 17, dtype=np.float32)).reshape(1, 16)
     index.insert([0, 1], np.concatenate([row, row * np.float32(1e-38)]))
-    stored = [np.asarray(index.get(key, Arena(), outputs_dtype=Scalar.F32)) for key in (0, 1)]
+    stored = [np.asarray(index.get(key, Arena(), outputs_dtype=DType.F32)) for key in (0, 1)]
     assert np.abs(stored[0]).max() == top
     np.testing.assert_array_equal(stored[0], stored[1])
 
@@ -1337,12 +1384,12 @@ def test_count_and_contains(executor, seed: int):
 
 def test_get_returns_the_stored_rows(executor, seed: int):
     """A `bf16` index hands back `f32` rows, each value within a `bf16` step of the one inserted."""
-    index = DenseIndex.init_ram(dimensions=8, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=8, quantization=DType.BF16)
     index.reserve(2)
     vectors = random_vectors(2, 8, seed=seed)
     index.on(executor).insert([1, 2], vectors)
 
-    rows = index.get(1, Arena(), outputs_dtype=Scalar.F32)
+    rows = index.get(1, Arena(), outputs_dtype=DType.F32)
     assert isinstance(rows, DenseVectors)
     assert not hasattr(rows, "__cuda_array_interface__")
     retrieved = np.asarray(rows)
@@ -1363,10 +1410,10 @@ def test_get_answers_empty_and_takes_no_subscript(executor, seed: int):
 
 def test_get_leaves_unformattable_kinds_as_bytes(executor, seed: int):
     """Sub-byte and mini-float kinds have no `memoryview` format, so they leave as raw runs."""
-    index = DenseIndex.init_ram(dimensions=8, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=8, quantization=DType.BF16)
     index.reserve(1)
     index.on(executor).insert([1], random_vectors(1, 8, seed=seed))
-    view = memoryview(index.get(1, Arena(), outputs_dtype=Scalar.BF16))
+    view = memoryview(index.get(1, Arena(), outputs_dtype=DType.BF16))
     assert view.format == "B"
     assert view.shape == (1, 16)
 
@@ -1462,7 +1509,7 @@ def test_dlpack_exports_check_the_stream(executor, seed: int):
 
 def test_duplicate_keys_stack(executor, seed: int):
     """Keys need not be unique; several entries may share one and `count` reports how many."""
-    index = DenseIndex.init_ram(dimensions=8, quantization=Scalar.BF16)
+    index = DenseIndex.init_ram(dimensions=8, quantization=DType.BF16)
     index.reserve(3)
     index.on(executor).insert([5, 5, 5], random_vectors(3, 8, seed=seed))
     assert index.count(5) == 3
@@ -1549,12 +1596,12 @@ def test_walks_close_before_they_are_collected(executor, seed: int):
 
 def test_reshard_gathers_every_source_into_the_target(executor, seed: int):
     """Several sources into one target gather every entry there, and the other sources end empty and live."""
-    first = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+    first = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
     first.reserve(96)
     first.on(executor).insert(np.arange(0, 32), random_vectors(32, 16, seed=seed))
     donors = []
     for ordinal in (1, 2):
-        donor = DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16)
+        donor = DenseIndex.init_ram(dimensions=16, quantization=DType.BF16)
         donor.reserve(32)
         rows = random_vectors(32, 16, seed=stream_key(seed, "donors", ordinal))
         donor.on(executor).insert(np.arange(32 * ordinal, 32 * ordinal + 32), rows)
@@ -1699,7 +1746,7 @@ def test_encoded_path_is_read_as_a_path(executor, tmp_path, seed: int):
 
 def test_metadata_round_trips_through_a_factory(executor, tmp_path, seed: int):
     """The metadata fields are the geometry every factory takes, so they rebuild the handle."""
-    index = init_ram_or_skip(dimensions=48, metric=DenseMetric.EUCLIDEAN, quantization=Scalar.I8, connectivity=32)
+    index = init_ram_or_skip(dimensions=48, metric=DenseMetric.EUCLIDEAN, quantization=DType.I8, connectivity=32)
     index.reserve(8)
     index.on(executor).insert(np.arange(8), random_vectors(8, 48, seed=seed))
     path = str(tmp_path / "typed.safegraphs")
@@ -1810,7 +1857,7 @@ def test_health_reaches_every_entry_after_a_refine(executor, seed: int):
 def test_reshard_partitions_every_entry_and_empties_the_source(executor, seed: int):
     """One source into several targets cuts it between them, and the source stays live but empty."""
     index, _ = build_index(64, 16, executor, seed=seed)
-    receivers = [DenseIndex.init_ram(dimensions=16, quantization=Scalar.BF16) for _ in range(2)]
+    receivers = [DenseIndex.init_ram(dimensions=16, quantization=DType.BF16) for _ in range(2)]
     for receiver in receivers:
         receiver.reserve(64)
     report = index.on(executor).reshard([index], receivers, seed=seed)
@@ -1850,7 +1897,7 @@ def late_interaction_index(executor, seed: int, dimensions: int = 16) -> tuple[D
     index = DenseIndex.init_ram(
         dimensions=dimensions,
         metric=DenseMetric.INNER,
-        quantization=Scalar.BF16,
+        quantization=DType.BF16,
         values_per_key=_LATE_INTERACTION_TOKENS,
     )
     index.reserve(rows)

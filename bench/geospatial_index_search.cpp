@@ -129,7 +129,7 @@ int bench_geospatial_index_search(int argc, char const* const* argv) {
     constexpr std::size_t columns_k = sizeof(usearch_geospatial_observation_t) / sizeof(f64_t);
     if (!observations_path.empty()) {
         auto [file, read_status] = mapped_rows_t::open(observations_path);
-        if (failed(read_status) || file.scalar() != usearch_scalar_f64_k || file.columns() != columns_k)
+        if (failed(read_status) || file.dtype() != usearch_dtype_f64_k || file.columns() != columns_k)
             return fmt::println(stderr, "--base-observations=\"{}\" must be a .f64bin of {} columns per observation",
                                 observations_path, columns_k),
                    1;
@@ -153,7 +153,7 @@ int bench_geospatial_index_search(int argc, char const* const* argv) {
                                 "--terrain needs --terrain-north, --terrain-west and a positive --terrain-step"),
                    1;
         auto [file, read_status] = mapped_rows_t::open(terrain_path);
-        if (failed(read_status) || file.scalar() != usearch_scalar_f32_k)
+        if (failed(read_status) || file.dtype() != usearch_dtype_f32_k)
             return fmt::println(stderr, "--terrain=\"{}\" must be a .fbin", terrain_path), 1;
         terrain_file = std::move(file);
         usearch_rows_view_t const heights = terrain_file.view(0, terrain_file.rows());

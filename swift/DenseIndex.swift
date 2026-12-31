@@ -51,7 +51,7 @@ public struct DenseMetric: Hashable, Sendable, CustomStringConvertible {
     init(raw: usearch_dense_metric_t) { self.raw = raw }
 }
 
-/// The construction options of a dense index, as `initRam` and `initVram` freeze them.
+/// The construction options of a dense index, as `initRAM` and `initVRAM` freeze them.
 ///
 /// Stored vectors always round up to the SIMD step quantum, so they stay cache-line aligned and
 /// every kernel runs tail-free; the arena is slightly larger for it, and that is not a knob.
@@ -60,8 +60,8 @@ public struct DenseOptions: Sendable {
     public var dimensions: Int
     /// The distance kind used between vectors.
     public var metric: DenseMetric
-    /// The scalar type vectors are stored and quantized into.
-    public var quantization: Scalar
+    /// The dtype vectors are stored and quantized into.
+    public var quantization: DType
     /// The bound on connections per node in the graph; zero derives.
     public var connectivity: Int
     /// The bound on entries sharing one key; zero is unbounded.
@@ -79,7 +79,7 @@ public struct DenseOptions: Sendable {
     public init(
         dimensions: Int = 0,
         metric: DenseMetric = .angular,
-        quantization: Scalar = .bf16,
+        quantization: DType = .bf16,
         connectivity: Int = 0,
         valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
@@ -112,8 +112,8 @@ public struct DenseMetadata: Sendable {
     public var dimensions: Int { raw.dimensions }
     /// The distance kind the checkpoint scores with.
     public var metric: DenseMetric { DenseMetric(raw: raw.metric) }
-    /// The scalar type its vectors are stored and quantized into.
-    public var quantization: Scalar { Scalar(raw: raw.quantization) }
+    /// The dtype its vectors are stored and quantized into.
+    public var quantization: DType { DType(raw: raw.quantization) }
     /// The connections-per-node bound the graph was built with.
     public var connectivity: Int { raw.connectivity }
 }
@@ -161,11 +161,26 @@ public struct DenseReachability: Equatable, Sendable {
     public var depthFromRoot: Int { raw.depth_from_root }
     /// The depths the walk back toward the root took, where a health check walks both ways.
     public var depthToRoot: Int { raw.depth_to_root }
+    /// The entries no reached entry links to.
+    public var unlinked: Int { raw.unlinked }
+    /// The entries linked to by fewer entries than they link to.
+    public var underlinked: Int { raw.underlinked }
+    /// The entries deeper than the depth holding the most entries.
+    public var beyondMostPopulatedDepth: Int { raw.beyond_most_populated_depth }
+    /// The islands no entry outside them links into, so no search from the root reaches them.
+    public var unreachedIslands: Int { raw.unreached_islands }
+    /// The islands that link to no entry outside them, so no search from inside them leaves.
+    public var strandedIslands: Int { raw.stranded_islands }
+    /// The components when direction is ignored.
+    public var components: Int { raw.components }
 
     /// Equal in every count the audit published.
     public static func == (left: DenseReachability, right: DenseReachability) -> Bool {
-        (left.audited, left.reachable, left.depthFromRoot, left.depthToRoot)
-            == (right.audited, right.reachable, right.depthFromRoot, right.depthToRoot)
+        (left.audited, left.reachable, left.depthFromRoot, left.depthToRoot, left.unlinked)
+            == (right.audited, right.reachable, right.depthFromRoot, right.depthToRoot, right.unlinked)
+            && (left.underlinked, left.beyondMostPopulatedDepth, left.unreachedIslands)
+                == (right.underlinked, right.beyondMostPopulatedDepth, right.unreachedIslands)
+            && (left.strandedIslands, left.components) == (right.strandedIslands, right.components)
     }
 }
 
@@ -175,22 +190,24 @@ public struct DenseRefineVerdict: Hashable, Sendable, CustomStringConvertible {
     let raw: usearch_refine_verdict_t
 
     /// No round concluded: a report no round filled yet.
-    public static let none = DenseRefineVerdict(raw: usearch_refine_none_k)
+    public static let none = DenseRefineVerdict(raw: usearch_refine_verdict_none_k)
     /// The round changed some entry's link set, so another round can help.
-    public static let improved = DenseRefineVerdict(raw: usearch_refine_improved_k)
+    public static let improved = DenseRefineVerdict(raw: usearch_refine_verdict_improved_k)
     /// The round changed no entry's link set.
-    public static let converged = DenseRefineVerdict(raw: usearch_refine_converged_k)
+    public static let converged = DenseRefineVerdict(raw: usearch_refine_verdict_converged_k)
     /// The round lowered nothing while something stands, as full entries leave no slot.
-    public static let stalled = DenseRefineVerdict(raw: usearch_refine_stalled_k)
+    public static let stalled = DenseRefineVerdict(raw: usearch_refine_verdict_stalled_k)
     /// The caller stopped the round; the phase names where.
-    public static let stopped = DenseRefineVerdict(raw: usearch_refine_stopped_k)
+    public static let stopped = DenseRefineVerdict(raw: usearch_refine_verdict_stopped_k)
 
     /// The verdict rendered as the library spells it.
     public var description: String { String(cString: usearch_refine_verdict_name(raw)) }
 
     /// Reads a spelling back, and nil for one no verdict holds.
     public init?(name: String) {
-        guard let raw = parsed(name, usearch_refine_verdict_from_name, usearch_refine_none_k) else { return nil }
+        guard let raw = parsed(name, usearch_refine_verdict_from_name, usearch_refine_verdict_none_k) else {
+            return nil
+        }
         self.raw = raw
     }
 
@@ -581,7 +598,7 @@ public struct DenseSaveConfig {
 
 /// The knobs of `saveBuffer`.
 public struct DenseSaveBufferConfig {
-    /// Called with bytes written.
+    /// Called with shards written.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     public var progressSteps: Int
@@ -600,8 +617,8 @@ public struct DenseSearchStreamInitConfig {
     public init(expansionFactor: Int = 0) { self.expansionFactor = expansionFactor }
 }
 
-/// The knobs of `loadRam`.
-public struct DenseLoadRamConfig {
+/// The knobs of `loadRAM`.
+public struct DenseLoadRAMConfig {
     /// The executor the read fans out over, one shard per thread; nil reads on the calling thread.
     public var executor: Executor?
     /// The memory domains to place the parts on, part `p` loading into shard `p` modulo their
@@ -643,12 +660,12 @@ public struct DenseLoadRamConfig {
     }
 }
 
-/// The knobs of `loadVram`.
-public struct DenseLoadVramConfig {
+/// The knobs of `loadVRAM`.
+public struct DenseLoadVRAMConfig {
     /// The executor the upload runs on, one stream per device; nil uploads from the calling thread.
     public var executor: Executor?
-    /// The devices to place the parts on, part `p` loading onto device `p` modulo their count;
-    /// empty takes device zero.
+    /// The devices to place the parts on, part `p` loading onto device `p` modulo their count; an
+    /// empty list fails `.invalidArgument`.
     public var devices: [Int32]
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as `unsupported`; nil means no ceiling.
@@ -667,7 +684,7 @@ public struct DenseLoadVramConfig {
 
     public init(
         executor: Executor? = nil,
-        devices: [Int32] = [],
+        devices: [Int32],
         gpuClassCeiling: GPUClass? = nil,
         valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
@@ -686,8 +703,8 @@ public struct DenseLoadVramConfig {
     }
 }
 
-/// The knobs of `loadRamBuffer`.
-public struct DenseLoadRamBufferConfig {
+/// The knobs of `loadRAMBuffer`.
+public struct DenseLoadRAMBufferConfig {
     /// The executor the copy fans out over; nil copies on the calling thread.
     public var executor: Executor?
     /// The memory domains to place shards on; the monolith lands whole on the first.
@@ -702,7 +719,7 @@ public struct DenseLoadRamBufferConfig {
     /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
     /// keeps the checkpoint's.
     public var connectivity: Int
-    /// Called with bytes placed.
+    /// Called with shards placed.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     public var progressSteps: Int
@@ -728,11 +745,12 @@ public struct DenseLoadRamBufferConfig {
     }
 }
 
-/// The knobs of `loadVramBuffer`.
-public struct DenseLoadVramBufferConfig {
+/// The knobs of `loadVRAMBuffer`.
+public struct DenseLoadVRAMBufferConfig {
     /// The executor the upload runs on, one stream per device; nil uploads from the calling thread.
     public var executor: Executor?
-    /// The devices to place shards on; the monolith lands whole on the first.
+    /// The devices to place shards on, the monolith whole on the first; an empty list fails
+    /// `.invalidArgument`.
     public var devices: [Int32]
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as `unsupported`; nil means no ceiling.
@@ -744,14 +762,14 @@ public struct DenseLoadVramBufferConfig {
     /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
     /// keeps the checkpoint's.
     public var connectivity: Int
-    /// Called with bytes placed.
+    /// Called with shards placed.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     public var progressSteps: Int
 
     public init(
         executor: Executor? = nil,
-        devices: [Int32] = [],
+        devices: [Int32],
         gpuClassCeiling: GPUClass? = nil,
         valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
@@ -770,8 +788,8 @@ public struct DenseLoadVramBufferConfig {
     }
 }
 
-/// The knobs of `viewNvme` and `loadNvme`.
-public struct DenseViewNvmeConfig {
+/// The knobs of `viewNVME` and `loadNVME`.
+public struct DenseViewNVMEConfig {
     /// The NVMe executor whose rings read the checkpoint's headers; nil reads on the calling thread.
     public var executor: Executor?
     /// The devices the parts are served from - a filesystem path, a transport identifier, or a
@@ -821,7 +839,7 @@ public struct DenseVectors<Value: ScalarValue>: RandomAccessCollection {
     /// One row's stored values, packed at their natural width.
     public subscript(row: Int) -> Row {
         arena.read(row, below: endIndex) {
-            let perValue = Value.scalarKind.dimensionsPerValue
+            let perValue = Value.dtype.dimensionsPerValue
             return Row(
                 arena: arena,
                 base: vectors.data! + row * vectors.stride,
@@ -1000,17 +1018,24 @@ public final class DenseIndex: @unchecked Sendable {
     /// Waits out the calls running on the index, then releases its memory and files at once, so
     /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
     /// closing again does nothing, and `deinit` frees the small handle left.
-    public func close() { usearch_dense_close(raw) }
+    /// Throws `.device`, the index closed all the same, when a GPU did not finish an earlier change
+    /// to it, or an NVIDIA or AMD one failed a copy out of its host memory, which stays allocated.
+    public func close() throws(Error) {
+        let callState = CallState()
+        var arguments = usearch_dense_close_t(index: raw, outcome: callState.outcome)
+        usearch_dense_close(&arguments)
+        try callState.wait()
+    }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
-    public static func initRam(
+    public static func initRAM(
         _ options: DenseOptions,
         memoryDomains: [Int32] = []
-    ) throws(USearchError) -> DenseIndex {
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(memoryDomains) { (domains) throws(Error) in
             var arguments = usearch_dense_init_ram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -1030,11 +1055,11 @@ public final class DenseIndex: @unchecked Sendable {
     }
 
     /// Initializes an empty, mutable index in device memory, sharded across the named devices and
-    /// never replicated; an empty list takes device zero.
-    public static func initVram(_ options: DenseOptions, devices: [Int32] = []) throws(USearchError) -> DenseIndex {
+    /// never replicated; an empty list fails `.invalidArgument`.
+    public static func initVRAM(_ options: DenseOptions, devices: [Int32]) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        try callState.pass(devices) { (passedDevices) throws(USearchError) in
+        try callState.pass(devices) { (passedDevices) throws(Error) in
             var arguments = usearch_dense_init_vram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -1057,15 +1082,15 @@ public final class DenseIndex: @unchecked Sendable {
     /// count, wherever it was written from.
     ///
     /// A cancelled or failed load creates no index.
-    public static func loadRam(
+    public static func loadRAM(
         _ path: String,
-        config: DenseLoadRamConfig = DenseLoadRamConfig()
-    ) throws(USearchError) -> DenseIndex {
+        config: DenseLoadRAMConfig = DenseLoadRAMConfig()
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_dense_load_ram_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -1087,16 +1112,16 @@ public final class DenseIndex: @unchecked Sendable {
     }
 
     /// Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-    /// `loadRam`.
-    public static func loadVram(
+    /// `loadRAM`.
+    public static func loadVRAM(
         _ path: String,
-        config: DenseLoadVramConfig = DenseLoadVramConfig()
-    ) throws(USearchError) -> DenseIndex {
+        config: DenseLoadVRAMConfig
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(config.devices) { (devices) throws(Error) in
                 var arguments = usearch_dense_load_vram_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -1116,16 +1141,16 @@ public final class DenseIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Copies a monolith from a buffer into a new index in host memory, as `loadRam` does a path.
-    public static func loadRamBuffer(
+    /// Copies a monolith from a buffer into a new index in host memory, as `loadRAM` does a path.
+    public static func loadRAMBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadRamBufferConfig = DenseLoadRamBufferConfig()
-    ) throws(USearchError) -> DenseIndex {
+        config: DenseLoadRAMBufferConfig = DenseLoadRAMBufferConfig()
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_dense_load_ram_buffer_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -1146,17 +1171,17 @@ public final class DenseIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Copies a monolith from a buffer into a new index in device memory, as `loadVram` does a
+    /// Copies a monolith from a buffer into a new index in device memory, as `loadVRAM` does a
     /// path.
-    public static func loadVramBuffer(
+    public static func loadVRAMBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadVramBufferConfig = DenseLoadVramBufferConfig()
-    ) throws(USearchError) -> DenseIndex {
+        config: DenseLoadVRAMBufferConfig
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(config.devices) { (devices) throws(Error) in
                 var arguments = usearch_dense_load_vram_buffer_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -1178,10 +1203,10 @@ public final class DenseIndex: @unchecked Sendable {
 
     /// Serves a checkpoint in place through a memory mapping, as a read-only index whose mutating
     /// verbs report `readOnly`; the files must stay unmodified while it lives.
-    public static func viewRam(_ path: String, cpuClassCeiling: CPUClass? = nil) throws(USearchError) -> DenseIndex {
+    public static func viewRAM(_ path: String, cpuClassCeiling: CPUClass? = nil) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_dense_view_ram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -1195,13 +1220,13 @@ public final class DenseIndex: @unchecked Sendable {
 
     /// Serves a checkpoint in place from NVMe drives, read through the executor's submission rings,
     /// as a read-only index.
-    public static func viewNvme(
+    public static func viewNVME(
         _ path: String,
-        config: DenseViewNvmeConfig = DenseViewNvmeConfig()
-    ) throws(USearchError) -> DenseIndex {
+        config: DenseViewNVMEConfig = DenseViewNVMEConfig()
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             withPaths(config.paths) { nvme in
                 var arguments = usearch_dense_view_nvme_t(
                     index: index,
@@ -1222,13 +1247,13 @@ public final class DenseIndex: @unchecked Sendable {
     /// Opens a checkpoint's manifest from NVMe drives as a writable index: it answers every read a
     /// view answers, and `refine` rewrites its parts one at a time. A lone monolith has no manifest
     /// to replace and refuses with `unsupported`, as do `paths` naming any.
-    public static func loadNvme(
+    public static func loadNVME(
         _ path: String,
-        config: DenseViewNvmeConfig = DenseViewNvmeConfig()
-    ) throws(USearchError) -> DenseIndex {
+        config: DenseViewNVMEConfig = DenseViewNVMEConfig()
+    ) throws(Error) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             withPaths(config.paths) { nvme in
                 var arguments = usearch_dense_load_nvme_t(
                     index: index,
@@ -1248,10 +1273,10 @@ public final class DenseIndex: @unchecked Sendable {
 
     /// Reads a checkpoint's geometry and metric without loading it - from the manifest's summary
     /// when the path names one, so no shard is opened.
-    public static func metadataRead(_ path: String, executor: Executor? = nil) throws(USearchError) -> DenseMetadata {
+    public static func metadataRead(_ path: String, executor: Executor? = nil) throws(Error) -> DenseMetadata {
         let callState = CallState()
         let metadata = callState.slots(DenseMetadata())
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_dense_metadata_read_t(
                 executor: executor?.raw,
                 outcome: callState.outcome,
@@ -1269,7 +1294,7 @@ public final class DenseIndex: @unchecked Sendable {
     public static func metadataReadBuffer(
         _ buffer: RawSpan,
         executor: Executor? = nil
-    ) throws(USearchError) -> DenseMetadata {
+    ) throws(Error) -> DenseMetadata {
         let callState = CallState()
         let metadata = callState.slots(DenseMetadata())
         buffer.withUnsafeBytes { bytes in
@@ -1290,7 +1315,7 @@ public final class DenseIndex: @unchecked Sendable {
     private static func adopted(
         _ index: UnsafeMutablePointer<usearch_dense_index_t?>,
         _ callState: CallState
-    ) throws(USearchError) -> DenseIndex {
+    ) throws(Error) -> DenseIndex {
         try callState.wait()
         return DenseIndex(raw: try created(index))
     }
@@ -1309,19 +1334,19 @@ public final class DenseIndex: @unchecked Sendable {
     private var here: DenseIndexOn { DenseIndexOn(index: self, executor: nil) }
 
     /// Reserves capacity for a total number of entries, the current size included.
-    public func reserve(_ capacity: Int) throws(USearchError) { try here.reserve(capacity) }
+    public func reserve(_ capacity: Int) throws(Error) { try here.reserve(capacity) }
 
     /// Erases all entries, keeping the reserved capacity and the frozen geometry.
-    public func clear() throws(USearchError) { try here.clear() }
+    public func clear() throws(Error) { try here.clear() }
 
     /// Reports the frozen metadata and the current counters in one call.
-    public func describe() throws(USearchError) -> DenseIndexDescription { try here.describe() }
+    public func describe() throws(Error) -> DenseIndexDescription { try here.describe() }
 
     /// The number of entries stored under a key; zero means the index holds none.
-    public func count(key: Key) throws(USearchError) -> Int { try here.count(key: key) }
+    public func count(key: Key) throws(Error) -> Int { try here.count(key: key) }
 
     /// Whether the index holds at least one entry under a key. Binding-only: calls `count`.
-    public func contains(key: Key) throws(USearchError) -> Bool { try here.contains(key: key) }
+    public func contains(key: Key) throws(Error) -> Bool { try here.contains(key: key) }
 
     /// Retrieves every vector stored under a key, one row per entry sharing the key, in insertion
     /// order, converted to `Value`; an absent key yields no rows. The rows land in `arena`, read in
@@ -1330,23 +1355,22 @@ public final class DenseIndex: @unchecked Sendable {
         key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> DenseVectors<Value> {
+    ) throws(Error) -> DenseVectors<Value> {
         try here.get(key: key, as: value, arena: arena)
     }
 
     /// Inserts rows of vectors under their keys - the native batch operation, where a single
     /// vector is a one-row matrix. Overlaps safely with concurrent searches on the same handle.
     ///
-    /// The input scalar type is independent of the stored quantization; the library converts on
-    /// ingest. A batch is all-or-nothing, and its entries become visible at once: every fallible step
-    /// runs before the first entry identity is claimed, so a thrown failure leaves the index
-    /// untouched. Every entry is claimed before the handler's first report, so it reports but cannot
-    /// cancel.
+    /// The input dtype is independent of the stored quantization; the library converts on ingest. A
+    /// batch is all-or-nothing, and its entries become visible at once: every fallible step runs
+    /// before the first entry identity is claimed, so a thrown failure leaves the index untouched.
+    /// Every entry is claimed before the handler's first report, so it reports but cannot cancel.
     public func insert(
         keys: [Key],
         vectors: RowsView,
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
+    ) throws(Error) {
         try here.insert(keys: keys, vectors: vectors, config: config)
     }
 
@@ -1357,13 +1381,13 @@ public final class DenseIndex: @unchecked Sendable {
     /// reaches a better graph, in less total time, than one expensive insertion pass - so a wide
     /// expansion factor belongs here rather than in `insert`. Searches may run throughout.
     @discardableResult
-    public func refine(config: DenseRefineConfig = DenseRefineConfig()) throws(USearchError) -> DenseRefineReport {
+    public func refine(config: DenseRefineConfig = DenseRefineConfig()) throws(Error) -> DenseRefineReport {
         try here.refine(config: config)
     }
 
     /// Measures how much of the graph a search reaches from the root; entries it misses stay
     /// unfound until a refinement re-links them.
-    public func health() throws(USearchError) -> DenseReachability { try here.health() }
+    public func health() throws(Error) -> DenseReachability { try here.health() }
 
     /// Resolves rows of queries into up to `wanted` matches apiece, written in `arena` - the native
     /// batch operation, parallelized internally on an executor. The result reads the arena in place
@@ -1374,7 +1398,7 @@ public final class DenseIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
+    ) throws(Error) -> Matches {
         try here.search(queries, wanted: wanted, arena: arena, config: config)
     }
 
@@ -1396,7 +1420,7 @@ public final class DenseIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseMaxsimConfig = DenseMaxsimConfig()
-    ) throws(USearchError) -> DenseProducts {
+    ) throws(Error) -> DenseProducts {
         try here.maxsim(queries, rowsPerQuery: rowsPerQuery, wanted: wanted, arena: arena, config: config)
     }
 
@@ -1412,7 +1436,7 @@ public final class DenseIndex: @unchecked Sendable {
         _ left: RowsView,
         arena: Arena,
         config: DenseMultiplyConfig = DenseMultiplyConfig()
-    ) throws(USearchError) -> DenseProducts {
+    ) throws(Error) -> DenseProducts {
         try here.multiply(left, arena: arena, config: config)
     }
 
@@ -1431,7 +1455,7 @@ public final class DenseIndex: @unchecked Sendable {
         sources: [DenseIndex],
         targets: [DenseIndex],
         config: DenseReshardConfig = DenseReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(Error) -> DenseRefineReport {
         try here.reshard(sources: sources, targets: targets, config: config)
     }
 
@@ -1442,14 +1466,14 @@ public final class DenseIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
+    ) throws(Error) -> DenseDraws {
         try here.sample(wanted: wanted, arena: arena, config: config)
     }
 
     /// Writes the index under a path, in the layout its extension picks - one `.safegraphs`
     /// monolith, or a `.safegraphs.json` manifest beside its shards. Demands a mutation-free
     /// window; concurrent readers keep searching throughout.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
         try here.save(path: path, config: config)
     }
 
@@ -1458,7 +1482,7 @@ public final class DenseIndex: @unchecked Sendable {
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
+    ) throws(Error) -> Monolith {
         try here.saveBuffer(arena: arena, config: config)
     }
 
@@ -1466,7 +1490,7 @@ public final class DenseIndex: @unchecked Sendable {
     /// watermark is read as the walk enters it, so an entry once passed is never revisited. Without
     /// `starts` it yields every entry as stored; with them, the start keys' own entries first in
     /// order, then the entries those link to breadth-first, each once.
-    public func cursor(starts: [Key] = []) throws(USearchError) -> DenseCursor {
+    public func cursor(starts: [Key] = []) throws(Error) -> DenseCursor {
         try DenseCall(index: self, executor: nil, callState: CallState()).cursor(starts: starts)
     }
 
@@ -1475,7 +1499,7 @@ public final class DenseIndex: @unchecked Sendable {
     public func searchStream(
         _ query: RowsView,
         config: DenseSearchStreamInitConfig = DenseSearchStreamInitConfig()
-    ) throws(USearchError) -> DenseSearchStream {
+    ) throws(Error) -> DenseSearchStream {
         try here.searchStream(query, config: config)
     }
 }
@@ -1495,39 +1519,39 @@ public struct DenseIndexOn: Sendable {
 
     /// Runs one verb, blocking until it is final.
     private func run<Value>(
-        _ verb: (DenseCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Value {
+        _ verb: (DenseCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Value {
         try verb(DenseCall(index: index, executor: executor, callState: CallState())).wait()
     }
 
     /// Reserves capacity for a total number of entries, the current size included.
-    public func reserve(_ capacity: Int) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.reserve(capacity) }
+    public func reserve(_ capacity: Int) throws(Error) {
+        try run { (call) throws(Error) in try call.reserve(capacity) }
     }
 
     /// Erases all entries, keeping the reserved capacity and the frozen geometry.
-    public func clear() throws(USearchError) { try run { (call) throws(USearchError) in try call.clear() } }
+    public func clear() throws(Error) { try run { (call) throws(Error) in try call.clear() } }
 
     /// Reports the frozen metadata and the current counters in one call.
-    public func describe() throws(USearchError) -> DenseIndexDescription {
-        try run { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> DenseIndexDescription {
+        try run { (call) throws(Error) in try call.describe() }
     }
 
     /// The number of entries stored under a key; zero means the index holds none.
-    public func count(key: Key) throws(USearchError) -> Int {
-        try run { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> Int {
+        try run { (call) throws(Error) in try call.count(key) }
     }
 
     /// Binding-only: calls `count`.
-    public func contains(key: Key) throws(USearchError) -> Bool { try count(key: key) != 0 }
+    public func contains(key: Key) throws(Error) -> Bool { try count(key: key) != 0 }
 
     /// Retrieves every vector stored under a key into `arena`, one row per entry sharing the key.
     public func get<Value: ScalarValue>(
         key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> DenseVectors<Value> {
-        try run { (call) throws(USearchError) in try call.get(key, as: value, arena: arena) }
+    ) throws(Error) -> DenseVectors<Value> {
+        try run { (call) throws(Error) in try call.get(key, as: value, arena: arena) }
     }
 
     /// Inserts rows of vectors under their keys, all or nothing.
@@ -1535,19 +1559,19 @@ public struct DenseIndexOn: Sendable {
         keys: [Key],
         vectors: RowsView,
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.insert(keys, vectors, config: config) }
+    ) throws(Error) {
+        try run { (call) throws(Error) in try call.insert(keys, vectors, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry against the finished graph, healing islands.
     @discardableResult
-    public func refine(config: DenseRefineConfig = DenseRefineConfig()) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.refine(config: config) }
+    public func refine(config: DenseRefineConfig = DenseRefineConfig()) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability {
-        try run { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> DenseReachability {
+        try run { (call) throws(Error) in try call.health() }
     }
 
     /// Resolves rows of queries into up to `wanted` matches apiece, written in `arena`.
@@ -1556,8 +1580,8 @@ public struct DenseIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
-        try run { (call) throws(USearchError) in try call.search(queries, wanted: wanted, arena: arena, config: config)
+    ) throws(Error) -> Matches {
+        try run { (call) throws(Error) in try call.search(queries, wanted: wanted, arena: arena, config: config)
         }
     }
 
@@ -1568,8 +1592,8 @@ public struct DenseIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseMaxsimConfig = DenseMaxsimConfig()
-    ) throws(USearchError) -> DenseProducts {
-        try run { (call) throws(USearchError) in
+    ) throws(Error) -> DenseProducts {
+        try run { (call) throws(Error) in
             try call.maxsim(queries, rowsPerQuery: rowsPerQuery, wanted: wanted, arena: arena, config: config)
         }
     }
@@ -1579,8 +1603,8 @@ public struct DenseIndexOn: Sendable {
         _ left: RowsView,
         arena: Arena,
         config: DenseMultiplyConfig = DenseMultiplyConfig()
-    ) throws(USearchError) -> DenseProducts {
-        try run { (call) throws(USearchError) in try call.multiply(left, arena: arena, config: config) }
+    ) throws(Error) -> DenseProducts {
+        try run { (call) throws(Error) in try call.multiply(left, arena: arena, config: config) }
     }
 
     /// Moves the entries of `sources` into `targets`, then runs a round on every target that took
@@ -1590,23 +1614,23 @@ public struct DenseIndexOn: Sendable {
         sources: [DenseIndex],
         targets: [DenseIndex],
         config: DenseReshardConfig = DenseReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.reshard(sources: sources, targets: targets, config: config) }
+    ) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.reshard(sources: sources, targets: targets, config: config) }
     }
 
     /// Closes a live refine plan and reports what the whole plan did to the graph; a round a stop
     /// left in hand closes as that stop would have. A refused call leaves the plan live for another
     /// try, and one that ran leaves it finished, which every later call refuses.
     @discardableResult
-    public func finish(_ plan: DenseRefinePlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: DenseRefinePlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan and reports what the whole plan did; a plan whose entries have
     /// not all moved runs no round and reports zeros. A refused call leaves the plan live.
     @discardableResult
-    public func finish(_ plan: DenseReshardPlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: DenseReshardPlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys around `config.focus`, or across the whole index, into `arena`.
@@ -1614,28 +1638,28 @@ public struct DenseIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
-        try run { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> DenseDraws {
+        try run { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path, in the layout its extension picks.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
+        try run { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena` as one monolith, the bytes a `.safegraphs` path holds.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
-        try run { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Monolith {
+        try run { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 
     /// Opens a stream whose every pull blocks on this executor.
     public func searchStream(
         _ query: RowsView,
         config: DenseSearchStreamInitConfig = DenseSearchStreamInitConfig()
-    ) throws(USearchError) -> DenseSearchStream {
+    ) throws(Error) -> DenseSearchStream {
         try DenseCall(index: index, executor: executor, callState: CallState()).searchStream(query, config: config)
     }
 }
@@ -1655,31 +1679,31 @@ public struct DenseIndexDeferredOn: Sendable {
 
     /// Submits one verb, whose call state its `Deferred` keeps until final.
     private func submit<Value>(
-        _ verb: (DenseCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Deferred<Value> {
+        _ verb: (DenseCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Deferred<Value> {
         Deferred(
             try verb(DenseCall(index: index, executor: executor, callState: CallState(usearch_completion_deferred_k)))
         )
     }
 
     /// Reserves capacity for a total number of entries, the current size included.
-    public func reserve(_ capacity: Int) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.reserve(capacity) }
+    public func reserve(_ capacity: Int) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.reserve(capacity) }
     }
 
     /// Erases all entries, keeping the reserved capacity and the frozen geometry.
-    public func clear() throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.clear() }
+    public func clear() throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.clear() }
     }
 
     /// Reports the frozen metadata and the current counters in one call.
-    public func describe() throws(USearchError) -> Deferred<DenseIndexDescription> {
-        try submit { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> Deferred<DenseIndexDescription> {
+        try submit { (call) throws(Error) in try call.describe() }
     }
 
     /// The number of entries stored under a key; zero means the index holds none.
-    public func count(key: Key) throws(USearchError) -> Deferred<Int> {
-        try submit { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> Deferred<Int> {
+        try submit { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every vector stored under a key into `arena`, one row per entry sharing the key.
@@ -1687,8 +1711,8 @@ public struct DenseIndexDeferredOn: Sendable {
         key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> Deferred<DenseVectors<Value>> {
-        try submit { (call) throws(USearchError) in try call.get(key, as: value, arena: arena) }
+    ) throws(Error) -> Deferred<DenseVectors<Value>> {
+        try submit { (call) throws(Error) in try call.get(key, as: value, arena: arena) }
     }
 
     /// Inserts rows of vectors under their keys, all or nothing.
@@ -1696,20 +1720,20 @@ public struct DenseIndexDeferredOn: Sendable {
         keys: [Key],
         vectors: RowsView,
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.insert(keys, vectors, config: config) }
+    ) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.insert(keys, vectors, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry against the finished graph, healing islands.
     public func refine(
         config: DenseRefineConfig = DenseRefineConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.refine(config: config) }
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> Deferred<DenseReachability> {
-        try submit { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> Deferred<DenseReachability> {
+        try submit { (call) throws(Error) in try call.health() }
     }
 
     /// Resolves rows of queries into up to `wanted` matches apiece, written in `arena`.
@@ -1718,8 +1742,8 @@ public struct DenseIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Deferred<Matches> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<Matches> {
+        try submit { (call) throws(Error) in
             try call.search(queries, wanted: wanted, arena: arena, config: config)
         }
     }
@@ -1731,8 +1755,8 @@ public struct DenseIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseMaxsimConfig = DenseMaxsimConfig()
-    ) throws(USearchError) -> Deferred<DenseProducts> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<DenseProducts> {
+        try submit { (call) throws(Error) in
             try call.maxsim(queries, rowsPerQuery: rowsPerQuery, wanted: wanted, arena: arena, config: config)
         }
     }
@@ -1742,8 +1766,8 @@ public struct DenseIndexDeferredOn: Sendable {
         _ left: RowsView,
         arena: Arena,
         config: DenseMultiplyConfig = DenseMultiplyConfig()
-    ) throws(USearchError) -> Deferred<DenseProducts> {
-        try submit { (call) throws(USearchError) in try call.multiply(left, arena: arena, config: config) }
+    ) throws(Error) -> Deferred<DenseProducts> {
+        try submit { (call) throws(Error) in try call.multiply(left, arena: arena, config: config) }
     }
 
     /// Moves the entries of `sources` into `targets`, then runs a round on every target that took
@@ -1752,20 +1776,20 @@ public struct DenseIndexDeferredOn: Sendable {
         sources: [DenseIndex],
         targets: [DenseIndex],
         config: DenseReshardConfig = DenseReshardConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in
             try call.reshard(sources: sources, targets: targets, config: config)
         }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
-    public func finish(_ plan: DenseRefinePlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: DenseRefinePlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
-    public func finish(_ plan: DenseReshardPlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: DenseReshardPlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys around `config.focus`, or across the whole index, into `arena`.
@@ -1773,29 +1797,29 @@ public struct DenseIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> Deferred<DenseDraws> {
-        try submit { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> Deferred<DenseDraws> {
+        try submit { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path, in the layout its extension picks.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena` as one monolith, the bytes a `.safegraphs` path holds.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Deferred<Monolith> {
-        try submit { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Deferred<Monolith> {
+        try submit { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 }
 
 /// The whole queries the rows hold, which only this side can count, since the engine takes the
 /// query count rather than the rows.
-private func wholeQueries(_ queries: RowsView, _ rowsPerQuery: Int) throws(USearchError) -> Int {
+private func wholeQueries(_ queries: RowsView, _ rowsPerQuery: Int) throws(Error) -> Int {
     guard rowsPerQuery > 0, queries.rows % rowsPerQuery == 0 else {
-        throw USearchError(status: .shapeMismatch, message: "the query rows do not divide into whole queries")
+        throw Error(status: .shapeMismatch, message: "the query rows do not divide into whole queries")
     }
     return queries.rows / rowsPerQuery
 }
@@ -1816,7 +1840,7 @@ struct DenseCall {
     /// Whether the call blocks or returns once submitted.
     private var completion: usearch_completion_t { callState.completion }
 
-    func reserve(_ capacity: Int) throws(USearchError) -> Submission<Void> {
+    func reserve(_ capacity: Int) throws(Error) -> Submission<Void> {
         var arguments = usearch_dense_reserve_t(
             index: index.raw,
             executor: executor?.raw,
@@ -1828,7 +1852,7 @@ struct DenseCall {
         return try callState.submitted()
     }
 
-    func clear() throws(USearchError) -> Submission<Void> {
+    func clear() throws(Error) -> Submission<Void> {
         var arguments = usearch_dense_clear_t(
             index: index.raw,
             executor: executor?.raw,
@@ -1839,7 +1863,7 @@ struct DenseCall {
         return try callState.submitted()
     }
 
-    func describe() throws(USearchError) -> Submission<DenseIndexDescription> {
+    func describe() throws(Error) -> Submission<DenseIndexDescription> {
         let description = callState.slots(DenseIndexDescription())
         var arguments = usearch_dense_describe_t(
             index: index.raw,
@@ -1852,7 +1876,7 @@ struct DenseCall {
         return try callState.submitted(description)
     }
 
-    func count(_ key: Key) throws(USearchError) -> Submission<Int> {
+    func count(_ key: Key) throws(Error) -> Submission<Int> {
         let entries = callState.slots(0)
         var arguments = usearch_dense_count_t(
             index: index.raw,
@@ -1870,7 +1894,7 @@ struct DenseCall {
         _ key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> Submission<DenseVectors<Value>> {
+    ) throws(Error) -> Submission<DenseVectors<Value>> {
         try arena.serves(executor)
         let vectors = callState.slots(DenseVectors<Value>(arena: ArenaWrite(arena), endIndex: 0))
         var arguments = usearch_dense_get_t(
@@ -1882,7 +1906,7 @@ struct DenseCall {
             vectors: vectors.pointer(to: \.vectors)!,
             written: vectors.pointer(to: \.endIndex)!,
             arena: arena.raw,
-            outputs_scalar: Value.scalarKind.raw
+            outputs_dtype: Value.dtype.raw
         )
         usearch_dense_get(&arguments)
         return try callState.submitted(vectors)
@@ -1892,15 +1916,15 @@ struct DenseCall {
         _ keys: [Key],
         _ vectors: RowsView,
         config: DenseInsertConfig
-    ) throws(USearchError) -> Submission<Void> {
+    ) throws(Error) -> Submission<Void> {
         // The key run holds no count of its own, so only this side can see it disagree.
         guard keys.count == vectors.rows else {
-            throw USearchError(status: .shapeMismatch, message: "the key count does not match the vector row count")
+            throw Error(status: .shapeMismatch, message: "the key count does not match the vector row count")
         }
         callState.hold(vectors)
         callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(keys) { (keys) throws(USearchError) in
+        try callState.pass(keys) { (keys) throws(Error) in
             var arguments = usearch_dense_insert_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1921,7 +1945,7 @@ struct DenseCall {
         return try callState.submitted()
     }
 
-    func refine(config: DenseRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
+    func refine(config: DenseRefineConfig) throws(Error) -> Submission<DenseRefineReport> {
         callState.stats = config.stats
         callState.plan = config.plan
         try CallState.requireFinal(config.plan?.opener)
@@ -1951,7 +1975,7 @@ struct DenseCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: DenseRefinePlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: DenseRefinePlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1967,7 +1991,7 @@ struct DenseCall {
         return try callState.submitted(report)
     }
 
-    func health() throws(USearchError) -> Submission<DenseReachability> {
+    func health() throws(Error) -> Submission<DenseReachability> {
         let reachability = callState.slots(DenseReachability())
         var arguments = usearch_dense_health_t(
             index: index.raw,
@@ -1985,7 +2009,7 @@ struct DenseCall {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig
-    ) throws(USearchError) -> Submission<Matches> {
+    ) throws(Error) -> Submission<Matches> {
         callState.hold(queries)
         callState.stats = config.stats
         try arena.serves(executor)
@@ -2017,7 +2041,7 @@ struct DenseCall {
         wanted: Int,
         arena: Arena,
         config: DenseMaxsimConfig
-    ) throws(USearchError) -> Submission<DenseProducts> {
+    ) throws(Error) -> Submission<DenseProducts> {
         let count = try wholeQueries(queries, rowsPerQuery)
         callState.hold(queries)
         callState.stats = config.stats
@@ -2052,7 +2076,7 @@ struct DenseCall {
         _ left: RowsView,
         arena: Arena,
         config: DenseMultiplyConfig
-    ) throws(USearchError) -> Submission<DenseProducts> {
+    ) throws(Error) -> Submission<DenseProducts> {
         callState.hold(left)
         callState.stats = config.stats
         try arena.serves(executor)
@@ -2083,7 +2107,7 @@ struct DenseCall {
         sources: [DenseIndex],
         targets: [DenseIndex],
         config: DenseReshardConfig
-    ) throws(USearchError) -> Submission<DenseRefineReport> {
+    ) throws(Error) -> Submission<DenseRefineReport> {
         callState.sources = sources
         callState.targets = targets
         callState.stats = config.stats
@@ -2142,7 +2166,7 @@ struct DenseCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: DenseReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: DenseReshardPlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -2157,11 +2181,11 @@ struct DenseCall {
         return try callState.submitted(report)
     }
 
-    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(USearchError) -> Submission<DenseDraws> {
+    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(Error) -> Submission<DenseDraws> {
         // The call reads one count for both, so only this side can see the keys and places
         // disagree.
         guard config.shownCoordinates.count == 3 * config.shown.count else {
-            throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
+            throw Error(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
         callState.stats = config.stats
         try arena.serves(executor)
@@ -2173,9 +2197,9 @@ struct DenseCall {
                 stride: MemoryLayout<usearch_key_t>.stride
             )
         }
-        try callState.pass(config.shown) { (shown) throws(USearchError) in
-            try callState.pass(config.focus) { (focus) throws(USearchError) in
-                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(USearchError) in
+        try callState.pass(config.shown) { (shown) throws(Error) in
+            try callState.pass(config.focus) { (focus) throws(Error) in
+                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(Error) in
                     var arguments = usearch_dense_sample_t(
                         index: index.raw,
                         executor: executor?.raw,
@@ -2187,7 +2211,7 @@ struct DenseCall {
                             data: UnsafeRawPointer(shownCoordinates),
                             stride: 3 * MemoryLayout<Float>.stride,
                             columns: 3,
-                            scalar: usearch_scalar_f32_k
+                            dtype: usearch_dtype_f32_k
                         ),
                         focus_count: config.focus.count,
                         focus: view(focus),
@@ -2210,9 +2234,9 @@ struct DenseCall {
         return try callState.submitted(draws)
     }
 
-    func save(_ path: String, config: DenseSaveConfig) throws(USearchError) -> Submission<Void> {
+    func save(_ path: String, config: DenseSaveConfig) throws(Error) -> Submission<Void> {
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_dense_save_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -2226,7 +2250,7 @@ struct DenseCall {
         return try callState.submitted()
     }
 
-    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(USearchError) -> Submission<Monolith> {
+    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(Error) -> Submission<Monolith> {
         try arena.serves(executor)
         let monolith = callState.slots(Monolith(arena: ArenaWrite(arena)))
         var arguments = usearch_dense_save_buffer_t(
@@ -2242,16 +2266,16 @@ struct DenseCall {
         return try callState.submitted(monolith)
     }
 
-    func cursor(starts: [Key]) throws(USearchError) -> DenseCursor {
+    func cursor(starts: [Key]) throws(Error) -> DenseCursor {
         let cursor = callState.slots(usearch_dense_cursor_t?.none)
-        try callState.pass(starts) { (run) throws(USearchError) in
+        try callState.pass(starts) { (run) throws(Error) in
             var arguments = usearch_dense_cursor_init_t(
+                cursor: cursor,
+                outcome: callState.outcome,
                 index: index.raw,
                 executor: nil,
-                outcome: callState.outcome,
                 starts_count: starts.count,
-                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self),
-                cursor: cursor
+                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self)
             )
             usearch_dense_cursor_init(&arguments)
         }
@@ -2262,16 +2286,16 @@ struct DenseCall {
     func searchStream(
         _ query: RowsView,
         config: DenseSearchStreamInitConfig
-    ) throws(USearchError) -> DenseSearchStream {
+    ) throws(Error) -> DenseSearchStream {
         // The C call takes one row and no count, so only this side can see a matrix holding more.
         guard query.rows == 1 else {
-            throw USearchError(status: .shapeMismatch, message: "a search stream walks one query row")
+            throw Error(status: .shapeMismatch, message: "a search stream walks one query row")
         }
         let stream = callState.slots(usearch_dense_search_stream_t?.none)
         var arguments = usearch_dense_search_stream_init_t(
             stream: stream,
-            index: index.raw,
             outcome: callState.outcome,
+            index: index.raw,
             query: query.raw,
             expansion_factor: config.expansionFactor
         )
@@ -2335,13 +2359,13 @@ public final class DenseCursor {
 
     /// Copies up to `wanted` next keys into `arena`, walking the key column alone; an empty batch
     /// means the walk is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try pull(wanted, false, arena, nil).keys
     }
 
     /// Copies up to `wanted` next keys into `arena`, each with the keys it links to; an empty batch
     /// means the walk is exhausted. The vectors themselves come from `get`.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try pull(wanted, true, arena, nil)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
@@ -2356,17 +2380,17 @@ public final class DenseCursor {
         _ linked: Bool,
         _ arena: Arena,
         _ executor: Executor?
-    ) throws(USearchError) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
+    ) throws(Error) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
         let callState = CallState()
         try arena.serves(executor)
         let keys = callState.slots(DenseKeys(arena: ArenaWrite(arena), endIndex: 0))
         let links = callState.slots(usearch_keys_tape_view_t())
         var arguments = usearch_dense_cursor_next_t(
+            cursor: raw,
+            outcome: callState.outcome,
             index: index.raw,
             executor: executor?.raw,
-            outcome: callState.outcome,
             completion: callState.completion,
-            cursor: raw,
             keys: keys.pointer(to: \.keys)!,
             links: linked ? links : nil,
             written: keys.pointer(to: \.endIndex)!,
@@ -2388,12 +2412,12 @@ public struct DenseCursorOn {
 
     /// Copies up to `wanted` next keys into `arena` on the executor; an empty batch means the walk
     /// is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try cursor.pull(wanted, false, arena, executor).keys
     }
 
     /// Copies up to `wanted` next keys into `arena` on the executor, with the keys each links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try cursor.pull(wanted, true, arena, executor)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
@@ -2425,16 +2449,16 @@ public final class DenseSearchStream {
 
     /// Pulls up to `wanted` more matches into `arena`, as the one query of a search, nearest first;
     /// an empty query means the traversal is drained.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> Matches {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> Matches {
         let callState = CallState()
         try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: 1))
         var arguments = usearch_dense_search_stream_next_t(
+            stream: raw,
+            outcome: callState.outcome,
             index: index.raw,
             executor: executor?.raw,
-            outcome: callState.outcome,
             completion: callState.completion,
-            stream: raw,
             matches: matches.pointer(to: \.view)!,
             arena: arena.raw,
             wanted: wanted

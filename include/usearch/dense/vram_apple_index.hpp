@@ -50,7 +50,7 @@
 #include "usearch/utilities/vram_device.hpp"       // `vram_kernel_symbol_t` - a kernel's name
 #include "usearch/utilities/vram_walks.hpp"        // `gpu_arena_shape`, `gpu_walk_visits` - a walk's sizes
 #include "usearch/dense/types.hpp"                 // `search_config_t`, `closing_phase` - settings & how a round ends
-#include "usearch/dense/ram_metric.hpp" // `import_row` - rows cross into the shared staging in the stored scalar
+#include "usearch/dense/ram_metric.hpp" // `import_row` - rows cross into the shared staging in the stored dtype
 #include "usearch/dense/vram_index.hpp" // `vram_scan_ranges`, `vram_scan_scratch_bytes` - a scan's tiles
 #include "usearch/utilities/vram_apple_shared.hpp" // `metal_counter_t`, `metal_extent_t` - read before the dense words
 #include "usearch/dense/vram_apple_shared.hpp"     // `metal_arguments_t` - what the kernels bind
@@ -316,8 +316,8 @@ struct vram_apple_index {
     using traversals_allocator_t = traversals_allocator_type_;
     using device_specs_t = metal_device_specs_t;
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
-    using dot_result_t = typename scalar_t::dot_result_t;
-    using dot_t = typename dot_result_t::raw_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
+    using dot_t = typename dot_output_t::raw_t;
     using norms_t = vector_norms<scalar_t>;
     using vectors_view_t = nk::matrix_view<scalar_t>;
     using vector_view_t = nk::vector_view<scalar_t>;
@@ -438,7 +438,7 @@ struct vram_apple_index {
     nk_kernel_kind_t kernel() const noexcept { return kernel_; }
     bool stores_norms() const noexcept { return kernel_ != nk_kernel_dot_k; }
 
-    /** Bytes of one row packed, a block-scaled scalar's scales included. */
+    /** Bytes of one row packed, a block-scaled dtype's scales included. */
     std::size_t packed_row_bytes() const noexcept { return packed_bytes(vector_dtype_, dimensions()); }
     u32_t fragments_per_row() const noexcept {
         return static_cast<u32_t>(divide_round_up<std::size_t>(packed_row_bytes(), fragment_bytes_k));
@@ -543,7 +543,7 @@ struct vram_apple_index {
         return status_code_t::success_k;
     }
 
-    /** Writes up to @p wanted rows stored under @p key into @p vectors in their scalar, any NumKong
+    /** Writes up to @p wanted rows stored under @p key into @p vectors in their dtype, any NumKong
      *  casts the stored one into, read in place from unified memory, and answers the key's true
      *  total; the storage lock keeps a growth from freeing the rows mid-copy. */
     std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted) noexcept {
@@ -611,7 +611,7 @@ struct vram_apple_index {
      *      claim word for the call, unless @p holder is a caller that closed it.
      *
      *  @par Statuses:
-     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c unknown_kind_k The metric is not one the kits score for this dtype.
      *  - @c config_mismatch_k The dimensions are zero, the connectivity is not a power of two, or
      *    the neighbors live on another device.
      *  - @c overflow_k The capacity passes the ID space.
@@ -632,7 +632,7 @@ struct vram_apple_index {
 
     /**
      *  @brief Grows @p context 's insert staging for batches of up to @p insert_rows rows of the
-     *      stored scalar until the capacity, and its arena for inserts under @p config, so no such
+     *      stored dtype until the capacity, and its arena for inserts under @p config, so no such
      *      insert on it allocates; @ref reserve runs first.
      *
      *  @par Statuses:
@@ -708,7 +708,7 @@ struct vram_apple_index {
      *  @c contended_k.
      *
      *  @param[in] keys One key per row; several rows may share one.
-     *  @param[in] new_rows One row per entry, in any scalar NumKong casts into the stored one,
+     *  @param[in] new_rows One row per entry, in any dtype NumKong casts into the stored one,
      *      imported as each row is stored.
      *  @param[out] node_ids The ID each row took, or empty to read them from @c first_id.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
@@ -912,7 +912,7 @@ struct vram_apple_index {
      *  Under @c deferred_k the walks are committed and the call returns at once, its count zero;
      *  the outputs land at the context's @c wait.
      *
-     *  @param[in] queries The query rows, in any scalar NumKong casts, as in @c attend.
+     *  @param[in] queries The query rows, in any dtype NumKong casts, as in @c attend.
      *  @param[out] node_ids @b [queries,width], each row contiguous.
      *  @param[out] distances Parallel to @p node_ids, or empty to skip them.
      *  @param[out] counts The live matches per query, or empty to skip them.
@@ -1042,7 +1042,7 @@ struct vram_apple_index {
      *  - Those of the batch @c multiply.
      */
     expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
-                                       std::span<dot_result_t> products, search_config_t config,
+                                       std::span<dot_output_t> products, search_config_t config,
                                        traversal_context_t& context) noexcept {
         if (!dimensions()) return {{}, status_code_t::uninitialized_k};
         if (kernel_ != nk_kernel_dot_k || products.size() != node_ids.size() || left.size() != dimensions() ||
@@ -1052,7 +1052,7 @@ struct vram_apple_index {
         u32_t scored = 0;
         return multiply(vectors_view_t {left.data(), 1u, left.size()},
                         nk::matrix_span<node_id_t> {node_ids.data(), 1u, node_ids.size()},
-                        nk::matrix_span<dot_result_t> {products.data(), 1u, products.size()}, {&scored, 1u}, config,
+                        nk::matrix_span<dot_output_t> {products.data(), 1u, products.size()}, {&scored, 1u}, config,
                         context);
     }
 
@@ -1063,7 +1063,7 @@ struct vram_apple_index {
      *  Under @c deferred_k the walks are committed and the call returns at once, its count zero;
      *  the outputs land at the context's @c wait.
      *
-     *  @param[in] left The left-hand rows, in any scalar NumKong casts, as in @c search.
+     *  @param[in] left The left-hand rows, in any dtype NumKong casts, as in @c search.
      *  @param[out] node_ids The node ID of each kept pair, @b [rows,wanted] in walk order, sentinel
      *      past the kept pairs.
      *  @param[out] products The device's native dot of each kept pair, parallel to @p node_ids and
@@ -1087,7 +1087,7 @@ struct vram_apple_index {
      *  - @c device_k The device failed the walks.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                       nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                       nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                        search_config_t config, traversal_context_t& context,
                                        completion_t completion = completion_t::blocking_k) noexcept {
         std::size_t const rows_count = left.rows, width = node_ids.extent(1);
@@ -1097,7 +1097,7 @@ struct vram_apple_index {
             context.device() != device_.ordinal || !context)
             return {{}, status_code_t::config_mismatch_k};
         if ((width &&
-             (node_ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_result_t))) ||
+             (node_ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_output_t))) ||
             (left.stride && left.stride < packed_bytes(left.dtype, left.columns)))
             return {{}, status_code_t::unsupported_layout_k};
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
@@ -1133,7 +1133,7 @@ struct vram_apple_index {
      *  @c wait. An empty index walks nothing, but still opens and closes every token's fold, and
      *  one that never grew builds its pipelines first, as its first @c reserve would.
      *
-     *  @param[in] queries The query heads, in any scalar NumKong casts as in @c search; row t ·
+     *  @param[in] queries The query heads, in any dtype NumKong casts as in @c search; row t ·
      *      @p heads_count + h is head h of token t.
      *  @param[in] heads_count The query heads of one token; it must divide the rows.
      *  @param[in] sink The caller's fold, copied to the kernels as its bytes.
@@ -1151,7 +1151,7 @@ struct vram_apple_index {
      *  - @c unsupported_k A scan is asked, or the attend kernel is too register-heavy for a
      *    threadgroup.
      *  - @c shape_mismatch_k The @p heads_count is zero or does not divide the rows.
-     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c unknown_kind_k The metric is not one the kits score for this dtype.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      *  - @c device_k The sink's MSL or the index's does not compile.
      */
@@ -2981,7 +2981,7 @@ struct vram_apple_index {
         return (total_nodes + 2 * rows * geometry_.connectivity + waves) * sizeof(u32_t);
     }
 
-    /** Imports @p rows into @p staging at the vectors matrix pitch in the stored scalar, the
+    /** Imports @p rows into @p staging at the vectors matrix pitch in the stored dtype, the
      *  fragment padding zeroed, widening through the f32 row at @p widened where they narrow at
      *  unit RMS from f64. */
     void stage_rows_(byte_t* staging, rows_view_t rows, byte_t* widened) const noexcept {
@@ -3292,7 +3292,7 @@ struct vram_apple_index {
      *  and @p counts on @p context for its @c wait to fill; answers where in the staging the walk
      *  counts the pairs each row scored. */
     expected<std::size_t> submit_multiply_(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                           nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                           nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                            search_config_t config, traversal_context_t& context,
                                            std::size_t visible) noexcept {
         std::size_t const rows_count = left.rows, wanted = node_ids.extent(1);
@@ -3801,7 +3801,7 @@ struct vram_apple_index {
 
     /**
      *  @brief Copies on @p context 's stream the packed row of every entry of @p rows, as the
-     *      stored scalar, into the staging past the entries, @p output_rows rows packed back to
+     *      stored dtype, into the staging past the entries, @p output_rows rows packed back to
      *      back: a lookup's gather, which the host reads in place once the context finished.
      *
      *  @return Where the gathered rows start in the staging, or null on a refusal.
@@ -3854,7 +3854,7 @@ struct vram_apple_index {
      *  - @c out_of_memory_k The staging cannot grow.
      */
     status_t submit_maxsim_rescore_(rows_view_t queries, std::span<metal_nominee_run_t const> nominees,
-                                    std::span<node_id_t const> nodes, nk::matrix_span<dot_result_t> best_dots,
+                                    std::span<node_id_t const> nodes, nk::matrix_span<dot_output_t> best_dots,
                                     traversal_context_t& context) noexcept {
         if (context.device() != device_.ordinal || !context) return status_code_t::config_mismatch_k;
         if (!std::in_range<u32_t>(nodes.size())) return status_code_t::overflow_k;
@@ -3862,7 +3862,7 @@ struct vram_apple_index {
         std::size_t const nodes_offset = nominees_offset + nominees.size_bytes();
         std::size_t const dots_offset = nodes_offset + nodes.size_bytes();
         std::size_t const staging_bytes = dots_offset +
-                                          best_dots.extent(0) * best_dots.extent(1) * sizeof(dot_result_t);
+                                          best_dots.extent(0) * best_dots.extent(1) * sizeof(dot_output_t);
         bool fresh = false;
         if (status_t const staged = context.reserve_staging(staging_bytes + widened_bytes_(), fresh); failed(staged))
             return staged;
@@ -4018,7 +4018,7 @@ struct vram_apple_index {
      *  Later calls answer success untouched. The caller holds the batch hold.
      *
      *  @par Statuses:
-     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c unknown_kind_k The metric is not one the kits score for this dtype.
      *  - @c config_mismatch_k The dimensions are zero or fill no whole storage values, the
      *    connectivity is not a power of two, or the neighbors live on another device.
      *  - @c device_k The device is not listed.

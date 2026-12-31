@@ -476,7 +476,7 @@ bool checkpoint_refine_rounds(world_t const& world, handle<verbs_type_> const& i
             double(stats.computed_distances) / double(util::max_of<std::size_t>(report.reachability.audited, 1)),
             report.reachability.unreached_islands, report.reachability.stranded_islands,
             report.opening.unreached_islands, report.opening.stranded_islands);
-        if (report.verdict != usearch_refine_improved_k) break;
+        if (report.verdict != usearch_refine_verdict_improved_k) break;
     }
     if (!finish_plan(nullptr)) return false;
     if (stop_requested) verb_stopped(phase);

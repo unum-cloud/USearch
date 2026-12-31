@@ -57,15 +57,15 @@ set(SMASHTABLE_CUDA_ARCH "${USEARCH_CUDA_ARCH}")
 # directories of the NVMe indexes.
 usearch_sibling(
     numkong FETCHCONTENT_SOURCE_DIR_NUMKONG https://github.com/ashvardanian/NumKong
-    59c6dd5184d00883bc2da6612acac6e80bffbb75 # 8.0.0-rc.1
+    30418355ba791ad9e6fcedf1544267f52dcd268a # 8.0.0-rc.1
 )
 usearch_sibling(
     forkunion FETCHCONTENT_SOURCE_DIR_FORKUNION https://github.com/ashvardanian/ForkUnion
-    85d1f08b8345d6bbfc374c7d688cc3896a71acf2 # 4.0.0-rc.1
+    db31d7dafef7323bc7c23e5fe7a55e95c083e5b4 # 4.0.0-rc.1
 )
 usearch_sibling(
     stringzilla FETCHCONTENT_SOURCE_DIR_STRINGZILLA https://github.com/ashvardanian/StringZilla
-    d898e2e4d03bb4cda6eb44f85fdbe2988dd6250d # 6.0.0-rc.1
+    34f99d2cfed1cd9191b81a7e677b5c3950cd27fa # 6.0.0-rc.1
 )
 usearch_sibling(
     smashtable FETCHCONTENT_SOURCE_DIR_SMASHTABLE https://github.com/ashvardanian/SmashTable

@@ -22,11 +22,11 @@ import NumKong
 import USearch
 
 /// One executor per test, so no test waits behind another's calls.
-private func executor() throws(USearchError) -> Executor { try Executor.forRam() }
+private func executor() throws(USearch.Error) -> Executor { try Executor.forRAM() }
 
-/// The error a call failed with, and nil when it succeeded. `USearchError` is the only error the
+/// The error a call failed with, and nil when it succeeded. `USearch.Error` is the only error the
 /// SDK throws, so the catch needs no cast.
-private func failure<Value>(of body: @autoclosure () throws(USearchError) -> Value) -> USearchError? {
+private func failure<Value>(of body: @autoclosure () throws(USearch.Error) -> Value) -> USearch.Error? {
     do {
         _ = try body()
         return nil
@@ -37,7 +37,7 @@ private func failure<Value>(of body: @autoclosure () throws(USearchError) -> Val
 }
 
 /// The status a call failed with, and nil when it succeeded.
-private func failureStatus<Value>(of body: @autoclosure () throws(USearchError) -> Value) -> USearch.Status? {
+private func failureStatus<Value>(of body: @autoclosure () throws(USearch.Error) -> Value) -> USearch.Status? {
     failure(of: try body())?.status
 }
 
@@ -48,7 +48,7 @@ private func failureStatus(_ body: () throws -> Void) -> USearch.Status? {
         return nil
     }
     catch {
-        return (error as? USearchError)?.status
+        return (error as? USearch.Error)?.status
     }
 }
 
@@ -57,54 +57,92 @@ private func rows<Element: ScalarValue>(_ values: [Element], columns: Int) throw
     RowsView(try Tensor.fromArray(values, rows: values.count / columns, columns: columns))
 }
 
-/// Views an array as rows of the given width for the duration of `body`, which is what keeps the
-/// view and the storage the same length.
-private func withMatrix<Element: ScalarValue, Result, Failure: Swift.Error>(
-    _ values: [Element],
-    columns: Int,
-    pitchBytes: Int? = nil,
-    rows: Int? = nil,
-    _ body: (RowsView) throws(Failure) -> Result
-) throws(Failure) -> Result {
-    try values.withUnsafeBufferPointer { (buffer) throws(Failure) -> Result in
-        try body(
-            RowsView(
-                MatrixView(
-                    baseAddress: buffer.baseAddress!,
-                    rows: rows ?? buffer.count / columns,
-                    columns: columns,
-                    rowStrideBytes: pitchBytes
-                )
-            )
-        )
+@Suite("Vocabulary")
+struct VocabularyTests {
+
+    /// Every closed set spells itself through the library's own tables, and reads only those
+    /// spellings back.
+    @Test func namesAreTheLibrarys() {
+        #expect(USearch.Status.invalidArgument.description == "invalid-argument")
+        #expect(USearch.Status.deferred.description == "deferred")
+        #expect(USearch.Status(name: "read-only") == .readOnly)
+        #expect(USearch.Status(name: "not-a-status") == nil)
+        #expect(DType.bf16.description == "bf16")
+        #expect(DType(name: "u1x8") == .u1x8)
+        #expect(DType(name: "i32") == .i32)
+        #expect(DType(name: "f128") == nil)
+        #expect(DenseMetric.inner.description == "inner")
+        #expect(DenseMetric(name: "jaccard") == .jaccard)
+        #expect(Mood.spinning.description == "spinning")
+        #expect(Mood(name: "parked") == .parked)
+        #expect(Mood(name: "asleep") == nil)
+        #expect(GPUClass(name: "apple-metal9") == .appleMetal9)
+        #expect(GPUClass(name: "unknown") == nil)
+        #expect(Residency.vram.description == "vram")
+        #expect(Traversal.scan.description == "scan")
+        #expect(Traversal(name: "walk") == .walk)
+        #expect(Traversal(name: "sweep") == nil)
+        #expect(Phase.restitch.description == "restitch")
+        #expect(Phase(name: "gather") == .gather)
+        #expect(Phase(name: "sweep") == nil)
+        #expect(DenseRefineVerdict.stalled.description == "stalled")
+        #expect(DenseRefineVerdict(name: "converged") == .converged)
+        #expect(DenseRefineVerdict(name: "settled") == nil)
     }
-}
 
-/// A two-dimensional bf16 index holding `[1, 0]`, `[0, 1]` and `[1, 1]` under keys 1, 2 and 3.
-private func triangle(metric: DenseMetric = .euclidean) throws -> DenseIndex {
-    let index = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: metric))
-    try index.reserve(3)
-    try index.insert(keys: [1, 2, 3], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1, 1, 1), columns: 2))
-    return index
-}
+    @Test func executorFactoriesTakeOnlyTheirOwnPlacement() throws {
+        let executor = try Executor.forRAM(memoryDomains: [], threads: 2)
+        try executor.drain(mood: .spinning)
+        // Blocking reads open everywhere, so an executor pinned to them always opens.
+        try Executor.forNVME(threads: 1, nvmeClass: .posix).drain()
+        // The streams cross behind a pointer that holds no count, so the binding counts them.
+        #expect(failureStatus(of: try Executor.forVRAM(devices: [0, 1], streams: [nil])) == .shapeMismatch)
+        // An arena lives in the residency named, and without an executor in host pages.
+        for arena in [try Arena(on: executor, residency: .ram), try Arena()] {
+            #expect(arena.residency == .ram)
+        }
+    }
 
-/// The two-entry inner-product index over the identity basis the linear-algebra verbs score against.
-private func basis() throws -> DenseIndex {
-    let index = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: .inner))
-    try index.reserve(2)
-    try index.insert(keys: [0, 1], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1), columns: 2))
-    return index
-}
+    /// A GPU executor's outputs land where the arena's residency says, and RAM reads on the host.
+    @Test func gpuArenasLiveWhereTheirResidencySays() throws {
+        guard let gpu = try? Executor.forVRAM(devices: [0]) else { return }
+        #expect(try Arena(on: gpu, residency: .vram).residency == .vram)
+        let options = DenseOptions(dimensions: 2, metric: .euclidean, quantization: .bf16)
+        guard let index = try? DenseIndex.initVRAM(options, devices: [0]) else { return }
+        try index.on(gpu).insert(keys: [1, 2], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1), columns: 2))
+        let pinned = try Arena(on: gpu, residency: .ram)
+        #expect(pinned.residency == .ram)
+        let matches = try index.on(gpu).search(
+            try rows([Float](arrayLiteral: 0, 1), columns: 2),
+            wanted: 1,
+            arena: pinned
+        )
+        #expect(matches[0].first?.key == 2)
+        let stranger = try Executor.forVRAM(devices: [0])
+        let query = try rows([Float](arrayLiteral: 0, 1), columns: 2)
+        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
+        // A refused close leaves the arena bound to its executor
+        let monolith = try index.on(gpu).saveBuffer(arena: pinned)
+        #expect(try monolith.withUnsafeBytes { _ in failureStatus(of: try pinned.close()) } == .contended)
+        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
+        try pinned.close()
+        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .uninitialized)
+    }
 
-/// Whether two scores agree to a thousandth of the larger magnitude, or of one when both are smaller.
-private func nearly(_ left: Double, _ right: Double) -> Bool {
-    abs(left - right) <= 1e-3 * max(abs(left), abs(right), 1)
-}
+    @Test func theLibraryNamesItsCapabilities() {
+        #expect(!capabilitiesCompiled.isEmpty)
+        #expect(!capabilitiesAvailable.isEmpty)
+    }
 
-/// Counts reports from the executor's threads, which never call a handler on two at once.
-private final class Reports: @unchecked Sendable {
-    var count = 0
-    var completed = 0
+    @Test func gpusAnswerToTheirNames() throws {
+        #expect(failureStatus(of: try device(named: "cuda")) == .invalidArgument)
+        #expect(failureStatus(of: try device(named: "cuda:4096")) == .device)
+        for (position, device) in try gpuDevices.enumerated() {
+            #expect(device.memoryBytes > 0 && !device.name.isEmpty)
+            let runtime = device.vendor == .nvidia ? "cuda" : device.vendor == .amd ? "rocm" : "metal"
+            #expect(try USearch.device(named: "\(runtime):\(device.vendorOrdinal)") == position)
+        }
+    }
 }
 
 @Suite("Keys")
@@ -162,90 +200,36 @@ struct KeyTests {
     }
 }
 
-@Suite("Vocabulary")
-struct VocabularyTests {
-
-    /// Every closed set spells itself through the library's own tables, and reads only those
-    /// spellings back.
-    @Test func namesAreTheLibrarys() {
-        #expect(USearch.Status.invalidArgument.description == "invalid-argument")
-        #expect(USearch.Status.deferred.description == "deferred")
-        #expect(USearch.Status(name: "read-only") == .readOnly)
-        #expect(USearch.Status(name: "not-a-status") == nil)
-        #expect(Scalar.bf16.description == "bf16")
-        #expect(Scalar(name: "u1x8") == .u1x8)
-        #expect(Scalar(name: "i32") == .i32)
-        #expect(Scalar(name: "f128") == nil)
-        #expect(DenseMetric.inner.description == "inner")
-        #expect(DenseMetric(name: "jaccard") == .jaccard)
-        #expect(Mood.spinning.description == "spinning")
-        #expect(Mood(name: "parked") == .parked)
-        #expect(Mood(name: "asleep") == nil)
-        #expect(Residency.vram.description == "vram")
-        #expect(Traversal.scan.description == "scan")
-        #expect(Traversal(name: "walk") == .walk)
-        #expect(Traversal(name: "sweep") == nil)
-        #expect(Phase.restitch.description == "restitch")
-        #expect(Phase(name: "gather") == .gather)
-        #expect(Phase(name: "sweep") == nil)
-        #expect(DenseRefineVerdict.stalled.description == "stalled")
-        #expect(DenseRefineVerdict(name: "converged") == .converged)
-        #expect(DenseRefineVerdict(name: "settled") == nil)
-    }
-
-    @Test func executorFactoriesTakeOnlyTheirOwnPlacement() throws {
-        let executor = try Executor.forRam(memoryDomains: [], threads: 2)
-        try executor.drain(mood: .spinning)
-        // Blocking reads open everywhere, so an executor pinned to them always opens.
-        try Executor.forNvme(threads: 1, nvmeClass: .posix).drain()
-        // The streams cross behind a pointer that holds no count, so the binding counts them.
-        #expect(failureStatus(of: try Executor.forVram(devices: [0, 1], streams: [nil])) == .shapeMismatch)
-        // An arena lives in the residency named, and without an executor in host pages.
-        for arena in [try Arena(on: executor, residency: .ram), try Arena()] {
-            #expect(arena.residency == .ram)
-        }
-    }
-
-    /// A GPU executor's outputs land where the arena's residency says, and RAM reads on the host.
-    @Test func gpuArenasLiveWhereTheirResidencySays() throws {
-        guard let gpu = try? Executor.forVram(devices: [0]) else { return }
-        #expect(try Arena(on: gpu, residency: .vram).residency == .vram)
-        let options = DenseOptions(dimensions: 2, metric: .euclidean, quantization: .bf16)
-        guard let index = try? DenseIndex.initVram(options, devices: [0]) else { return }
-        try index.on(gpu).insert(keys: [1, 2], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1), columns: 2))
-        let pinned = try Arena(on: gpu, residency: .ram)
-        #expect(pinned.residency == .ram)
-        let matches = try index.on(gpu).search(
-            try rows([Float](arrayLiteral: 0, 1), columns: 2),
-            wanted: 1,
-            arena: pinned
+/// Views an array as rows of the given width for the duration of `body`, which is what keeps the
+/// view and the storage the same length.
+private func withMatrix<Element: ScalarValue, Result, Failure: Swift.Error>(
+    _ values: [Element],
+    columns: Int,
+    pitchBytes: Int? = nil,
+    rows: Int? = nil,
+    _ body: (RowsView) throws(Failure) -> Result
+) throws(Failure) -> Result {
+    try values.withUnsafeBufferPointer { (buffer) throws(Failure) -> Result in
+        try body(
+            RowsView(
+                MatrixView(
+                    baseAddress: buffer.baseAddress!,
+                    rows: rows ?? buffer.count / columns,
+                    columns: columns,
+                    rowStrideBytes: pitchBytes
+                )
+            )
         )
-        #expect(matches[0].first?.key == 2)
-        let stranger = try Executor.forVram(devices: [0])
-        let query = try rows([Float](arrayLiteral: 0, 1), columns: 2)
-        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
-        // A refused close leaves the arena bound to its executor
-        let monolith = try index.on(gpu).saveBuffer(arena: pinned)
-        #expect(try monolith.withUnsafeBytes { _ in failureStatus(of: try pinned.close()) } == .contended)
-        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
-        try pinned.close()
-        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .uninitialized)
     }
+}
 
-    @Test func theLibraryNamesItsCapabilities() {
-        #expect(!capabilitiesCompiled.isEmpty)
-        #expect(!capabilitiesAvailable.isEmpty)
-    }
-
-    @Test func gpusAnswerToTheirNames() throws {
-        #expect(failureStatus(of: try device(named: "cuda")) == .invalidArgument)
-        #expect(failureStatus(of: try device(named: "cuda:4096")) == .device)
-        for (position, device) in try gpuDevices.enumerated() {
-            #expect(device.memoryBytes > 0 && !device.name.isEmpty)
-            let runtime = device.vendor == .nvidia ? "cuda" : device.vendor == .amd ? "rocm" : "metal"
-            #expect(try USearch.device(named: "\(runtime):\(device.vendorOrdinal)") == position)
-        }
-    }
+/// The two-entry inner-product index over the identity basis the linear-algebra verbs score
+/// against.
+private func basis() throws -> DenseIndex {
+    let index = try DenseIndex.initRAM(DenseOptions(dimensions: 2, metric: .inner))
+    try index.reserve(2)
+    try index.insert(keys: [0, 1], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1), columns: 2))
+    return index
 }
 
 @Suite("Marshalling")
@@ -253,18 +237,18 @@ struct MarshallingTests {
 
     /// Options naming no width shape no graph, so no index is made of them.
     @Test func optionsWithoutDimensionsAreRefused() throws {
-        #expect(failureStatus(of: try DenseIndex.initRam(DenseOptions())) == .configMismatch)
+        #expect(failureStatus(of: try DenseIndex.initRAM(DenseOptions())) == .configMismatch)
     }
 
     @Test func closedIndexRefusesLaterCalls() throws {
         let index = try basis()
-        index.close()
+        try index.close()
         #expect(failureStatus(of: try index.describe()) == .uninitialized)
-        index.close()
+        try index.close()
     }
 
     @Test func strideArithmetic() throws {
-        let index = try DenseIndex.initRam(DenseOptions(dimensions: 4, metric: .euclidean))
+        let index = try DenseIndex.initRAM(DenseOptions(dimensions: 4, metric: .euclidean))
         let executor = try executor()
         try index.reserve(4)
 
@@ -317,7 +301,7 @@ struct MarshallingTests {
     /// A sub-byte kind counts logical dimensions, so eight of them are one stored byte - the one
     /// place where the row width and the row extent part ways.
     @Test func packedBitsCrossAsOneBytePerEightDimensions() throws {
-        let index = try DenseIndex.initRam(DenseOptions(dimensions: 8, metric: .hamming, quantization: .u1x8))
+        let index = try DenseIndex.initRAM(DenseOptions(dimensions: 8, metric: .hamming, quantization: .u1x8))
         try index.reserve(1)
         let packed = [U1x8(bitPattern: 0b0000_1111)]
         let vectors = try rows(packed, columns: 1)
@@ -332,11 +316,31 @@ struct MarshallingTests {
     }
 }
 
+/// A two-dimensional bf16 index holding `[1, 0]`, `[0, 1]` and `[1, 1]` under keys 1, 2 and 3.
+private func triangle(metric: DenseMetric = .euclidean) throws -> DenseIndex {
+    let index = try DenseIndex.initRAM(DenseOptions(dimensions: 2, metric: metric))
+    try index.reserve(3)
+    try index.insert(keys: [1, 2, 3], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1, 1, 1), columns: 2))
+    return index
+}
+
+/// Whether two scores agree to a thousandth of the larger magnitude, or of one when both are
+/// smaller.
+private func nearly(_ left: Double, _ right: Double) -> Bool {
+    abs(left - right) <= 1e-3 * max(abs(left), abs(right), 1)
+}
+
+/// Counts reports from the executor's threads, which never call a handler on two at once.
+private final class Reports: @unchecked Sendable {
+    var count = 0
+    var completed = 0
+}
+
 @Suite("Results")
 struct ResultTests {
 
     @Test func rowsStopAtTheCellsWritten() throws {
-        let index = try DenseIndex.initRam(
+        let index = try DenseIndex.initRAM(
             DenseOptions(dimensions: 2, metric: .euclidean, valuesPerKey: 3)
         )
         let arena = try Arena()
@@ -485,7 +489,7 @@ struct LifetimeTests {
     /// happens is the only visible shape of a leak.
     @Test func handleReleasesWithItsLastReference() throws {
         weak var observed: DenseIndex?
-        var index: DenseIndex? = try DenseIndex.initRam(DenseOptions(dimensions: 2))
+        var index: DenseIndex? = try DenseIndex.initRAM(DenseOptions(dimensions: 2))
         observed = index
         #expect(observed != nil)
         index = nil
@@ -496,7 +500,7 @@ struct LifetimeTests {
     /// the index's - so the snapshot outlives the caller's last mention of the index.
     @Test func cursorHoldsTheIndexItWalks() throws {
         weak var observed: DenseIndex?
-        var index: DenseIndex? = try DenseIndex.initRam(DenseOptions(dimensions: 2))
+        var index: DenseIndex? = try DenseIndex.initRAM(DenseOptions(dimensions: 2))
         try index?.reserve(1)
         observed = index
         var cursor: DenseCursor? = try #require(index).cursor()
@@ -512,15 +516,15 @@ struct LifetimeTests {
         let executor = try executor()
 
         let monolith = try index.on(executor).saveBuffer(arena: try Arena(on: executor, residency: .ram))
-        let restored = try monolith.withUnsafeBytes { (bytes) throws(USearchError) in
-            try DenseIndex.loadRamBuffer(bytes.bytes, config: DenseLoadRamBufferConfig(executor: executor))
+        let restored = try monolith.withUnsafeBytes { (raw) throws(USearch.Error) in
+            try DenseIndex.loadRAMBuffer(raw.bytes, config: DenseLoadRAMBufferConfig(executor: executor))
         }
         #expect(try restored.describe().size == 3)
         #expect(try restored.describe().metadata.dimensions == 2)
         #expect(try restored.count(key: 1) == 1)
 
-        let described = try monolith.withUnsafeBytes { (bytes) throws(USearchError) in
-            try DenseIndex.metadataReadBuffer(bytes.bytes)
+        let described = try monolith.withUnsafeBytes { (raw) throws(USearch.Error) in
+            try DenseIndex.metadataReadBuffer(raw.bytes)
         }
         #expect(described.dimensions == 2)
         #expect(described.metric == .euclidean)
@@ -542,7 +546,7 @@ struct LifetimeTests {
 
     /// A result holds its arena, so it reads fine after the index and the caller's arena are gone.
     @Test func resultOutlivesItsIndexAndArena() throws {
-        var index: DenseIndex? = try DenseIndex.initRam(DenseOptions(dimensions: 2))
+        var index: DenseIndex? = try DenseIndex.initRAM(DenseOptions(dimensions: 2))
         try index?.reserve(1)
         try index?.insert(keys: [1], vectors: try rows([Float](arrayLiteral: 3, 4), columns: 2))
         let exported = try #require(index).get(key: 1, as: Float.self, arena: try Arena())
@@ -571,20 +575,20 @@ struct LifetimeTests {
         try index.save(path: path)
 
         // An NVMe view resolves keys only through the key table it was opened with.
-        let drives = try Executor.forNvme(threads: 1)
-        let keyed = try DenseIndex.viewNvme(path, config: DenseViewNvmeConfig(executor: drives, keyTableLimit: Int.max))
+        let drives = try Executor.forNVME(threads: 1)
+        let keyed = try DenseIndex.viewNVME(path, config: DenseViewNVMEConfig(executor: drives, keyTableLimit: Int.max))
         #expect(try keyed.on(drives).count(key: 1) == 1)
-        let keyless = try DenseIndex.viewNvme(path, config: DenseViewNvmeConfig(executor: drives))
+        let keyless = try DenseIndex.viewNVME(path, config: DenseViewNVMEConfig(executor: drives))
         #expect(failureStatus(of: try keyless.on(drives).count(key: 1)) == .unsupported)
 
         // The engine declares views before it serves them, so only the refusal is checked there.
-        guard let viewed = try? DenseIndex.viewRam(path) else {
-            #expect(failureStatus(of: try DenseIndex.viewRam(path)) == .unsupported)
+        guard let viewed = try? DenseIndex.viewRAM(path) else {
+            #expect(failureStatus(of: try DenseIndex.viewRAM(path)) == .unsupported)
             return
         }
         #expect(try viewed.count(key: 1) == 1)
         #expect(try DenseIndex.metadataRead(path).dimensions == 2)
-        #expect(try DenseIndex.loadRam(path).describe().size == 3)
+        #expect(try DenseIndex.loadRAM(path).describe().size == 3)
         let vector = try rows([Float](arrayLiteral: 1, 0), columns: 2)
         #expect(failureStatus(of: try viewed.insert(keys: [4], vectors: vector)) == .readOnly)
     }
@@ -594,7 +598,7 @@ struct LifetimeTests {
     @Test func reshardGathersItsSources() throws {
         let index = try triangle()
         func shard(_ key: Key) throws -> DenseIndex {
-            let shard = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: .euclidean))
+            let shard = try DenseIndex.initRAM(DenseOptions(dimensions: 2, metric: .euclidean))
             try shard.reserve(1)
             try shard.insert(keys: [key], vectors: try rows([Float](arrayLiteral: 2, 2), columns: 2))
             return shard
@@ -685,7 +689,7 @@ struct DeferredTests {
     /// runs on the pool's thread 0.
     @Test func aHeldExecutorRefusesAtOnce() throws {
         let index = try triangle()
-        let executor = try Executor.forRam(threads: 2)
+        let executor = try Executor.forRAM(threads: 2)
         let gate = DispatchSemaphore(value: 0)
         let held = try index.deferred(executor).search(
             try rows([Float](arrayLiteral: 1, 0), columns: 2),
@@ -733,7 +737,7 @@ struct DeferredTests {
 
     /// The rows a deferred insertion reads stay alive with the call, whatever the caller drops.
     @Test func aDeferredCallKeepsItsInputs() throws {
-        let index = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: .euclidean))
+        let index = try DenseIndex.initRAM(DenseOptions(dimensions: 2, metric: .euclidean))
         let executor = try executor()
         try index.reserve(2)
         let call = try index.deferred(executor).insert(
@@ -790,6 +794,7 @@ struct LinearAlgebraTests {
         let reachability = try index.on(executor).health()
         #expect(reachability.audited == 3)
         #expect(reachability.reachable == 3)
+        #expect(reachability.components == 1 && reachability.unlinked == 0 && reachability.unreachedIslands == 0)
         #expect(try index.health() == reachability)
         #expect(report.reachability == reachability)
     }
@@ -823,7 +828,7 @@ struct LinearAlgebraTests {
     /// closing rounds live; a deferred call continues them, and the finish lands the whole plan.
     @Test func reshardPlansContinueUntilFinished() throws {
         let index = try triangle()
-        let source = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: .euclidean))
+        let source = try DenseIndex.initRAM(DenseOptions(dimensions: 2, metric: .euclidean))
         try source.reserve(1)
         try source.insert(keys: [4], vectors: try rows([Float](arrayLiteral: 2, 2), columns: 2))
         let executor = try executor()
@@ -847,7 +852,7 @@ struct LinearAlgebraTests {
     @Test func reshardCutsTheSourceIntoItsTargets() throws {
         let index = try triangle()
         let targets = try (0 ..< 2).map { _ in
-            let target = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: .euclidean))
+            let target = try DenseIndex.initRAM(DenseOptions(dimensions: 2, metric: .euclidean))
             try target.reserve(3)
             return target
         }
@@ -858,7 +863,7 @@ struct LinearAlgebraTests {
 
     /// A recut in place keeps every entry; a lone monolith has no manifest a loaded handle
     /// could replace.
-    @Test func reshardKeepsEveryEntryAndLoadNvmeWantsAManifest() throws {
+    @Test func reshardKeepsEveryEntryAndLoadNVMEWantsAManifest() throws {
         let index = try triangle()
         try index.on(try executor()).reshard(
             sources: [index],
@@ -871,9 +876,9 @@ struct LinearAlgebraTests {
             .appendingPathComponent("usearch-swift-\(UUID().uuidString).safegraphs").path
         defer { try? FileManager.default.removeItem(atPath: path) }
         try index.save(path: path)
-        let drives = try Executor.forNvme(threads: 1)
-        let loading = DenseViewNvmeConfig(executor: drives)
-        #expect(failureStatus(of: try DenseIndex.loadNvme(path, config: loading)) == .unsupported)
+        let drives = try Executor.forNVME(threads: 1)
+        let loading = DenseViewNVMEConfig(executor: drives)
+        #expect(failureStatus(of: try DenseIndex.loadNVME(path, config: loading)) == .unsupported)
     }
 
     /// A sample draws held keys placed in three dimensions, refusing shown keys it cannot place.

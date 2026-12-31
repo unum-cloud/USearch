@@ -7,7 +7,7 @@
  *
  *  Shapes cross as point tapes: every entry's points end to end, @c x, @c y and @c z interleaved,
  *  around one more offset than entries, counted in points. Each verb that passes or asks for points
- *  names their scalar, as in @c insert<float> and @c get<f16_t>. The receivers, plans and handlers
+ *  names their dtype, as in @c insert<float> and @c get<f16_t>. The receivers, plans and handlers
  *  are the dense ones: the index and @c on block and answer a @c status_t or an @c expected, while
  *  @c deferred submits and answers a @c deferred call. Each verb answers the statuses its C
  *  function lists in @c usearch/shapes_index.h.
@@ -15,7 +15,7 @@
  *  @code{.cpp}
  *  namespace us = unum::usearch;
  *  auto [index, index_status] = us::shapes_index_t::init_ram({
- *      .metric = usearch_shapes_metric_hausdorff_k, .quantization = usearch_scalar_f32_k});
+ *      .metric = usearch_shapes_metric_hausdorff_k, .quantization = usearch_dtype_f32_k});
  *  float const atoms[2][3] = {{0, 0, 0}, {1.1f, 0, 0}};
  *  std::uint64_t const offsets[] = {0, 2};
  *  us::status_t const inserted = index.on(executor).insert<float>(keys, {&atoms[0][0], offsets});
@@ -35,6 +35,15 @@
 
 namespace unum::usearch {
 
+/** Owns one cursor, opened by @c shapes_index_t::cursor_init. */
+using shapes_cursor_t = walk<usearch_shapes_cursor_t, usearch_shapes_cursor_free>;
+
+/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
+using shapes_refine_plan_t = plan<usearch_shapes_refine_plan_t, usearch_shapes_refine_plan_free>;
+
+/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
+using shapes_reshard_plan_t = plan<usearch_shapes_reshard_plan_t, usearch_shapes_reshard_plan_free>;
+
 /** The canonical spelling of a metric kind, as @c usearch_shapes_metric_name answers it. */
 inline char const* shapes_metric_name(usearch_shapes_metric_t metric) noexcept {
     return usearch_shapes_metric_name(metric);
@@ -44,15 +53,6 @@ inline char const* shapes_metric_name(usearch_shapes_metric_t metric) noexcept {
 inline expected<usearch_shapes_metric_t> shapes_metric_from_name(usearch_bytes_view_t name) noexcept {
     return metric_read_(usearch_shapes_metric_from_name, name);
 }
-
-/** Owns one cursor, opened by @c shapes_index_t::cursor_init. */
-using shapes_cursor_t = walk<usearch_shapes_cursor_t, usearch_shapes_cursor_free>;
-
-/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
-using shapes_refine_plan_t = plan<usearch_shapes_refine_plan_t, usearch_shapes_refine_plan_free>;
-
-/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
-using shapes_reshard_plan_t = plan<usearch_shapes_reshard_plan_t, usearch_shapes_reshard_plan_free>;
 
 /** The knobs of @c refine and the plan it opens or continues. */
 using shapes_refine_config_t = refine_config<shapes_refine_plan_t>;
@@ -66,7 +66,7 @@ inline constexpr std::size_t shapes_point_scalars = 3;
 /** The point tapes @c get wrote into its arena as @p element_type_, one entry per shape stored
  *  under the key, each in the pose it was inserted in. */
 template <an_element element_type_>
-using shapes_entries = tape_entries<element_type_, shapes_point_scalars>;
+using shapes_entries = tape<element_type_, shapes_point_scalars>;
 
 /** The knobs of @c search. */
 struct shapes_search_config_t {
@@ -302,15 +302,9 @@ class shapes_index {
             return answered_<deferrable<shapes_entries<element_type_>>>(accepted);
         return answered_<deferrable<shapes_entries<element_type_>>>(
             [&](usearch_outcome_t* outcome, outputs<shapes_entries<element_type_>>* written) noexcept {
-                usearch_shapes_get_t arguments {receiver_.handle(),
-                                                receiver_.executor(),
-                                                outcome,
-                                                completion_k,
-                                                key,
-                                                &written->value.view,
-                                                &written->value.written,
-                                                arena.handle(),
-                                                scalar_of<element_type_>};
+                usearch_shapes_get_t arguments {
+                    receiver_.handle(),   receiver_.executor(),    outcome,        completion_k,           key,
+                    &written->value.view, &written->value.written, arena.handle(), dtype_of<element_type_>};
                 usearch_shapes_get(&arguments);
             });
     }
@@ -377,11 +371,11 @@ class shapes_index {
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
-                usearch_shapes_cursor_next_t arguments {receiver_.handle(),
-                                                        receiver_.executor(),
+                usearch_shapes_cursor_next_t arguments {cursor.handle(),
                                                         outcome,
+                                                        receiver_.handle(),
+                                                        receiver_.executor(),
                                                         completion_k,
-                                                        cursor.handle(),
                                                         &written->value.keys,
                                                         links ? &written->value.links : nullptr,
                                                         &written->value.written,
@@ -483,7 +477,7 @@ class shapes_index {
     expected<shapes_cursor_t> cursor_init(std::span<usearch_key_t const> starts = {}) const noexcept
         requires a_handle_owner<receiver_type_>
     {
-        usearch_shapes_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
+        usearch_shapes_cursor_init_t arguments {nullptr, nullptr, handle(), nullptr, starts.size(), starts.data()};
         auto opened = opened_<shapes_cursor_t>(usearch_shapes_cursor_init, arguments,
                                                &usearch_shapes_cursor_init_t::cursor);
         opened.value.open_(handle());

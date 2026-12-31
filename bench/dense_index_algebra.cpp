@@ -15,7 +15,7 @@
  *  Flag                Default                      Meaning
  *  --base-vectors      required                     Base vectors, a RetriEval file or a glob of its parts
  *  --query-vectors     the first 1000 base vectors  Query vectors of the same dimensions
- *  --stored-dtype      the file's, else bf16        Stored scalar, cast on ingest
+ *  --stored-dtype      the file's, else bf16        Stored dtype, cast on ingest
  *  --connectivity      derived                      Graph degree
  *  --expansion-add     derived                      Insertion breadth
  *  --expansion-search  derived                      Breadth of the multiply walks
@@ -58,7 +58,7 @@ inline std::array<flag_t, 11> algebra_flags(algebra_settings_t& algebra) noexcep
     return {{
         {"--base-vectors", "path", "base vectors, a RetriEval file or a glob of its parts", &algebra.base_vectors},
         {"--query-vectors", "path", "query vectors; the first 1000 base vectors by default", &algebra.query_vectors},
-        {"--stored-dtype", "name", "stored scalar, cast on ingest; the file's, else bf16, by default",
+        {"--stored-dtype", "name", "stored dtype, cast on ingest; the file's, else bf16, by default",
          &algebra.stored_dtype_name},
         {"--connectivity", "degree", "graph degree; derived by default", &algebra.connectivity},
         {"--expansion-add", "breadth", "insertion breadth; derived by default", &algebra.expansion_add},
@@ -148,7 +148,7 @@ int bench_dense_index_algebra(int argc, char const* const* argv) {
     print(settings);
 
     auto [base, base_status] = mapped_rows_t::open(algebra.base_vectors);
-    if (failed(base_status) || base.scalar() == usearch_scalar_unknown_k)
+    if (failed(base_status) || base.dtype() == usearch_dtype_unknown_k)
         return fmt::println(stderr, "--base-vectors=\"{}\" maps no RetriEval vectors", algebra.base_vectors), 1;
     std::size_t const first_row = algebra.first_vector.value;
     if (first_row >= base.rows())
@@ -159,11 +159,11 @@ int bench_dense_index_algebra(int argc, char const* const* argv) {
     usearch_rows_view_t const vectors = base.view(first_row, rows);
     if (!vectors.data)
         return fmt::println(stderr, "--first-vector {} and --max-base-vectors {} span two parts", first_row, rows), 1;
-    usearch_scalar_t stored = base.scalar() == usearch_scalar_f32_k || base.scalar() == usearch_scalar_f64_k
-                                  ? usearch_scalar_bf16_k
-                                  : base.scalar();
+    usearch_dtype_t stored = base.dtype() == usearch_dtype_f32_k || base.dtype() == usearch_dtype_f64_k
+                                 ? usearch_dtype_bf16_k
+                                 : base.dtype();
     if (!algebra.stored_dtype_name.empty() &&
-        usearch_scalar_from_name(bytes_view(algebra.stored_dtype_name), &stored) != usearch_status_success_k)
+        usearch_dtype_from_name(bytes_view(algebra.stored_dtype_name), &stored) != usearch_status_success_k)
         return fmt::println(stderr, "--stored-dtype=\"{}\" names nothing", algebra.stored_dtype_name), 1;
 
     session_t session = open_session(settings, cpu_class_ceilings_k[settings.cpu_class_ceiling.selected]);

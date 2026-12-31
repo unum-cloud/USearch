@@ -480,8 +480,8 @@ inline bool admits(relation_t relation, f64_t radius_metres, f64_t slack_millise
  *  line: a seventh. */
 inline constexpr f64_t terrain_refraction_k = 1.0 / 7;
 
-/** Fills @p rows × @p columns heights from cell (@p first_row, @p first_column), NaN where the
- *  source has none. */
+/** Fills @p rows × @p columns heights from the cell at @p first_row and @p first_column on, NaN
+ *  where the source has none. */
 using terrain_callback_t = void (*)(std::size_t first_row, std::size_t first_column, std::size_t rows,
                                     std::size_t columns, f32_t* heights, std::size_t heights_stride, void* state);
 

@@ -13,7 +13,7 @@ import build from "node-gyp-build";
 import * as path from "path";
 import { existsSync } from "fs";
 import { getFileName, getRoot } from "bindings";
-import type { GpuDevice } from "./types";
+import type { GPUDevice } from "./types";
 
 /** The C `usearch_completion_t` a verb is submitted with: `0` blocks, `1` defers. */
 export type Completion = 0 | 1;
@@ -32,8 +32,8 @@ export interface CompiledArena {
   free(): void;
 }
 
-/** One run of rows as it crosses: the array, its rows, its columns, the bytes between rows, and its scalar code. */
-export type CompiledRows = [data: ArrayBufferView, rows: number, columns: number, stride: number, scalar: number];
+/** One run of rows as it crosses: its array, rows, columns, bytes between rows, and dtype code. */
+export type CompiledRows = [data: ArrayBufferView, rows: number, columns: number, stride: number, dtype: number];
 
 /** A call submitted deferred, owning its outcome until it is final. */
 export interface CompiledDeferred {
@@ -80,7 +80,7 @@ export interface CompiledRefineReport {
   reachability: CompiledReachability;
 }
 
-/** A plan's native storage, opaque to JavaScript and freed with the plan by the collector. */
+/** A plan's native storage, opaque to JavaScript, whose close leaves a shell to the collector. */
 export type CompiledPlan = object;
 
 /** Where a plan's last call stopped, the phase by its canonical name. */
@@ -226,9 +226,7 @@ export interface CompiledIndex {
       stats: CompiledStats | undefined,
     ]
   ): CompiledProducts | CompiledDeferred;
-  get(
-    ...arguments_: [...On, key: Uint8Array, scalar: number, arena: CompiledArena]
-  ): CompiledVectors | CompiledDeferred;
+  get(...arguments_: [...On, key: Uint8Array, dtype: number, arena: CompiledArena]): CompiledVectors | CompiledDeferred;
   multiply(
     ...arguments_: [
       ...On,
@@ -261,7 +259,7 @@ export interface CompiledIndex {
 
 /** The addon's index class, whose lifecycle verbs are the only way to a live handle. */
 export interface CompiledIndexConstructor {
-  initRam(
+  initRAM(
     dimensions: number,
     metric: string,
     quantization: number,
@@ -271,29 +269,29 @@ export interface CompiledIndexConstructor {
     cpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledIndex;
-  initVram(
+  initVRAM(
     dimensions: number,
     metric: string,
     quantization: number,
     connectivity: number | undefined,
     valuesPerKey: number | undefined,
-    devices: number[] | undefined,
+    devices: number[],
     gpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledIndex;
-  loadRam(path: string, ...load: CompiledLoad): CompiledIndex;
-  loadVram(path: string, ...load: CompiledLoad): CompiledIndex;
-  loadRamBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledIndex;
-  loadVramBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledIndex;
-  viewRam(path: string, cpuClassCeiling: string | undefined): CompiledIndex;
-  viewNvme(
+  loadRAM(path: string, ...load: CompiledLoad): CompiledIndex;
+  loadVRAM(path: string, ...load: CompiledLoad): CompiledIndex;
+  loadRAMBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledIndex;
+  loadVRAMBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledIndex;
+  viewRAM(path: string, cpuClassCeiling: string | undefined): CompiledIndex;
+  viewNVME(
     path: string,
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
     cpuClassCeiling: string | undefined,
     keyTableLimit: number | undefined,
   ): CompiledIndex;
-  loadNvme(
+  loadNVME(
     path: string,
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
@@ -321,6 +319,7 @@ export interface CompiledIndexConstructor {
   reshardPlanFinish(...arguments_: [...On, plan: CompiledPlan]): CompiledRefineReport | CompiledDeferred;
   plan(): CompiledPlan;
   planProgress(plan: CompiledPlan): CompiledPhaseProgress;
+  planClose(plan: CompiledPlan): void;
 }
 
 /** A ragged run of sequences or shapes a retrieval wrote, viewed inside its arena. */
@@ -330,8 +329,8 @@ export interface CompiledTape {
   entries: number;
 }
 
-/** One ragged batch as it crosses: its elements, their Apache Arrow offsets, its scalar code. */
-export type CompiledTapeRows = [data: ArrayBufferView, offsets: Uint32Array | BigUint64Array, scalar: number];
+/** One ragged batch as it crosses: its elements, their Apache Arrow offsets, its dtype code. */
+export type CompiledTapeRows = [data: ArrayBufferView, offsets: Uint32Array | BigUint64Array, dtype: number];
 
 /** The verbs every basic modality's handle shares, its inputs, outputs and lifecycle aside. */
 interface CompiledBasicIndex<Description, KeyStats> {
@@ -443,7 +442,7 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
   CompiledSequenceIndex,
   CompiledSequenceMetadata
 > {
-  initRam(
+  initRAM(
     metric: string,
     ...arguments_: [
       ...CompiledCosts,
@@ -455,28 +454,28 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
       shardCapacity: number | undefined,
     ]
   ): CompiledSequenceIndex;
-  initVram(
+  initVRAM(
     metric: string,
     ...arguments_: [
       ...CompiledCosts,
       connectivity: number | undefined,
       sketchBytes: number | undefined,
       valuesPerKey: number | undefined,
-      devices: number[] | undefined,
+      devices: number[],
       gpuClassCeiling: string | undefined,
       shardCapacity: number | undefined,
     ]
   ): CompiledSequenceIndex;
-  loadRam(...arguments_: [path: string, ...CompiledLoad, sketchBytes: number | undefined]): CompiledSequenceIndex;
-  loadVram(...arguments_: [path: string, ...CompiledLoad, sketchBytes: number | undefined]): CompiledSequenceIndex;
-  loadRamBuffer(
+  loadRAM(...arguments_: [path: string, ...CompiledLoad, sketchBytes: number | undefined]): CompiledSequenceIndex;
+  loadVRAM(...arguments_: [path: string, ...CompiledLoad, sketchBytes: number | undefined]): CompiledSequenceIndex;
+  loadRAMBuffer(
     ...arguments_: [buffer: ArrayBufferView, ...CompiledLoad, sketchBytes: number | undefined]
   ): CompiledSequenceIndex;
-  loadVramBuffer(
+  loadVRAMBuffer(
     ...arguments_: [buffer: ArrayBufferView, ...CompiledLoad, sketchBytes: number | undefined]
   ): CompiledSequenceIndex;
-  viewRam(path: string, cpuClassCeiling: string | undefined): CompiledSequenceIndex;
-  viewNvme(
+  viewRAM(path: string, cpuClassCeiling: string | undefined): CompiledSequenceIndex;
+  viewNVME(
     ...arguments_: [
       path: string,
       executor: CompiledExecutor | undefined,
@@ -543,7 +542,7 @@ export interface CompiledShapesIndex extends CompiledBasicIndex<CompiledShapesDe
       stats: CompiledStats | undefined,
     ]
   ): CompiledMatches | CompiledDeferred;
-  get(...arguments_: [...On, key: Uint8Array, scalar: number, arena: CompiledArena]): CompiledTape | CompiledDeferred;
+  get(...arguments_: [...On, key: Uint8Array, dtype: number, arena: CompiledArena]): CompiledTape | CompiledDeferred;
 }
 
 /** The shapes index class. */
@@ -551,7 +550,7 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
   CompiledShapesIndex,
   CompiledShapesMetadata
 > {
-  initRam(
+  initRAM(
     metric: string,
     quantization: number,
     points: number | undefined,
@@ -561,22 +560,22 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
     cpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledShapesIndex;
-  initVram(
+  initVRAM(
     metric: string,
     quantization: number,
     points: number | undefined,
     connectivity: number | undefined,
     valuesPerKey: number | undefined,
-    devices: number[] | undefined,
+    devices: number[],
     gpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledShapesIndex;
-  loadRam(path: string, ...load: CompiledLoad): CompiledShapesIndex;
-  loadVram(path: string, ...load: CompiledLoad): CompiledShapesIndex;
-  loadRamBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledShapesIndex;
-  loadVramBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledShapesIndex;
-  viewRam(path: string, cpuClassCeiling: string | undefined): CompiledShapesIndex;
-  viewNvme(
+  loadRAM(path: string, ...load: CompiledLoad): CompiledShapesIndex;
+  loadVRAM(path: string, ...load: CompiledLoad): CompiledShapesIndex;
+  loadRAMBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledShapesIndex;
+  loadVRAMBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledShapesIndex;
+  viewRAM(path: string, cpuClassCeiling: string | undefined): CompiledShapesIndex;
+  viewNVME(
     path: string,
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
@@ -648,26 +647,26 @@ export interface CompiledGeospatialIndexConstructor extends CompiledBasicIndexCo
   CompiledGeospatialIndex,
   CompiledGeospatialMetadata
 > {
-  initRam(
+  initRAM(
     connectivity: number | undefined,
     valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledGeospatialIndex;
-  initVram(
+  initVRAM(
     connectivity: number | undefined,
     valuesPerKey: number | undefined,
-    devices: number[] | undefined,
+    devices: number[],
     gpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledGeospatialIndex;
-  loadRam(path: string, ...load: CompiledLoad): CompiledGeospatialIndex;
-  loadVram(path: string, ...load: CompiledLoad): CompiledGeospatialIndex;
-  loadRamBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledGeospatialIndex;
-  loadVramBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledGeospatialIndex;
-  viewRam(path: string, cpuClassCeiling: string | undefined): CompiledGeospatialIndex;
-  viewNvme(
+  loadRAM(path: string, ...load: CompiledLoad): CompiledGeospatialIndex;
+  loadVRAM(path: string, ...load: CompiledLoad): CompiledGeospatialIndex;
+  loadRAMBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledGeospatialIndex;
+  loadVRAMBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledGeospatialIndex;
+  viewRAM(path: string, cpuClassCeiling: string | undefined): CompiledGeospatialIndex;
+  viewNVME(
     path: string,
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
@@ -684,11 +683,11 @@ export interface Compiled {
   CompiledGeospatialIndex: CompiledGeospatialIndexConstructor;
   Executor: unknown;
   Arena: new (executor?: CompiledExecutor, residency?: string) => CompiledArena;
-  scalars: Readonly<Record<string, number>>;
+  dtypes: Readonly<Record<string, number>>;
   version(): string;
   capabilitiesCompiled(): string;
   capabilitiesAvailable(): string;
-  gpuDevices(): GpuDevice[];
+  gpuDevices(): GPUDevice[];
   deviceFromName(name: string): number;
   denseDTypesCompiled(): bigint;
   shapesMetricsCompiled(): bigint;
@@ -706,7 +705,7 @@ function findBuildDirectory(directory: string): string {
     const sideways = path.join(directory, "..", "node_modules", "usearch");
     if (existsSync(sideways)) return findBuildDirectory(sideways);
   }
-  if (directory === "/") throw new Error("Could not find native build for usearch");
+  if (path.dirname(directory) === directory) throw new Error("Could not find native build for usearch");
   return findBuildDirectory(path.join(directory, ".."));
 }
 

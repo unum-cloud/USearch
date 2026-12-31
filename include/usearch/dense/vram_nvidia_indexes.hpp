@@ -187,7 +187,7 @@ struct vram_nvidia_indexes {
     /* Scalars and Views */
     using distance_t = typename index_t::distance_t;
     using scalar_t = typename index_t::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using vector_view_t = typename index_t::vector_view_t;
     using vectors_view_t = typename index_t::vectors_view_t;
 
@@ -205,7 +205,7 @@ struct vram_nvidia_indexes {
     static_assert(an_index_family<index_t>,
                   "The sharded engine reaches its shards only through the index family concept");
 
-    /** The stored scalar vocabulary, re-exported for dispatchers gating crossing rows. */
+    /** The stored dtype vocabulary, re-exported for dispatchers gating crossing rows. */
     inline static constexpr nk_dtype_t vector_dtype_k = vector_dtype_;
 
     /** The NVIDIA capabilities the kernels compiled under. */
@@ -238,6 +238,14 @@ struct vram_nvidia_indexes {
     ~vram_nvidia_indexes() noexcept {
         for (std::size_t shard = 0; shard != shards_.size(); ++shard)
             if (succeeded(fanout_t::enter(shards_, shard))) shards_[shard].index.reset();
+    }
+
+    /** Waits for the copies out of every shard's key staging, answering the first failure. */
+    status_t drain() noexcept {
+        status_t drained;
+        for (shard_t& shard : shards_)
+            if (status_t const ended = shard.index->drain(); succeeded(drained)) drained = ended;
+        return drained;
     }
 
     /** Exchanges two indexes whole, every shard's keys with it. */
@@ -432,7 +440,7 @@ struct vram_nvidia_indexes {
          *  - @c config_mismatch_k The @p keys are not one per row, the rows pass the batch or are
          *    not as wide as the index, a task overlaps rows already launched, or @ref status keeps
          *    it.
-         *  - @c unsupported_k The rows' scalar has no device cast into the stored one, or
+         *  - @c unsupported_k The rows' dtype has no device cast into the stored one, or
          *    @ref status keeps it.
          *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @ref status
          *    keeps it.
@@ -608,7 +616,7 @@ struct vram_nvidia_indexes {
                 if (shares_[shard].launched || failed(drained)) [[maybe_unused]]
                     status_t const kept =
                         owner_->shards_[batch_split_.open_shard_generation.first + shard].index->fail_(
-                            shares_[shard].launched ? failure : drained);
+                            failed(drained) ? drained : failure);
                 else
                     owner_->shards_[batch_split_.open_shard_generation.first + shard].index->unclaim_(
                         shares_[shard].rows);
@@ -740,7 +748,7 @@ struct vram_nvidia_indexes {
      *  reshard or save in flight refuses the call as @c contended_k.
      *
      *  @param[in] keys One caller identity per row; several rows may share one.
-     *  @param[in] new_rows The batch, one row per entry, in any scalar NumKong casts, imported on
+     *  @param[in] new_rows The batch, one row per entry, in any dtype NumKong casts, imported on
      *      each shard's device.
      *  @param[in] config The per-shard insertion configuration, applied uniformly.
      *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
@@ -755,7 +763,7 @@ struct vram_nvidia_indexes {
      *    batch or load in flight or its claim word closed.
      *  - @c overflow_k A shard's rows pass its ceiling or its reserved range, or @ref status keeps
      *    it.
-     *  - @c unsupported_k The rows' scalar has no device cast into the stored one, or @ref status
+     *  - @c unsupported_k The rows' dtype has no device cast into the stored one, or @ref status
      *    keeps it.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @ref status keeps
      *    it.
@@ -1399,7 +1407,7 @@ struct vram_nvidia_indexes {
      *  Takes the executor rather than one context: a context is pinned to the device its stream was
      *  opened on, so no single one can walk every shard.
      *
-     *  @param[in] query The query, in the shards' stored scalar type.
+     *  @param[in] query The query, in the shards' stored dtype.
      *  @param[in,out] keys Keys of the merged ranking; its length is the capacity. Resolved through
      *      the shards' key columns, so colliding ID spaces still merge into one ranking.
      *  @param[in,out] distances Distances of the same ranking, parallel to @p keys.
@@ -1454,7 +1462,7 @@ struct vram_nvidia_indexes {
      *  window, copies its matches into its own columns of one host staging, and the copied columns
      *  merge query by query through the key columns.
      *
-     *  @param[in] queries The batch, one query per row, in any scalar NumKong casts, imported on
+     *  @param[in] queries The batch, one query per row, in any dtype NumKong casts, imported on
      *      each shard's device.
      *  @param[out] matches Merged rankings, one query per row, as many matches as its width: the
      *      keys, their distances in any score type, and per-query merged hit counts.
@@ -1478,7 +1486,7 @@ struct vram_nvidia_indexes {
      *    are not as wide as the index.
      *  - @c unsupported_layout_k A row of @p matches is not contiguous, or query rows sit closer
      *    than one packed row apart.
-     *  - @c unsupported_k Non-empty @p hints, or the queries' scalar has no device cast into the
+     *  - @c unsupported_k Non-empty @p hints, or the queries' dtype has no device cast into the
      *    stored one.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped the
      *    read twice.
@@ -1621,7 +1629,7 @@ struct vram_nvidia_indexes {
      *    head rows sit closer than one packed row apart.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked, or the queries' or heads' scalar has no device cast
+     *  - @c unsupported_k A scan is asked, or the queries' or heads' dtype has no device cast
      *    into the stored one.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
@@ -1688,7 +1696,7 @@ struct vram_nvidia_indexes {
      *    no stream on some shard's device, the tape is not on the first shard's device, @p scored
      *    or the tape disagree with the rows, or the rows are not as wide as the index.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart.
-     *  - @c unsupported_k A scan is asked, or the rows' scalar has no device cast into the stored
+     *  - @c unsupported_k A scan is asked, or the rows' dtype has no device cast into the stored
      *    one.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
@@ -1697,7 +1705,7 @@ struct vram_nvidia_indexes {
     expected<search_result_t> multiply(rows_view_t left, products_tape<key_t, product_type_> products,
                                        std::span<std::size_t> scored, search_config_t config, executor_t& executor,
                                        [[maybe_unused]] traversals_t traversals) noexcept {
-        static_assert(std::is_same_v<product_type_, dot_result_t> || std::is_same_v<product_type_, f64_t>,
+        static_assert(std::is_same_v<product_type_, dot_output_t> || std::is_same_v<product_type_, f64_t>,
                       "Products move at the dot's own width or widen to f64");
         return shards_.read_retrying_once([&]() noexcept -> expected<search_result_t> {
             std::size_t const rows_count = left.rows, stride = products.stride;
@@ -1790,7 +1798,7 @@ struct vram_nvidia_indexes {
      *    @p scored or the tape disagree with the queries, the tape is not on the first shard's
      *    device, a query keeps more than the tape's stride, or the rows are not as wide as the
      *    index.
-     *  - @c unsupported_k Non-empty @p hints, or the rows' scalar has no device cast into the
+     *  - @c unsupported_k Non-empty @p hints, or the rows' dtype has no device cast into the
      *    stored one.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
@@ -2022,7 +2030,7 @@ struct vram_nvidia_indexes {
      *  - @c uninitialized_k The index has no shards, or @ref status keeps it.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c invalid_argument_k A part path does not parse.
      *  - @c overflow_k A device ends before a part does, or @ref status keeps it.
      *  - @c cancelled_k, @c unsupported_k or @c unsupported_layout_k The index keeps it, as @ref
@@ -2046,7 +2054,7 @@ struct vram_nvidia_indexes {
      *  - @c uninitialized_k The index has no shards, or @ref status keeps it.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c overflow_k The @p buffer is shorter than the checkpoint, or @ref status keeps it.
      *  - @c cancelled_k, @c unsupported_k or @c unsupported_layout_k The index keeps it, as @ref
      *    status says.
@@ -2148,8 +2156,8 @@ struct vram_nvidia_indexes {
      *  @param[in] path The monolith's path, or the manifest's.
      *  @param[in] config The alignment, synchronization contract and provenance.
      *  @param[in,out] executor The streams the shard writes ride.
-     *  @param[in] on_saved Fires per finished shard with its index; answering @c cancel_k stops
-     *      the remaining shards and reports @c cancelled_k.
+     *  @param[in] on_saved Fires per finished shard with how many finished, of how many; answering
+     *      @c cancel_k stops the remaining shards and reports @c cancelled_k.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p config asks for @c concurrent_k or does not validate, the
@@ -2159,7 +2167,7 @@ struct vram_nvidia_indexes {
      *  - @c uninitialized_k The index has no shards, or @ref status keeps it.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c invalid_argument_k A part path or the manifest path does not parse.
      *  - @c overflow_k A device ends before a part does, a part is shorter than its header, the
      *    manifest does not fit, or @ref status keeps it.
@@ -2187,7 +2195,7 @@ struct vram_nvidia_indexes {
      *  - @c uninitialized_k The index has no shards, or @ref status keeps it.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c overflow_k The @p buffer is shorter than the checkpoint, a part is shorter than its
      *    header, the manifest does not fit, or @ref status keeps it.
      *  - @c unsupported_k or @c unsupported_layout_k The index keeps it, as @ref status says.
@@ -2372,10 +2380,10 @@ struct vram_nvidia_indexes {
 
     /**
      *  @brief The batched @c get: up to @p wanted rows of every key of @p keys, and every key's
-     *      true total, gathered on the devices and cast into the rows' scalar there.
+     *      true total, gathered on the devices and cast into the rows' dtype there.
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
-     *  @param[out] vectors @b [keys·wanted,dimensions] in any scalar NumKong casts the stored one
+     *  @param[out] vectors @b [keys·wanted,dimensions] in any dtype NumKong casts the stored one
      *      into: row q · @p wanted + i is the i-th row of key q, and rows past a key's total are
      *      left unspecified; wider rows keep their tails.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted
@@ -2392,7 +2400,7 @@ struct vram_nvidia_indexes {
      *  - @c config_mismatch_k The @p entries are not as many as the @p keys, @p vectors hold other
      *    than @p keys · @p wanted rows or narrower ones, or @p executor drives no stream on some
      *    shard's device.
-     *  - @c unsupported_k NumKong has no device cast from the stored scalar into the rows'.
+     *  - @c unsupported_k NumKong has no device cast from the stored dtype into the rows'.
      *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds @p executor, or a destructive window overlapped the
      *    read twice.
@@ -2459,8 +2467,7 @@ struct vram_nvidia_indexes {
                 if (!shard) {
                     if (hosted_bytes) gathered = {outputs, rows_count, dimensions(), row_bytes, vectors.dtype};
                 }
-                // The first shard's staging may have grown on its stream, so later shards follow
-                // that stream before writing into it.
+                // Later shards write the first one's staging, behind what its stream was given.
                 else if (failed(fanout.follow_first(shard))) return status_code_t::device_k;
                 if (!count) return status_code_t::success_k;
                 vram_gathered_row_t* const list = advance_bytes<vram_gathered_row_t>(outputs, own_hosted_bytes);
@@ -2481,8 +2488,7 @@ struct vram_nvidia_indexes {
                     status = shards_[shard].index->launch_gather_vectors_(shard_list, staged, traversal);
                 for (std::size_t row = first; row != first + count && succeeded(status); ++row) {
                     std::size_t const output_row = listed[row].output_row;
-                    status = fanout_t::vendor_t::copy(api, gathered.row(output_row), staged.row(output_row), row_bytes,
-                                                      traversal.stream());
+                    status = fanout.copy_across(shard, gathered.row(output_row), staged.row(output_row), row_bytes);
                 }
                 return status;
             };
@@ -2914,7 +2920,7 @@ struct vram_nvidia_indexes {
             return round_up_to_multiple<std::size_t>(bytes, default_alignment_k);
         };
         std::size_t const ids_bytes = aligned(rows_count * wanted * sizeof(node_id_t));
-        std::size_t const products_bytes = aligned(rows_count * wanted * sizeof(dot_result_t));
+        std::size_t const products_bytes = aligned(rows_count * wanted * sizeof(dot_output_t));
         std::size_t const walked_bytes = ids_bytes + products_bytes + aligned(rows_count * sizeof(u32_t));
         std::size_t const counts_bytes = rows_count * sizeof(std::size_t),
                           keys_bytes = rows_count * wanted * sizeof(key_t);
@@ -2944,7 +2950,7 @@ struct vram_nvidia_indexes {
             if (!outputs) return status_code_t::out_of_memory_k;
             if (!shard) first_outputs = outputs;
             nk::matrix_span<node_id_t> const ids {reinterpret_cast<node_id_t*>(outputs), rows_count, wanted};
-            nk::matrix_span<dot_result_t> const products {advance_bytes<dot_result_t>(outputs, ids_bytes), rows_count,
+            nk::matrix_span<dot_output_t> const products {advance_bytes<dot_output_t>(outputs, ids_bytes), rows_count,
                                                           wanted};
             std::span<u32_t> const counts {advance_bytes<u32_t>(outputs, ids_bytes + products_bytes), rows_count};
             auto const [submitted, submitted_status] = shards_[shard].index->submit_multiply_(
@@ -2955,11 +2961,9 @@ struct vram_nvidia_indexes {
                                                                                          ranking_of(block), traversal);
                 failed(resolved) || !shard)
                 return resolved;
-            // The first shard's staging may have grown on its stream, so following that stream
-            // orders the copy after the growth.
+            // Behind everything the first shard's stream was given, whose staging this writes.
             if (failed(fanout.follow_first(shard))) return status_code_t::device_k;
-            return fanout_t::vendor_t::copy(traversal.api(), first_outputs + walked_bytes + shard * block_bytes, block,
-                                            block_bytes, traversal.stream());
+            return fanout.copy_across(shard, first_outputs + walked_bytes + shard * block_bytes, block, block_bytes);
         };
         // The first shard's stream waits on every other shard's event before this, so the
         // compaction reads every ranking.
@@ -3059,11 +3063,9 @@ struct vram_nvidia_indexes {
             if (!shard)
                 return fanout_t::vendor_t::copy(traversal.api(), block + shards * block_bytes, row_offsets.data(),
                                                 row_offsets.size_bytes(), traversal.stream());
-            // The first shard's staging may have grown on its stream, so following that stream
-            // orders the copy after the growth.
+            // Behind everything the first shard's stream was given, whose staging this writes.
             if (failed(fanout.follow_first(shard))) return status_code_t::device_k;
-            return fanout_t::vendor_t::copy(traversal.api(), first_outputs + walked_bytes + shard * block_bytes, block,
-                                            block_bytes, traversal.stream());
+            return fanout.copy_across(shard, first_outputs + walked_bytes + shard * block_bytes, block, block_bytes);
         };
         auto nominate = [&](traversal_context_t& first) noexcept {
             byte_t* const offsets_on_device = first_outputs + walked_bytes + shards * block_bytes;
@@ -3135,7 +3137,7 @@ struct vram_nvidia_indexes {
         // Rescoring: every shard's best dot per nominee and row over its own entries, gathered into
         // the first shard's staging, folded and selected there.
         std::size_t const nominee_offsets_bytes = aligned((queries_count + 1) * sizeof(std::size_t));
-        std::size_t const partials_bytes = aligned(nominees_count * longest * sizeof(dot_result_t));
+        std::size_t const partials_bytes = aligned(nominees_count * longest * sizeof(dot_output_t));
         std::size_t const keys_bytes = aligned(nominees_count * sizeof(key_t));
         // The most one shard carves: every shard's entries, and on the first every shard's
         // partials, the nominees' keys and scores, the scored counts and the word they sum into.
@@ -3176,14 +3178,13 @@ struct vram_nvidia_indexes {
                 {reinterpret_cast<u32_t const*>(outputs), row_offsets.size()},
                 {reinterpret_cast<std::size_t const*>(device_nominee_offsets), queries_count + 1},
                 {reinterpret_cast<vram_gathered_row_t const*>(device_entries), count},
-                nk::matrix_span<dot_result_t> {reinterpret_cast<dot_result_t*>(partials), nominees_count, longest},
+                nk::matrix_span<dot_output_t> {reinterpret_cast<dot_output_t*>(partials), nominees_count, longest},
                 traversal);
             if (failed(status) || !shard) return status;
             if (failed(fanout.follow_first(shard))) return status_code_t::device_k;
             byte_t* const first_partials = first_outputs + row_offsets_bytes + nominee_offsets_bytes +
                                            aligned(entries_ends[0] * sizeof(vram_gathered_row_t));
-            return fanout_t::vendor_t::copy(shard_api, first_partials + shard * partials_bytes, partials,
-                                            partials_bytes, stream);
+            return fanout.copy_across(shard, first_partials + shard * partials_bytes, partials, partials_bytes);
         };
         // The first shard's stream waits on every other shard's event before this, so the fold
         // reads every shard's maxima, and only the sum of the scored counts crosses back.
@@ -3206,7 +3207,7 @@ struct vram_nvidia_indexes {
             status_t status = status_code_t::success_k;
             if (nominees_count)
                 status = shards_[0].index->launch_maxsim_fold_(
-                    nk::matrix_span<dot_result_t> {reinterpret_cast<dot_result_t*>(partials), nominees_count, longest},
+                    nk::matrix_span<dot_output_t> {reinterpret_cast<dot_output_t*>(partials), nominees_count, longest},
                     partials_bytes, static_cast<u32_t>(shards), offsets_of_rows, offsets_of_nominees,
                     {scores, nominees_count}, first);
             vram_products_tape_t const nominated {offsets_of_nominees.data(), keys, nullptr};
@@ -3272,7 +3273,6 @@ struct vram_nvidia_indexes {
                                                             nk::matrix_span<score_type_> distances,
                                                             std::span<std::size_t> counts,
                                                             heads_types_ const&... heads) noexcept {
-        cuda_api_t const& api = shards_[0].index->api();
         std::size_t const queries_count = queries.rows, shards = fanout.shards();
         // Every caller counts as many matches as the keys are wide.
         u32_t const width = config.count;
@@ -3329,13 +3329,10 @@ struct vram_nvidia_indexes {
                 failed(resolved) || !shard)
                 return resolved;
             // On the shard's own stream, so the copy follows its resolution; unified addressing
-            // tells the two devices apart. The first shard's staging may have grown on its stream,
-            // so following that stream orders the copy after the growth without the host waiting.
-            return succeeded(fanout.follow_first(shard)) &&
-                           cuda_copy_async(api, first_outputs + walked_bytes + shard * block_bytes, block, block_bytes,
-                                           traversal.stream()) == cuda_success_k
-                       ? status_code_t::success_k
-                       : status_code_t::device_k;
+            // tells the two devices apart. Behind everything the first shard's stream was given,
+            // whose staging this writes, without the host waiting.
+            if (failed(fanout.follow_first(shard))) return status_code_t::device_k;
+            return fanout.copy_across(shard, first_outputs + walked_bytes + shard * block_bytes, block, block_bytes);
         };
         // The first shard's stream waits on every other shard's event before this, so the merge
         // reads every ranking, and only the counts' sum crosses back, 8 B into a pinned slot.

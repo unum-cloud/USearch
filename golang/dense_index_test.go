@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"path/filepath"
@@ -81,7 +82,7 @@ func keysFrom(first, count uint) []Key {
 // pool spawns the executor every fanned-out verb runs on; the engine derives none.
 func pool(t *testing.T) *Executor {
 	t.Helper()
-	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 2})
+	executor, err := ExecutorForRAM(&ExecutorForRAMConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -96,7 +97,7 @@ func pool(t *testing.T) *Executor {
 // newArena makes an arena for calls on executor and registers its release.
 func newArena(t *testing.T, executor *Executor) *Arena {
 	t.Helper()
-	arena, err := NewArena(executor, ResidencyRam)
+	arena, err := NewArena(executor, ResidencyRAM)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
@@ -112,7 +113,7 @@ func newArena(t *testing.T, executor *Executor) *Arena {
 // build's USEARCH_DENSE_DTYPES left out.
 func newIndex(t *testing.T, options DenseOptions, capacity uint) *DenseIndex {
 	t.Helper()
-	index, err := DenseInitRam(options, nil)
+	index, err := DenseInitRAM(options, nil)
 	if errors.Is(err, StatusUnsupported) {
 		t.Skipf("this build leaves %s out", options.Quantization)
 	}
@@ -293,18 +294,18 @@ func TestEnumeratorsSpellTheLibrarysNames(t *testing.T) {
 		{Status(4242), "unrecognized"},
 		{MoodParked, "parked"},
 		{MoodSpinning, "spinning"},
-		{ResidencyVram, "vram"},
+		{ResidencyVRAM, "vram"},
 		{TraversalScan, "scan"},
 		{PhaseRestitch, "restitch"},
 		{RefineStalled, "stalled"},
 		{LoadPathCuFile, "cufile"},
 		{ShapesMetricGromovWasserstein, "gromov-wasserstein"},
-		{ScalarBF16, "bf16"},
-		{ScalarU1x8, "u1x8"},
-		{ScalarI32, "i32"},
+		{DTypeBF16, "bf16"},
+		{DTypeU1x8, "u1x8"},
+		{DTypeI32, "i32"},
 		{DenseMetricInner, "inner"},
 		{DenseMetricJaccard, "jaccard"},
-		{NvmeClassLinuxUringPassthrough, "linux-uring-passthrough"},
+		{NVMEClassLinuxUringPassthrough, "linux-uring-passthrough"},
 	} {
 		if spelled := single.value.String(); spelled != single.spelling {
 			t.Errorf("spelled %q, wanted %q", spelled, single.spelling)
@@ -337,14 +338,14 @@ func TestEnumeratorsReadBackFromTheirNames(t *testing.T) {
 	t.Parallel()
 	for spelling, read := range map[string]func(string) (fmt.Stringer, error){
 		StatusReadOnly.String():         func(name string) (fmt.Stringer, error) { return StatusFromName(name) },
-		ScalarE4M3.String():             func(name string) (fmt.Stringer, error) { return ScalarFromName(name) },
+		DTypeE4M3.String():              func(name string) (fmt.Stringer, error) { return DTypeFromName(name) },
 		TraversalScan.String():          func(name string) (fmt.Stringer, error) { return TraversalFromName(name) },
 		MoodSpinning.String():           func(name string) (fmt.Stringer, error) { return MoodFromName(name) },
 		RefineConverged.String():        func(name string) (fmt.Stringer, error) { return RefineVerdictFromName(name) },
 		PhaseGather.String():            func(name string) (fmt.Stringer, error) { return PhaseFromName(name) },
 		CPUClassAppleM4.String():        func(name string) (fmt.Stringer, error) { return CPUClassFromName(name) },
 		GPUClassNVIDIAHopper.String():   func(name string) (fmt.Stringer, error) { return GPUClassFromName(name) },
-		NvmeClassWindowsIORing.String(): func(name string) (fmt.Stringer, error) { return NvmeClassFromName(name) },
+		NVMEClassWindowsIORing.String(): func(name string) (fmt.Stringer, error) { return NVMEClassFromName(name) },
 	} {
 		if value, err := read(spelling); err != nil || value.String() != spelling {
 			t.Errorf("%q reads back as %v: %v", spelling, value, err)
@@ -352,6 +353,9 @@ func TestEnumeratorsReadBackFromTheirNames(t *testing.T) {
 		if _, err := read(spelling + "-ish"); !errors.Is(err, StatusInvalidArgument) {
 			t.Errorf("%q-ish reads back with %v", spelling, err)
 		}
+	}
+	if vendor := GPUVendorNVIDIA.String(); vendor != "nvidia" {
+		t.Fatalf("the vendor reads %q", vendor)
 	}
 }
 
@@ -367,17 +371,17 @@ func TestMatrixViewsDeriveTheirShape(t *testing.T) {
 		rows       uint
 		dimensions uint
 		stride     uint
-		scalar     Scalar
+		dtype      DType
 	}{
-		{"f32", RowsOf(make([]float32, 6*4), 4), 6, 4, 16, ScalarF32},
-		{"f64", RowsOf(make([]float64, 6*4), 4), 6, 4, 32, ScalarF64},
-		{"i8", RowsOf(make([]int8, 6*4), 4), 6, 4, 4, ScalarI8},
-		{"bf16", RowsOf(make([]BFloat16, 6*4), 4), 6, 4, 8, ScalarBF16},
+		{"f32", RowsOf(make([]float32, 6*4), 4), 6, 4, 16, DTypeF32},
+		{"f64", RowsOf(make([]float64, 6*4), 4), 6, 4, 32, DTypeF64},
+		{"i8", RowsOf(make([]int8, 6*4), 4), 6, 4, 4, DTypeI8},
+		{"bf16", RowsOf(make([]BFloat16, 6*4), 4), 6, 4, 8, DTypeBF16},
 		// Sub-byte kinds count logical dimensions: sixteen bits are two bytes per row.
-		{"u1x8", RowsOf(make([]U1x8Scalar, 8), 16), 4, 16, 2, ScalarU1x8},
-		{"u4x2", RowsOf(make([]U4x2Scalar, 8), 4), 4, 4, 2, ScalarU4x2},
+		{"u1x8", RowsOf(make([]U1x8Scalar, 8), 16), 4, 16, 2, DTypeU1x8},
+		{"u4x2", RowsOf(make([]U4x2Scalar, 8), 4), 4, 4, 2, DTypeU4x2},
 		// A pitch wider than the row - the padded layout a mapped dataset arrives in.
-		{"padded", StridedRowsOf(make([]float32, 3*8), 3, 4, 8*4), 3, 4, 32, ScalarF32},
+		{"padded", StridedRowsOf(make([]float32, 3*8), 3, 4, 8*4), 3, 4, 32, DTypeF32},
 	}
 
 	for _, single := range cases {
@@ -392,8 +396,8 @@ func TestMatrixViewsDeriveTheirShape(t *testing.T) {
 			if single.matrix.Stride() != single.stride {
 				t.Errorf("reported a stride of %d, wanted %d", single.matrix.Stride(), single.stride)
 			}
-			if single.matrix.Scalar() != single.scalar {
-				t.Errorf("reported the %v kind, wanted %v", single.matrix.Scalar(), single.scalar)
+			if single.matrix.DType() != single.dtype {
+				t.Errorf("reported the %v kind, wanted %v", single.matrix.DType(), single.dtype)
 			}
 		})
 	}
@@ -438,17 +442,17 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 	index, keys, slab := populated(t, angularBF16(dimensions), 3)
 	arena, other := newArena(t, nil), newArena(t, nil)
 
-	first, err := index.Get(keys[0], ScalarF32, arena)
+	first, err := index.Get(keys[0], DTypeF32, arena)
 	if err != nil {
 		t.Fatalf("the first row must come back: %v", err)
 	}
-	if _, err := index.Get(keys[1], ScalarF32, other); err != nil {
+	if _, err := index.Get(keys[1], DTypeF32, other); err != nil {
 		t.Fatalf("another arena must serve: %v", err)
 	}
 	if values, err := DenseValues[float32](first); err != nil || !slices.Equal(values, slab[:dimensions]) {
 		t.Fatalf("a call on another arena disturbed the view: %v, %v", values, err)
 	}
-	second, err := index.Get(keys[2], ScalarF32, arena)
+	second, err := index.Get(keys[2], DTypeF32, arena)
 	if err != nil {
 		t.Fatalf("the rewound arena must serve: %v", err)
 	}
@@ -470,10 +474,10 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 		held <- err
 	}()
 	<-entered // the predicate runs only once the body has claimed the arena
-	if _, err := index.Get(keys[0], ScalarF32, arena); !errors.Is(err, StatusContended) {
+	if _, err := index.Get(keys[0], DTypeF32, arena); !errors.Is(err, StatusContended) {
 		t.Errorf("a call on a held arena reported %v", err)
 	}
-	refused, err := index.Deferred(pool(t)).Get(keys[0], ScalarF32, arena)
+	refused, err := index.Deferred(pool(t)).Get(keys[0], DTypeF32, arena)
 	if err == nil {
 		_, err = refused.Wait()
 	}
@@ -488,22 +492,22 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 	if err := arena.Close(); err != nil {
 		t.Fatalf("the arena must close: %v", err)
 	}
-	if _, err := index.Get(keys[0], ScalarF32, arena); !errors.Is(err, StatusUninitialized) {
+	if _, err := index.Get(keys[0], DTypeF32, arena); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a closed arena served with %v", err)
 	}
 	if _, err := DenseValues[float32](second); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a closed arena let a result read with %v", err)
 	}
-	if residency := arena.Residency(); residency != ResidencyRam {
+	if residency := arena.Residency(); residency != ResidencyRAM {
 		t.Errorf("a closed arena names the residency %v", residency)
 	}
-	if _, err := index.Get(keys[0], ScalarF32, nil); !errors.Is(err, StatusUninitialized) {
+	if _, err := index.Get(keys[0], DTypeF32, nil); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a nil arena served with %v", err)
 	}
 	if residency := (*Arena)(nil).Residency(); residency != 0 {
 		t.Errorf("a nil arena names the residency %v", residency)
 	}
-	if residency := other.Residency(); residency != ResidencyRam {
+	if residency := other.Residency(); residency != ResidencyRAM {
 		t.Errorf("a host arena names the residency %v", residency)
 	}
 }
@@ -532,7 +536,7 @@ func TestExportsRefuseOverwrittenResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the product must resolve: %v", err)
 	}
-	rows, err := index.Get(keys[0], ScalarF32, arena)
+	rows, err := index.Get(keys[0], DTypeF32, arena)
 	if err != nil {
 		t.Fatalf("the row must read: %v", err)
 	}
@@ -549,12 +553,13 @@ func TestExportsRefuseOverwrittenResults(t *testing.T) {
 	schema.Release()
 	arena.deviceType = readable
 
-	if _, err := index.Get(keys[1], ScalarF32, arena); err != nil {
+	if _, err := index.Get(keys[1], DTypeF32, arena); err != nil {
 		t.Fatalf("the exported arena must serve again: %v", err)
 	}
 	for name, err := range map[string]error{
+		"keys":    KeysViewToArrow(links.KeysView(), &schema, &array),
 		"rows":    RowsViewToArrow(rows, &schema, &array),
-		"tape":    TapeViewToArrow(TapeView{arena: rows.arena}, &schema, &array),
+		"tape":    TapeViewToArrow(Tape{arena: rows.arena}, &schema, &array),
 		"links":   KeysTapeViewToArrow(links, &schema, &array),
 		"matches": MatchesTapeViewToArrow(products, &schema, &array),
 	} {
@@ -575,12 +580,12 @@ func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
 		}
 	}
 
-	executor, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}})
+	executor, err := ExecutorForVRAM(&ExecutorForVRAMConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Skipf("no GPU device: %v", err)
 	}
 	defer executor.Close()
-	arena, err := NewArena(executor, ResidencyVram)
+	arena, err := NewArena(executor, ResidencyVRAM)
 	if err != nil {
 		t.Fatalf("the GPU arena must open: %v", err)
 	}
@@ -600,23 +605,23 @@ func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
 // device memory refusing to, and a host executor has only the one side.
 func TestGPUArenasLiveWhereTheirResidencySays(t *testing.T) {
 	t.Parallel()
-	if _, err := NewArena(nil, ResidencyVram); !errors.Is(err, StatusDevice) {
+	if _, err := NewArena(nil, ResidencyVRAM); !errors.Is(err, StatusDevice) {
 		t.Errorf("a VRAM arena without a GPU executor opened with %v", err)
 	}
-	executor, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}})
+	executor, err := ExecutorForVRAM(&ExecutorForVRAMConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Skipf("no GPU device: %v", err)
 	}
 	defer executor.Close()
-	if residency := executor.Residency(); residency != ResidencyVram {
+	if residency := executor.Residency(); residency != ResidencyVRAM {
 		t.Errorf("a GPU executor computes in %v", residency)
 	}
-	stranger, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}})
+	stranger, err := ExecutorForVRAM(&ExecutorForVRAMConfig{Devices: []int32{0}})
 	if err != nil {
 		t.Fatalf("a second executor must open: %v", err)
 	}
 	defer stranger.Close()
-	index, err := DenseInitVram(angularBF16(2), []int32{0})
+	index, err := DenseInitVRAM(angularBF16(2), []int32{0})
 	if err != nil {
 		t.Skipf("no VRAM index: %v", err)
 	}
@@ -625,7 +630,7 @@ func TestGPUArenasLiveWhereTheirResidencySays(t *testing.T) {
 	if err := index.On(executor).Insert(keys, rows, nil); err != nil {
 		t.Fatalf("the batch must insert: %v", err)
 	}
-	for _, residency := range []Residency{ResidencyRam, ResidencyVram} {
+	for _, residency := range []Residency{ResidencyRAM, ResidencyVRAM} {
 		arena, err := NewArena(executor, residency)
 		if err != nil {
 			t.Fatalf("the arena must open: %v", err)
@@ -658,7 +663,7 @@ func TestGPUArenasLiveWhereTheirResidencySays(t *testing.T) {
 
 func TestClosingTwiceIsHarmless(t *testing.T) {
 	t.Parallel()
-	index, err := DenseInitRam(angularBF16(16), nil)
+	index, err := DenseInitRAM(angularBF16(16), nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -668,7 +673,7 @@ func TestClosingTwiceIsHarmless(t *testing.T) {
 		t.Fatalf("the cursor must open: %v", err)
 	}
 	defer cursor.Close()
-	arena, err := NewArena(nil, ResidencyRam)
+	arena, err := NewArena(nil, ResidencyRAM)
 	if err != nil {
 		t.Fatalf("the arena must open: %v", err)
 	}
@@ -685,10 +690,22 @@ func TestClosingTwiceIsHarmless(t *testing.T) {
 	if _, err := cursor.NextKeys(1, arena); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a cursor made before the close pulled with %v", err)
 	}
+}
 
-	var absent *DenseIndex
-	if err := absent.Close(); err != nil {
-		t.Errorf("a nil handle closed with %v", err)
+// A deferred close reaches the nil a refused constructor or verb answers, and handles never opened.
+func TestClosingNothingDoesNothing(t *testing.T) {
+	t.Parallel()
+	for _, nothing := range []io.Closer{
+		(*Executor)(nil), (*Arena)(nil), (*Deferred[uint])(nil), (*DenseSearchStream)(nil),
+		(*DenseIndex)(nil), (*SequenceIndex)(nil), (*ShapesIndex)(nil), (*GeospatialIndex)(nil),
+		(*DenseCursor)(nil), (*SequenceCursor)(nil), (*ShapesCursor)(nil), (*GeospatialCursor)(nil),
+		new(Executor), new(Arena), new(Deferred[uint]), new(DenseSearchStream),
+		new(DenseIndex), new(SequenceIndex), new(ShapesIndex), new(GeospatialIndex),
+		new(DenseCursor), new(SequenceCursor), new(ShapesCursor), new(GeospatialCursor),
+	} {
+		if err := nothing.Close(); err != nil {
+			t.Errorf("closing a missing %T answers %v", nothing, err)
+		}
 	}
 }
 
@@ -700,31 +717,53 @@ func TestClosingTwiceIsHarmless(t *testing.T) {
 // both and never neither.
 func TestExecutorConstructorsTakeOnlyWhatTheirResidencyHas(t *testing.T) {
 	t.Parallel()
-	memory, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 2})
+	memory, err := ExecutorForRAM(&ExecutorForRAMConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the RAM executor must spawn: %v", err)
 	}
 	defer memory.Close()
 
-	devices, err := ExecutorForVram(nil)
+	devices, err := ExecutorForVRAM(nil)
 	if (devices == nil) == (err == nil) {
 		t.Errorf("the VRAM constructor answered with %v and %v", devices, err)
 	}
 	devices.Close()
 
-	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 2})
+	drives, err := ExecutorForNVME(&ExecutorForNVMEConfig{Threads: 2})
 	if (drives == nil) == (err == nil) {
 		t.Errorf("the NVMe constructor answered with %v and %v", drives, err)
 	}
 	drives.Close()
 
-	if _, err := ExecutorForVram(&ExecutorForVramConfig{Devices: []int32{0}, Streams: make([]unsafe.Pointer, 2)}); !errors.Is(err, StatusShapeMismatch) {
+	if _, err := ExecutorForVRAM(&ExecutorForVRAMConfig{Devices: []int32{0}, Streams: make([]unsafe.Pointer, 2)}); !errors.Is(err, StatusShapeMismatch) {
 		t.Errorf("a stream list of the wrong length reported %v", err)
 	}
 	// The stub has no NVMe residency, so it refuses before looking for the file.
-	if _, err := DenseViewNvme(filepath.Join(t.TempDir(), "absent.safegraphs"), nil); !errors.Is(err, StatusIO) &&
+	if _, err := DenseViewNVME(filepath.Join(t.TempDir(), "absent.safegraphs"), nil); !errors.Is(err, StatusIO) &&
 		!errors.Is(err, StatusUnsupported) {
 		t.Errorf("an NVMe view of an absent checkpoint reported %v", err)
+	}
+}
+
+// An index never lands on a GPU nobody named, whether it starts empty or from a checkpoint.
+func TestVRAMIndexesNameTheirGPUs(t *testing.T) {
+	t.Parallel()
+	index, _, _ := populated(t, angularBF16(4), 2)
+	monolith, err := index.SaveBuffer(newArena(t, nil), nil)
+	if err != nil {
+		t.Fatalf("the index must save: %v", err)
+	}
+	buffer, err := monolith.Bytes()
+	if err != nil {
+		t.Fatalf("the monolith must read: %v", err)
+	}
+	for name, construct := range map[string]func() (*DenseIndex, error){
+		"initialized": func() (*DenseIndex, error) { return DenseInitVRAM(angularBF16(4), nil) },
+		"loaded":      func() (*DenseIndex, error) { return DenseLoadVRAMBuffer(buffer, nil, nil) },
+	} {
+		if _, err := construct(); !errors.Is(err, StatusInvalidArgument) {
+			t.Errorf("an index %s without a GPU reported %v", name, err)
+		}
 	}
 }
 
@@ -733,7 +772,7 @@ func TestExecutorConstructorsTakeOnlyWhatTheirResidencyHas(t *testing.T) {
 func TestExecutorRefusesUseAfterClose(t *testing.T) {
 	t.Parallel()
 	index := newIndex(t, angularBF16(4), 4)
-	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 2})
+	executor, err := ExecutorForRAM(&ExecutorForRAMConfig{Threads: 2})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -747,10 +786,10 @@ func TestExecutorRefusesUseAfterClose(t *testing.T) {
 	if err := executor.Close(); err != nil {
 		t.Fatalf("the second release must be a no-op: %v", err)
 	}
-	if residency := executor.Residency(); residency != ResidencyRam {
+	if residency := executor.Residency(); residency != ResidencyRAM {
 		t.Errorf("a released executor computes in %v", residency)
 	}
-	if residency := (*Executor)(nil).Residency(); residency != ResidencyRam {
+	if residency := (*Executor)(nil).Residency(); residency != ResidencyRAM {
 		t.Errorf("a nil executor computes in %v", residency)
 	}
 	if err := executor.Drain(MoodParked); !errors.Is(err, StatusUninitialized) {
@@ -761,13 +800,13 @@ func TestExecutorRefusesUseAfterClose(t *testing.T) {
 	if err := index.On(executor).Insert(sequentialKeys(1), RowsOf(slab, 4), nil); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor inserted with %v", err)
 	}
-	if _, err := index.On(executor).Get(KeyFromUint64(1), ScalarF64, newArena(t, nil)); !errors.Is(err, StatusUninitialized) {
+	if _, err := index.On(executor).Get(KeyFromUint64(1), DTypeF64, newArena(t, nil)); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor exported with %v", err)
 	}
-	if _, err := DenseLoadRam("index.safegraphs", &DenseLoadRamConfig{Executor: executor}); !errors.Is(err, StatusUninitialized) {
+	if _, err := DenseLoadRAM("index.safegraphs", &DenseLoadRAMConfig{Executor: executor}); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor loaded with %v", err)
 	}
-	if _, err := NewArena(executor, ResidencyRam); !errors.Is(err, StatusUninitialized) {
+	if _, err := NewArena(executor, ResidencyRAM); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor made an arena with %v", err)
 	}
 	if err := index.Insert(sequentialKeys(1), RowsOf(slab, 4), nil); err != nil {
@@ -779,7 +818,7 @@ func TestExecutorRefusesUseAfterClose(t *testing.T) {
 
 // region: Ingest & Retrieval
 
-// The bytes that come back are what proves every stride, scalar kind, and base pointer right;
+// The bytes that come back are what proves every stride, dtype, and base pointer right;
 // a count alone would pass with all three wrong.
 func TestInsertsAndGetsVectorsIntact(t *testing.T) {
 	t.Parallel()
@@ -800,11 +839,11 @@ func TestInsertsAndGetsVectorsIntact(t *testing.T) {
 		t.Fatalf("an absent key reported %v: %v", held, err)
 	}
 	arena := newArena(t, nil)
-	vectors, err := index.On(pool(t)).Get(keys[1], ScalarF32, arena)
+	vectors, err := index.On(pool(t)).Get(keys[1], DTypeF32, arena)
 	if err != nil {
 		t.Fatalf("the rows must come back: %v", err)
 	}
-	if vectors.Rows() != 2 || vectors.Stride() != dimensions*4 || vectors.Columns() != dimensions || vectors.Scalar() != ScalarF32 {
+	if vectors.Rows() != 2 || vectors.Stride() != dimensions*4 || vectors.Columns() != dimensions || vectors.DType() != DTypeF32 {
 		t.Fatalf("the key exported %d rows of %d at a stride of %d", vectors.Rows(), vectors.Columns(), vectors.Stride())
 	}
 	restored, err := DenseValues[float32](vectors)
@@ -818,11 +857,11 @@ func TestInsertsAndGetsVectorsIntact(t *testing.T) {
 		}
 	}
 	if _, err := DenseValues[float64](vectors); !errors.Is(err, StatusInvalidArgument) {
-		t.Errorf("rows read as another scalar type reported %v", err)
+		t.Errorf("rows read as another dtype reported %v", err)
 	}
 
 	// Sub-byte kinds export at the stride the library reports, not one this side derives.
-	packed, err := index.Get(keys[0], ScalarU1x8, arena)
+	packed, err := index.Get(keys[0], DTypeU1x8, arena)
 	if err != nil || packed.Rows() != 1 || packed.Stride() != dimensions/8 {
 		t.Fatalf("a packed export spans %d rows at a stride of %d: %v", packed.Rows(), packed.Stride(), err)
 	}
@@ -830,7 +869,7 @@ func TestInsertsAndGetsVectorsIntact(t *testing.T) {
 		t.Fatalf("a packed export read %d values: %v", len(values), err)
 	}
 
-	absent, err := index.Get(KeyFromUint64(999), ScalarF32, arena)
+	absent, err := index.Get(KeyFromUint64(999), DTypeF32, arena)
 	if err != nil || absent.Rows() != 0 {
 		t.Fatalf("an absent key exported %d rows: %v", absent.Rows(), err)
 	}
@@ -874,7 +913,7 @@ func TestMultiplyLandsEveryRowsPairs(t *testing.T) {
 }
 
 // A cursor takes the row width from the index, so the rows it lands must be the ones inserted, in
-// the scalar kind the caller asked for.
+// the dtype the caller asked for.
 func TestCursorsWalkEveryEntryOnce(t *testing.T) {
 	t.Parallel()
 	const dimensions = 4
@@ -1231,14 +1270,14 @@ func TestEveryMetricAndQuantizationCrosses(t *testing.T) {
 	t.Parallel()
 	const dimensions = 64
 
-	scalars := []struct {
+	dtypes := []struct {
 		metric       DenseMetric
-		quantization Scalar
+		quantization DType
 	}{
-		{DenseMetricInner, ScalarBF16}, {DenseMetricEuclidean, ScalarBF16}, {DenseMetricAngular, ScalarF16},
-		{DenseMetricEuclidean, ScalarE5M2}, {DenseMetricAngular, ScalarE4M3}, {DenseMetricInner, ScalarI8}, {DenseMetricAngular, ScalarU8},
+		{DenseMetricInner, DTypeBF16}, {DenseMetricEuclidean, DTypeBF16}, {DenseMetricAngular, DTypeF16},
+		{DenseMetricEuclidean, DTypeE5M2}, {DenseMetricAngular, DTypeE4M3}, {DenseMetricInner, DTypeI8}, {DenseMetricAngular, DTypeU8},
 	}
-	for _, single := range scalars {
+	for _, single := range dtypes {
 		t.Run(single.metric.String()+"/"+single.quantization.String(), func(t *testing.T) {
 			options := angularBF16(dimensions)
 			options.Metric = single.metric
@@ -1255,7 +1294,7 @@ func TestEveryMetricAndQuantizationCrosses(t *testing.T) {
 		t.Run(metric.String()+"/u1x8", func(t *testing.T) {
 			options := angularBF16(dimensions)
 			options.Metric = metric
-			options.Quantization = ScalarU1x8
+			options.Quantization = DTypeU1x8
 			index := newIndex(t, options, 32)
 
 			const rows = 16
@@ -1581,19 +1620,19 @@ func TestReshardGathersCutsAndRecuts(t *testing.T) {
 }
 
 // A lone monolith has no manifest a loaded handle could replace.
-func TestLoadNvmeWantsAManifest(t *testing.T) {
+func TestLoadNVMEWantsAManifest(t *testing.T) {
 	t.Parallel()
 	index, _, _ := populated(t, angularBF16(8), 8)
 	path := filepath.Join(t.TempDir(), "monolith.safegraphs")
 	if err := index.Save(path, nil); err != nil {
 		t.Fatalf("the checkpoint must write: %v", err)
 	}
-	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 1})
+	drives, err := ExecutorForNVME(&ExecutorForNVMEConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}
 	defer drives.Close()
-	if _, err := DenseLoadNvme(path, &DenseLoadNvmeConfig{Executor: drives}); !errors.Is(err, StatusUnsupported) {
+	if _, err := DenseLoadNVME(path, &DenseLoadNVMEConfig{Executor: drives}); !errors.Is(err, StatusUnsupported) {
 		t.Errorf("a lone monolith loaded with %v", err)
 	}
 }
@@ -1640,7 +1679,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 	const dimensions = 16
 	options := angularBF16(dimensions)
 	options.Metric = DenseMetricEuclidean
-	options.Quantization = ScalarI8
+	options.Quantization = DTypeI8
 	options.Connectivity = 32
 	options.ValuesPerKey = 2
 
@@ -1671,18 +1710,18 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 		{"file",
 			func() (DenseMetadata, error) { return DenseMetadataRead(path, nil) },
 			func() (*DenseIndex, error) {
-				return DenseLoadRam(path, &DenseLoadRamConfig{Executor: pool(t), MemoryDomains: []int32{0}, ValuesPerKey: 2})
+				return DenseLoadRAM(path, &DenseLoadRAMConfig{Executor: pool(t), MemoryDomains: []int32{0}, ValuesPerKey: 2})
 			}},
 		{"buffer",
 			func() (DenseMetadata, error) {
 				return DenseMetadataReadBuffer(buffer, &DenseMetadataReadBufferConfig{Executor: pool(t)})
 			},
 			func() (*DenseIndex, error) {
-				return DenseLoadRamBuffer(buffer, &DenseLoadRamBufferConfig{Executor: pool(t), ValuesPerKey: 2})
+				return DenseLoadRAMBuffer(buffer, &DenseLoadRAMBufferConfig{Executor: pool(t), ValuesPerKey: 2})
 			}},
 		{"view",
 			func() (DenseMetadata, error) { return DenseMetadataRead(path, nil) },
-			func() (*DenseIndex, error) { return DenseViewRam(path) }},
+			func() (*DenseIndex, error) { return DenseViewRAM(path) }},
 	} {
 		t.Run(single.name, func(t *testing.T) {
 			metadata, err := single.metadata()
@@ -1692,7 +1731,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 			// The four fields a checkpoint froze, and no more: the placement and ValuesPerKey
 			// are the reader's to choose.
 			if metadata.Dimensions != dimensions || metadata.Metric != DenseMetricEuclidean ||
-				metadata.Quantization != ScalarI8 || metadata.Connectivity != 32 {
+				metadata.Quantization != DTypeI8 || metadata.Connectivity != 32 {
 				t.Errorf("the checkpoint describes %+v", metadata)
 			}
 
@@ -1715,12 +1754,12 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 	}
 
 	// An NVMe view resolves keys only through the key table it was opened with.
-	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 1})
+	drives, err := ExecutorForNVME(&ExecutorForNVMEConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}
 	defer drives.Close()
-	keyed, err := DenseViewNvme(path, &DenseViewNvmeConfig{Executor: drives, KeyTableLimit: math.MaxUint})
+	keyed, err := DenseViewNVME(path, &DenseViewNVMEConfig{Executor: drives, KeyTableLimit: math.MaxUint})
 	if err != nil {
 		t.Fatalf("the checkpoint must open on NVMe: %v", err)
 	}
@@ -1728,7 +1767,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 	if count, err := keyed.On(drives).Count(keys[5]); err != nil || count != 1 {
 		t.Errorf("a keyed NVMe view counted %d: %v", count, err)
 	}
-	keyless, err := DenseViewNvme(path, &DenseViewNvmeConfig{Executor: drives})
+	keyless, err := DenseViewNVME(path, &DenseViewNVMEConfig{Executor: drives})
 	if err != nil {
 		t.Fatalf("the checkpoint must open on NVMe: %v", err)
 	}
@@ -1737,7 +1776,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 		t.Errorf("a keyless NVMe view counted with %v", err)
 	}
 
-	viewed, err := DenseViewRam(path)
+	viewed, err := DenseViewRAM(path)
 	if errors.Is(err, StatusUnsupported) {
 		return
 	}
@@ -1807,7 +1846,7 @@ func TestDeferredViewsPointIntoTheCallersArenas(t *testing.T) {
 	getting, saving, counting, describing := pool(t), pool(t), pool(t), pool(t)
 	rows, bytes := newArena(t, getting), newArena(t, saving)
 
-	found, foundErr := index.Deferred(getting).Get(keys[2], ScalarF32, rows)
+	found, foundErr := index.Deferred(getting).Get(keys[2], DTypeF32, rows)
 	buffer, bufferErr := index.Deferred(saving).SaveBuffer(bytes, nil)
 	counted, countedErr := index.Deferred(counting).Count(keys[3])
 	described, describedErr := index.Deferred(describing).Describe()
@@ -1839,7 +1878,7 @@ func TestDeferredViewsPointIntoTheCallersArenas(t *testing.T) {
 	if description, err := described.Wait(); err != nil || description.Size != 4 {
 		t.Errorf("the description came back as %+v: %v", description, err)
 	}
-	if _, err := index.On(getting).Get(keys[0], ScalarF32, rows); err != nil {
+	if _, err := index.On(getting).Get(keys[0], DTypeF32, rows); err != nil {
 		t.Fatalf("the waited call's arena must serve the next one: %v", err)
 	}
 }
@@ -1893,8 +1932,8 @@ func TestClosedDeferredCallsStillLand(t *testing.T) {
 	if err := inserted.Close(); err != nil {
 		t.Fatalf("a closed call reported %v", err)
 	}
-	discarded, discardedErr := index.Deferred(discarding).Get(KeyFromUint64(1), ScalarF32, newArena(t, discarding))
-	kept, keptErr := index.Deferred(keeping).Get(KeyFromUint64(1), ScalarF32, newArena(t, keeping))
+	discarded, discardedErr := index.Deferred(discarding).Get(KeyFromUint64(1), DTypeF32, newArena(t, discarding))
+	kept, keptErr := index.Deferred(keeping).Get(KeyFromUint64(1), DTypeF32, newArena(t, keeping))
 	if err := errors.Join(discardedErr, keptErr); err != nil {
 		t.Fatalf("every call must submit: %v", err)
 	}
@@ -1927,7 +1966,7 @@ func TestDeferredRefusalsComeBackAtSubmission(t *testing.T) {
 	index := newIndex(t, angularBF16(dimensions), count)
 	slab := seededRows(count, dimensions)
 
-	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 1})
+	executor, err := ExecutorForRAM(&ExecutorForRAMConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -1973,7 +2012,7 @@ func TestAClosedArenaIsUninitializedOnAnyExecutor(t *testing.T) {
 
 // Two closers race two drains, which -race watches.
 func TestExecutorsCloseFromAnyGoroutine(t *testing.T) {
-	executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 1})
+	executor, err := ExecutorForRAM(&ExecutorForRAMConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
@@ -1997,14 +2036,14 @@ func TestBlockingCallsKeepTheirHandles(t *testing.T) {
 	var dropped atomic.Uint32
 	drop := func(dropped *atomic.Uint32) { dropped.Add(1) }
 	on := func() DenseIndexOn {
-		index, err := DenseInitRam(angularBF16(dimensions), nil)
+		index, err := DenseInitRAM(angularBF16(dimensions), nil)
 		if err != nil {
 			t.Fatalf("the index must initialize: %v", err)
 		}
 		if err := index.Insert(sequentialKeys(2), RowsOf(slab, dimensions), nil); err != nil {
 			t.Fatalf("the rows must insert: %v", err)
 		}
-		executor, err := ExecutorForRam(&ExecutorForRamConfig{Threads: 1})
+		executor, err := ExecutorForRAM(&ExecutorForRAMConfig{Threads: 1})
 		if err != nil {
 			t.Fatalf("the executor must spawn: %v", err)
 		}

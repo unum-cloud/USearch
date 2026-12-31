@@ -81,7 +81,7 @@ Everything beyond the C headers is off by default, so a parent project pays only
 | `USEARCH_BUILD_STUB`      | The brute-force stand-in of `src_stub/`                      |
 | `USEARCH_BUILD_PYTHON`    | The CPython extension, which `scikit-build-core` switches on |
 | `USEARCH_BUILD_NODE`      | The Node addon, which `cmake-js` switches on                 |
-| `USEARCH_BUILD_SWIFT`     | The XCFramework or artifact bundle SwiftPM links             |
+| `USEARCH_BUILD_SWIFT`     | The artifact bundle SwiftPM links                            |
 | `USEARCH_BUILD_WOLFRAM`   | The native library of the Wolfram Language package           |
 | `USEARCH_WITH_LINUX_SPDK` | The SPDK engine, found through `pkg-config` ¹                |
 | `USEARCH_WITH_JEMALLOC`   | JeMalloc in this project's own executables                   |

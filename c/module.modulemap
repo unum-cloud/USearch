@@ -1,6 +1,4 @@
-// Clang C module map for the USearch C interface. There is no umbrella header, so the
-// module lists the modality headers directly - importing it brings every modality and the
-// shared vocabulary they all include.
+// One module over the library's public headers, as the Swift artifact bundle ships it.
 module USearchC {
     header "usearch/types.h"
     header "usearch/arrow.h"

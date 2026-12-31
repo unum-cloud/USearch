@@ -28,7 +28,7 @@ func skipWithoutShapesMetric(t *testing.T, metric ShapesMetric) {
 }
 
 // randomShapes draws count shapes of 4 to 12 points in the unit cube.
-func randomShapes(count uint, seed int64) Tape {
+func randomShapes(count uint, seed int64) TapeView {
 	generator := rand.New(rand.NewSource(seed))
 	shapes := make([][]float32, count)
 	for position := range shapes {
@@ -60,7 +60,7 @@ func TestShapesSearchFindsTheInsertedEntry(t *testing.T) {
 	}
 	options := DefaultShapesOptions()
 	options.Metric = ShapesMetricHausdorff
-	index, err := ShapesInitRam(options, nil)
+	index, err := ShapesInitRAM(options, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestShapesSearchFindsTheInsertedEntry(t *testing.T) {
 	if stats, err := index.Count(KeyFromUint64(3)); err != nil || stats.Entries != 1 || stats.TotalPoints != 13 {
 		t.Errorf("the key counts %+v: %v", stats, err)
 	}
-	stored, err := index.Get(KeyFromUint64(2), ScalarF32, arena)
+	stored, err := index.Get(KeyFromUint64(2), DTypeF32, arena)
 	if err != nil || stored.Written() != 1 {
 		t.Fatalf("the key must get: %+v %v", stored, err)
 	}
@@ -122,7 +122,7 @@ func TestShapesMetricsReadBackFromTheirNames(t *testing.T) {
 func buildShapes(t *testing.T, executor *Executor, count, first uint, seed int64) *ShapesIndex {
 	t.Helper()
 	skipWithoutShapesMetric(t, DefaultShapesOptions().Metric)
-	index, err := ShapesInitRam(DefaultShapesOptions(), nil)
+	index, err := ShapesInitRAM(DefaultShapesOptions(), nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -149,10 +149,10 @@ func sizeShapes(t *testing.T, index *ShapesIndex) uint {
 	return description.Size
 }
 
-func TestShapesInitRamStartsEmpty(t *testing.T) {
+func TestShapesInitRAMStartsEmpty(t *testing.T) {
 	t.Parallel()
 	if ShapesMetricsCompiled()&(1<<DefaultShapesOptions().Metric) == 0 {
-		if _, err := ShapesInitRam(DefaultShapesOptions(), nil); !errors.Is(err, StatusUnsupported) {
+		if _, err := ShapesInitRAM(DefaultShapesOptions(), nil); !errors.Is(err, StatusUnsupported) {
 			t.Errorf("a left-out metric initializes with %v", err)
 		}
 		return
@@ -165,9 +165,9 @@ func TestShapesInitRamStartsEmpty(t *testing.T) {
 	}
 }
 
-func TestShapesInitVramSurfacesTheLibraryStatus(t *testing.T) {
+func TestShapesInitVRAMSurfacesTheLibraryStatus(t *testing.T) {
 	t.Parallel()
-	index, err := ShapesInitVram(DefaultShapesOptions(), nil)
+	index, err := ShapesInitVRAM(DefaultShapesOptions(), []int32{0})
 	if err != nil {
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Status == StatusSuccess || refusal.Status == StatusDeferred {
@@ -245,9 +245,9 @@ func TestShapesSavesAndLoads(t *testing.T) {
 		t.Errorf("the monolith's metadata must read: %v", err)
 	}
 	loaded := []func() (*ShapesIndex, error){
-		func() (*ShapesIndex, error) { return ShapesLoadRam(path, nil) },
-		func() (*ShapesIndex, error) { return ShapesLoadRamBuffer(buffer, nil) },
-		func() (*ShapesIndex, error) { return ShapesViewRam(path) },
+		func() (*ShapesIndex, error) { return ShapesLoadRAM(path, nil) },
+		func() (*ShapesIndex, error) { return ShapesLoadRAMBuffer(buffer, nil) },
+		func() (*ShapesIndex, error) { return ShapesViewRAM(path) },
 	}
 	for position, load := range loaded {
 		copied, err := load()

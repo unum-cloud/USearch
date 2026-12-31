@@ -34,7 +34,7 @@ const PredicateFunction = types.PredicateFunction;
 const ProgressCallback = types.ProgressCallback;
 const ProgressFunction = types.ProgressFunction;
 const RowsView = types.RowsView;
-const Scalar = types.Scalar;
+const DType = types.DType;
 const Status = types.Status;
 const Traversal = types.Traversal;
 const outputSlice = types.outputSlice;
@@ -58,7 +58,7 @@ extern fn usearch_refine_verdict_name(verdict: DenseRefineVerdict) [*:0]const u8
 extern fn usearch_refine_verdict_from_name(name: BytesView, verdict: *DenseRefineVerdict) Status;
 
 /// The dense metric kinds shipped out of the box, all derived from one inner-product kernel with
-/// pre-computed magnitudes. The bit-level pair reads its rows as `Scalar.u1x8` and refuses any
+/// pre-computed magnitudes. The bit-level pair reads its rows as `DType.u1x8` and refuses any
 /// other quantization; the first three refuse that one. Mirrors `usearch_dense_metric_t`.
 ///
 /// Non-exhaustive, so a kind a newer engine reports arrives intact rather than coerced.
@@ -89,7 +89,7 @@ pub const DenseMetric = enum(c_int) {
     }
 };
 
-/// The geometry and metric an empty index freezes - what `DenseIndex.initRam` and `initVram` read
+/// The geometry and metric an empty index freezes - what `DenseIndex.initRAM` and `initVRAM` read
 /// beside their placement. Binding-only.
 ///
 /// Stored vectors round up to whole steps of the distance kit the build picked, so the memory is
@@ -97,8 +97,8 @@ pub const DenseMetric = enum(c_int) {
 pub const DenseOptions = struct {
     /// The metric kind used for distance calculations between vectors.
     metric: DenseMetric = .angular,
-    /// The scalar type vectors are stored and quantized into.
-    quantization: Scalar = .bf16,
+    /// The dtype vectors are stored and quantized into.
+    quantization: DType = .bf16,
     /// Dimensions of the indexed vectors.
     dimensions: usize = 0,
     /// The optional connections-per-node bound; zero derives.
@@ -118,8 +118,8 @@ pub const DenseOptions = struct {
 pub const DenseMetadata = extern struct {
     /// The metric kind the checkpoint scores with.
     metric: DenseMetric = .unknown,
-    /// The scalar type its vectors are stored and quantized into.
-    quantization: Scalar = .unknown,
+    /// The dtype its vectors are stored and quantized into.
+    quantization: DType = .unknown,
     /// Scalars per stored vector.
     dimensions: usize = 0,
     /// Connections per node the graph was built with.
@@ -288,8 +288,8 @@ pub const DenseRefineReport = extern struct {
     reachability: DenseReachability = .{},
 };
 
-/// Optional settings of `DenseIndex.loadRam`.
-pub const DenseLoadRamConfig = struct {
+/// Optional settings of `DenseIndex.loadRAM`.
+pub const DenseLoadRAMConfig = struct {
     /// The executor the read fans out over; null reads on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
@@ -308,12 +308,10 @@ pub const DenseLoadRamConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `DenseIndex.loadVram`.
-pub const DenseLoadVramConfig = struct {
+/// Optional settings of `DenseIndex.loadVRAM`.
+pub const DenseLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place the parts on; empty takes device zero.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
@@ -328,8 +326,8 @@ pub const DenseLoadVramConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `DenseIndex.loadRamBuffer`.
-pub const DenseLoadRamBufferConfig = struct {
+/// Optional settings of `DenseIndex.loadRAMBuffer`.
+pub const DenseLoadRAMBufferConfig = struct {
     /// The executor the copy fans out over; null copies on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
@@ -340,7 +338,7 @@ pub const DenseLoadRamBufferConfig = struct {
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
     connectivity: usize = 0,
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -348,19 +346,17 @@ pub const DenseLoadRamBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `DenseIndex.loadVramBuffer`.
-pub const DenseLoadVramBufferConfig = struct {
+/// Optional settings of `DenseIndex.loadVRAMBuffer`.
+pub const DenseLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place shards on; the monolith lands whole on the first.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
     connectivity: usize = 0,
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -368,8 +364,8 @@ pub const DenseLoadVramBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `DenseIndex.viewNvme` and `DenseIndex.loadNvme`.
-pub const DenseViewNvmeConfig = struct {
+/// Optional settings of `DenseIndex.viewNVME` and `DenseIndex.loadNVME`.
+pub const DenseViewNVMEConfig = struct {
     /// The NVMe executor whose rings read the checkpoint's headers; null reads synchronously.
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
@@ -524,7 +520,7 @@ pub const DenseSaveConfig = struct {
 
 /// Optional settings of `DenseIndex.saveBuffer`.
 pub const DenseSaveBufferConfig = struct {
-    /// Called with bytes written; a stopped save leaves no bytes.
+    /// Called with shards written; a stopped save leaves no bytes.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -542,7 +538,7 @@ const usearch_dense_init_ram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     metric: DenseMetric,
-    quantization: Scalar,
+    quantization: DType,
     dimensions: usize,
     connectivity: usize,
     values_per_key: usize,
@@ -556,7 +552,7 @@ const usearch_dense_init_vram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     metric: DenseMetric,
-    quantization: Scalar,
+    quantization: DType,
     dimensions: usize,
     connectivity: usize,
     values_per_key: usize,
@@ -751,7 +747,7 @@ const usearch_dense_get_t = extern struct {
     vectors: *usearch_rows_view_t,
     written: ?*usize,
     arena: ?*anyopaque,
-    outputs_scalar: Scalar,
+    outputs_dtype: DType,
 };
 
 const usearch_dense_reshard_t = extern struct {
@@ -809,20 +805,20 @@ const usearch_dense_sample_t = extern struct {
 };
 
 const usearch_dense_cursor_init_t = extern struct {
+    cursor: *?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque = null,
-    outcome: *Outcome,
     starts_count: usize,
     starts: ?[*]const Key,
-    cursor: *?*anyopaque,
 };
 
 const usearch_dense_cursor_next_t = extern struct {
+    cursor: ?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque,
-    outcome: *Outcome,
     completion: Completion,
-    cursor: ?*anyopaque,
     keys: *usearch_keys_view_t,
     links: ?*usearch_keys_tape_view_t,
     written: *usize,
@@ -832,18 +828,18 @@ const usearch_dense_cursor_next_t = extern struct {
 
 const usearch_dense_search_stream_init_t = extern struct {
     stream: *?*anyopaque,
-    index: ?*anyopaque,
     outcome: *Outcome,
+    index: ?*anyopaque,
     query: usearch_rows_view_t,
     expansion_factor: usize,
 };
 
 const usearch_dense_search_stream_next_t = extern struct {
+    stream: ?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque,
-    outcome: *Outcome,
     completion: Completion,
-    stream: ?*anyopaque,
     matches: *usearch_matches_view_t,
     arena: ?*anyopaque,
     wanted: usize,
@@ -980,7 +976,7 @@ extern fn usearch_dense_maxsim(arguments: *usearch_dense_maxsim_t) void;
 /// ```zig
 /// const usearch = @import("usearch");
 ///
-/// var index = try usearch.DenseIndex.initRam(.{ .dimensions = 4, .metric = .angular, .quantization = .i8 }, &.{});
+/// var index = try usearch.DenseIndex.initRAM(.{ .dimensions = 4, .metric = .angular, .quantization = .i8 }, &.{});
 /// defer index.deinit();
 /// try index.reserve(1_000);
 ///
@@ -1031,7 +1027,7 @@ pub const DenseIndex = extern struct {
 
     /// Creates an empty, mutable index in host memory, one shard per memory domain; empty derives
     /// every node the process may allocate on. Calls `usearch_dense_init_ram`.
-    pub fn initRam(options: DenseOptions, memory_domains: []const i32) Error!DenseIndex {
+    pub fn initRAM(options: DenseOptions, memory_domains: []const i32) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_init_ram_t = .{
@@ -1049,9 +1045,10 @@ pub const DenseIndex = extern struct {
         return adopt(handle, outcome, null);
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device and never a replica;
-    /// empty takes device zero. Calls `usearch_dense_init_vram`.
-    pub fn initVram(options: DenseOptions, devices: []const i32) Error!DenseIndex {
+    /// Creates an empty, mutable index in device memory, one shard per device and never a replica,
+    /// on the GPUs at `devices`, their positions in what `gpuDevices` lists; naming none answers
+    /// `Error.InvalidArgument`. Calls `usearch_dense_init_vram`.
+    pub fn initVRAM(options: DenseOptions, devices: []const i32) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_init_vram_t = .{
@@ -1073,7 +1070,7 @@ pub const DenseIndex = extern struct {
     ///
     /// Point `path` at the `.safegraphs.json` manifest, never at one of the parts it enumerates.
     /// The geometry and metric come from the checkpoint's own headers. Calls `usearch_dense_load_ram`.
-    pub fn loadRam(path: []const u8, config: DenseLoadRamConfig) Error!DenseIndex {
+    pub fn loadRAM(path: []const u8, config: DenseLoadRAMConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_load_ram_t = .{
@@ -1092,9 +1089,10 @@ pub const DenseIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-    /// `loadRam`. Calls `usearch_dense_load_vram`.
-    pub fn loadVram(path: []const u8, config: DenseLoadVramConfig) Error!DenseIndex {
+    /// Copies a checkpoint into a new, mutable index in device memory, part `p` loading whole onto
+    /// device `p` modulo the count of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_dense_load_vram`.
+    pub fn loadVRAM(path: []const u8, devices: []const i32, config: DenseLoadVRAMConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_load_vram_t = .{
@@ -1103,7 +1101,7 @@ pub const DenseIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .path = .of(path),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
@@ -1113,9 +1111,9 @@ pub const DenseIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRam` does a
+    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRAM` does a
     /// path. Calls `usearch_dense_load_ram_buffer`.
-    pub fn loadRamBuffer(buffer: []const u8, config: DenseLoadRamBufferConfig) Error!DenseIndex {
+    pub fn loadRAMBuffer(buffer: []const u8, config: DenseLoadRAMBufferConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_load_ram_buffer_t = .{
@@ -1134,9 +1132,10 @@ pub const DenseIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a host or device buffer into a new index in device memory.
-    /// Calls `usearch_dense_load_vram_buffer`.
-    pub fn loadVramBuffer(buffer: []const u8, config: DenseLoadVramBufferConfig) Error!DenseIndex {
+    /// Copies a monolith from a host or device buffer into a new index in device memory, whole onto
+    /// the first of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_dense_load_vram_buffer`.
+    pub fn loadVRAMBuffer(buffer: []const u8, devices: []const i32, config: DenseLoadVRAMBufferConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_load_vram_buffer_t = .{
@@ -1145,7 +1144,7 @@ pub const DenseIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .buffer = .of(buffer),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
@@ -1158,7 +1157,7 @@ pub const DenseIndex = extern struct {
     /// Serves a checkpoint in place through a memory mapping, as a read-only index whose mutating
     /// verbs report `Error.ReadOnly`; the files must stay unmodified while it lives.
     /// Calls `usearch_dense_view_ram`.
-    pub fn viewRam(path: []const u8) Error!DenseIndex {
+    pub fn viewRAM(path: []const u8) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_view_ram_t = .{ .index = &handle, .outcome = &outcome, .path = .of(path) };
@@ -1168,7 +1167,7 @@ pub const DenseIndex = extern struct {
 
     /// Serves a checkpoint in place from NVMe drives, read-only and sized past RAM. Calls
     /// `usearch_dense_view_nvme`.
-    pub fn viewNvme(path: []const u8, config: DenseViewNvmeConfig) Error!DenseIndex {
+    pub fn viewNVME(path: []const u8, config: DenseViewNVMEConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_view_nvme_t = .{
@@ -1188,7 +1187,7 @@ pub const DenseIndex = extern struct {
     /// view answers, and `refine` rewrites its parts one at a time. A lone monolith has no
     /// manifest to replace and answers `Error.Unsupported`, as do `paths` naming any.
     /// Calls `usearch_dense_load_nvme`.
-    pub fn loadNvme(path: []const u8, config: DenseViewNvmeConfig) Error!DenseIndex {
+    pub fn loadNVME(path: []const u8, config: DenseViewNVMEConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_dense_load_nvme_t = .{
@@ -1288,7 +1287,7 @@ pub const DenseIndex = extern struct {
     ///
     /// The batch is all-or-nothing: every fallible step runs before the first entry identity is
     /// claimed, so a handler reports progress but cannot stop it. Overlaps safely with concurrent
-    /// searches on the same handle, and the input scalar type is independent of the stored
+    /// searches on the same handle, and the input dtype is independent of the stored
     /// quantization. Calls `usearch_dense_insert`.
     pub fn insert(self: DenseIndex, keys: []const Key, vectors: RowsView, config: DenseInsertConfig) Error!void {
         return self.here().insert(keys, vectors, config);
@@ -1519,7 +1518,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .vectors = &held.result.view,
                 .written = &held.result.rows,
                 .arena = arena.handle,
-                .outputs_scalar = comptime Scalar.of(Element),
+                .outputs_dtype = comptime DType.of(Element),
             };
             usearch_dense_get(&arguments);
             return self.end(held);
@@ -1680,7 +1679,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .completion = completion,
                 .shown_count = config.shown.len,
                 .shown = .of(config.shown),
-                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .scalar = .f32 },
+                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .dtype = .f32 },
                 .focus_count = config.focus.len,
                 .focus = .of(config.focus),
                 .keys = &held.result.keys_view,
@@ -1730,11 +1729,11 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
             const held = self.hold(&local, .{ .queries = 1 });
             held.result.write = .stamp(arena.handle);
             var arguments: usearch_dense_search_stream_next_t = .{
+                .stream = stream.handle,
+                .outcome = &held.outcome,
                 .index = self.index,
                 .executor = self.executor,
-                .outcome = &held.outcome,
                 .completion = completion,
-                .stream = stream.handle,
                 .matches = &held.result.view,
                 .arena = arena.handle,
                 .wanted = wanted,
@@ -1900,8 +1899,8 @@ pub fn DenseVectors(comptime Element: type) type {
 
         /// One row, `position` below `rows`.
         pub fn row(self: Self, position: usize) Error![]const Element {
-            try self.write.open();
-            defer self.write.close();
+            try self.write.hold();
+            defer self.write.release();
             std.debug.assert(position < self.rows);
             const base: [*]const u8 = @ptrCast(self.view.data.?);
             const first: [*]const Element = @ptrCast(@alignCast(base + position * self.view.stride));
@@ -1910,8 +1909,8 @@ pub fn DenseVectors(comptime Element: type) type {
 
         /// Every row, back to back.
         pub fn bytes(self: Self) Error![]const u8 {
-            try self.write.open();
-            defer self.write.close();
+            try self.write.hold();
+            defer self.write.release();
             return outputSlice(u8, @ptrCast(self.view.data), 0, self.rows * self.view.stride);
         }
     };
@@ -1924,8 +1923,8 @@ pub const Monolith = struct {
 
     /// The serialized bytes.
     pub fn bytes(self: Monolith) Error![]const u8 {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(u8, self.view.data, 0, self.view.length);
     }
 };
@@ -1947,8 +1946,8 @@ pub const DenseProducts = struct {
     /// The pairs of one left row in traversal order, or one query's keys largest first for a
     /// `maxsim`, `position` below `queries`.
     pub fn query(self: DenseProducts, position: usize) Error!QueryMatches {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         const tape = try self.offsets();
         const begin = tape[position];
         const length = tape[position + 1] - begin;
@@ -1957,22 +1956,22 @@ pub const DenseProducts = struct {
 
     /// The `queries + 1` offsets.
     pub fn offsets(self: DenseProducts) Error![]const usize {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(usize, self.view.offsets, 0, self.queries + 1);
     }
 
     /// Every pair's indexed key, end to end.
     pub fn keys(self: DenseProducts) Error![]const Key {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(Key, self.view.keys, 0, self.written);
     }
 
     /// Every pair's product, positionally paired with `keys`.
     pub fn scores(self: DenseProducts) Error![]const Distance {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(Distance, self.view.scores, 0, self.written);
     }
 };
@@ -1988,15 +1987,15 @@ pub const DenseCursorBatch = struct {
 
     /// The keys.
     pub fn keys(self: DenseCursorBatch) Error![]const Key {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(Key, self.keys_view.data, 0, self.written);
     }
 
     /// The keys one entry links to, `position` below `written`, of a pull that asked for links.
     pub fn links(self: DenseCursorBatch, position: usize) Error![]const Key {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         const offsets = self.links_view.offsets.?[0 .. self.written + 1];
         return outputSlice(Key, self.links_view.keys, offsets[position], offsets[position + 1] - offsets[position]);
     }
@@ -2016,15 +2015,15 @@ pub const DenseDraws = struct {
 
     /// The keys drawn.
     pub fn keys(self: DenseDraws) Error![]const Key {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(Key, self.keys_view.data, 0, self.written);
     }
 
     /// Which of its key's entries each draw is, in the order `get` writes them.
     pub fn entryOrdinals(self: DenseDraws) Error![]const usize {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(usize, self.entry_ordinals_view, 0, self.written);
     }
 
@@ -2035,8 +2034,8 @@ pub const DenseDraws = struct {
 
     /// Where each draw is placed, three `f32` apiece.
     pub fn coordinates(self: DenseDraws) Error![]const [3]f32 {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice([3]f32, @ptrCast(@alignCast(self.coordinates_view.data)), 0, self.written);
     }
 };
@@ -2099,8 +2098,8 @@ pub const DenseSearchStream = struct {
         var outcome: Outcome = .{};
         var arguments: usearch_dense_search_stream_init_t = .{
             .stream = &handle,
-            .index = index.handle,
             .outcome = &outcome,
+            .index = index.handle,
             .query = .of(query),
             .expansion_factor = config.expansion_factor,
         };
@@ -2119,8 +2118,8 @@ pub const DenseSearchStream = struct {
 };
 
 test "a second deinit does nothing, and the freed handle is refused" {
-    var executor: Executor = try .forRam(.{ .threads = 1 });
-    var index: DenseIndex = try .initRam(.{ .dimensions = 2 }, &.{});
+    var executor: Executor = try .forRAM(.{ .threads = 1 });
+    var index: DenseIndex = try .initRAM(.{ .dimensions = 2 }, &.{});
     var walk: DenseCursor = try .init(index, &.{});
     for (0..2) |_| walk.deinit();
     for (0..2) |_| index.deinit();
@@ -2132,10 +2131,10 @@ test "a slab reads as rows, and one vector as a single row" {
     const slab = [_]f32{ 1, 2, 3, 4, 5, 6 };
     const rows = try RowsView.of(f32, &slab, 3);
     // A packed slab spells its stride out, since the interface reads zero as "repeat the first row".
-    try std.testing.expectEqual(RowsView{ .data = &slab, .rows = 2, .columns = 3, .stride = 12, .scalar = .f32 }, rows);
+    try std.testing.expectEqual(RowsView{ .data = &slab, .rows = 2, .columns = 3, .stride = 12, .dtype = .f32 }, rows);
 
     const single = try RowsView.ofRow(f32, &slab);
-    try std.testing.expectEqual(RowsView{ .data = &slab, .rows = 1, .columns = 6, .stride = 24, .scalar = .f32 }, single);
+    try std.testing.expectEqual(RowsView{ .data = &slab, .rows = 1, .columns = 6, .stride = 24, .dtype = .f32 }, single);
 }
 
 test "a shape the lengths cannot support is refused rather than divided by" {
@@ -2225,9 +2224,9 @@ test { // analyze every declaration, the methods on each handle included
 
 test "a batch crosses the ABI and comes back as views over the arena it lands in" {
     const dimensions = 3;
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
-    var index = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
+    var index = try DenseIndex.initRAM(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
     defer index.deinit();
     try index.on(executor).reserve(3);
 
@@ -2303,11 +2302,11 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     try std.testing.expectEqual(types.Status.shape_mismatch, outcome.status);
 
     // A constructor's config passes one the same way.
-    try std.testing.expectError(Error.Io, DenseIndex.loadRam("absent.safegraphs", .{ .diagnostics = &outcome }));
+    try std.testing.expectError(Error.IO, DenseIndex.loadRAM("absent.safegraphs", .{ .diagnostics = &outcome }));
     try std.testing.expectEqual(types.Status.io, outcome.status);
 
     // A walk answers only the index it was opened on.
-    var other = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
+    var other = try DenseIndex.initRAM(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
     defer other.deinit();
 
     // A stream yields one query's matches nearest first, and refuses a run holding more; a
@@ -2340,7 +2339,7 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     // A monolith round-trips through memory, and its metadata reads without loading it.
     const monolith = try (try index.on(executor).saveBuffer(&arena, .{})).bytes();
     try std.testing.expectEqual(frozen, try DenseIndex.metadataReadBuffer(monolith, .{ .executor = executor }));
-    var copy = try DenseIndex.loadRamBuffer(monolith, .{ .executor = executor });
+    var copy = try DenseIndex.loadRAMBuffer(monolith, .{ .executor = executor });
     defer copy.deinit();
     try std.testing.expectEqual(@as(usize, 3), (try copy.describe()).size);
 
@@ -2352,24 +2351,24 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     const checkpoint = ".zig-cache/usearch-zig-nvme.safegraphs";
     try index.on(executor).save(checkpoint, .{});
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, checkpoint) catch {};
-    var drives = try Executor.forNvme(.{ .threads = 1 });
+    var drives = try Executor.forNVME(.{ .threads = 1 });
     defer drives.deinit();
-    var blocking = try Executor.forNvme(.{ .threads = 1, .nvme_class = .posix });
+    var blocking = try Executor.forNVME(.{ .threads = 1, .nvme_class = .posix });
     blocking.deinit();
-    try std.testing.expectError(Error.InvalidArgument, Executor.forNvme(.{ .cpu_class_ceiling = 11 }));
-    var keyed = try DenseIndex.viewNvme(checkpoint, .{ .executor = drives, .key_table_limit = std.math.maxInt(usize) });
+    try std.testing.expectError(Error.InvalidArgument, Executor.forNVME(.{ .cpu_class_ceiling = 11 }));
+    var keyed = try DenseIndex.viewNVME(checkpoint, .{ .executor = drives, .key_table_limit = std.math.maxInt(usize) });
     defer keyed.deinit();
     try std.testing.expectEqual(@as(usize, 1), try keyed.on(drives).count(keys[0]));
-    var keyless = try DenseIndex.viewNvme(checkpoint, .{ .executor = drives });
+    var keyless = try DenseIndex.viewNVME(checkpoint, .{ .executor = drives });
     defer keyless.deinit();
     try std.testing.expectError(Error.Unsupported, keyless.on(drives).count(keys[0]));
 
     // A lone monolith has no manifest a loaded handle could replace.
-    try std.testing.expectError(Error.Unsupported, DenseIndex.loadNvme(checkpoint, .{ .executor = drives }));
+    try std.testing.expectError(Error.Unsupported, DenseIndex.loadNVME(checkpoint, .{ .executor = drives }));
 
     // A cancel stops only the closing round, so every source has moved and ends empty and live;
     // the plan it leaves closes with the whole gather's report.
-    var shards = [_]DenseIndex{ try DenseIndex.loadRamBuffer(monolith, .{}), try DenseIndex.loadRamBuffer(monolith, .{}) };
+    var shards = [_]DenseIndex{ try DenseIndex.loadRAMBuffer(monolith, .{}), try DenseIndex.loadRAMBuffer(monolith, .{}) };
     defer for (&shards) |*shard| shard.deinit();
     const Stop = struct {
         fn afterFirst(_: void, completed: usize, _: usize) types.Continuation {
@@ -2399,7 +2398,7 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     try std.testing.expectEqual(@as(usize, 9), report.reachability.audited);
 
     // One source into several targets hands them every entry, leaving the source empty but live.
-    var receivers = [_]DenseIndex{ try DenseIndex.loadRamBuffer(monolith, .{}), try DenseIndex.loadRamBuffer(monolith, .{}) };
+    var receivers = [_]DenseIndex{ try DenseIndex.loadRAMBuffer(monolith, .{}), try DenseIndex.loadRAMBuffer(monolith, .{}) };
     defer for (&receivers) |*receiver| receiver.deinit();
     for (receivers) |receiver| try receiver.clear();
     _ = try copy.on(executor).reshard(&.{copy}, &receivers, .{ .seed = 7 });
@@ -2416,7 +2415,7 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
 
 test "a scan scores every entry, so every query finds itself first" {
     const dimensions = 4;
-    var index = try DenseIndex.initRam(.{ .dimensions = dimensions }, &.{});
+    var index = try DenseIndex.initRAM(.{ .dimensions = dimensions }, &.{});
     defer index.deinit();
     try index.reserve(4);
     const slab = [_]f32{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5, 0.5, 0.5, 0.5 };
@@ -2432,7 +2431,7 @@ test "a scan scores every entry, so every query finds itself first" {
     }
 
     // Sub-byte rows report their own stride, so no width arithmetic happens here.
-    const nibbles = try index.get(Scalar.U4x2, keys[3], &arena);
+    const nibbles = try index.get(DType.U4x2, keys[3], &arena);
     try std.testing.expectEqual(@as(usize, 2), nibbles.view.stride);
     try std.testing.expectEqual(@as(usize, dimensions), nibbles.view.columns);
     try std.testing.expectEqual(@as(usize, 2), (try nibbles.row(0)).len);
@@ -2440,9 +2439,9 @@ test "a scan scores every entry, so every query finds itself first" {
 
 test "a deferred call is the same verb, final once waited on" {
     const dimensions = 2;
-    var executor = try Executor.forRam(.{});
+    var executor = try Executor.forRAM(.{});
     defer executor.deinit();
-    var index = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
+    var index = try DenseIndex.initRAM(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
     defer index.deinit();
 
     // One call holds the executor at a time, so each is waited on before the next is submitted.
@@ -2472,7 +2471,7 @@ test "a deferred call is the same verb, final once waited on" {
     // Storage is the caller's, so a batch of calls is an array and a reused slot is resubmitted;
     // an executor runs one call at a time, so each call running at once takes its own.
     var counting: [2]Deferred(usize) = undefined;
-    var executors: [2]Executor = .{ try Executor.forRam(.{}), try Executor.forRam(.{}) };
+    var executors: [2]Executor = .{ try Executor.forRAM(.{}), try Executor.forRAM(.{}) };
     defer for (&executors) |*own| own.deinit();
     for (&counting, &executors, keys) |*slot, own, key| try index.deferred(own, slot).count(key);
     for (&counting) |*slot| try std.testing.expectEqual(@as(usize, 1), try slot.wait());
@@ -2503,9 +2502,9 @@ test "a deferred call is the same verb, final once waited on" {
 test "a running call holds its arena, so another call naming it is contended" {
     if (build_options.stub) return error.SkipZigTest;
     const dimensions = 2;
-    var executor = try Executor.forRam(.{});
+    var executor = try Executor.forRAM(.{});
     defer executor.deinit();
-    var index = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
+    var index = try DenseIndex.initRAM(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
     defer index.deinit();
     try index.reserve(4);
     const slab = [_]f32{ 1, 0, 0, 1 };
@@ -2555,7 +2554,7 @@ test "a running call holds its arena, so another call naming it is contended" {
 
 test "a product and a late interaction land ragged" {
     const dimensions = 2;
-    var index = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .inner }, &.{});
+    var index = try DenseIndex.initRAM(.{ .dimensions = dimensions, .metric = .inner }, &.{});
     defer index.deinit();
     try index.reserve(3);
     const slab = [_]f32{ 1, 0, 0, 1, 0.5, 0.75 };
@@ -2589,9 +2588,9 @@ test "a product and a late interaction land ragged" {
 
 test "a reporting batch counts what it published, and a stopped sweep answers the cancel" {
     const dimensions = 3;
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
-    var index = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
+    var index = try DenseIndex.initRAM(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
     defer index.deinit();
     try index.on(executor).reserve(6);
 

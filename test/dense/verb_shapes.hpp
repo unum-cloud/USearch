@@ -66,8 +66,8 @@ template <typename index_type_, typename context_type_ = typename index_type_::t
 concept a_dense_shard_multiplier =
     std::same_as<typename index_type_::search_config_t, search_config_t> &&
     requires(index_type_& index, typename index_type_::vector_view_t left_row, std::span<node_id_t> row_ids,
-             std::span<typename index_type_::dot_result_t> row_products, rows_view_t left,
-             nk::matrix_span<node_id_t> node_ids, nk::matrix_span<typename index_type_::dot_result_t> products,
+             std::span<typename index_type_::dot_output_t> row_products, rows_view_t left,
+             nk::matrix_span<node_id_t> node_ids, nk::matrix_span<typename index_type_::dot_output_t> products,
              std::span<u32_t> counts, search_config_t config, context_type_& context, runner_type_& runner,
              completion_t completion) {
         {

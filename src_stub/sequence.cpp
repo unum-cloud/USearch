@@ -62,11 +62,11 @@ namespace stub {
 
 #pragma region Storage
 
-/** The alphabet of a byte-level similarity matrix, one row and column per byte. */
-constexpr std::size_t alphabet_k = 256;
+using sequence_payload_t = std::vector<std::byte>;
+using sequence_entry_t = entry<sequence_payload_t>;
 
-/** Classes the similarities of an alphabet fold bytes into at most. */
-constexpr std::size_t classes_limit_k = 32;
+static_assert(std::is_nothrow_move_constructible_v<sequence_entry_t>,
+              "reallocation must move entries, never copy them");
 
 /** What a handle froze at construction, or adopted from a checkpoint: the metric, the costs it was
  *  given or its metric's own, and what they fold into. */
@@ -97,26 +97,15 @@ struct sequence_index_options_t {
     std::size_t classes = 0;
 };
 
-/** The windows a containment and an overlap compare, as the header says. */
-constexpr std::size_t containment_widths_k[] = {5, 8};
-constexpr std::size_t overlap_widths_k[] = {12, 19};
-
-using sequence_payload_t = std::vector<std::byte>;
-using sequence_entry_t = entry<sequence_payload_t>;
-
-static_assert(std::is_nothrow_move_constructible_v<sequence_entry_t>,
-              "reallocation must move entries, never copy them");
-
 using sequence_index_t = handle<sequence_payload_t, sequence_index_options_t>;
 
 using sequence_cursor_t = graph_cursor<sequence_index_t>;
 
-/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
- *  kind, costs and connectivity. */
-static bool same_kind(sequence_index_options_t const& index, sequence_index_options_t const& other) {
-    return index.metric == other.metric && index.connectivity == other.connectivity &&
-           index.similarities == other.similarities && index.gap == other.gap;
-}
+/** The alphabet of a byte-level similarity matrix, one row and column per byte. */
+constexpr std::size_t alphabet_k = 256;
+
+/** Classes the similarities of an alphabet fold bytes into at most. */
+constexpr std::size_t classes_limit_k = 32;
 
 /** Whether the kind is one the engine spells at all. */
 static bool known_metric(usearch_sequence_metric_t metric) {
@@ -188,9 +177,172 @@ static bool fold_costs(sequence_index_options_t& options, usearch_outcome_t* out
                       outcome);
 }
 
+/** Refuses sketch bytes off a multiple of four, and any for a DNA overlap, which has no sketch. */
+static bool reject_sketch_bytes(usearch_sequence_metric_t metric, std::size_t sketch_bytes,
+                                usearch_outcome_t* outcome) {
+    return reject_if(sketch_bytes % 4, usearch_status_config_mismatch_k, "Sketch bytes come in fours", outcome) ||
+           reject_if(sketch_bytes && metric == usearch_sequence_metric_dna_overlap_k, usearch_status_config_mismatch_k,
+                     "A DNA overlap keeps no sketch", outcome);
+}
+
+/** Refuses the costs no fold reads, so a binding pairing the wrong fields learns at once. */
+static bool reject_costs(usearch_sequence_metric_t metric, usearch_sequence_costs_t const* costs,
+                         usearch_outcome_t* outcome) {
+    if (!costs) return false;
+    if (reject_if(!costs->similarities, usearch_status_invalid_argument_k, "Costs need similarities", outcome))
+        return true;
+    return reject_if(metric == usearch_sequence_metric_utf8_containment_k, usearch_status_config_mismatch_k,
+                     "A containment takes no costs", outcome);
+}
+
 #pragma endregion Storage
 
+#pragma region Checkpoints
+
+/**
+ *  @brief What @c load needs before it can read an entry. The blob is this file's own memory
+ *      image rather than a format: no magic, no version, and nothing else reads it back.
+ *
+ *  Entries are ragged, so the payload is a run of key, length and bytes records rather than
+ *  fixed-width ones, and the prefix holds their summed extent to size the read.
+ */
+struct sequence_checkpoint_prefix_t {
+
+    /** The connections-per-node bound the handle was built with. */
+    std::size_t connectivity;
+
+    /** Bytes of the sketch the handle was built with. */
+    std::size_t sketch_bytes;
+
+    /** How many entries follow the prefix. */
+    std::size_t entries;
+
+    /** Bytes of entry payload that follow, keys and lengths included. */
+    std::size_t payload_bytes;
+
+    /** What entries are compared by. */
+    usearch_sequence_metric_t metric;
+
+    /** Classes the similarities fold bytes into; zero for a containment. */
+    std::size_t classes;
+
+    /** Whether a similarity matrix follows. */
+    bool costed;
+
+    /** Cost of one unaligned symbol. */
+    util::i8_t gap;
+};
+
+/** The per-entry overhead of the blob: the key, then the byte length that follows it. */
+constexpr std::size_t record_overhead_k = sizeof(usearch_key_t) + sizeof(std::size_t);
+
+/** Reads the prefix and checks the blob is long enough for what it claims. */
+static bool parse_prefix(sequence_checkpoint_prefix_t& prefix, util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    if (reject_if(blob.size() < sizeof(sequence_checkpoint_prefix_t), usearch_status_malformed_k,
+                  "The checkpoint ends early", outcome))
+        return false;
+    prefix = read_pod<sequence_checkpoint_prefix_t>(blob);
+    std::size_t const table = prefix.costed ? alphabet_k * alphabet_k : 0;
+    return fits_blob(blob, sizeof(sequence_checkpoint_prefix_t) + table, prefix.payload_bytes, 1, outcome);
+}
+
+/** Adopts a checkpoint's configuration, answering whether its metric is one we know. The bound
+ *  on entries per key is the loader's to choose, since no checkpoint records it. */
+static bool adopt(sequence_index_options_t& options, sequence_checkpoint_prefix_t const& prefix) {
+    if (!known_metric(prefix.metric)) return false;
+    options.metric = prefix.metric;
+    options.connectivity = prefix.connectivity;
+    options.sketch_bytes = prefix.sketch_bytes;
+    return true;
+}
+
+/** Fills a fresh @p index from a checkpoint, which no other thread can see yet. */
+static bool read_from(sequence_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    sequence_checkpoint_prefix_t prefix {};
+    if (!parse_prefix(prefix, blob, outcome) || reject_sequence_metric(prefix.metric, outcome)) return false;
+    std::size_t const entries = prefix.entries;
+    index.reset();
+    if (!index.accommodate(entries)) {
+        propagate_error(usearch_status_out_of_memory_k, outcome, "The checkpoint's entries could not be allocated");
+        return false;
+    }
+    if (!adopt(index.options, prefix)) {
+        propagate_error(usearch_status_unknown_kind_k, outcome, "The checkpoint names a metric this build lacks");
+        return false;
+    }
+    index.options.gap = prefix.gap;
+
+    util::bytes_view_t cursor = blob.subspan(sizeof(sequence_checkpoint_prefix_t));
+    index.options.similarities.clear();
+    if (prefix.costed) {
+        index.options.similarities.resize(alphabet_k * alphabet_k);
+        [[maybe_unused]] util::status_t const copied = util::copy_bytes(
+            util::bytes_of(index.options.similarities.data(), index.options.similarities.size()),
+            cursor.first(index.options.similarities.size()));
+        cursor = cursor.subspan(index.options.similarities.size());
+    }
+    if (!fold_costs(index.options, outcome)) return index.reset(), false;
+
+    sequence_payload_t payload;
+    for (std::size_t position = 0; position != entries; ++position) {
+        if (cursor.size() < record_overhead_k) {
+            index.reset();
+            propagate_error(usearch_status_malformed_k, outcome, "The checkpoint ends inside an entry");
+            return false;
+        }
+        usearch_key_t key;
+        std::size_t length = 0;
+        key = read_pod<usearch_key_t>(cursor);
+        cursor = cursor.subspan(sizeof(usearch_key_t));
+        length = read_pod<std::size_t>(cursor);
+        cursor = cursor.subspan(sizeof(length));
+        if (cursor.size() < length) {
+            index.reset();
+            propagate_error(usearch_status_malformed_k, outcome, "The checkpoint ends inside an entry");
+            return false;
+        }
+        payload.assign(cursor.begin(), cursor.begin() + static_cast<std::ptrdiff_t>(length));
+        cursor = cursor.subspan(length);
+        index.append(key, payload);
+    }
+    return true;
+}
+
+/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
+template <typename index_type_>
+static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    index_type_* const index = new (std::nothrow) index_type_();
+    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
+    if (read_from(*index, blob, outcome)) return index;
+    delete index;
+    return nullptr;
+}
+
+/** Refuses the metric the checkpoint in @p blob froze, once its prefix parses, as a load would. */
+static bool reject_checkpoint_metric(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    sequence_checkpoint_prefix_t prefix {};
+    return !parse_prefix(prefix, blob, outcome) || reject_sequence_metric(prefix.metric, outcome);
+}
+
+#pragma endregion Checkpoints
+
 #pragma region Scoring
+
+/** Refuses a tape of anything but bytes, the one element a sequence is made of. */
+static bool reject_bytes(usearch_tape_view_t tape, usearch_outcome_t* outcome) {
+    return reject_if(tape.dtype != usearch_dtype_u8_k, usearch_status_unknown_kind_k, "A sequence tape holds u8",
+                     outcome);
+}
+
+/** Entry @p entry of a tape, as the bytes its offsets bound. */
+static util::bytes_view_t viewed(usearch_tape_view_t tape, std::size_t entry) {
+    std::size_t const begin = offset_at(tape, entry), end = offset_at(tape, entry + 1);
+    return util::bytes_of(static_cast<std::uint8_t const*>(tape.data) + begin, end - begin);
+}
+
+/** The windows a containment and an overlap compare, as the header says. */
+constexpr std::size_t containment_widths_k[] = {5, 8};
+constexpr std::size_t overlap_widths_k[] = {12, 19};
 
 /** Global alignment with a linear gap under costs: the least cost turning @p first into @p second,
  *  a mismatch costing the mean of the two symbols' self-similarities less their shared similarity
@@ -401,37 +553,6 @@ static double distance(sequence_index_t const& index, util::bytes_view_t query, 
     return util::min_of(forward, image_distance(parameters, scratch.complement, stored, scratch));
 }
 
-/** Refuses a tape of anything but bytes, the one element a sequence is made of. */
-static bool reject_bytes(usearch_tape_view_t tape, usearch_outcome_t* outcome) {
-    return reject_if(tape.scalar != usearch_scalar_u8_k, usearch_status_unknown_kind_k, "A sequence tape holds u8",
-                     outcome);
-}
-
-/** Entry @p entry of a tape, as the bytes its offsets bound. */
-static util::bytes_view_t viewed(usearch_tape_view_t tape, std::size_t entry) {
-    std::size_t const begin = offset_at(tape, entry), end = offset_at(tape, entry + 1);
-    return util::bytes_of(static_cast<std::uint8_t const*>(tape.data) + begin, end - begin);
-}
-
-/** The output twin of @c viewed: writes the entries at @p entries into @p arena as one tape,
- *  writing @p tape only once every byte is read, and false once @p outcome records why not. */
-static bool copy_entries(sequence_index_t const& index, std::span<std::size_t const> entries,
-                         usearch_arena_handle_t& arena, usearch_tape_view_t& tape, usearch_outcome_t* outcome) {
-    std::size_t total_bytes = 0;
-    for (std::size_t entry : entries) total_bytes += index.entries[entry].payload.size();
-    std::size_t* const offsets = carve<std::size_t>(arena, entries.size() + 1, outcome);
-    std::byte* const bytes = offsets ? carve<std::byte>(arena, total_bytes, outcome) : nullptr;
-    if (!bytes) return false;
-    offsets[0] = 0;
-    for (std::size_t found = 0; found != entries.size(); ++found) {
-        sequence_payload_t const& payload = index.entries[entries[found]].payload;
-        std::copy(payload.begin(), payload.end(), bytes + offsets[found]);
-        offsets[found + 1] = offsets[found] + payload.size();
-    }
-    write_output_tape(bytes, offsets, usearch_scalar_u8_k, tape);
-    return true;
-}
-
 /**
  *  @brief The body of a search, filtered when @p predicate is set.
  *  @return Queries answered, short of @p count exactly when the handler cancelled.
@@ -463,44 +584,33 @@ static std::size_t search_tape(sequence_index_t& index, usearch_tape_view_t quer
 
 #pragma endregion Scoring
 
+/** The output twin of @c viewed: writes the entries at @p entries into @p arena as one tape,
+ *  writing @p tape only once every byte is read, and false once @p outcome records why not. */
+static bool copy_entries(sequence_index_t const& index, std::span<std::size_t const> entries,
+                         usearch_arena_handle_t& arena, usearch_tape_view_t& tape, usearch_outcome_t* outcome) {
+    std::size_t total_bytes = 0;
+    for (std::size_t entry : entries) total_bytes += index.entries[entry].payload.size();
+    std::size_t* const offsets = carve<std::size_t>(arena, entries.size() + 1, outcome);
+    std::byte* const bytes = offsets ? carve<std::byte>(arena, total_bytes, outcome) : nullptr;
+    if (!bytes) return false;
+    offsets[0] = 0;
+    for (std::size_t found = 0; found != entries.size(); ++found) {
+        sequence_payload_t const& payload = index.entries[entries[found]].payload;
+        std::copy(payload.begin(), payload.end(), bytes + offsets[found]);
+        offsets[found + 1] = offsets[found] + payload.size();
+    }
+    write_output_tape(bytes, offsets, usearch_dtype_u8_k, tape);
+    return true;
+}
+
+/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
+ *  kind, costs and connectivity. */
+static bool same_kind(sequence_index_options_t const& index, sequence_index_options_t const& other) {
+    return index.metric == other.metric && index.connectivity == other.connectivity &&
+           index.similarities == other.similarities && index.gap == other.gap;
+}
+
 #pragma region Serialization
-
-/**
- *  @brief What @c load needs before it can read an entry. The blob is this file's own memory
- *      image rather than a format: no magic, no version, and nothing else reads it back.
- *
- *  Entries are ragged, so the payload is a run of `{key, length, bytes}` records rather than
- *  fixed-width ones, and the prefix holds their summed extent to size the read.
- */
-struct sequence_checkpoint_prefix_t {
-
-    /** The connections-per-node bound the handle was built with. */
-    std::size_t connectivity;
-
-    /** Bytes of the sketch the handle was built with. */
-    std::size_t sketch_bytes;
-
-    /** How many entries follow the prefix. */
-    std::size_t entries;
-
-    /** Bytes of entry payload that follow, keys and lengths included. */
-    std::size_t payload_bytes;
-
-    /** What entries are compared by. */
-    usearch_sequence_metric_t metric;
-
-    /** Classes the similarities fold bytes into; zero for a containment. */
-    std::size_t classes;
-
-    /** Whether a similarity matrix follows. */
-    bool costed;
-
-    /** Cost of one unaligned symbol. */
-    util::i8_t gap;
-};
-
-/** The per-entry overhead of the blob: the key, then the byte length that follows it. */
-constexpr std::size_t record_overhead_k = sizeof(usearch_key_t) + sizeof(std::size_t);
 
 static std::size_t payload_extent(sequence_index_t const& index, std::size_t entries) {
     std::size_t extent = 0;
@@ -547,107 +657,11 @@ static void write_into(sequence_index_t const& index, std::size_t entries, util:
     }
 }
 
-/** Reads the prefix and checks the blob is long enough for what it claims. */
-static bool parse_prefix(sequence_checkpoint_prefix_t& prefix, util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    if (reject_if(blob.size() < sizeof(sequence_checkpoint_prefix_t), usearch_status_malformed_k,
-                  "The checkpoint ends early", outcome))
-        return false;
-    prefix = read_pod<sequence_checkpoint_prefix_t>(blob);
-    std::size_t const table = prefix.costed ? alphabet_k * alphabet_k : 0;
-    return fits_blob(blob, sizeof(sequence_checkpoint_prefix_t) + table, prefix.payload_bytes, 1, outcome);
-}
-
-/** Refuses the metric the checkpoint in @p blob froze, once its prefix parses, as a load would. */
-static bool reject_checkpoint_metric(util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    sequence_checkpoint_prefix_t prefix {};
-    return !parse_prefix(prefix, blob, outcome) || reject_sequence_metric(prefix.metric, outcome);
-}
-
 /** Writes what a checkpoint froze into @p metadata, answering whether its metric is one we know. */
 static bool describe(usearch_sequence_metadata_t& metadata, sequence_checkpoint_prefix_t const& prefix) {
     if (!known_metric(prefix.metric)) return false;
     metadata = {prefix.metric, prefix.connectivity, prefix.classes, prefix.sketch_bytes};
     return true;
-}
-
-/** Adopts a checkpoint's configuration, answering whether its metric is one we know. The bound
- *  on entries per key is the loader's to choose, since no checkpoint records it. */
-static bool adopt(sequence_index_options_t& options, sequence_checkpoint_prefix_t const& prefix) {
-    if (!known_metric(prefix.metric)) return false;
-    options.metric = prefix.metric;
-    options.connectivity = prefix.connectivity;
-    options.sketch_bytes = prefix.sketch_bytes;
-    return true;
-}
-
-/** Fills a fresh @p index from a checkpoint, which no other thread can see yet. */
-static bool read_from(sequence_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    sequence_checkpoint_prefix_t prefix {};
-    if (!parse_prefix(prefix, blob, outcome) || reject_sequence_metric(prefix.metric, outcome)) return false;
-    std::size_t const entries = prefix.entries;
-    index.reset();
-    if (!index.accommodate(entries)) {
-        propagate_error(usearch_status_out_of_memory_k, outcome, "The checkpoint's entries could not be allocated");
-        return false;
-    }
-    if (!adopt(index.options, prefix)) {
-        propagate_error(usearch_status_unknown_kind_k, outcome, "The checkpoint names a metric this build lacks");
-        return false;
-    }
-    index.options.gap = prefix.gap;
-
-    util::bytes_view_t cursor = blob.subspan(sizeof(sequence_checkpoint_prefix_t));
-    index.options.similarities.clear();
-    if (prefix.costed) {
-        index.options.similarities.resize(alphabet_k * alphabet_k);
-        [[maybe_unused]] util::status_t const copied = util::copy_bytes(
-            util::bytes_of(index.options.similarities.data(), index.options.similarities.size()),
-            cursor.first(index.options.similarities.size()));
-        cursor = cursor.subspan(index.options.similarities.size());
-    }
-    if (!fold_costs(index.options, outcome)) return index.reset(), false;
-
-    sequence_payload_t payload;
-    for (std::size_t position = 0; position != entries; ++position) {
-        if (cursor.size() < record_overhead_k) {
-            index.reset();
-            propagate_error(usearch_status_malformed_k, outcome, "The checkpoint ends inside an entry");
-            return false;
-        }
-        usearch_key_t key;
-        std::size_t length = 0;
-        key = read_pod<usearch_key_t>(cursor);
-        cursor = cursor.subspan(sizeof(usearch_key_t));
-        length = read_pod<std::size_t>(cursor);
-        cursor = cursor.subspan(sizeof(length));
-        if (cursor.size() < length) {
-            index.reset();
-            propagate_error(usearch_status_malformed_k, outcome, "The checkpoint ends inside an entry");
-            return false;
-        }
-        payload.assign(cursor.begin(), cursor.begin() + static_cast<std::ptrdiff_t>(length));
-        cursor = cursor.subspan(length);
-        index.append(key, payload);
-    }
-    return true;
-}
-
-/** Refuses sketch bytes off a multiple of four, and any for a DNA overlap, which has no sketch. */
-static bool reject_sketch_bytes(usearch_sequence_metric_t metric, std::size_t sketch_bytes,
-                                usearch_outcome_t* outcome) {
-    return reject_if(sketch_bytes % 4, usearch_status_config_mismatch_k, "Sketch bytes come in fours", outcome) ||
-           reject_if(sketch_bytes && metric == usearch_sequence_metric_dna_overlap_k, usearch_status_config_mismatch_k,
-                     "A DNA overlap keeps no sketch", outcome);
-}
-
-/** Refuses the costs no fold reads, so a binding pairing the wrong fields learns at once. */
-static bool reject_costs(usearch_sequence_metric_t metric, usearch_sequence_costs_t const* costs,
-                         usearch_outcome_t* outcome) {
-    if (!costs) return false;
-    if (reject_if(!costs->similarities, usearch_status_invalid_argument_k, "Costs need similarities", outcome))
-        return true;
-    return reject_if(metric == usearch_sequence_metric_utf8_containment_k, usearch_status_config_mismatch_k,
-                     "A containment takes no costs", outcome);
 }
 
 /** Writes @p shard's whole image into @p blob; false once @p outcome records why not. */
@@ -659,16 +673,6 @@ static bool serialize_shard(sequence_index_t const& shard, std::vector<std::byte
     blob.resize(*length);
     write_into(shard, entries, blob);
     return true;
-}
-
-/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
-template <typename index_type_>
-static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    index_type_* const index = new (std::nothrow) index_type_();
-    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
-    if (read_from(*index, blob, outcome)) return index;
-    delete index;
-    return nullptr;
 }
 
 #pragma endregion Serialization
@@ -746,17 +750,8 @@ void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments) {
                   usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_sequence_metric(arguments->metric, outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
-}
-
-void usearch_sequence_load_vram(usearch_sequence_load_vram_t* arguments) {
-    if (through_executor<usearch_sequence_load_vram>(arguments)) return;
-    deferred_outcome_t outcome(arguments->outcome);
-    std::vector<std::byte> blob;
-    if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
-    if (reject_checkpoint_metric(blob, outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -772,7 +767,7 @@ void usearch_sequence_load_ram(usearch_sequence_load_ram_t* arguments) {
         outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    if (!keep_going(arguments->progress, 1, 1)) {
+    if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     }
@@ -786,11 +781,23 @@ void usearch_sequence_load_ram_buffer(usearch_sequence_load_ram_buffer_t* argume
         });
 }
 
+void usearch_sequence_load_vram(usearch_sequence_load_vram_t* arguments) {
+    if (through_executor<usearch_sequence_load_vram>(arguments)) return;
+    deferred_outcome_t outcome(arguments->outcome);
+    std::vector<std::byte> blob;
+    if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
+    if (reject_checkpoint_metric(blob, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
+}
+
 void usearch_sequence_load_vram_buffer(usearch_sequence_load_vram_buffer_t* arguments) {
     if (through_executor<usearch_sequence_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     if (reject_checkpoint_metric(as_readable_bytes(arguments->buffer), outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -829,7 +836,10 @@ void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments) {
     *arguments->index = index;
 }
 
-void usearch_sequence_close(usearch_sequence_index_t handle) { close_index(handle); }
+void usearch_sequence_close(usearch_sequence_close_t* arguments) {
+    close_index(arguments->index);
+    propagate_error(usearch_status_success_k, arguments->outcome, nullptr);
+}
 
 void usearch_sequence_free(usearch_sequence_index_t handle) { free_index(handle); }
 
@@ -853,25 +863,6 @@ void usearch_sequence_clear(usearch_sequence_clear_t* arguments) {
     std::unique_lock writers(index.mutex);
     if (reject_refining(index, outcome)) return;
     index.reset();
-}
-
-void usearch_sequence_describe(usearch_sequence_describe_t* arguments) {
-    if (through_executor<usearch_sequence_describe>(arguments)) return;
-    deferred_outcome_t outcome(arguments->outcome);
-    if (reject_index(arguments->index, outcome)) return;
-    usearch_sequence_index_handle_t& index = *arguments->index;
-    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
-    std::shared_lock readers(index.mutex);
-    *arguments->description = {
-        {index.options.metric, index.options.connectivity, index.options.classes, index.options.sketch_bytes},
-        index.entries.size(),
-        index.entries.capacity(),
-        payload_extent(index, index.entries.size()) + index.options.similarities.size(),
-        usearch_cpu_class_serial_k,
-        usearch_gpu_class_unknown_k,
-        index.shards(),
-        usearch_load_path_none_k,
-    };
 }
 
 void usearch_sequence_insert(usearch_sequence_insert_t* arguments) {
@@ -1017,7 +1008,7 @@ void usearch_sequence_reshard_plan_free(usearch_sequence_reshard_plan_t plan) { 
 void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
-    if (reject_index(arguments->index, outcome)) return;
+    if (reject_index(arguments->index, outcome) || reject_closed(arguments->executor, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -1100,6 +1091,25 @@ void usearch_sequence_metadata_read(usearch_sequence_metadata_read_t* arguments)
 
 void usearch_sequence_metadata_read_buffer(usearch_sequence_metadata_read_buffer_t* arguments) {
     metadata_read_buffer<usearch_sequence_metadata_read_buffer>(arguments, parse_prefix, describe);
+}
+
+void usearch_sequence_describe(usearch_sequence_describe_t* arguments) {
+    if (through_executor<usearch_sequence_describe>(arguments)) return;
+    deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
+    usearch_sequence_index_handle_t& index = *arguments->index;
+    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
+    std::shared_lock readers(index.mutex);
+    *arguments->description = {
+        {index.options.metric, index.options.connectivity, index.options.classes, index.options.sketch_bytes},
+        index.entries.size(),
+        index.entries.capacity(),
+        payload_extent(index, index.entries.size()) + index.options.similarities.size(),
+        usearch_cpu_class_serial_k,
+        usearch_gpu_class_unknown_k,
+        index.shards(),
+        usearch_load_path_none_k,
+    };
 }
 
 } // extern "C"

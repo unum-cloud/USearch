@@ -36,8 +36,8 @@ pub trait Calling: Sized {
 pub trait Completion: Sized {
     /// The output itself when blocking, a `Deferred` holding the verb when deferring.
     type Deferrable<'index, Verb: Calling>;
-    /// How a verb takes a plan: by `&mut` when blocking, owned when deferring.
-    type Held<'plan, Plan: 'plan>: BorrowMut<Plan>;
+    /// How a verb takes a plan or a report: by `&mut` when blocking, owned when deferring.
+    type Held<'held, Value: 'held>: BorrowMut<Value>;
 
     /// Runs `verb`, or holds it until it is first polled or waited on.
     fn answer<'index, Verb: Calling>(verb: Verb) -> Result<Self::Deferrable<'index, Verb>>;
@@ -56,7 +56,7 @@ pub trait Accepts<Input> {}
 
 /// A matrix a verb reads its rows from, referenced or owned.
 pub trait RowsView {
-    /// The scalar type the rows hold.
+    /// The dtype the rows hold.
     type Value: Element;
     /// The rows and their count, refused when the layout cannot cross the boundary.
     fn batch(&self) -> Result<Batch>;

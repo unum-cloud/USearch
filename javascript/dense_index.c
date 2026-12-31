@@ -27,7 +27,7 @@ static napi_value usearch_js_metadata_object(napi_env env, usearch_dense_metadat
     napi_set_named_property(env, object, "metric",
                             usearch_js_static_string(env, usearch_dense_metric_name(metadata->metric)));
     napi_set_named_property(env, object, "quantization",
-                            usearch_js_static_string(env, usearch_scalar_name(metadata->quantization)));
+                            usearch_js_static_string(env, usearch_dtype_name(metadata->quantization)));
     napi_set_named_property(env, object, "dimensions", usearch_js_number(env, metadata->dimensions));
     napi_set_named_property(env, object, "connectivity", usearch_js_number(env, metadata->connectivity));
     return object;
@@ -196,8 +196,8 @@ bool usearch_js_static_arguments(napi_env env, napi_callback_info info, size_t w
 }
 
 /**
- *  @brief <tt>initRam(dimensions, metric, quantization, connectivity, valuesPerKey,
- *      memoryDomains, cpuClassCeiling, shardCapacity)</tt> and <tt>initVram(..., devices,
+ *  @brief <tt>initRAM(dimensions, metric, quantization, connectivity, valuesPerKey,
+ *      memoryDomains, cpuClassCeiling, shardCapacity)</tt> and <tt>initVRAM(..., devices,
  *      gpuClassCeiling, shardCapacity)</tt> → an empty, mutable index.
  *
  *  The breadth of the candidates is not here: it rides every call, which lets a recall sweep run
@@ -207,7 +207,7 @@ static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, u
     napi_value arguments[8];
     size_t dimensions = 0, connectivity = 0, values_per_key = 0, shard_capacity = 0;
     usearch_dense_metric_t metric = usearch_dense_metric_unknown_k;
-    usearch_scalar_t quantization = usearch_scalar_unknown_k;
+    usearch_dtype_t quantization = usearch_dtype_unknown_k;
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
     usearch_gpu_class_t gpu_class_ceiling = usearch_gpu_class_unknown_k;
     int32_t* ordinals = NULL;
@@ -219,7 +219,7 @@ static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, u
                : usearch_js_cpu_class_from_value(env, arguments[6], &cpu_class_ceiling)) ||
         !usearch_js_size_from_value(env, arguments[0], "dimensions", &dimensions) ||
         !usearch_js_metric_from_value(env, arguments[1], "metric", &metric) ||
-        !usearch_js_scalar_from_value(env, arguments[2], "quantization", &quantization) ||
+        !usearch_js_dtype_from_value(env, arguments[2], "quantization", &quantization) ||
         !usearch_js_size_from_value(env, arguments[3], "connectivity", &connectivity) ||
         !usearch_js_size_from_value(env, arguments[4], "valuesPerKey", &values_per_key) ||
         !usearch_js_size_from_value(env, arguments[7], "shardCapacity", &shard_capacity) ||
@@ -266,8 +266,8 @@ static napi_value usearch_js_index_init_vram(napi_env env, napi_callback_info in
     return usearch_js_index_init(env, info, usearch_residency_vram_k);
 }
 
-/** <tt>loadRam(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
- *  connectivity)</tt>, <tt>loadVram(path, executor, devices, valuesPerKey, gpuClassCeiling, ...)</tt>,
+/** <tt>loadRAM(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
+ *  connectivity)</tt>, <tt>loadVRAM(path, executor, devices, valuesPerKey, gpuClassCeiling, ...)</tt>,
  *  and their @c Buffer twins taking any @c TypedArray → a new, mutable index. */
 static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, usearch_residency_t residency,
                                         usearch_js_source_t source) {
@@ -373,7 +373,7 @@ static napi_value usearch_js_index_load_vram_buffer(napi_env env, napi_callback_
     return usearch_js_index_load(env, info, usearch_residency_vram_k, usearch_js_source_buffer_k);
 }
 
-/** <tt>viewRam(path, cpuClassCeiling)</tt> → a read-only index serving the checkpoint through a memory
+/** <tt>viewRAM(path, cpuClassCeiling)</tt> → a read-only index serving the checkpoint through a memory
  *  mapping. */
 static napi_value usearch_js_index_view_ram(napi_env env, napi_callback_info info) {
     napi_value arguments[2];
@@ -393,7 +393,7 @@ static napi_value usearch_js_index_view_ram(napi_env env, napi_callback_info inf
     return usearch_js_index_adopt(env, &outcome, handle);
 }
 
-/** <tt>viewNvme(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a read-only index
+/** <tt>viewNVME(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a read-only index
  *  served from NVMe drives. */
 static napi_value usearch_js_index_view_nvme(napi_env env, napi_callback_info info) {
     napi_value arguments[5];
@@ -420,7 +420,7 @@ static napi_value usearch_js_index_view_nvme(napi_env env, napi_callback_info in
     return usearch_js_index_adopt(env, &outcome, handle);
 }
 
-/** <tt>loadNvme(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a writable index
+/** <tt>loadNVME(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a writable index
  *  over a manifest on NVMe drives. */
 static napi_value usearch_js_index_load_nvme(napi_env env, napi_callback_info info) {
     napi_value arguments[5];
@@ -485,7 +485,8 @@ static napi_value usearch_js_index_metadata_read_buffer(napi_env env, napi_callb
 }
 
 /** @c close() - releases what the index holds at once, refusing every later call on it and on its
- *  cursors, plans and streams; never throws, and the collector frees the small handle left. */
+ *  cursors, plans and streams; throws where a GPU failed a copy out of its host memory, the index
+ *  closed all the same, and the collector frees the small handle left. */
 static napi_value usearch_js_index_close(napi_env env, napi_callback_info info) {
     napi_value self = NULL;
     usearch_js_index_t* index = NULL;
@@ -494,7 +495,9 @@ static napi_value usearch_js_index_close(napi_env env, napi_callback_info info) 
         usearch_js_throw(env, usearch_status_internal_k, "The CompiledIndex is not attached");
         return NULL;
     }
-    usearch_dense_close(index->handle);
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    usearch_dense_close(&(usearch_dense_close_t) {.index = index->handle, .outcome = &outcome});
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
     return usearch_js_undefined(env);
 }
 
@@ -611,7 +614,8 @@ static napi_value usearch_js_index_count(napi_env env, napi_callback_info info) 
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** @c insert(executor, completion, keys, data, rows, columns, stride, scalar, expansion, stats). */
+/** <tt>insert(executor, completion, keys, data, rows, columns, stride, dtype, expansion,
+ *  stats)</tt> - adds a batch of rows, each under its key. */
 static napi_value usearch_js_index_insert(napi_env env, napi_callback_info info) {
     napi_value arguments[10], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 10, arguments, &self);
@@ -717,17 +721,17 @@ napi_value usearch_js_matches_object(napi_env env, napi_value arena, usearch_mat
 }
 
 /** The @c TypedArray a kind reads back as; kinds JavaScript spells no element for stay bytes. */
-napi_typedarray_type usearch_js_typedarray_of(usearch_scalar_t scalar, size_t* unit_bytes) {
-    switch (scalar) {
-    case usearch_scalar_f64_k: *unit_bytes = 8; return napi_float64_array;
-    case usearch_scalar_f32_k: *unit_bytes = 4; return napi_float32_array;
+napi_typedarray_type usearch_js_typedarray_of(usearch_dtype_t dtype, size_t* unit_bytes) {
+    switch (dtype) {
+    case usearch_dtype_f64_k: *unit_bytes = 8; return napi_float64_array;
+    case usearch_dtype_f32_k: *unit_bytes = 4; return napi_float32_array;
 #ifdef NODE_API_HAS_FLOAT16_ARRAY
-    case usearch_scalar_f16_k: *unit_bytes = 2; return napi_float16_array;
+    case usearch_dtype_f16_k: *unit_bytes = 2; return napi_float16_array;
 #else
-    case usearch_scalar_f16_k: *unit_bytes = 2; return napi_uint16_array;
+    case usearch_dtype_f16_k: *unit_bytes = 2; return napi_uint16_array;
 #endif
-    case usearch_scalar_bf16_k: *unit_bytes = 2; return napi_uint16_array;
-    case usearch_scalar_i8_k: *unit_bytes = 1; return napi_int8_array;
+    case usearch_dtype_bf16_k: *unit_bytes = 2; return napi_uint16_array;
+    case usearch_dtype_i8_k: *unit_bytes = 1; return napi_int8_array;
     default: *unit_bytes = 1; return napi_uint8_array;
     }
 }
@@ -737,7 +741,7 @@ napi_typedarray_type usearch_js_typedarray_of(usearch_scalar_t scalar, size_t* u
 static napi_value usearch_js_rows_object(napi_env env, napi_value arena, usearch_js_index_call_t const* call,
                                          size_t count) {
     size_t unit_bytes = 1;
-    napi_typedarray_type const type = usearch_js_typedarray_of(call->scalar, &unit_bytes);
+    napi_typedarray_type const type = usearch_js_typedarray_of(call->dtype, &unit_bytes);
     size_t const bytes = count * call->vectors.stride;
     napi_value const data = usearch_js_arena_view(env, arena, type, (void*)call->vectors.data, bytes,
                                                   bytes / unit_bytes);
@@ -753,8 +757,8 @@ napi_value usearch_js_finish_matches(napi_env env, usearch_js_call_t* call, usea
     return usearch_js_matches_object(env, slots->arena, &dense->matches, dense->count);
 }
 
-/** @c search(executor, completion, data, rows, columns, stride, scalar, arena, wanted, expansion,
- *  traversal, stats) → @c {keys, scores, counts, columns}, viewed inside @p arena. */
+/** <tt>search(executor, completion, data, rows, columns, stride, dtype, arena, wanted, expansion,
+ *  traversal, stats)</tt> → @c {keys, scores, counts, columns}, viewed inside @p arena. */
 static napi_value usearch_js_index_search(napi_env env, napi_callback_info info) {
     napi_value arguments[12], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 12, arguments, &self);
@@ -808,8 +812,8 @@ napi_value usearch_js_finish_multiply(napi_env env, usearch_js_call_t* call, use
 }
 
 /**
- *  @brief @c maxsim(executor, completion, data, rows, columns, stride, scalar, rowsPerQuery, arena,
- *      wanted, expansion, stats) → @c {offsets, keys, scores, required}, viewed inside @p arena.
+ *  @brief <tt>maxsim(executor, completion, data, rows, columns, stride, dtype, rowsPerQuery, arena,
+ *      wanted, expansion, stats)</tt> → @c {offsets, keys, scores, required}, viewed inside @p arena.
  *
  *  Every query row takes its best match within a key and those maxima sum to that key's score,
  *  so query @c i spans keys @c offsets[i] up to @c offsets[i+1], largest first; a zero @p wanted
@@ -856,7 +860,7 @@ static napi_value usearch_js_finish_get(napi_env env, usearch_js_call_t* call, u
     return usearch_js_rows_object(env, slots->arena, dense, dense->written);
 }
 
-/** @c get(executor, completion, key, scalar, arena) → @c {data, rows, columns, stride}, viewed
+/** <tt>get(executor, completion, key, dtype, arena)</tt> → @c {data, rows, columns, stride}, viewed
  *  inside @p arena. */
 static napi_value usearch_js_index_get(napi_env env, napi_callback_info info) {
     napi_value arguments[5], self = NULL, deferred = NULL;
@@ -867,14 +871,14 @@ static napi_value usearch_js_index_get(napi_env env, napi_callback_info info) {
         index ? usearch_js_index_open(env, arguments, &local, &get.executor, &get.completion) : NULL;
     if (!call) return NULL;
     if (!usearch_js_key_from_value(env, arguments[2], "key", &get.key) ||
-        !usearch_js_scalar_from_value(env, arguments[3], "scalar", &get.outputs_scalar) ||
+        !usearch_js_dtype_from_value(env, arguments[3], "dtype", &get.outputs_dtype) ||
         !usearch_js_arena_from_value(env, arguments[4], get.executor, &get.arena)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
     usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0], .arena = arguments[4]};
     call->header.finish = usearch_js_finish_get;
-    call->scalar = get.outputs_scalar;
+    call->dtype = get.outputs_dtype;
     get.outcome = &call->header.outcome;
     get.vectors = &call->vectors;
     get.written = &call->written;
@@ -915,7 +919,7 @@ bool usearch_js_optional_keys(napi_env env, napi_value value, char const* field,
 
 /**
  *  @brief <tt>sample(executor, completion, arena, wanted, shown, data, rows, columns, stride,
- *      scalar, focus, seed, expansion)</tt> → @c {keys, entryOrdinals, parents, coordinates, draws},
+ *      dtype, focus, seed, expansion)</tt> → @c {keys, entryOrdinals, parents, coordinates, draws},
  *      viewed inside @p arena.
  *
  *  The shown coordinates are absent with the shown keys, or one row of three @c f32 values per key.
@@ -930,7 +934,7 @@ static napi_value usearch_js_index_sample(napi_env env, napi_callback_info info)
         index ? usearch_js_index_open(env, arguments, &local, &sample.executor, &sample.completion) : NULL;
     if (!call) return NULL;
     size_t seed = 0, placed = 0;
-    sample.shown_coordinates = (usearch_rows_view_t) {NULL, 3 * sizeof(float), 3, usearch_scalar_f32_k};
+    sample.shown_coordinates = (usearch_rows_view_t) {NULL, 3 * sizeof(float), 3, usearch_dtype_f32_k};
     if (!usearch_js_size_from_value(env, arguments[3], "wanted", &sample.wanted) ||
         !usearch_js_optional_keys(env, arguments[4], "shown", &call->header, 0, &sample.shown, &sample.shown_count) ||
         (!usearch_js_value_absent(env, arguments[5]) &&
@@ -955,7 +959,7 @@ static napi_value usearch_js_index_sample(napi_env env, napi_callback_info info)
                                       .keys = arguments[4],
                                       .focus = arguments[10]};
     call->header.finish = usearch_js_finish_sample;
-    call->scalar = usearch_scalar_f32_k;
+    call->dtype = usearch_dtype_f32_k;
     sample.outcome = &call->header.outcome;
     sample.keys = &call->keys;
     sample.entry_ordinals = &call->entry_ordinals;
@@ -969,8 +973,8 @@ static napi_value usearch_js_index_sample(napi_env env, napi_callback_info info)
 }
 
 /**
- *  @brief @c multiply(executor, completion, data, rows, columns, stride, scalar, arena, wanted,
- *      expansion, stats) → @c {offsets, keys, scores, required}, viewed inside @p arena.
+ *  @brief <tt>multiply(executor, completion, data, rows, columns, stride, dtype, arena, wanted,
+ *      expansion, stats)</tt> → @c {offsets, keys, scores, required}, viewed inside @p arena.
  *
  *  How many pairs a walk scores is known only once it ends, so the pairs land in @p arena as a
  *  ragged run with Apache Arrow offsets, row @c i spanning @c offsets[i] up to @c offsets[i+1].
@@ -1465,7 +1469,7 @@ static napi_value usearch_js_index_cursor(napi_env env, napi_callback_info info)
                                   usearch_js_cursor_release, usearch_js_cursor_finalize, usearch_js_cursor_free);
 }
 
-/** @c searchStream(executor, data, rows, columns, stride, scalar, expansion) → a resumable
+/** <tt>searchStream(executor, data, rows, columns, stride, dtype, expansion)</tt> → a resumable
  *  walk over one row. */
 static napi_value usearch_js_index_search_stream(napi_env env, napi_callback_info info) {
     napi_value arguments[7], self = NULL;
@@ -1511,21 +1515,22 @@ napi_value usearch_js_index_define(napi_env env) {
         {"saveBuffer", NULL, usearch_js_index_save_buffer, NULL, NULL, NULL, napi_default_method, NULL},
         {"cursor", NULL, usearch_js_index_cursor, NULL, NULL, NULL, napi_default_method, NULL},
         {"searchStream", NULL, usearch_js_index_search_stream, NULL, NULL, NULL, napi_default_method, NULL},
-        {"initRam", NULL, usearch_js_index_init_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"initVram", NULL, usearch_js_index_init_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadRam", NULL, usearch_js_index_load_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadVram", NULL, usearch_js_index_load_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadRamBuffer", NULL, usearch_js_index_load_ram_buffer, NULL, NULL, NULL, napi_static, NULL},
-        {"loadVramBuffer", NULL, usearch_js_index_load_vram_buffer, NULL, NULL, NULL, napi_static, NULL},
-        {"viewRam", NULL, usearch_js_index_view_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"viewNvme", NULL, usearch_js_index_view_nvme, NULL, NULL, NULL, napi_static, NULL},
-        {"loadNvme", NULL, usearch_js_index_load_nvme, NULL, NULL, NULL, napi_static, NULL},
+        {"initRAM", NULL, usearch_js_index_init_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"initVRAM", NULL, usearch_js_index_init_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadRAM", NULL, usearch_js_index_load_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadVRAM", NULL, usearch_js_index_load_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadRAMBuffer", NULL, usearch_js_index_load_ram_buffer, NULL, NULL, NULL, napi_static, NULL},
+        {"loadVRAMBuffer", NULL, usearch_js_index_load_vram_buffer, NULL, NULL, NULL, napi_static, NULL},
+        {"viewRAM", NULL, usearch_js_index_view_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"viewNVME", NULL, usearch_js_index_view_nvme, NULL, NULL, NULL, napi_static, NULL},
+        {"loadNVME", NULL, usearch_js_index_load_nvme, NULL, NULL, NULL, napi_static, NULL},
         {"metadataRead", NULL, usearch_js_index_metadata_read_path, NULL, NULL, NULL, napi_static, NULL},
         {"metadataReadBuffer", NULL, usearch_js_index_metadata_read_buffer, NULL, NULL, NULL, napi_static, NULL},
         {"reshard", NULL, usearch_js_index_reshard, NULL, NULL, NULL, napi_static, NULL},
         {"reshardPlanFinish", NULL, usearch_js_index_reshard_plan_finish, NULL, NULL, NULL, napi_static, NULL},
         {"plan", NULL, usearch_js_index_plan, NULL, NULL, NULL, napi_static, NULL},
         {"planProgress", NULL, usearch_js_index_plan_progress, NULL, NULL, NULL, napi_static, NULL},
+        {"planClose", NULL, usearch_js_index_plan_close, NULL, NULL, NULL, napi_static, NULL},
     };
     napi_value index_class = NULL;
     if (napi_define_class(env, "CompiledIndex", NAPI_AUTO_LENGTH, usearch_js_index_construct, NULL,

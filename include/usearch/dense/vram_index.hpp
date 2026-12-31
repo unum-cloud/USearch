@@ -347,7 +347,7 @@ struct vram_ranking_t {
     u32_t score_bytes = 0;
 };
 
-/** One gather of rows into a matrix of another scalar: each of the @c count entries of @c rows, or
+/** One gather of rows into a matrix of another dtype: each of the @c count entries of @c rows, or
  *  each row as itself where @c rows is null, copies its node's row, @c source_stride bytes apart
  *  from @c source, into its output row, @c output_stride bytes apart from @c outputs. Plain pairs
  *  cast through @c cast, the plan of one row's cast; a nonzero @c chunks_count casts that many
@@ -587,7 +587,7 @@ struct vram_attend_heads_t {
  *  @tparam vendor_type_ The vendor's runtime types and calls, @c cuda_vendor_t or @c hip_vendor_t.
  *  @tparam kernels_type_ The vendor's kernels, held as a member: they load and launch the kernels,
  *      stage the walks and queue a refinement's passes over the core they are handed.
- *  @tparam vector_dtype_ The stored scalar.
+ *  @tparam vector_dtype_ The stored dtype.
  *  @tparam cache_hints_type_ The host's line hints, which demote a filled bounce half before its
  *      copy.
  *  @tparam wait_type_ What a batch waits through while an earlier one turns the watermark.
@@ -625,12 +625,12 @@ struct vram_shard_core {
     using device_specs_t = typename vendor_t::device_specs_t;
     using api_t = typename vendor_t::api_t;
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
 
     /** Every kit accumulates the scalar's own dot type and writes the host's norms record into the
      *  norms column, so the wrappers and the raw values must share a representation. */
-    using dot_t = typename dot_result_t::raw_t;
-    static_assert(sizeof(dot_result_t) == sizeof(dot_t),
+    using dot_t = typename dot_output_t::raw_t;
+    static_assert(sizeof(dot_output_t) == sizeof(dot_t),
                   "The device writes the raw accumulator into the norms column, so the wrapper must add no bytes");
     using norms_t = vector_norms<scalar_t>;
     using vectors_view_t = nk::matrix_view<scalar_t>;
@@ -652,20 +652,20 @@ struct vram_shard_core {
     /** The scored node's 32-bit ID space, less the sentinel, which marks a closed claim word. */
     inline static constexpr std::size_t max_node_count_k = (std::size_t {1} << 32) - 2u;
 
-    /** Source rows one import window moves at most, so rows in another scalar cross through
+    /** Source rows one import window moves at most, so rows in another dtype cross through
      *  bounded staging. */
     inline static constexpr std::size_t import_window_rows_k = 4096;
 
     /** Bytes every kit loads at once, the stride the vector rows pad to. */
     inline static constexpr std::size_t fragment_bytes_k = 16;
 
-    /** Whether f32 and f64 rows narrow into the stored scalar at unit RMS on an angular index: the
+    /** Whether f32 and f64 rows narrow into the stored dtype at unit RMS on an angular index: the
      *  narrow floats spend their range on direction, the one thing such an index reads. */
-    inline static constexpr bool unit_rms_scalar_k = vector_dtype_ == nk_f16_k || vector_dtype_ == nk_e4m3_k ||
-                                                     vector_dtype_ == nk_e5m2_k || vector_dtype_ == nk_e2m3_k ||
-                                                     vector_dtype_ == nk_e3m2_k || vector_dtype_ == nk_i8_k ||
-                                                     vector_dtype_ == nk_u8_k || vector_dtype_ == nk_i4_k ||
-                                                     vector_dtype_ == nk_u4_k || nk::a_block_scaled_dtype<scalar_t>;
+    inline static constexpr bool unit_rms_dtype_k = vector_dtype_ == nk_f16_k || vector_dtype_ == nk_e4m3_k ||
+                                                    vector_dtype_ == nk_e5m2_k || vector_dtype_ == nk_e2m3_k ||
+                                                    vector_dtype_ == nk_e3m2_k || vector_dtype_ == nk_i8_k ||
+                                                    vector_dtype_ == nk_u8_k || vector_dtype_ == nk_i4_k ||
+                                                    vector_dtype_ == nk_u4_k || nk::a_block_scaled_dtype<scalar_t>;
 
     /** The caller-visible identity of every node. */
     using key_t = key_type_;
@@ -705,11 +705,21 @@ struct vram_shard_core {
     vram_shard_core(vram_shard_core const&) = delete;
     vram_shard_core& operator=(vram_shard_core const&) = delete;
 
-    /** Gives the key staging up where the device failed the copies out of it. */
-    ~vram_shard_core() noexcept {
-        if (keys_staging_.capacity() && (failed(vendor_t::select(api(), device_.ordinal)) ||
-                                         failed(keys_crossed_[0].wait()) || failed(keys_crossed_[1].wait())))
-            keys_staging_.abandon();
+    ~vram_shard_core() noexcept { [[maybe_unused]] status_t const drained = drain(); }
+
+    /**
+     *  @brief Waits for the copies out of the key staging, and gives it up where the device failed
+     *      one, as it may still read the pages.
+     *
+     *  @par Statuses:
+     *  - @c device_k The device could not be made current, or failed a copy.
+     */
+    status_t drain() noexcept {
+        if (!keys_staging_.capacity() || (succeeded(vendor_t::select(api(), device_.ordinal)) &&
+                                          succeeded(keys_crossed_[0].wait()) && succeeded(keys_crossed_[1].wait())))
+            return status_code_t::success_k;
+        keys_staging_.abandon();
+        return {status_code_t::device_k, "Key staging copies did not finish"};
     }
 
 #pragma region Measures
@@ -794,7 +804,7 @@ struct vram_shard_core {
                 kernel_};
     }
 
-    /** Bytes of one row packed, a block-scaled scalar's scales included. */
+    /** Bytes of one row packed, a block-scaled dtype's scales included. */
     std::size_t packed_row_bytes() const noexcept { return packed_bytes(vector_dtype_, dimensions()); }
 
     /** Fragments per vector row, derived from the geometry like every row measure. */
@@ -953,7 +963,7 @@ struct vram_shard_core {
      *  growth binds the device and the virtual-address ceiling, and later ones only map slabs.
      *
      *  @par Statuses:
-     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c unknown_kind_k The metric is not one the kits score for this dtype.
      *  - @c config_mismatch_k The neighbors live on another device, the dimensions are zero, the
      *    connectivity is not a power of two, or no walk fits the geometry.
      *  - @c contended_k A batch or load is in flight.
@@ -971,7 +981,7 @@ struct vram_shard_core {
 
     /**
      *  @brief Grows @p context 's insert staging for batches of up to @p insert_rows rows of the
-     *      stored scalar until the capacity, and its arena for inserts under @p config, so no such
+     *      stored dtype until the capacity, and its arena for inserts under @p config, so no such
      *      insert on it allocates; @ref reserve runs first.
      *
      *  @par Statuses:
@@ -1061,7 +1071,7 @@ struct vram_shard_core {
      *    cannot walk, or @ref status keeps it.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @ref status keeps
      *    it.
-     *  - @c unsupported_k The rows' scalar has no device cast into the stored one, or @ref status
+     *  - @c unsupported_k The rows' dtype has no device cast into the stored one, or @ref status
      *    keeps it.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
@@ -1170,8 +1180,8 @@ struct vram_shard_core {
      *  @brief Finds the nearest published neighbors of every query row, ascending by distance with
      *      sentinel IDs marking absent matches. Safe to overlap with insertions on other streams.
      *
-     *  @param[in] queries The query rows, in any scalar NumKong casts, imported on the device; f32
-     *      and f64 rows narrow at unit RMS where @c unit_rms_scalar_k says.
+     *  @param[in] queries The query rows, in any dtype NumKong casts, imported on the device; f32
+     *      and f64 rows narrow at unit RMS where @c unit_rms_dtype_k says.
      *  @param[out] node_ids IDs of the matches, @b [queries,width] with sentinel fills, in host or
      *      device memory; its width is the matches each query keeps.
      *  @param[out] distances Distances of the same matches, in host or device memory, or empty to
@@ -1186,7 +1196,7 @@ struct vram_shard_core {
      *      @p counts is empty, and the traversal telemetry this call spent.
      *
      *  @par Statuses:
-     *  - @c unsupported_k The queries' scalar has no device cast into the stored one.
+     *  - @c unsupported_k The queries' dtype has no device cast into the stored one.
      *  - @c config_mismatch_k The outputs hold other than one row per query, @p distances is
      *    narrower than @p node_ids, the queries are not as wide as the index, or @p context rides
      *    another device or cannot walk.
@@ -1217,7 +1227,7 @@ struct vram_shard_core {
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs hold other
      *    than one row per query, the heads or weights disagree with the queries, rows are not as
      *    wide as the index, or @p context rides another device or cannot walk.
-     *  - @c unsupported_k A scan is asked, or the queries' or heads' scalar has no device cast into
+     *  - @c unsupported_k A scan is asked, or the queries' or heads' dtype has no device cast into
      *    the stored one.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or query or head
      *    rows sit closer than one packed row apart.
@@ -1237,11 +1247,11 @@ struct vram_shard_core {
     }
 
     /**
-     *  @brief One query of the stored scalar in, its nearest matches ascending in the caller's
+     *  @brief One query of the stored dtype in, its nearest matches ascending in the caller's
      *      @p node_ids and @p distances - the latency form, safe from many threads with one
      *      context each. A one-query grid never fills the machine, the batched form does.
      *
-     *  @param[in] query The query, contiguous, in the stored scalar.
+     *  @param[in] query The query, contiguous, in the stored dtype.
      *  @param[out] node_ids IDs of the matches, as many as it holds, sentinel past the found ones.
      *  @param[out] distances Distances of the same matches, as long as @p node_ids, or empty.
      *  @param[in] config The per-call breadth, widened to the width where it is narrower.
@@ -1332,7 +1342,7 @@ struct vram_shard_core {
      *  @brief Graph products of every left-hand row: each row keeps the pairs its walk scored, node
      *      IDs beside native dots, until its output row fills.
      *
-     *  @param[in] left The left-hand rows, in any scalar NumKong casts, as in @c search.
+     *  @param[in] left The left-hand rows, in any dtype NumKong casts, as in @c search.
      *  @param[out] node_ids The node ID of each kept pair, @b [rows,wanted] in walk order, sentinel
      *      past the kept pairs, in host or device memory.
      *  @param[out] products The device's native dot of each kept pair, parallel to @p node_ids and
@@ -1350,7 +1360,7 @@ struct vram_shard_core {
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs or
      *    @p counts disagree with the rows, the rows are not as wide as the index, or @p context
      *    rides another device or cannot walk.
-     *  - @c unsupported_k A scan is asked, or the rows' scalar has no device cast into the stored
+     *  - @c unsupported_k A scan is asked, or the rows' dtype has no device cast into the stored
      *    one.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or rows sit closer
      *    than one packed row apart.
@@ -1358,7 +1368,7 @@ struct vram_shard_core {
      *  - @c device_k A launch or a copy failed, or the device may still use the caller's buffers.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                       nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                       nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                        search_config_t config, traversal_context_t& context,
                                        completion_t completion = completion_t::blocking_k) noexcept {
         if (kernel_ != nk_kernel_dot_k) return {{}, {status_code_t::config_mismatch_k, "Dot kernel required"}};
@@ -1378,13 +1388,13 @@ struct vram_shard_core {
      *  - Those of the batch @c multiply.
      */
     expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
-                                       std::span<dot_result_t> products, search_config_t config,
+                                       std::span<dot_output_t> products, search_config_t config,
                                        traversal_context_t& context) noexcept {
         if (!left.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
         u32_t scored = 0;
         return multiply(vectors_view_t {left.data(), 1u, left.size()},
                         nk::matrix_span<node_id_t> {node_ids.data(), 1u, node_ids.size()},
-                        nk::matrix_span<dot_result_t> {products.data(), 1u, products.size()}, {&scored, 1u}, config,
+                        nk::matrix_span<dot_output_t> {products.data(), 1u, products.size()}, {&scored, 1u}, config,
                         context);
     }
 
@@ -1398,7 +1408,7 @@ struct vram_shard_core {
      *  heads once, the walk navigating by the first, widens each warp's scratch by the heads' dots
      *  and the sink's scratch, and launches the attend kernel over the sink's type.
      *
-     *  @param[in] queries The query heads, in any scalar NumKong casts as in @c search; row t ·
+     *  @param[in] queries The query heads, in any dtype NumKong casts as in @c search; row t ·
      *      @p heads_count + h is head h of token t.
      *  @param[in] heads_count The query heads of one token; it must divide the rows, and their dots
      *      and the sink's scratch must fit in shared memory beside the query span.
@@ -1413,7 +1423,7 @@ struct vram_shard_core {
      *  - @c config_mismatch_k The index scores by another metric than dot or keeps no dimensions,
      *    the queries are not as wide as the index, the heads' scratch fits no walk, or @p context
      *    rides another device or cannot walk.
-     *  - @c unsupported_k A scan is asked, or the queries' scalar has no device cast.
+     *  - @c unsupported_k A scan is asked, or the queries' dtype has no device cast.
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
      *  - @c shape_mismatch_k The @p heads_count is zero or does not divide the rows.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
@@ -2426,19 +2436,24 @@ struct vram_shard_core {
         split.part_capacity = divide_round_up<std::size_t>(split.entries, parts);
         if (parts * split.part_capacity >= (std::numeric_limits<u32_t>::max)())
             return {std::move(plan), status_code_t::overflow_k};
-        // Every target holds a full part's nodes, sentinel-filled, before the partition queues.
-        stream_handle_t const stream = context.stream();
-        for (vram_shard_core* const part : split.targets)
-            if (status_t const grown = part->grow_nodes_(split.part_capacity, stream); failed(grown))
-                return {std::move(plan), grown};
         auto const [kernels, kernels_status] = kernels_type_::kernel_table_of(context);
         if (failed(kernels_status)) return {std::move(plan), kernels_status};
+        // Every target holds a full part's nodes, sentinel-filled, before the partition queues.
+        stream_handle_t const stream = context.stream();
+        status_t opened;
+        for (vram_shard_core* const part : split.targets)
+            if (succeeded(opened)) opened = part->grow_nodes_(split.part_capacity, stream);
         // The rounds' mirrors take over the split's pinned bytes once the parts publish.
-        status_t opened = carve_round_(plan.rounds_, context, split.part_capacity, config.refine.cache_bytes,
-                                       split_layout_(split.entries, parts).host_bytes);
+        if (succeeded(opened))
+            opened = carve_round_(plan.rounds_, context, split.part_capacity, config.refine.cache_bytes,
+                                  split_layout_(split.entries, parts).host_bytes);
         if (succeeded(opened) && split.entries) opened = carve_split_(split, config.seed, context);
         if (succeeded(opened) && split.entries) opened = queue_partition_(*kernels, split, stream);
-        if (failed(opened)) return {std::move(plan), opened};
+        if (failed(opened)) {
+            // A refused cut may have queued work over the targets its caller reopens.
+            plan.drain_failed_move_(context);
+            return {std::move(plan), opened};
+        }
         plan.rounds_.index_ = this;
         plan.moves_ = split.entries ? phase_t::partition_k : phase_t::done_k;
         if (!split.entries) plan.bind_target_();
@@ -2860,18 +2875,21 @@ struct vram_shard_core {
         load_plan_t& operator=(load_plan_t const&) = delete;
 
         /** An unfinished plan gives its claim back, marking its stream so the next grow follows
-         *  every copy it queued, and awaiting that mark before its staging frees; one whose wait
-         *  failed keeps the claim and leaves the index that failure. */
+         *  everything it queued, and awaiting that mark before its staging or the index frees; one
+         *  whose wait failed keeps the claim and leaves the index that failure. */
         ~load_plan_t() noexcept {
             if (!index_ || !rows) return;
             status_t drained = vendor_t::select(index_->api(), index_->device_specs().ordinal);
             if (succeeded(drained)) drained = index_->grown_.record(stream);
-            if (succeeded(drained) && chunks_) drained = index_->grown_.wait();
+            if (succeeded(drained)) drained = index_->grown_.wait();
             // Under the claim or the closed word, which every reader of the filled extent holds.
             index_->filled_rows_ = min_of(index_->filled_rows_, static_cast<std::size_t>(base));
-            // The device may still write the rows, so the index refuses every later batch.
-            if (failed(drained)) [[maybe_unused]]
-                status_t const kept = index_->fail_(drained);
+            if (failed(drained)) {
+                // The device may still read the staging and write the rows, so the staging is never
+                // freed, and the index refuses every later batch.
+                reader_.abandon();
+                [[maybe_unused]] status_t const kept = index_->fail_(drained);
+            }
             else if (holder_ == claim_holder_t::plan_k) index_->unclaim_(rows);
         }
 
@@ -3113,11 +3131,10 @@ struct vram_shard_core {
         event_t drained_[2];
 
         /** Reads tasks of a registered part into its staging slots; dies after the destructor's
-         *  wait, so no copy still reads a slot it frees. */
+         *  wait, which gives the slots up where it failed, so no copy still reads one it frees. */
         typename kernels_type_::part_reader_t reader_;
 
-        /** Tasks queued so far, alternating between the slots, whose sources a dying plan
-         *  outwaits. */
+        /** Tasks queued so far, alternating between the slots. */
         std::size_t chunks_ = 0;
 
         /** The index appended to; null in the empty plan a refused @ref plan_load returns, and once
@@ -3327,7 +3344,7 @@ struct vram_shard_core {
         return nk_cast_plan_serial_(from, to, 1, 0, &plan) != 0;
     }
 
-    /** Why @p rows cannot cross into the staging: a width other than the index's, a scalar the
+    /** Why @p rows cannot cross into the staging: a width other than the index's, a dtype the
      *  device casts cannot convert into the stored one, or rows closer than one packed row apart, a
      *  zero stride repeating the first. */
     status_t rows_refusal_(rows_view_t rows) const noexcept {
@@ -3338,14 +3355,14 @@ struct vram_shard_core {
         return status_code_t::success_k;
     }
 
-    /** Whether rows in @p dtype narrow into the stored scalar at unit RMS rather than cast. */
+    /** Whether rows in @p dtype narrow into the stored dtype at unit RMS rather than cast. */
     bool narrows_at_unit_rms_(nk_dtype_t dtype) const noexcept {
-        return unit_rms_scalar_k && kernel_ == nk_kernel_angular_k && (dtype == nk_f32_k || dtype == nk_f64_k);
+        return unit_rms_dtype_k && kernel_ == nk_kernel_angular_k && (dtype == nk_f32_k || dtype == nk_f64_k);
     }
 
     /** Bytes of the window @p rows rows in @p dtype import through, in whole fragments: up to
      *  @c import_window_rows_k of them packed, then the f32 rows f64 ones widen through on their
-     *  way to unit RMS; none for rows already in the stored scalar. */
+     *  way to unit RMS; none for rows already in the stored dtype. */
     std::size_t import_bytes_(std::size_t rows, nk_dtype_t dtype) const noexcept {
         if (dtype == vector_dtype_ || !rows) return 0;
         std::size_t const widened_bytes = dtype == nk_f64_k && narrows_at_unit_rms_(dtype)
@@ -3355,10 +3372,10 @@ struct vram_shard_core {
             min_of(rows, import_window_rows_k) * (packed_bytes(dtype, dimensions()) + widened_bytes), fragment_bytes_k);
     }
 
-    /** Imports @p rows into @p staging at the vectors matrix pitch in the stored scalar on
+    /** Imports @p rows into @p staging at the vectors matrix pitch in the stored dtype on
      *  @p stream, over @p staging and @p window already zeroed, casting through @p kernels. Rows in
-     *  the stored scalar take one pitched copy. Others cross a window at a time, packed: the gather
-     *  casts each row as itself into the stored scalar, its pad left zero, or a unit-RMS narrowing
+     *  the stored dtype take one pitched copy. Others cross a window at a time, packed: the gather
+     *  casts each row as itself into the stored dtype, its pad left zero, or a unit-RMS narrowing
      *  does. Repeated rows import once and double on the device. */
     status_t import_rows_(kernel_table_t const& kernels, byte_t* staging, rows_view_t rows, byte_t* window,
                           stream_handle_t stream) const noexcept {
@@ -4332,10 +4349,11 @@ struct vram_shard_core {
                 std::memcpy(written, run.data(), run.size_bytes());
                 written += run.size();
             });
-            if (failed(
-                    vendor_t::copy(api(), device_keys_() + first, staged, (bound - first) * sizeof(key_t), stream)) ||
-                failed(keys_crossed_[half].record(stream)))
+            if (failed(vendor_t::copy(api(), device_keys_() + first, staged, (bound - first) * sizeof(key_t), stream)))
                 return status_code_t::device_k;
+            // Its event would name an older copy, while an empty one fails every later wait
+            if (failed(keys_crossed_[half].record(stream)))
+                return keys_crossed_[half] = event_t {}, status_code_t::device_k;
         }
         return status_code_t::success_k;
     }
@@ -4398,7 +4416,7 @@ struct vram_shard_core {
      *  closed claim word.
      *
      *  @par Statuses:
-     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c unknown_kind_k The metric is not one the kits score for this dtype.
      *  - @c config_mismatch_k The neighbors live on another device, the dimensions are zero or
      *    fill no whole storage values, the connectivity is not a power of two, or no walk fits.
      */
@@ -4609,13 +4627,13 @@ struct vram_shard_core {
 
     /**
      *  @brief Copies the stored row of every entry of @p rows, device-resident, into its row of
-     *      @p outputs, cast into their scalar on @p stream: a lookup's gather straight into
+     *      @p outputs, cast into their dtype on @p stream: a lookup's gather straight into
      *      device outputs, with no host bounce.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p outputs are narrower than the index.
      *  - @c unsupported_layout_k Rows of @p outputs sit closer than one packed row apart.
-     *  - @c unsupported_k No cast reaches the scalar of @p outputs from the stored one.
+     *  - @c unsupported_k No cast reaches the dtype of @p outputs from the stored one.
      */
     status_t launch_gather_vectors_(kernel_table_t const& kernels, std::span<vram_gathered_row_t const> rows,
                                     rows_span_t outputs, stream_handle_t stream) const noexcept {
@@ -4633,7 +4651,7 @@ struct vram_shard_core {
     }
 
     /** Launches @p gather from rows in @p from_dtype into rows in @p to_dtype on @p stream through
-     *  @p kernels, one warp per row: rows of one scalar copy their bytes and plain pairs cast, each
+     *  @p kernels, one warp per row: rows of one dtype copy their bytes and plain pairs cast, each
      *  through one plan, while a block-scaled side casts through NumKong's chunked cast. */
     status_t launch_gather_(kernel_table_t const& kernels, vram_gather_t const& gather, nk_dtype_t from_dtype,
                             nk_dtype_t to_dtype, stream_handle_t stream) const noexcept {
@@ -4693,15 +4711,15 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k A row of @p ids or @p products is not contiguous.
      */
     status_t launch_resolve_products_(kernel_table_t const& kernels, nk::matrix_view<node_id_t> ids,
-                                      nk::matrix_view<dot_result_t> products, std::span<u32_t const> scored,
+                                      nk::matrix_view<dot_output_t> products, std::span<u32_t const> scored,
                                       vram_ranking_t const& ranking, stream_handle_t stream) const noexcept {
-        static_assert(sizeof(dot_result_t) == sizeof(node_id_t), "Products lie as many values apart as the IDs");
+        static_assert(sizeof(dot_output_t) == sizeof(node_id_t), "Products lie as many values apart as the IDs");
         if (products.extent(0) != ids.extent(0) || products.stride_bytes(0) != ids.stride_bytes(0) ||
             scored.size() != ids.extent(0) ||
-            (ranking.score_bytes != sizeof(dot_result_t) && ranking.score_bytes != sizeof(f64_t)) ||
+            (ranking.score_bytes != sizeof(dot_output_t) && ranking.score_bytes != sizeof(f64_t)) ||
             ranking.key_bytes != sizeof(key_t))
             return status_code_t::config_mismatch_k;
-        if (ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_result_t))
+        if (ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_output_t))
             return status_code_t::unsupported_layout_k;
         if (scored.empty()) return status_code_t::success_k;
         vram_arguments_t arguments {};
@@ -4719,7 +4737,7 @@ struct vram_shard_core {
     }
 
     /** The query rows the last search, multiply or attend on @p context staged, @p rows of them in
-     *  the stored scalar at the vectors matrix pitch; valid until the context's next submission. */
+     *  the stored dtype at the vectors matrix pitch; valid until the context's next submission. */
     rows_view_t staged_queries_(traversal_context_t const& context, std::size_t rows) const noexcept {
         return {context.staging_.get(), rows, dimensions(), row_bytes(), vector_dtype_};
     }
@@ -4775,7 +4793,7 @@ struct vram_shard_core {
      *      of @p partials, the dot's lowest value where the shard holds none.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The @p queries are not staged rows of the stored scalar, the offsets
+     *  - @c config_mismatch_k The @p queries are not staged rows of the stored dtype, the offsets
      *    disagree in queries, or @p partials holds other than one row per nominee or fewer columns
      *    than the widest query's rows.
      *  - @c unsupported_layout_k The rows of @p partials are not contiguous.
@@ -4783,13 +4801,13 @@ struct vram_shard_core {
     status_t launch_maxsim_rescore_(kernel_table_t const& kernels, rows_view_t queries,
                                     std::span<u32_t const> query_offsets, std::span<std::size_t const> nominee_offsets,
                                     std::span<vram_gathered_row_t const> entries,
-                                    nk::matrix_span<dot_result_t> partials, stream_handle_t stream) const noexcept {
+                                    nk::matrix_span<dot_output_t> partials, stream_handle_t stream) const noexcept {
         if (queries.dtype != vector_dtype_ || queries.stride != row_bytes())
             return {status_code_t::config_mismatch_k, "Queries are not staged index rows"};
         if (query_offsets.size() < 2) return {status_code_t::config_mismatch_k, "Query offsets name no queries"};
         if (nominee_offsets.size() != query_offsets.size())
             return {status_code_t::config_mismatch_k, "Nominee offsets differ from the queries"};
-        if (partials.stride_bytes(1) != sizeof(dot_result_t)) return status_code_t::unsupported_layout_k;
+        if (partials.stride_bytes(1) != sizeof(dot_output_t)) return status_code_t::unsupported_layout_k;
         if (!partials.extent(0)) return status_code_t::success_k;
         vram_arguments_t arguments {};
         vram_maxsim_t& maxsim = arguments.maxsim;
@@ -4802,7 +4820,7 @@ struct vram_shard_core {
         maxsim.entries = entries.data();
         maxsim.entries_count = static_cast<u32_t>(entries.size());
         maxsim.partials = reinterpret_cast<byte_t*>(partials.data());
-        maxsim.rows_stride = static_cast<u32_t>(partials.stride_bytes(0) / sizeof(dot_result_t));
+        maxsim.rows_stride = static_cast<u32_t>(partials.stride_bytes(0) / sizeof(dot_output_t));
         if (partials.extent(1) > maxsim.rows_stride)
             return {status_code_t::config_mismatch_k, "Partials wider than the stride"};
         return kernels_.launch_(kernels, vram_dense_kernel_t::maxsim_rescore_k, 0,
@@ -4814,21 +4832,21 @@ struct vram_shard_core {
      *  per token row of its query, the largest of the @p shards partials @p block_bytes apart from
      *  @p partials, summed over the rows, with the union tape's @p nominee_offsets and
      *  @p query_offsets placing them. */
-    status_t launch_maxsim_fold_(kernel_table_t const& kernels, nk::matrix_span<dot_result_t> partials,
+    status_t launch_maxsim_fold_(kernel_table_t const& kernels, nk::matrix_span<dot_output_t> partials,
                                  std::size_t block_bytes, u32_t shards, std::span<u32_t const> query_offsets,
                                  std::span<std::size_t const> nominee_offsets, std::span<f64_t> sums,
                                  stream_handle_t stream) const noexcept {
         if (query_offsets.size() < 2 || nominee_offsets.size() != query_offsets.size() ||
             sums.size() != partials.extent(0))
             return status_code_t::config_mismatch_k;
-        if (partials.stride_bytes(1) != sizeof(dot_result_t)) return status_code_t::unsupported_layout_k;
+        if (partials.stride_bytes(1) != sizeof(dot_output_t)) return status_code_t::unsupported_layout_k;
         if (sums.empty()) return status_code_t::success_k;
         vram_arguments_t arguments {};
         vram_maxsim_t& maxsim = arguments.maxsim;
         maxsim.partials = reinterpret_cast<byte_t*>(partials.data());
         maxsim.block_bytes = block_bytes;
         maxsim.shards_count = shards;
-        maxsim.rows_stride = static_cast<u32_t>(partials.stride_bytes(0) / sizeof(dot_result_t));
+        maxsim.rows_stride = static_cast<u32_t>(partials.stride_bytes(0) / sizeof(dot_output_t));
         maxsim.query_offsets = query_offsets.data();
         maxsim.queries_count = static_cast<u32_t>(query_offsets.size() - 1);
         maxsim.nominee_offsets = nominee_offsets.data();

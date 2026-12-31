@@ -23,8 +23,8 @@ func TestQuickstart(t *testing.T) {
 	options := usearch.DefaultDenseOptions()
 	options.Dimensions = 4
 	options.Metric = usearch.DenseMetricAngular
-	options.Quantization = usearch.ScalarI8
-	index, err := usearch.DenseInitRam(options, nil)
+	options.Quantization = usearch.DTypeI8
+	index, err := usearch.DenseInitRAM(options, nil)
 	var refusal *usearch.Error
 	if errors.As(err, &refusal) && refusal.Status == usearch.StatusUnsupported {
 		t.Skip(refusal.Message)
@@ -43,12 +43,12 @@ func TestQuickstart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	executor, err := usearch.ExecutorForRam(nil)
+	executor, err := usearch.ExecutorForRAM(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer executor.Close()
-	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRAM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestQuickstart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	localArena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	localArena, err := usearch.NewArena(nil, usearch.ResidencyRAM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func ExampleDenseIndex() {
 	options.Dimensions = 3
 	options.Metric = usearch.DenseMetricEuclidean
 
-	index, err := usearch.DenseInitRam(options, nil)
+	index, err := usearch.DenseInitRAM(options, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func ExampleDenseIndex() {
 		log.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRAM)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -139,12 +139,12 @@ func ExampleDenseIndexOn_Deferred() {
 	options.Dimensions = 3
 	options.Metric = usearch.DenseMetricEuclidean
 
-	index, err := usearch.DenseInitRam(options, nil)
+	index, err := usearch.DenseInitRAM(options, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer index.Close()
-	executor, err := usearch.ExecutorForRam(nil)
+	executor, err := usearch.ExecutorForRAM(nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func ExampleDenseIndexOn_Deferred() {
 		log.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRAM)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func ExampleDenseIndexOn_Deferred() {
 // TestSequenceSnippet runs the Sequence Indexes snippet of golang/README.md, adding the arena it
 // views and the checks it skips, and skips with the library's note when the build omits the metric.
 func TestSequenceSnippet(t *testing.T) {
-	index, err := usearch.SequenceInitRam(usearch.SequenceOptions{Metric: usearch.SequenceMetricUTF8Containment}, nil)
+	index, err := usearch.SequenceInitRAM(usearch.SequenceOptions{Metric: usearch.SequenceMetricUTF8Containment}, nil)
 	var refusal *usearch.Error
 	if errors.As(err, &refusal) && refusal.Status == usearch.StatusUnsupported {
 		t.Skip(refusal.Message)
@@ -199,7 +199,7 @@ func TestSequenceSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRAM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestSequenceSnippet(t *testing.T) {
 // TestShapesSnippet runs the Shape Indexes snippet of golang/README.md, adding the arena it views
 // and the checks it skips, and skips with the library's note when the build leaves the metric out.
 func TestShapesSnippet(t *testing.T) {
-	index, err := usearch.ShapesInitRam(usearch.DefaultShapesOptions(), nil)
+	index, err := usearch.ShapesInitRAM(usearch.DefaultShapesOptions(), nil)
 	var refusal *usearch.Error
 	if errors.As(err, &refusal) && refusal.Status == usearch.StatusUnsupported {
 		t.Skip(refusal.Message)
@@ -238,7 +238,7 @@ func TestShapesSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRAM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestShapesSnippet(t *testing.T) {
 // TestGeospatialSnippet runs the Geospatial Indexes snippet of golang/README.md, adding the arena
 // it views and the checks it skips, and skips with the library's note when the build leaves it out.
 func TestGeospatialSnippet(t *testing.T) {
-	index, err := usearch.GeospatialInitRam(usearch.GeospatialOptions{}, nil)
+	index, err := usearch.GeospatialInitRAM(usearch.GeospatialOptions{}, nil)
 	var refusal *usearch.Error
 	if errors.As(err, &refusal) && refusal.Status == usearch.StatusUnsupported {
 		t.Skip(refusal.Message)
@@ -279,7 +279,7 @@ func TestGeospatialSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRAM)
 	if err != nil {
 		t.Fatal(err)
 	}

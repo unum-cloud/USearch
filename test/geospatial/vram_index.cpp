@@ -348,7 +348,8 @@ static void test_geospatial_vram_collection(u64_t seed, std::int32_t ordinal, ob
     refine.report = &report;
     if (held()) usearch_geospatial_refine(&refine);
     expect_true(!outcome.message);
-    expect_true(report.verdict == usearch_refine_improved_k || report.verdict == usearch_refine_converged_k);
+    expect_true(report.verdict == usearch_refine_verdict_improved_k ||
+                report.verdict == usearch_refine_verdict_converged_k);
     expect_true(report.neighborhoods != 0 && report.opening.audited == count);
 
     usearch_geospatial_free(vram_index);

@@ -124,10 +124,15 @@
 #include <windows.h> // `CreateFileA`, `ReadFile`, `GetOverlappedResult`, `GetFileInformationByHandleEx`
 #include <bcrypt.h>  // `BCryptGenRandom` - a media list's identity
 #else
-#include <fcntl.h>      // `open`, `fcntl`, `O_DIRECT`, `F_NOCACHE`
+#include <fcntl.h>    // `open`, `fcntl`, `O_DIRECT`, `F_NOCACHE`
+#include <sys/stat.h> // `fstat`, `statx`, `S_ISBLK`
+#include <unistd.h>   // `pread`, `close`, `syscall`
+#endif
+
+#if USEARCH_OS_APPLE_
+#include <stdlib.h> // `arc4random` - a media list's identity; only the macOS SDK has `<sys/random.h>`
+#elif !USEARCH_OS_WINDOWS_
 #include <sys/random.h> // `getentropy` - a media list's identity
-#include <sys/stat.h>   // `fstat`, `statx`, `S_ISBLK`
-#include <unistd.h>     // `pread`, `close`, `syscall`
 #endif
 
 #if USEARCH_OS_LINUX_
@@ -227,15 +232,15 @@ static_assert(sizeof(io_request_t) == 4 * sizeof(u64_t) && std::is_trivially_cop
 static_assert(sizeof(io_completion_t) == 2 * sizeof(u64_t) && std::is_trivially_copyable_v<io_completion_t>,
               "Completions are carved without construction and copied as two words");
 
-/** The transport a queue drives, and the one a configuration asks for. */
-enum class io_transport_t : u32_t {
+/** The NVMe class a queue drives, and the one a configuration asks for. */
+enum class nvme_class_t : u32_t {
 
     /** The first kernel files queue whose setup the host admits: io_uring, then AIO, then blocking
-     *  reads. Any other transport is named exactly: its queue opens, or the open says why not. */
-    automatic_k,
+     *  reads. Any other class is named exactly: its queue opens, or the open says why not. */
+    unknown_k,
 
     /** @c pread or @c ReadFile on the calling thread. */
-    blocking_k,
+    posix_k,
 
     /** io_uring reads on files and block devices. */
     linux_uring_k,
@@ -244,7 +249,7 @@ enum class io_transport_t : u32_t {
     linux_aio_k,
 
     /** io_uring NVMe passthrough on namespace character devices, from Linux 5.19. */
-    linux_uring_nvme_k,
+    linux_uring_passthrough_k,
 
     /** The SPDK user-space driver, over controllers named by transport IDs. */
     linux_spdk_k,
@@ -1263,7 +1268,7 @@ bool reads_directly(std::variant<media_types_...> const& medium) noexcept {
 }
 
 /** The @p wanted_type_ medium @p medium is: itself, or the alternative a variant of media holds,
- *  null when it holds another transport's. */
+ *  null when it holds another NVMe class's. */
 template <typename wanted_type_>
 wanted_type_ const* medium_as(wanted_type_ const& medium) noexcept {
     return &medium;
@@ -1328,15 +1333,15 @@ linux_uring_polling_t nvme_polling(std::span<media_type_ const> media) noexcept 
 
 #pragma region Queue Contract
 
-/** How a queue opens; each queue reads the fields its transport knows. */
+/** How a queue opens; each queue reads the fields its NVMe class knows. */
 struct io_queue_config_t {
 
     /** Reads outstanding at most between @c enqueue_read and @c poll_completions; an executor
      *  spawned with zero lets each call derive it from the block queues of its media. */
     std::size_t queue_depth = 0;
 
-    /** The transport a queue set opens. */
-    io_transport_t transport = io_transport_t::automatic_k;
+    /** The NVMe class a queue set opens. */
+    nvme_class_t nvme_class = nvme_class_t::unknown_k;
 
     /** Whether io_uring reads arrive in registered buffers; passthrough honors @c fixed_k from
      *  Linux 6.14. */
@@ -1347,13 +1352,13 @@ struct io_queue_config_t {
     linux_uring_polling_t polling = linux_uring_polling_t::interrupted_k;
 };
 
-/** What a queue driving @p transport answers @p config before setting anything up:
+/** What a queue driving @p nvme_class answers @p config before setting anything up:
  *  @c invalid_argument_k without a queue depth, and @c unsupported_k when the configuration names
- *  another transport. */
-constexpr status_t io_queue_vet_(io_queue_config_t const& config, io_transport_t transport) noexcept {
+ *  another NVMe class. */
+constexpr status_t io_queue_vet_(io_queue_config_t const& config, nvme_class_t nvme_class) noexcept {
     if (!config.queue_depth) return {status_code_t::invalid_argument_k, "Queue opened without a depth"};
-    if (config.transport != io_transport_t::automatic_k && config.transport != transport)
-        return {status_code_t::unsupported_k, "Queue opened for another transport"};
+    if (config.nvme_class != nvme_class_t::unknown_k && config.nvme_class != nvme_class)
+        return {status_code_t::unsupported_k, "Queue opened for another NVMe class"};
     return status_code_t::success_k;
 }
 
@@ -1385,6 +1390,9 @@ inline expected<u64_t> media_identity_from_entropy() noexcept {
 #if USEARCH_OS_WINDOWS_
     bool const drawn = ::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&identity), sizeof(identity),
                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+#elif USEARCH_OS_APPLE_
+    identity = u64_t {::arc4random()} << 32 | ::arc4random();
+    bool const drawn = true;
 #else
     bool const drawn = ::getentropy(&identity, sizeof(identity)) == 0;
 #endif
@@ -1503,7 +1511,7 @@ class io_buffers {
 };
 
 /** Copies the descriptors of @p media into @p descriptors by medium ID; a medium of another
- *  transport answers @c config_mismatch_k. */
+ *  NVMe class answers @c config_mismatch_k. */
 template <a_buffer_allocator allocator_type_, typename media_type_>
 status_t copy_descriptors_(growing_buffer<native_file_t, allocator_type_>& descriptors,
                            std::span<media_type_ const> media) noexcept {
@@ -1573,7 +1581,7 @@ class blocking_files_queue {
     using medium_t = file_medium_t;
     using config_t = io_queue_config_t;
 
-    static constexpr io_transport_t transport() noexcept { return io_transport_t::blocking_k; }
+    static constexpr nvme_class_t nvme_class() noexcept { return nvme_class_t::posix_k; }
 
     explicit blocking_files_queue(allocator_t const& allocator = {}) noexcept
         : buffers_(allocator), descriptors_(allocator), pending_(allocator), completions_(allocator) {}
@@ -1581,14 +1589,14 @@ class blocking_files_queue {
     blocking_files_queue& operator=(blocking_files_queue&&) noexcept = default;
 
     /**
-     *  Sizes the request and completion queues for @p config's depth.
+     *  @brief Sizes the request and completion queues for @p config's depth.
      *
      *  @par Statuses:
      *  - @c invalid_argument_k A zero queue depth.
-     *  - @c unsupported_k @p config names another transport.
+     *  - @c unsupported_k @p config names another NVMe class.
      */
     status_t open(config_t const& config) noexcept {
-        if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
+        if (status_t const vetted = io_queue_vet_(config, nvme_class()); failed(vetted)) return vetted;
         if (failed(pending_.reserve_exactly(config.queue_depth)) ||
             failed(completions_.reserve_exactly(config.queue_depth)))
             return {status_code_t::out_of_memory_k, "Blocking queue failed to open"};
@@ -1726,7 +1734,7 @@ class linux_aio_files_queue {
     using medium_t = file_medium_t;
     using config_t = io_queue_config_t;
 
-    static constexpr io_transport_t transport() noexcept { return io_transport_t::linux_aio_k; }
+    static constexpr nvme_class_t nvme_class() noexcept { return nvme_class_t::linux_aio_k; }
 
     explicit linux_aio_files_queue(allocator_t const& allocator = {}) noexcept
         : buffers_(allocator), request_contexts_(allocator), descriptors_(allocator), control_blocks_(allocator),
@@ -1736,7 +1744,7 @@ class linux_aio_files_queue {
 
     /** Sets up the context and sizes every queue for @p config's depth. */
     status_t open(config_t const& config) noexcept {
-        if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
+        if (status_t const vetted = io_queue_vet_(config, nvme_class()); failed(vetted)) return vetted;
         if (failed(control_blocks_.reserve_exactly(config.queue_depth)) ||
             failed(control_pointers_.reserve_exactly(config.queue_depth)) ||
             failed(events_.resize(config.queue_depth)) || failed(completions_.reserve_exactly(config.queue_depth)))
@@ -2424,7 +2432,7 @@ class linux_uring_files_queue {
     using medium_t = file_medium_t;
     using config_t = io_queue_config_t;
 
-    static constexpr io_transport_t transport() noexcept { return io_transport_t::linux_uring_k; }
+    static constexpr nvme_class_t nvme_class() noexcept { return nvme_class_t::linux_uring_k; }
 
     explicit linux_uring_files_queue(allocator_t const& allocator = {}) noexcept
         : buffers_(allocator), request_contexts_(allocator),
@@ -2435,7 +2443,7 @@ class linux_uring_files_queue {
     /** Sets up the ring for @p config's depth, buffers and polling; a refused @c io_uring_setup
      *  answers @c io_k. */
     status_t open(config_t const& config) noexcept {
-        if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
+        if (status_t const vetted = io_queue_vet_(config, nvme_class()); failed(vetted)) return vetted;
         if (status_t const created = ring_.setup(config.queue_depth, linux_uring_form_t::compact_k, config.polling);
             failed(created))
             return created;
@@ -2560,7 +2568,7 @@ class linux_uring_nvme_queue {
     using medium_t = file_medium_t;
     using config_t = io_queue_config_t;
 
-    static constexpr io_transport_t transport() noexcept { return io_transport_t::linux_uring_nvme_k; }
+    static constexpr nvme_class_t nvme_class() noexcept { return nvme_class_t::linux_uring_passthrough_k; }
 
     explicit linux_uring_nvme_queue(allocator_t const& allocator = {}) noexcept
         : buffers_(allocator), request_contexts_(allocator), request_lengths_(allocator),
@@ -2571,7 +2579,7 @@ class linux_uring_nvme_queue {
 
     /** Sets up a 128-byte-entry ring for @p config's depth, buffers and polling. */
     status_t open(config_t const& config) noexcept {
-        if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
+        if (status_t const vetted = io_queue_vet_(config, nvme_class()); failed(vetted)) return vetted;
         if (status_t const created = ring_.setup(config.queue_depth, linux_uring_form_t::nvme_k, config.polling);
             failed(created))
             return created;
@@ -2743,7 +2751,7 @@ class windows_ioring_files_queue {
     using medium_t = file_medium_t;
     using config_t = io_queue_config_t;
 
-    static constexpr io_transport_t transport() noexcept { return io_transport_t::windows_ioring_k; }
+    static constexpr nvme_class_t nvme_class() noexcept { return nvme_class_t::windows_ioring_k; }
 
     explicit windows_ioring_files_queue(allocator_t const& allocator = {}) noexcept
         : buffers_(allocator), request_contexts_(allocator), descriptors_(allocator) {}
@@ -2765,7 +2773,7 @@ class windows_ioring_files_queue {
     }
 
     status_t open(config_t const& config) noexcept {
-        if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
+        if (status_t const vetted = io_queue_vet_(config, nvme_class()); failed(vetted)) return vetted;
         IORING_CREATE_FLAGS const flags {IORING_CREATE_REQUIRED_FLAGS_NONE, IORING_CREATE_ADVISORY_FLAGS_NONE};
         // At most the queue depth of reads is outstanding, each leaving one completion.
         HRESULT const created = ::CreateIoRing(IORING_VERSION_3, flags, static_cast<UINT32>(config.queue_depth),
@@ -2926,7 +2934,7 @@ class linux_spdk_queue {
     using medium_t = spdk_medium_t;
     using config_t = io_queue_config_t;
 
-    static constexpr io_transport_t transport() noexcept { return io_transport_t::linux_spdk_k; }
+    static constexpr nvme_class_t nvme_class() noexcept { return nvme_class_t::linux_spdk_k; }
 
     explicit linux_spdk_queue(allocator_t const& allocator = {}) noexcept
         : buffers_(linux_spdk_dma_allocator<> {allocator.memory_domain}), queue_pairs_(allocator),
@@ -2940,7 +2948,7 @@ class linux_spdk_queue {
 
     /** Sizes the completion queue for @p config's depth, once the environment runs. */
     status_t open(config_t const& config) noexcept {
-        if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
+        if (status_t const vetted = io_queue_vet_(config, nvme_class()); failed(vetted)) return vetted;
         if (!linux_spdk_runtime().running()) return status_code_t::uninitialized_k;
         if (failed(completions_.reserve_exactly(config.queue_depth))) return status_code_t::out_of_memory_k;
         queue_depth_ = config.queue_depth;
@@ -3159,8 +3167,8 @@ struct distinct_media_<std::variant<kept_types_...>, next_type_, types_...> {
  *  @brief Several queues behind one type: @c open picks one at runtime, and every concept member
  *      forwards to it through one @c std::visit, a predictable switch per call.
  *
- *  An @c automatic_k configuration tries the kernel files queues in order, so io_uring refused by a
- *  seccomp profile falls to AIO, and a refused AIO context to blocking reads. Any other transport
+ *  An @c unknown_k configuration tries the kernel files queues in order, so io_uring refused by a
+ *  seccomp profile falls to AIO, and a refused AIO context to blocking reads. Any other class
  *  opens exactly its own queue or answers why it could not. The media are a @c std::variant of the
  *  queues' distinct media types, or the one type they share.
  */
@@ -3179,20 +3187,20 @@ class io_queue_variant {
         : queues_(std::in_place_index<0>, allocator), allocator_(allocator) {}
 
     /**
-     *  @brief Opens the queue @p config names, or under @c automatic_k the first kernel files
+     *  @brief Opens the queue @p config names, or under @c unknown_k the first kernel files
      *      queue whose setup the host admits, a refused setup passing to the next.
      *
      *  @par Statuses:
-     *  - @c unsupported_k The set has no queue for the named transport, or none set up.
+     *  - @c unsupported_k The set has no queue for the named NVMe class, or none set up.
      *  - @c io_k The named queue's setup was refused.
      *  - @c invalid_argument_k A zero queue depth.
      *  - @c uninitialized_k SPDK named before its environment started.
      */
     status_t open(config_t const& config) noexcept { return open_<0>(config); }
 
-    /** The transport of the queue @c open picked. */
-    io_transport_t transport() const noexcept {
-        return std::visit([](auto const& queue) noexcept { return queue.transport(); }, queues_);
+    /** The NVMe class of the queue @c open picked. */
+    nvme_class_t nvme_class() const noexcept {
+        return std::visit([](auto const& queue) noexcept { return queue.nvme_class(); }, queues_);
     }
 
     /**
@@ -3252,18 +3260,18 @@ class io_queue_variant {
         requires(index_ < sizeof...(queue_types_))
     status_t open_(config_t const& config) noexcept {
         using queue_t = std::variant_alternative_t<index_, queues_t>;
-        if (!opens_(queue_t::transport(), config.transport)) return open_<index_ + 1>(config);
+        if (!opens_(queue_t::nvme_class(), config.nvme_class)) return open_<index_ + 1>(config);
         status_t const opened = queues_.template emplace<index_>(allocator_).open(config);
-        // A named transport opens exactly or answers why; only the automatic ladder degrades.
-        if (opened != status_code_t::io_k || config.transport != io_transport_t::automatic_k) return opened;
+        // A named NVMe class opens exactly or answers why; only the automatic ladder degrades.
+        if (opened != status_code_t::io_k || config.nvme_class != nvme_class_t::unknown_k) return opened;
         return open_<index_ + 1>(config);
     }
 
     /** Whether a queue driving @p queue answers a request for @p wanted: the named one alone,
-     *  or under @c automatic_k every kernel files queue. */
-    static constexpr bool opens_(io_transport_t queue, io_transport_t wanted) noexcept {
-        if (wanted == io_transport_t::automatic_k)
-            return queue != io_transport_t::linux_spdk_k && queue != io_transport_t::linux_uring_nvme_k;
+     *  or under @c unknown_k every kernel files queue. */
+    static constexpr bool opens_(nvme_class_t queue, nvme_class_t wanted) noexcept {
+        if (wanted == nvme_class_t::unknown_k)
+            return queue != nvme_class_t::linux_spdk_k && queue != nvme_class_t::linux_uring_passthrough_k;
         return queue == wanted;
     }
 
@@ -3336,7 +3344,7 @@ class nvme_executor {
      *
      *  @par Statuses:
      *  - @c uninitialized_k SPDK is named without a driver, or @p threads hold no pool.
-     *  - @c unsupported_k The build has no queue for @p config's transport, or none set up.
+     *  - @c unsupported_k The build has no queue for @p config's NVMe class, or none set up.
      *  - @c io_k The named queue's setup was refused.
      */
     static expected<nvme_executor> acquire(threads_t&& threads, config_t const& config,
@@ -3348,13 +3356,13 @@ class nvme_executor {
         executor.pinned_depth_ = config.queue_depth;
         executor.opened_ = config;
         executor.opened_.queue_depth = config.queue_depth ? config.queue_depth : max_of<std::size_t>(opening_depth, 1);
-        // A fallback decided per thread could mix transports, so the others follow thread zero's
+        // A fallback decided per thread could mix NVMe classes, so the others follow thread zero's
         // choice or fail.
         status_t opened = executor.on_every_thread_([&](std::size_t thread) noexcept {
             return thread ? status_code_t::success_k : executor.open_queue_(thread, executor.opened_);
         });
         if (failed(opened)) return {std::move(executor), opened};
-        executor.opened_.transport = executor.queues_[0].transport();
+        executor.opened_.nvme_class = executor.queues_[0].nvme_class();
         opened = executor.on_every_thread_([&](std::size_t thread) noexcept {
             return thread ? executor.open_queue_(thread, executor.opened_) : status_code_t::success_k;
         });
@@ -3370,7 +3378,7 @@ class nvme_executor {
     expected<claim_t> claim() noexcept { return threads_.claim(); }
 
     /**
-     *  @brief Reopens every queue @p queue_depth reads deep, on the transport and polling they
+     *  @brief Reopens every queue @p queue_depth reads deep, on the NVMe class and polling they
      *      hold, when they were opened shallower, so the rings grow once and never shrink.
      *
      *  Interrupt-driven rings read media of either @p polling, while polled ones read only media
@@ -3528,7 +3536,7 @@ class nvme_executor {
     /** The pool, the per-domain arenas and the one-caller hold. */
     threads_t threads_;
 
-    /** The shape every queue was opened to: its transport, depth and polling. */
+    /** The shape every queue was opened to: its NVMe class, depth and polling. */
     config_t opened_;
 
     /** The depth @ref acquire pinned, zero when calls derive theirs. */

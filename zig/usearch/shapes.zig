@@ -29,11 +29,11 @@ const Key = types.Key;
 const Matches = types.Matches;
 const Outcome = types.Outcome;
 const Predicate = types.Predicate;
-const Scalar = types.Scalar;
+const DType = types.DType;
 const PhaseProgress = types.PhaseProgress;
 const ProgressCallback = types.ProgressCallback;
 const Status = types.Status;
-const TapeEntries = basic.TapeEntries;
+const Tape = basic.Tape;
 const TapeView = basic.TapeView;
 const Traversal = types.Traversal;
 const refuseInto = types.refuseInto;
@@ -101,15 +101,15 @@ pub const ShapesMetric = enum(c_int) {
     }
 };
 
-/// The geometry and metric an empty index freezes - what `ShapesIndex.initRam` and `initVram` read
+/// The geometry and metric an empty index freezes - what `ShapesIndex.initRAM` and `initVRAM` read
 /// beside their placement. Binding-only.
 pub const ShapesOptions = struct {
     /// The kind comparing two shapes - `.wasserstein_procrustes` for conformers and pockets,
     /// `.chamfer` where speed comes first.
     metric: ShapesMetric = .chamfer,
-    /// The scalar type points are stored in: `.f16` or `.f32`, any other refused with
+    /// The dtype points are stored in: `.f16` or `.f32`, any other refused with
     /// `Error.Unsupported`.
-    quantization: Scalar = .f32,
+    quantization: DType = .f32,
     /// The frozen point count, when every entry has one; zero admits any count.
     points: usize = 0,
     /// The optional connections-per-node bound; zero derives.
@@ -125,8 +125,8 @@ pub const ShapesOptions = struct {
 pub const ShapesMetadata = extern struct {
     /// The kind the checkpoint scores with.
     metric: ShapesMetric = .unknown,
-    /// The scalar type its points are stored in.
-    quantization: Scalar = .unknown,
+    /// The dtype its points are stored in.
+    quantization: DType = .unknown,
     /// The frozen point count, or zero for any count.
     points: usize = 0,
     /// Connections per node the graph was built with.
@@ -210,8 +210,8 @@ pub const ShapesReshardPlan = extern struct {
     }
 };
 
-/// Optional settings of `ShapesIndex.loadRam`.
-pub const ShapesLoadRamConfig = struct {
+/// Optional settings of `ShapesIndex.loadRAM`.
+pub const ShapesLoadRAMConfig = struct {
     /// The executor the read fans out over; null reads on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
@@ -230,12 +230,10 @@ pub const ShapesLoadRamConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `ShapesIndex.loadVram`.
-pub const ShapesLoadVramConfig = struct {
+/// Optional settings of `ShapesIndex.loadVRAM`.
+pub const ShapesLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place the parts on; empty takes device zero.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
@@ -250,8 +248,8 @@ pub const ShapesLoadVramConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `ShapesIndex.loadRamBuffer`.
-pub const ShapesLoadRamBufferConfig = struct {
+/// Optional settings of `ShapesIndex.loadRAMBuffer`.
+pub const ShapesLoadRAMBufferConfig = struct {
     /// The executor the copy fans out over; null copies on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
@@ -262,7 +260,7 @@ pub const ShapesLoadRamBufferConfig = struct {
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
     connectivity: usize = 0,
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -270,19 +268,17 @@ pub const ShapesLoadRamBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `ShapesIndex.loadVramBuffer`.
-pub const ShapesLoadVramBufferConfig = struct {
+/// Optional settings of `ShapesIndex.loadVRAMBuffer`.
+pub const ShapesLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place shards on; the monolith lands whole on the first.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
     connectivity: usize = 0,
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -290,8 +286,8 @@ pub const ShapesLoadVramBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `ShapesIndex.viewNvme`.
-pub const ShapesViewNvmeConfig = struct {
+/// Optional settings of `ShapesIndex.viewNVME`.
+pub const ShapesViewNVMEConfig = struct {
     /// The NVMe executor whose rings read the checkpoint's headers; null reads synchronously.
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
@@ -374,7 +370,7 @@ const usearch_shapes_init_ram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     metric: ShapesMetric,
-    quantization: Scalar,
+    quantization: DType,
     points: usize,
     connectivity: usize,
     values_per_key: usize,
@@ -388,7 +384,7 @@ const usearch_shapes_init_vram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     metric: ShapesMetric,
-    quantization: Scalar,
+    quantization: DType,
     points: usize,
     connectivity: usize,
     values_per_key: usize,
@@ -573,7 +569,7 @@ const usearch_shapes_get_t = extern struct {
     shapes: *usearch_tape_view_t,
     written: ?*usize,
     arena: ?*anyopaque,
-    outputs_scalar: Scalar,
+    outputs_dtype: DType,
 };
 
 const usearch_shapes_reshard_t = extern struct {
@@ -602,20 +598,20 @@ const usearch_shapes_reshard_plan_finish_t = extern struct {
 };
 
 const usearch_shapes_cursor_init_t = extern struct {
+    cursor: *?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque = null,
-    outcome: *Outcome,
     starts_count: usize,
     starts: ?[*]const Key,
-    cursor: *?*anyopaque,
 };
 
 const usearch_shapes_cursor_next_t = extern struct {
+    cursor: ?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque,
-    outcome: *Outcome,
     completion: Completion,
-    cursor: ?*anyopaque,
     keys: *usearch_keys_view_t,
     links: ?*usearch_keys_tape_view_t,
     written: *usize,
@@ -730,7 +726,7 @@ extern fn usearch_shapes_describe(arguments: *usearch_shapes_describe_t) void;
 /// ```zig
 /// const usearch = @import("usearch");
 ///
-/// var index = try usearch.ShapesIndex.initRam(.{}, &.{}); // Chamfer over f32 points
+/// var index = try usearch.ShapesIndex.initRAM(.{}, &.{}); // Chamfer over f32 points
 /// defer index.deinit();
 ///
 /// const keys = [_]usearch.Key{ .fromInteger(1), .fromInteger(2) };
@@ -784,7 +780,7 @@ pub const ShapesIndex = extern struct {
 
     /// Creates an empty, mutable index in host memory, one shard per memory domain; empty derives
     /// every node the process may allocate on. Calls `usearch_shapes_init_ram`.
-    pub fn initRam(options: ShapesOptions, memory_domains: []const i32) Error!ShapesIndex {
+    pub fn initRAM(options: ShapesOptions, memory_domains: []const i32) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_init_ram_t = .{
@@ -802,9 +798,10 @@ pub const ShapesIndex = extern struct {
         return adopt(handle, outcome, null);
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device and never a replica;
-    /// empty takes device zero. Calls `usearch_shapes_init_vram`.
-    pub fn initVram(options: ShapesOptions, devices: []const i32) Error!ShapesIndex {
+    /// Creates an empty, mutable index in device memory, one shard per device and never a replica,
+    /// on the GPUs at `devices`, their positions in what `gpuDevices` lists; naming none answers
+    /// `Error.InvalidArgument`. Calls `usearch_shapes_init_vram`.
+    pub fn initVRAM(options: ShapesOptions, devices: []const i32) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_init_vram_t = .{
@@ -827,7 +824,7 @@ pub const ShapesIndex = extern struct {
     /// Point `path` at the `.safegraphs.json` manifest, never at one of the parts it enumerates.
     /// The geometry and metric come from the checkpoint's own headers.
     /// Calls `usearch_shapes_load_ram`.
-    pub fn loadRam(path: []const u8, config: ShapesLoadRamConfig) Error!ShapesIndex {
+    pub fn loadRAM(path: []const u8, config: ShapesLoadRAMConfig) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_load_ram_t = .{
@@ -846,9 +843,10 @@ pub const ShapesIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-    /// `loadRam`. Calls `usearch_shapes_load_vram`.
-    pub fn loadVram(path: []const u8, config: ShapesLoadVramConfig) Error!ShapesIndex {
+    /// Copies a checkpoint into a new, mutable index in device memory, part `p` loading whole onto
+    /// device `p` modulo the count of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_shapes_load_vram`.
+    pub fn loadVRAM(path: []const u8, devices: []const i32, config: ShapesLoadVRAMConfig) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_load_vram_t = .{
@@ -857,7 +855,7 @@ pub const ShapesIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .path = .of(path),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
@@ -867,9 +865,9 @@ pub const ShapesIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRam` does a
+    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRAM` does a
     /// path. Calls `usearch_shapes_load_ram_buffer`.
-    pub fn loadRamBuffer(buffer: []const u8, config: ShapesLoadRamBufferConfig) Error!ShapesIndex {
+    pub fn loadRAMBuffer(buffer: []const u8, config: ShapesLoadRAMBufferConfig) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_load_ram_buffer_t = .{
@@ -888,9 +886,10 @@ pub const ShapesIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a host or device buffer into a new index in device memory.
-    /// Calls `usearch_shapes_load_vram_buffer`.
-    pub fn loadVramBuffer(buffer: []const u8, config: ShapesLoadVramBufferConfig) Error!ShapesIndex {
+    /// Copies a monolith from a host or device buffer into a new index in device memory, whole onto
+    /// the first of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_shapes_load_vram_buffer`.
+    pub fn loadVRAMBuffer(buffer: []const u8, devices: []const i32, config: ShapesLoadVRAMBufferConfig) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_load_vram_buffer_t = .{
@@ -899,7 +898,7 @@ pub const ShapesIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .buffer = .of(buffer),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
@@ -912,7 +911,7 @@ pub const ShapesIndex = extern struct {
     /// Serves a checkpoint in place through a memory mapping, as a read-only index whose mutating
     /// verbs report `Error.ReadOnly`; the files must stay unmodified while it lives.
     /// Calls `usearch_shapes_view_ram`.
-    pub fn viewRam(path: []const u8) Error!ShapesIndex {
+    pub fn viewRAM(path: []const u8) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_view_ram_t = .{ .index = &handle, .outcome = &outcome, .path = .of(path) };
@@ -922,7 +921,7 @@ pub const ShapesIndex = extern struct {
 
     /// Serves a checkpoint in place from NVMe drives, read-only and sized past RAM.
     /// Calls `usearch_shapes_view_nvme`.
-    pub fn viewNvme(path: []const u8, config: ShapesViewNvmeConfig) Error!ShapesIndex {
+    pub fn viewNVME(path: []const u8, config: ShapesViewNVMEConfig) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_shapes_view_nvme_t = .{
@@ -1018,7 +1017,7 @@ pub const ShapesIndex = extern struct {
     /// Every shape stored under `key` as points of `Element`, one tape entry per value in insertion
     /// order and in its inserted pose, written in `arena`; an absent key yields no entries.
     /// Calls `usearch_shapes_get`.
-    pub fn get(self: ShapesIndex, comptime Element: type, key: Key, arena: *Arena) Error!TapeEntries([3]Element) {
+    pub fn get(self: ShapesIndex, comptime Element: type, key: Key, arena: *Arena) Error!Tape([3]Element) {
         return self.here().get(Element, key, arena);
     }
 
@@ -1026,7 +1025,7 @@ pub const ShapesIndex = extern struct {
     ///
     /// The batch is all-or-nothing: every fallible step runs before the first entry identity is
     /// claimed, so a handler reports progress but cannot stop it. Overlaps safely with concurrent
-    /// searches on the same handle, and the points' scalar type is independent of the stored
+    /// searches on the same handle, and the points' dtype is independent of the stored
     /// quantization. Calls `usearch_shapes_insert`.
     pub fn insert(self: ShapesIndex, keys: []const Key, shapes: TapeView, config: ShapesInsertConfig) Error!void {
         return self.here().insert(keys, shapes, config);
@@ -1215,9 +1214,9 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         }
 
         /// See `ShapesIndex.get`. Calls `usearch_shapes_get`.
-        pub fn get(self: Self, comptime Element: type, key: Key, arena: *Arena) Answer(TapeEntries([3]Element)) {
+        pub fn get(self: Self, comptime Element: type, key: Key, arena: *Arena) Answer(Tape([3]Element)) {
             if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
-            var local: Deferred(TapeEntries([3]Element)) = undefined;
+            var local: Deferred(Tape([3]Element)) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
             var arguments: usearch_shapes_get_t = .{
@@ -1229,7 +1228,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .shapes = &held.result.view,
                 .written = &held.result.written,
                 .arena = arena.handle,
-                .outputs_scalar = comptime Scalar.of(Element),
+                .outputs_dtype = comptime DType.of(Element),
             };
             usearch_shapes_get(&arguments);
             return self.end(held);
@@ -1383,7 +1382,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .completion = completion,
                 .shown_count = config.shown.len,
                 .shown = .of(config.shown),
-                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .scalar = .f32 },
+                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .dtype = .f32 },
                 .focus_count = config.focus.len,
                 .focus = .of(config.focus),
                 .keys = &held.result.keys_view,
@@ -1514,11 +1513,11 @@ test { // analyze every declaration, the methods on each handle included
     std.testing.refAllDecls(ShapesIndex.On);
     inline for (.{
         void,              usize,   ShapesIndexDescription, ShapesKeyStats,   DenseReachability,
-        DenseRefineReport, Matches, TapeEntries([3]f32),    DenseCursorBatch, DenseDraws,
+        DenseRefineReport, Matches, Tape([3]f32),           DenseCursorBatch, DenseDraws,
         Monolith,
     }) |Result| std.testing.refAllDecls(Deferred(Result));
     std.testing.refAllDecls(ShapesCursor);
-    std.testing.refAllDecls(TapeEntries([3]f32));
+    std.testing.refAllDecls(Tape([3]f32));
 }
 
 /// Shapes of `points[i]` points apiece, each a slight jitter of a line through the origin.
@@ -1552,9 +1551,9 @@ fn compiled(metric: ShapesMetric) bool {
 
 test "shapes of different point counts share one tape, and each finds itself first" {
     if (!compiled(.hausdorff)) return error.SkipZigTest;
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
-    var index = try ShapesIndex.initRam(.{ .metric = .hausdorff }, &.{});
+    var index = try ShapesIndex.initRAM(.{ .metric = .hausdorff }, &.{});
     defer index.deinit();
     try index.on(executor).reserve(3, 27);
     try std.testing.expectEqual(ShapesMetric.hausdorff, (try index.describe()).metadata.metric);
@@ -1580,7 +1579,7 @@ test "shapes of different point counts share one tape, and each finds itself fir
     try std.testing.expectEqual(ShapesKeyStats{ .entries = 1, .total_points = 9, .largest_points = 9 }, try index.on(executor).count(keys[1]));
     try std.testing.expectEqual(true, try index.contains(keys[2]));
     try std.testing.expectEqual(false, try index.on(executor).contains(.fromInteger(99)));
-    // A shape comes back in its inserted pose, in the scalar it is asked for.
+    // A shape comes back in its inserted pose, in the dtype it is asked for.
     const stored = try index.on(executor).get(f32, keys[1], &arena);
     try std.testing.expectEqual(@as(usize, 1), stored.written);
     // The pose comes back within the stored rounding, never bit for bit.
@@ -1599,7 +1598,7 @@ test "shapes of different point counts share one tape, and each finds itself fir
     const monolith = try (try index.on(executor).saveBuffer(&arena, .{})).bytes();
     const frozen = description.metadata;
     try std.testing.expectEqual(frozen, try ShapesIndex.metadataReadBuffer(monolith, .{ .executor = executor }));
-    var copy = try ShapesIndex.loadRamBuffer(monolith, .{ .executor = executor });
+    var copy = try ShapesIndex.loadRAMBuffer(monolith, .{ .executor = executor });
     defer copy.deinit();
     try std.testing.expectEqual(@as(usize, 27), (try copy.describe()).total_points);
 
@@ -1607,10 +1606,10 @@ test "shapes of different point counts share one tape, and each finds itself fir
     try index.on(executor).save(checkpoint, .{});
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, checkpoint) catch {};
     try std.testing.expectEqual(frozen, try ShapesIndex.metadataRead(checkpoint, .{}));
-    var loaded = try ShapesIndex.loadRam(checkpoint, .{ .executor = executor });
+    var loaded = try ShapesIndex.loadRAM(checkpoint, .{ .executor = executor });
     defer loaded.deinit();
     try std.testing.expectEqual(@as(usize, 1), (try loaded.count(keys[0])).entries);
-    if (ShapesIndex.viewRam(checkpoint)) |opened| {
+    if (ShapesIndex.viewRAM(checkpoint)) |opened| {
         var mapped = opened;
         defer mapped.deinit();
         try std.testing.expectError(Error.ReadOnly, mapped.clear());
@@ -1623,13 +1622,13 @@ test "shapes of different point counts share one tape, and each finds itself fir
 }
 
 test "a shapes refine keeps a stopped round in a plan, and a reshard refuses what it cannot move" {
-    if (!compiled(.chamfer)) return std.testing.expectError(Error.Unsupported, ShapesIndex.initRam(.{}, &.{}));
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    if (!compiled(.chamfer)) return std.testing.expectError(Error.Unsupported, ShapesIndex.initRAM(.{}, &.{}));
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
     const cloud, const offsets = sketch(6, .{ 4, 5, 6, 7, 8, 9 });
     var keys: [6]Key = undefined;
     for (&keys, 0..) |*key, position| key.* = .fromInteger(position);
-    var first = try ShapesIndex.initRam(.{}, &.{});
+    var first = try ShapesIndex.initRAM(.{}, &.{});
     defer first.deinit();
     try first.on(executor).insert(&keys, try .of([3]f32, u64, &cloud, &offsets), .{});
 
@@ -1652,7 +1651,7 @@ test "a shapes refine keeps a stopped round in a plan, and a reshard refuses wha
     try std.testing.expectEqual(@as(usize, 6), (try first.on(executor).refinePlanFinish(plan)).reachability.audited);
     try std.testing.expectError(Error.InvalidArgument, first.on(executor).refinePlanFinish(plan));
 
-    var second = try ShapesIndex.initRam(.{}, &.{});
+    var second = try ShapesIndex.initRAM(.{}, &.{});
     defer second.deinit();
     try second.on(executor).insert(keys[0..1], try .of([3]f32, u64, &cloud, offsets[0..2]), .{});
     try std.testing.expectError(Error.InvalidArgument, first.on(executor).reshard(&.{}, &.{first}, .{}));
@@ -1661,7 +1660,7 @@ test "a shapes refine keeps a stopped round in a plan, and a reshard refuses wha
     try std.testing.expectError(Error.Unsupported, first.on(executor).reshard(&.{first}, &.{first}, .{}));
     try std.testing.expectEqual([2]usize{ 6, 1 }, [2]usize{ (try first.describe()).size, (try second.describe()).size });
 
-    var targets = [_]ShapesIndex{ try ShapesIndex.initRam(.{}, &.{}), try ShapesIndex.initRam(.{}, &.{}) };
+    var targets = [_]ShapesIndex{ try ShapesIndex.initRAM(.{}, &.{}), try ShapesIndex.initRAM(.{}, &.{}) };
     defer for (&targets) |*target| target.deinit();
     var cutting: ShapesReshardPlan = .{};
     defer cutting.deinit();

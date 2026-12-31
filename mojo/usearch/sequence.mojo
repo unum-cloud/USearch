@@ -18,7 +18,7 @@ from std.ffi import c_int, c_size_t
 from std.memory import ArcPointer, stack_allocation
 from std.sys.info import size_of
 
-from usearch.basic import TapeEntries, TapeViewArguments, TapeView, _no_tape
+from usearch.basic import Tape, TapeViewArguments, TapeView, _no_tape
 from usearch.dense import (
     DenseBatch,
     DenseCursorInitArguments,
@@ -886,7 +886,7 @@ struct _SequenceGetCall[origin: ImmOrigin](Call):
 
     comptime Arguments = SequenceGetArguments
     comptime Outputs = SequenceGetOutputs
-    comptime Result = TapeEntries[DType.uint8, Self.origin]
+    comptime Result = Tape[DType.uint8, Self.origin]
     comptime symbol: StaticString = "usearch_sequence_get"
     var key: Key
     var arena: ArenaHandle
@@ -1296,11 +1296,11 @@ struct _SequenceCursorNextCall[origin: ImmOrigin](Call):
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
+            self.cursor,
+            head.outcome,
             head.index,
             head.executor,
-            head.outcome,
             head.completion,
-            self.cursor,
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
@@ -1400,8 +1400,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
         similarities_origin: ImmOrigin, vram_origin: ImmOrigin, //
     ](
         library: Library,
-        options: SequenceOptions[similarities_origin] = SequenceOptions(),
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        options: SequenceOptions[similarities_origin],
+        vram: VRAMOptions[vram_origin],
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -1591,7 +1591,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
@@ -1640,7 +1640,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
@@ -2099,7 +2099,7 @@ trait SequenceVerbs:
         """
         return self._route(_SequenceCountCall(key))
 
-    def get(self, key: Key, mut arena: Arena) raises Error -> TapeEntries[DType.uint8, ImmOrigin(origin_of(arena))]:
+    def get(self, key: Key, mut arena: Arena) raises Error -> Tape[DType.uint8, ImmOrigin(origin_of(arena))]:
         """Exports every sequence stored under one key into a passed arena, in insertion order.
         Calls `usearch_sequence_get`.
 
@@ -2517,12 +2517,12 @@ struct SequenceCursor[origin: ImmOrigin]:
         outcome[unsafe_offset=0] = Outcome()
         _cross(
             DenseCursorInitArguments(
+                created.unsafe_origin_cast[MutUntrackedOrigin](),
+                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 index[].address,
                 NULL_ADDRESS,
-                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_size_t(starts_count),
                 starts,
-                created.unsafe_origin_cast[MutUntrackedOrigin](),
             ),
             index[].library.symbols().sequence_cursor_init,
         )

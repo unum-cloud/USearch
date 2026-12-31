@@ -145,7 +145,7 @@ concept a_quads_kit = requires {
 /** A tier's packed dots for one scalar: the tile metadata the scan's loops read, and the size,
  *  pack and product entries NumKong exports for that tier. */
 template <typename kit_>
-concept a_tiles_kit = nk::a_numeric_dtype<typename kit_::scalar_t> && requires {
+concept a_tiles_kit = nk::a_dtype<typename kit_::scalar_t> && requires {
     { kit_::capability_k } -> std::convertible_to<nk_capability_t>;
     { kit_::tile_columns_k } -> std::convertible_to<std::size_t>;
     { kit_::pack_columns_k } -> std::convertible_to<std::size_t>;
@@ -159,14 +159,14 @@ concept a_tiles_kit = nk::a_numeric_dtype<typename kit_::scalar_t> && requires {
 struct bf16_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x8_state_serial_t;
+    using accumulator_t = nk_dot_state_bf16x8_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x8_init_serial;
-    static constexpr auto update_accumulator = nk_dot_bf16x8_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x8_serial;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x8_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b16x8_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x8_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x8_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_serial;
@@ -179,14 +179,14 @@ struct bf16_serial_quads_kit_t {
 struct bf16_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x16_state_haswell_t;
+    using accumulator_t = nk_dot_state_bf16x16_haswell_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x16_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_bf16x16_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x16_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x16_haswell;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b16x16_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x16_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x16_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_haswell;
@@ -202,14 +202,14 @@ using bf16_haswell_quads_kit_t = uncompiled_kit_t;
 struct bf16_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x32_state_skylake_t;
+    using accumulator_t = nk_dot_state_bf16x32_skylake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x32_init_skylake;
-    static constexpr auto update_accumulator = nk_dot_bf16x32_update_skylake;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x32_skylake;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x32_skylake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b16x32_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x32_finalize_skylake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x32_skylake;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_skylake;
@@ -225,14 +225,14 @@ using bf16_skylake_quads_kit_t = uncompiled_kit_t;
 struct bf16_genoa_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_genoa_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x32_state_genoa_t;
+    using accumulator_t = nk_dot_state_bf16x32_genoa_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x32_init_genoa;
-    static constexpr auto update_accumulator = nk_dot_bf16x32_update_genoa;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x32_genoa;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x32_genoa;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b16x32_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x32_finalize_genoa;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x32_genoa;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_genoa;
@@ -248,14 +248,14 @@ using bf16_genoa_quads_kit_t = uncompiled_kit_t;
 struct bf16_neon_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x8_state_neon_t;
+    using accumulator_t = nk_dot_state_bf16x8_neon_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x8_init_neon;
-    static constexpr auto update_accumulator = nk_dot_bf16x8_update_neon;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x8_neon;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x8_neon;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b16x8_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x8_finalize_neon;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x8_neon;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_neon;
@@ -271,14 +271,14 @@ using bf16_neon_quads_kit_t = uncompiled_kit_t;
 struct bf16_neonbfdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonbfdot_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x8_state_neonbfdot_t;
+    using accumulator_t = nk_dot_state_bf16x8_neonbfdot_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x8_init_neonbfdot;
-    static constexpr auto update_accumulator = nk_dot_bf16x8_update_neonbfdot;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x8_neonbfdot;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x8_neonbfdot;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b16x8_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x8_finalize_neonbfdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x8_neonbfdot;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_neonbfdot;
@@ -294,14 +294,14 @@ using bf16_neonbfdot_quads_kit_t = uncompiled_kit_t;
 struct bf16_v128_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x8_state_v128_t;
+    using accumulator_t = nk_dot_state_bf16x8_v128_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x8_init_v128;
-    static constexpr auto update_accumulator = nk_dot_bf16x8_update_v128;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x8_v128;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x8_v128;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b16x8_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x8_finalize_v128;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x8_v128;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_v128;
@@ -317,14 +317,14 @@ using bf16_v128_quads_kit_t = uncompiled_kit_t;
 struct bf16_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x8_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_bf16x8_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x8_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_bf16x8_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x8_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x8_v128relaxed;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b16x8_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x8_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x8_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_v128;
@@ -341,14 +341,14 @@ using bf16_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct bf16_powervsx_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::bf16_t;
-    using accumulator_t = nk_dot_bf16x8_state_powervsx_t;
+    using accumulator_t = nk_dot_state_bf16x8_powervsx_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_bf16x8_init_powervsx;
-    static constexpr auto update_accumulator = nk_dot_bf16x8_update_powervsx;
+    static constexpr auto init_accumulator = nk_dot_init_bf16x8_powervsx;
+    static constexpr auto update_accumulator = nk_dot_update_bf16x8_powervsx;
     static constexpr auto load_step = nk_load_b128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_b16x8_powervsx_;
-    static constexpr auto reduce_accumulators = nk_dot_bf16x8_finalize_powervsx;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_bf16x8_powervsx;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_powervsx_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_bf16_serial;
@@ -362,14 +362,14 @@ using bf16_powervsx_quads_kit_t = uncompiled_kit_t;
 struct f16_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_f16x8_state_serial_t;
+    using accumulator_t = nk_dot_state_f16x8_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_f16x8_init_serial;
-    static constexpr auto update_accumulator = nk_dot_f16x8_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_f16x8_serial;
+    static constexpr auto update_accumulator = nk_dot_update_f16x8_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b16x8_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_f16x8_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_f16x8_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_serial;
@@ -389,14 +389,14 @@ struct f16_serial_quads_kit_t {
 struct f16_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_through_f32_state_haswell_t_;
+    using accumulator_t = nk_dot_state_through_f32_haswell_t_;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32_init_haswell_;
-    static constexpr auto update_accumulator = nk_dot_through_f32_update_haswell_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32_haswell_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f32_haswell_;
     static constexpr auto load_step = nk_load_f16x8_to_f32x8_haswell_;
     static constexpr auto load_tail = nk_partial_load_f16x8_to_f32x8_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_haswell_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32_haswell_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_haswell;
@@ -412,14 +412,14 @@ using f16_haswell_quads_kit_t = uncompiled_kit_t;
 struct f16_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_through_f32_state_skylake_t_;
+    using accumulator_t = nk_dot_state_through_f32_skylake_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32_init_skylake_;
-    static constexpr auto update_accumulator = nk_dot_through_f32_update_skylake_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32_skylake_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f32_skylake_;
     static constexpr auto load_step = nk_load_f16x16_to_f32x16_skylake_;
     static constexpr auto load_tail = nk_partial_load_f16x16_to_f32x16_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_skylake_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32_skylake_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_skylake;
@@ -435,14 +435,14 @@ using f16_skylake_quads_kit_t = uncompiled_kit_t;
 struct f16_neon_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_f16x8_state_neon_t;
+    using accumulator_t = nk_dot_state_f16x8_neon_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_f16x8_init_neon;
-    static constexpr auto update_accumulator = nk_dot_f16x8_update_neon;
+    static constexpr auto init_accumulator = nk_dot_init_f16x8_neon;
+    static constexpr auto update_accumulator = nk_dot_update_f16x8_neon;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b16x8_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_f16x8_finalize_neon;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_f16x8_neon;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_neon;
@@ -458,14 +458,14 @@ using f16_neon_quads_kit_t = uncompiled_kit_t;
 struct f16_neonfhm_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_f16x8_state_neonfhm_t;
+    using accumulator_t = nk_dot_state_f16x8_neonfhm_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_f16x8_init_neonfhm;
-    static constexpr auto update_accumulator = nk_dot_f16x8_update_neonfhm;
+    static constexpr auto init_accumulator = nk_dot_init_f16x8_neonfhm;
+    static constexpr auto update_accumulator = nk_dot_update_f16x8_neonfhm;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b16x8_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_f16x8_finalize_neonfhm;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_f16x8_neonfhm;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_neon;
@@ -482,14 +482,14 @@ using f16_neonfhm_quads_kit_t = uncompiled_kit_t;
 struct f16_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_through_f32x4_state_v128relaxed_t_;
+    using accumulator_t = nk_dot_state_through_f32x4_v128relaxed_t_;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32x4_init_v128relaxed_;
-    static constexpr auto update_accumulator = nk_dot_through_f32x4_update_v128relaxed_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32x4_v128relaxed_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f32x4_v128relaxed_;
     static constexpr auto load_step = nk_load_f16x4_to_f32x4_v128relaxed_;
     static constexpr auto load_tail = nk_partial_load_f16x4_to_f32x4_v128relaxed_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32x4_finalize_v128relaxed_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32x4_v128relaxed_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_v128relaxed;
@@ -506,14 +506,14 @@ using f16_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct f16_powervsx_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::f16_t;
-    using accumulator_t = nk_dot_f16x8_state_powervsx_t;
+    using accumulator_t = nk_dot_state_f16x8_powervsx_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_f16x8_init_powervsx;
-    static constexpr auto update_accumulator = nk_dot_f16x8_update_powervsx;
+    static constexpr auto init_accumulator = nk_dot_init_f16x8_powervsx;
+    static constexpr auto update_accumulator = nk_dot_update_f16x8_powervsx;
     static constexpr auto load_step = nk_load_b128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_b16x8_powervsx_;
-    static constexpr auto reduce_accumulators = nk_dot_f16x8_finalize_powervsx;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_f16x8_powervsx;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_powervsx_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_f16_serial;
@@ -527,14 +527,14 @@ using f16_powervsx_quads_kit_t = uncompiled_kit_t;
 struct e5m2_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_e5m2x16_state_serial_t;
+    using accumulator_t = nk_dot_state_e5m2x16_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e5m2x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_e5m2x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_e5m2x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_e5m2x16_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_e5m2x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e5m2x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_serial;
@@ -552,14 +552,14 @@ struct e5m2_serial_quads_kit_t {
 struct e5m2_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_through_f32_state_haswell_t_;
+    using accumulator_t = nk_dot_state_through_f32_haswell_t_;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32_init_haswell_;
-    static constexpr auto update_accumulator = nk_dot_e5m2x32_update_haswell_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32_haswell_;
+    static constexpr auto update_accumulator = nk_dot_update_e5m2x32_haswell_;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_haswell_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32_haswell_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_haswell;
@@ -575,14 +575,14 @@ using e5m2_haswell_quads_kit_t = uncompiled_kit_t;
 struct e5m2_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_through_f32_state_skylake_t_;
+    using accumulator_t = nk_dot_state_through_f32_skylake_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32_init_skylake_;
-    static constexpr auto update_accumulator = nk_dot_e5m2x64_update_skylake_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32_skylake_;
+    static constexpr auto update_accumulator = nk_dot_update_e5m2x64_skylake_;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b8x64_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_skylake_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32_skylake_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_skylake;
@@ -601,14 +601,14 @@ using e5m2_skylake_quads_kit_t = uncompiled_kit_t;
 struct e5m2_diamond_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_through_f16_state_diamond_t_;
+    using accumulator_t = nk_dot_state_through_f16_diamond_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f16_init_diamond_;
-    static constexpr auto update_accumulator = nk_dot_through_f16_update_diamond_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f16_diamond_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f16_diamond_;
     static constexpr auto load_step = nk_load_e5m2x32_to_f16x32_diamond_;
     static constexpr auto load_tail = nk_partial_load_e5m2x32_to_f16x32_diamond_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f16_finalize_diamond_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f16_diamond_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_skylake;
@@ -625,14 +625,14 @@ using e5m2_diamond_quads_kit_t = uncompiled_kit_t;
 struct e5m2_genoa_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_genoa_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_through_bf16_state_genoa_t_;
+    using accumulator_t = nk_dot_state_through_bf16_genoa_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_bf16_init_genoa_;
-    static constexpr auto update_accumulator = nk_dot_through_bf16_update_genoa_;
+    static constexpr auto init_accumulator = nk_dot_init_through_bf16_genoa_;
+    static constexpr auto update_accumulator = nk_dot_update_through_bf16_genoa_;
     static constexpr auto load_step = nk_load_e5m2x32_to_bf16x32_icelake_;
     static constexpr auto load_tail = nk_partial_load_e5m2x32_to_bf16x32_icelake_;
-    static constexpr auto reduce_accumulators = nk_dot_through_bf16_finalize_genoa_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_bf16_genoa_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_genoa;
@@ -648,14 +648,14 @@ using e5m2_genoa_quads_kit_t = uncompiled_kit_t;
 struct e5m2_neonfhm_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_e5m2x16_state_neonfhm_t;
+    using accumulator_t = nk_dot_state_e5m2x16_neonfhm_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e5m2x16_init_neonfhm;
-    static constexpr auto update_accumulator = nk_dot_e5m2x16_update_neonfhm;
+    static constexpr auto init_accumulator = nk_dot_init_e5m2x16_neonfhm;
+    static constexpr auto update_accumulator = nk_dot_update_e5m2x16_neonfhm;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e5m2x16_finalize_neonfhm;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e5m2x16_neonfhm;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_neonfhm;
@@ -671,14 +671,14 @@ using e5m2_neonfhm_quads_kit_t = uncompiled_kit_t;
 struct e5m2_neonfp8_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_e5m2x16_state_neonfp8_t;
+    using accumulator_t = nk_dot_state_e5m2x16_neonfp8_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e5m2x16_init_neonfp8;
-    static constexpr auto update_accumulator = nk_dot_e5m2x16_update_neonfp8;
+    static constexpr auto init_accumulator = nk_dot_init_e5m2x16_neonfp8;
+    static constexpr auto update_accumulator = nk_dot_update_e5m2x16_neonfp8;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e5m2x16_finalize_neonfp8;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e5m2x16_neonfp8;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_neon;
@@ -695,14 +695,14 @@ using e5m2_neonfp8_quads_kit_t = uncompiled_kit_t;
 struct e5m2_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::e5m2_t;
-    using accumulator_t = nk_dot_e5m2x4_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_e5m2x4_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32x4_init_v128relaxed_;
-    static constexpr auto update_accumulator = nk_dot_through_f32x4_update_v128relaxed_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32x4_v128relaxed_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f32x4_v128relaxed_;
     static constexpr auto load_step = nk_load_e5m2x4_to_f32x4_v128_;
     static constexpr auto load_tail = nk_partial_load_e5m2x4_to_f32x4_v128_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32x4_finalize_v128relaxed_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32x4_v128relaxed_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_e5m2_v128relaxed;
@@ -716,14 +716,14 @@ using e5m2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct e4m3_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_e4m3x16_state_serial_t;
+    using accumulator_t = nk_dot_state_e4m3x16_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e4m3x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_e4m3x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_e4m3x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_e4m3x16_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_e4m3x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e4m3x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_serial;
@@ -736,14 +736,14 @@ struct e4m3_serial_quads_kit_t {
 struct e4m3_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_through_f32_state_haswell_t_;
+    using accumulator_t = nk_dot_state_through_f32_haswell_t_;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32_init_haswell_;
-    static constexpr auto update_accumulator = nk_dot_e4m3x32_update_haswell_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32_haswell_;
+    static constexpr auto update_accumulator = nk_dot_update_e4m3x32_haswell_;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_haswell_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32_haswell_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_haswell;
@@ -759,14 +759,14 @@ using e4m3_haswell_quads_kit_t = uncompiled_kit_t;
 struct e4m3_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_through_f32_state_skylake_t_;
+    using accumulator_t = nk_dot_state_through_f32_skylake_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32_init_skylake_;
-    static constexpr auto update_accumulator = nk_dot_through_f32_update_skylake_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32_skylake_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f32_skylake_;
     static constexpr auto load_step = nk_load_e4m3x16_to_f32x16_skylake_;
     static constexpr auto load_tail = nk_partial_load_e4m3x16_to_f32x16_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_skylake_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32_skylake_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_skylake;
@@ -785,14 +785,14 @@ using e4m3_skylake_quads_kit_t = uncompiled_kit_t;
 struct e4m3_diamond_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_through_f16_state_diamond_t_;
+    using accumulator_t = nk_dot_state_through_f16_diamond_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f16_init_diamond_;
-    static constexpr auto update_accumulator = nk_dot_through_f16_update_diamond_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f16_diamond_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f16_diamond_;
     static constexpr auto load_step = nk_load_e4m3x32_to_f16x32_diamond_;
     static constexpr auto load_tail = nk_partial_load_e4m3x32_to_f16x32_diamond_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f16_finalize_diamond_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f16_diamond_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_skylake;
@@ -809,14 +809,14 @@ using e4m3_diamond_quads_kit_t = uncompiled_kit_t;
 struct e4m3_genoa_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_genoa_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_through_bf16_state_genoa_t_;
+    using accumulator_t = nk_dot_state_through_bf16_genoa_t_;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_bf16_init_genoa_;
-    static constexpr auto update_accumulator = nk_dot_through_bf16_update_genoa_;
+    static constexpr auto init_accumulator = nk_dot_init_through_bf16_genoa_;
+    static constexpr auto update_accumulator = nk_dot_update_through_bf16_genoa_;
     static constexpr auto load_step = nk_load_e4m3x32_to_bf16x32_icelake_;
     static constexpr auto load_tail = nk_partial_load_e4m3x32_to_bf16x32_icelake_;
-    static constexpr auto reduce_accumulators = nk_dot_through_bf16_finalize_genoa_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_bf16_genoa_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_genoa;
@@ -832,14 +832,14 @@ using e4m3_genoa_quads_kit_t = uncompiled_kit_t;
 struct e4m3_neonfhm_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_e4m3x16_state_neonfhm_t;
+    using accumulator_t = nk_dot_state_e4m3x16_neonfhm_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e4m3x16_init_neonfhm;
-    static constexpr auto update_accumulator = nk_dot_e4m3x16_update_neonfhm;
+    static constexpr auto init_accumulator = nk_dot_init_e4m3x16_neonfhm;
+    static constexpr auto update_accumulator = nk_dot_update_e4m3x16_neonfhm;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e4m3x16_finalize_neonfhm;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e4m3x16_neonfhm;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_neonfhm;
@@ -855,14 +855,14 @@ using e4m3_neonfhm_quads_kit_t = uncompiled_kit_t;
 struct e4m3_neonfp8_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_e4m3x16_state_neonfp8_t;
+    using accumulator_t = nk_dot_state_e4m3x16_neonfp8_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e4m3x16_init_neonfp8;
-    static constexpr auto update_accumulator = nk_dot_e4m3x16_update_neonfp8;
+    static constexpr auto init_accumulator = nk_dot_init_e4m3x16_neonfp8;
+    static constexpr auto update_accumulator = nk_dot_update_e4m3x16_neonfp8;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e4m3x16_finalize_neonfp8;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e4m3x16_neonfp8;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_neon;
@@ -879,14 +879,14 @@ using e4m3_neonfp8_quads_kit_t = uncompiled_kit_t;
 struct e4m3_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::e4m3_t;
-    using accumulator_t = nk_dot_e4m3x4_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_e4m3x4_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_through_f32x4_init_v128relaxed_;
-    static constexpr auto update_accumulator = nk_dot_through_f32x4_update_v128relaxed_;
+    static constexpr auto init_accumulator = nk_dot_init_through_f32x4_v128relaxed_;
+    static constexpr auto update_accumulator = nk_dot_update_through_f32x4_v128relaxed_;
     static constexpr auto load_step = nk_load_e4m3x4_to_f32x4_v128relaxed_;
     static constexpr auto load_tail = nk_partial_load_e4m3x4_to_f32x4_v128relaxed_;
-    static constexpr auto reduce_accumulators = nk_dot_through_f32x4_finalize_v128relaxed_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_through_f32x4_v128relaxed_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_e4m3_v128relaxed;
@@ -906,14 +906,14 @@ using e4m3_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct e3m2_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::e3m2_t;
-    using accumulator_t = nk_dot_e3m2x16_state_serial_t;
+    using accumulator_t = nk_dot_state_e3m2x16_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e3m2x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_e3m2x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_e3m2x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_e3m2x16_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_e3m2x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e3m2x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_e3m2_serial;
@@ -926,14 +926,14 @@ struct e3m2_serial_quads_kit_t {
 struct e3m2_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::e3m2_t;
-    using accumulator_t = nk_dot_e3m2x32_state_haswell_t;
+    using accumulator_t = nk_dot_state_e3m2x32_haswell_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e3m2x32_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_e3m2x32_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_e3m2x32_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_e3m2x32_haswell;
     static constexpr auto load_step = nk_load_e3m2x32_to_i16x32_haswell_;
     static constexpr auto load_tail = nk_partial_load_e3m2x32_to_i16x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_e3m2x32_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e3m2x32_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e3m2_haswell;
@@ -949,14 +949,14 @@ using e3m2_haswell_quads_kit_t = uncompiled_kit_t;
 struct e3m2_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::e3m2_t;
-    using accumulator_t = nk_dot_e3m2x32_state_skylake_t;
+    using accumulator_t = nk_dot_state_e3m2x32_skylake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e3m2x32_init_skylake;
-    static constexpr auto update_accumulator = nk_dot_e3m2x32_update_skylake;
+    static constexpr auto init_accumulator = nk_dot_init_e3m2x32_skylake;
+    static constexpr auto update_accumulator = nk_dot_update_e3m2x32_skylake;
     static constexpr auto load_step = nk_load_e3m2x32_to_i16x32_skylake_;
     static constexpr auto load_tail = nk_partial_load_e3m2x32_to_i16x32_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_e3m2x32_finalize_skylake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e3m2x32_skylake;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e3m2_skylake;
@@ -972,14 +972,14 @@ using e3m2_skylake_quads_kit_t = uncompiled_kit_t;
 struct e3m2_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::e3m2_t;
-    using accumulator_t = nk_dot_e3m2x16_state_neonsdot_t;
+    using accumulator_t = nk_dot_state_e3m2x16_neonsdot_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e3m2x16_init_neonsdot;
-    static constexpr auto update_accumulator = nk_dot_e3m2x16_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_e3m2x16_neonsdot;
+    static constexpr auto update_accumulator = nk_dot_update_e3m2x16_neonsdot;
     static constexpr auto load_step = nk_load_e3m2x16_to_i16x16_neon_;
     static constexpr auto load_tail = nk_partial_load_e3m2x16_to_i16x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e3m2x16_finalize_neonsdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e3m2x16_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e3m2_neon;
@@ -995,14 +995,14 @@ using e3m2_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct e3m2_neonfp8_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
     using scalar_t = nk::e3m2_t;
-    using accumulator_t = nk_dot_e3m2x16_state_neonfp8_t;
+    using accumulator_t = nk_dot_state_e3m2x16_neonfp8_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e3m2x16_init_neonfp8;
-    static constexpr auto update_accumulator = nk_dot_e3m2x16_update_neonfp8;
+    static constexpr auto init_accumulator = nk_dot_init_e3m2x16_neonfp8;
+    static constexpr auto update_accumulator = nk_dot_update_e3m2x16_neonfp8;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e3m2x16_finalize_neonfp8;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e3m2x16_neonfp8;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e3m2_neon;
@@ -1018,14 +1018,14 @@ using e3m2_neonfp8_quads_kit_t = uncompiled_kit_t;
 struct e3m2_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::e3m2_t;
-    using accumulator_t = nk_dot_e3m2x16_state_v128relaxed_t;
-    using step_vec_t = nk_b128_vec_t;
+    using accumulator_t = nk_dot_state_e3m2x16_v128relaxed_t;
+    using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e3m2x16_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_e3m2x16_update_v128relaxed;
-    static constexpr auto load_step = nk_load_b128_v128_;
-    static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_e3m2x16_finalize_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_e3m2x16_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_e3m2x16_v128relaxed;
+    static constexpr auto load_step = nk_load_e3m2x16_to_i16x16_v128relaxed_;
+    static constexpr auto load_tail = nk_partial_load_e3m2x16_to_i16x16_v128relaxed_;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e3m2x16_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_e3m2_v128relaxed;
@@ -1039,14 +1039,14 @@ using e3m2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct e2m3_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x16_state_serial_t;
+    using accumulator_t = nk_dot_state_e2m3x16_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_e2m3x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x16_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_serial;
@@ -1059,14 +1059,14 @@ struct e2m3_serial_quads_kit_t {
 struct e2m3_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x32_state_haswell_t;
+    using accumulator_t = nk_dot_state_e2m3x32_haswell_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x32_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_e2m3x32_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x32_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x32_haswell;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x32_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x32_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_haswell;
@@ -1082,14 +1082,14 @@ using e2m3_haswell_quads_kit_t = uncompiled_kit_t;
 struct e2m3_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x64_state_skylake_t;
+    using accumulator_t = nk_dot_state_e2m3x64_skylake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x64_init_skylake;
-    static constexpr auto update_accumulator = nk_dot_e2m3x64_update_skylake;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x64_skylake;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x64_skylake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b8x64_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x64_finalize_skylake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x64_skylake;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_skylake;
@@ -1105,14 +1105,14 @@ using e2m3_skylake_quads_kit_t = uncompiled_kit_t;
 struct e2m3_alder_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_alder_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x32_state_alder_t;
+    using accumulator_t = nk_dot_state_e2m3x32_alder_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x32_init_alder;
-    static constexpr auto update_accumulator = nk_dot_e2m3x32_update_alder;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x32_alder;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x32_alder;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x32_finalize_alder;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x32_alder;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_alder;
@@ -1128,14 +1128,14 @@ using e2m3_alder_quads_kit_t = uncompiled_kit_t;
 struct e2m3_sierra_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x32_state_sierra_t;
+    using accumulator_t = nk_dot_state_e2m3x32_sierra_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x32_init_sierra;
-    static constexpr auto update_accumulator = nk_dot_e2m3x32_update_sierra;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x32_sierra;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x32_sierra;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x32_finalize_sierra;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x32_sierra;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_sierra;
@@ -1151,14 +1151,14 @@ using e2m3_sierra_quads_kit_t = uncompiled_kit_t;
 struct e2m3_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x16_state_neonsdot_t;
+    using accumulator_t = nk_dot_state_e2m3x16_neonsdot_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x16_init_neonsdot;
-    static constexpr auto update_accumulator = nk_dot_e2m3x16_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x16_neonsdot;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x16_neonsdot;
     static constexpr auto load_step = nk_load_e2m3x16_to_i8x16_neonsdot_;
     static constexpr auto load_tail = nk_partial_load_e2m3x16_to_i8x16_neonsdot_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x16_finalize_neonsdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x16_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_neonsdot;
@@ -1174,14 +1174,14 @@ using e2m3_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct e2m3_neonfp8_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x16_state_neonfp8_t;
+    using accumulator_t = nk_dot_state_e2m3x16_neonfp8_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x16_init_neonfp8;
-    static constexpr auto update_accumulator = nk_dot_e2m3x16_update_neonfp8;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x16_neonfp8;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x16_neonfp8;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x16_finalize_neonfp8;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x16_neonfp8;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_neonsdot;
@@ -1197,14 +1197,14 @@ using e2m3_neonfp8_quads_kit_t = uncompiled_kit_t;
 struct e2m3_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::e2m3_t;
-    using accumulator_t = nk_dot_e2m3x16_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_e2m3x16_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_e2m3x16_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_e2m3x16_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_e2m3x16_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_e2m3x16_v128relaxed;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_e2m3x16_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_e2m3x16_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_e2m3_v128relaxed;
@@ -1218,14 +1218,14 @@ using e2m3_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_serial_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_serial_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_serial_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_serial_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_serial;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_serial;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_serial;
     static constexpr auto load_step = nk_load_nvfp4x128_serial_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_serial;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_serial;
@@ -1238,14 +1238,14 @@ struct nvfp4_serial_quads_kit_t {
 struct nvfp4_neon_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_neon_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_neon_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_neon_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_neon_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_neon;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_neon;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_neon;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_neon;
     static constexpr auto load_step = nk_load_nvfp4x128_neon_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_neon;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_neon;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_neon;
@@ -1261,14 +1261,14 @@ using nvfp4_neon_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_neon_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_neon_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_neon_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_neon_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_neon;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_neon;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_neonsdot;
     static constexpr auto load_step = nk_load_nvfp4x128_neon_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_neon;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_neon;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_neonsdot;
@@ -1284,14 +1284,14 @@ using nvfp4_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_haswell_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_haswell_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_haswell_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_haswell_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_haswell;
     static constexpr auto load_step = nk_load_nvfp4x128_haswell_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_haswell;
@@ -1307,14 +1307,14 @@ using nvfp4_haswell_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_sierra_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_haswell_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_haswell_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_haswell_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_haswell_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_sierra;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_sierra;
     static constexpr auto load_step = nk_load_nvfp4x128_haswell_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_sierra;
@@ -1330,14 +1330,14 @@ using nvfp4_sierra_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_skylake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_skylake_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_skylake_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_skylake_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_skylake_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_skylake;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_skylake;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_skylake;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_skylake;
     static constexpr auto load_step = nk_load_nvfp4x128_skylake_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_skylake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_skylake;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_skylake;
@@ -1353,14 +1353,14 @@ using nvfp4_skylake_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_icelake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_skylake_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_skylake_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_skylake_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_skylake_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_skylake;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_icelake;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_skylake;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_icelake;
     static constexpr auto load_step = nk_load_nvfp4x128_skylake_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_skylake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_skylake;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_icelake;
@@ -1376,14 +1376,14 @@ using nvfp4_icelake_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_diamond_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_skylake_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_skylake_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_skylake_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_skylake_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_skylake;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_diamond;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_skylake;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_diamond;
     static constexpr auto load_step = nk_load_nvfp4x128_skylake_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_skylake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_skylake;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_diamond;
@@ -1399,14 +1399,14 @@ using nvfp4_diamond_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_v128relaxed_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_v128relaxed_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_v128relaxed_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_v128relaxed_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_v128relaxed;
     static constexpr auto load_step = nk_load_nvfp4x128_v128relaxed_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_v128relaxed_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_v128relaxed;
@@ -1422,14 +1422,14 @@ using nvfp4_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct nvfp4_powervsx_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::nvfp4_t;
-    using accumulator_t = nk_dot_nvfp4x128_state_powervsx_t;
-    using step_vec_t = nk_dot_nvfp4x128_operand_powervsx_t;
+    using accumulator_t = nk_dot_state_nvfp4x128_powervsx_t;
+    using step_vec_t = nk_dot_operand_nvfp4x128_powervsx_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_powervsx;
-    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_powervsx;
+    static constexpr auto init_accumulator = nk_dot_init_nvfp4x128_powervsx;
+    static constexpr auto update_accumulator = nk_dot_update_nvfp4x128_powervsx;
     static constexpr auto load_step = nk_load_nvfp4x128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_nvfp4x128_powervsx_;
-    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_powervsx;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_nvfp4x128_powervsx;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_powervsx_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_nvfp4_powervsx;
@@ -1443,14 +1443,14 @@ using nvfp4_powervsx_quads_kit_t = uncompiled_kit_t;
 struct i8_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x16_state_serial_t;
+    using accumulator_t = nk_dot_state_i8x16_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_i8x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_i8x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_i8x16_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_serial;
@@ -1463,14 +1463,14 @@ struct i8_serial_quads_kit_t {
 struct i8_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x16_state_haswell_t;
+    using accumulator_t = nk_dot_state_i8x16_haswell_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x16_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_i8x16_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_i8x16_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_i8x16_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x16_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x16_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_haswell;
@@ -1486,14 +1486,14 @@ using i8_haswell_quads_kit_t = uncompiled_kit_t;
 struct i8_icelake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x64_state_icelake_t;
+    using accumulator_t = nk_dot_state_i8x64_icelake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x64_init_icelake;
-    static constexpr auto update_accumulator = nk_dot_i8x64_update_icelake;
+    static constexpr auto init_accumulator = nk_dot_init_i8x64_icelake;
+    static constexpr auto update_accumulator = nk_dot_update_i8x64_icelake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b8x64_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x64_finalize_icelake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x64_icelake;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_icelake;
@@ -1511,14 +1511,14 @@ using i8_icelake_quads_kit_t = uncompiled_kit_t;
 struct i8_alder_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_alder_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x32_state_alder_t;
+    using accumulator_t = nk_dot_state_i8x32_alder_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x32_init_alder;
-    static constexpr auto update_accumulator = nk_dot_i8x32_update_alder;
+    static constexpr auto init_accumulator = nk_dot_init_i8x32_alder;
+    static constexpr auto update_accumulator = nk_dot_update_i8x32_alder;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x32_finalize_alder;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x32_alder;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_haswell;
@@ -1534,14 +1534,14 @@ using i8_alder_quads_kit_t = uncompiled_kit_t;
 struct i8_sierra_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x32_state_sierra_t;
+    using accumulator_t = nk_dot_state_i8x32_sierra_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x32_init_sierra;
-    static constexpr auto update_accumulator = nk_dot_i8x32_update_sierra;
+    static constexpr auto init_accumulator = nk_dot_init_i8x32_sierra;
+    static constexpr auto update_accumulator = nk_dot_update_i8x32_sierra;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x32_finalize_sierra;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x32_sierra;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_sierra;
@@ -1557,14 +1557,14 @@ using i8_sierra_quads_kit_t = uncompiled_kit_t;
 struct i8_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x16_state_neonsdot_t;
+    using accumulator_t = nk_dot_state_i8x16_neonsdot_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x16_init_neonsdot;
-    static constexpr auto update_accumulator = nk_dot_i8x16_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_i8x16_neonsdot;
+    static constexpr auto update_accumulator = nk_dot_update_i8x16_neonsdot;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_neonsdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x16_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_neonsdot;
@@ -1580,14 +1580,14 @@ using i8_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct i8_v128_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x16_state_v128_t;
+    using accumulator_t = nk_dot_state_i8x16_v128_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x16_init_v128;
-    static constexpr auto update_accumulator = nk_dot_i8x16_update_v128;
+    static constexpr auto init_accumulator = nk_dot_init_i8x16_v128;
+    static constexpr auto update_accumulator = nk_dot_update_i8x16_v128;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_v128;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x16_v128;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_v128;
@@ -1603,14 +1603,14 @@ using i8_v128_quads_kit_t = uncompiled_kit_t;
 struct i8_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x16_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_i8x16_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x16_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_i8x16_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_i8x16_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_i8x16_v128relaxed;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x16_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_v128;
@@ -1626,14 +1626,14 @@ using i8_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct i8_powervsx_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::i8_t;
-    using accumulator_t = nk_dot_i8x16_state_powervsx_t;
+    using accumulator_t = nk_dot_state_i8x16_powervsx_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i8x16_init_powervsx;
-    static constexpr auto update_accumulator = nk_dot_i8x16_update_powervsx;
+    static constexpr auto init_accumulator = nk_dot_init_i8x16_powervsx;
+    static constexpr auto update_accumulator = nk_dot_update_i8x16_powervsx;
     static constexpr auto load_step = nk_load_b128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_b8x16_powervsx_;
-    static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_powervsx;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i8x16_powervsx;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_powervsx_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_i8_serial;
@@ -1647,14 +1647,14 @@ using i8_powervsx_quads_kit_t = uncompiled_kit_t;
 struct i4x2_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::i4x2_t;
-    using accumulator_t = nk_dot_i4x16_state_serial_t;
+    using accumulator_t = nk_dot_state_i4x16_serial_t;
     using step_vec_t = nk_b64_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i4x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_i4x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_i4x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_i4x16_serial;
     static constexpr auto load_step = nk_load_b64_serial_;
     static constexpr auto load_tail = nk_partial_load_b4x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_i4x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i4x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_i4_serial;
@@ -1667,14 +1667,14 @@ struct i4x2_serial_quads_kit_t {
 struct i4x2_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::i4x2_t;
-    using accumulator_t = nk_dot_i4x32_state_haswell_t;
+    using accumulator_t = nk_dot_state_i4x32_haswell_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i4x32_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_i4x32_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_i4x32_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_i4x32_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b4x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_i4x32_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i4x32_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_i4_haswell;
@@ -1690,14 +1690,14 @@ using i4x2_haswell_quads_kit_t = uncompiled_kit_t;
 struct i4x2_icelake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     using scalar_t = nk::i4x2_t;
-    using accumulator_t = nk_dot_i4x128_state_icelake_t;
+    using accumulator_t = nk_dot_state_i4x128_icelake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i4x128_init_icelake;
-    static constexpr auto update_accumulator = nk_dot_i4x128_update_icelake;
+    static constexpr auto init_accumulator = nk_dot_init_i4x128_icelake;
+    static constexpr auto update_accumulator = nk_dot_update_i4x128_icelake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b4x128_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_i4x128_finalize_icelake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i4x128_icelake;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_i4_skylake;
@@ -1713,14 +1713,14 @@ using i4x2_icelake_quads_kit_t = uncompiled_kit_t;
 struct i4x2_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::i4x2_t;
-    using accumulator_t = nk_dot_i4x32_state_neonsdot_t;
+    using accumulator_t = nk_dot_state_i4x32_neonsdot_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i4x32_init_neonsdot;
-    static constexpr auto update_accumulator = nk_dot_i4x32_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_i4x32_neonsdot;
+    static constexpr auto update_accumulator = nk_dot_update_i4x32_neonsdot;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b4x32_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_i4x32_finalize_neonsdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i4x32_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_i4_neonsdot;
@@ -1737,14 +1737,14 @@ using i4x2_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct i4x2_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::i4x2_t;
-    using accumulator_t = nk_dot_i4x32_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_i4x32_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_i4x32_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_i4x32_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_i4x32_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_i4x32_v128relaxed;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_i4x32_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_i4x32_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_i4_serial;
@@ -1758,14 +1758,14 @@ using i4x2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct u8_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x16_state_serial_t;
+    using accumulator_t = nk_dot_state_u8x16_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_u8x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_u8x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_u8x16_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_serial;
@@ -1778,14 +1778,14 @@ struct u8_serial_quads_kit_t {
 struct u8_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x16_state_haswell_t;
+    using accumulator_t = nk_dot_state_u8x16_haswell_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x16_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_u8x16_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_u8x16_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_u8x16_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x16_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x16_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_haswell;
@@ -1801,14 +1801,14 @@ using u8_haswell_quads_kit_t = uncompiled_kit_t;
 struct u8_icelake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x64_state_icelake_t;
+    using accumulator_t = nk_dot_state_u8x64_icelake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x64_init_icelake;
-    static constexpr auto update_accumulator = nk_dot_u8x64_update_icelake;
+    static constexpr auto init_accumulator = nk_dot_init_u8x64_icelake;
+    static constexpr auto update_accumulator = nk_dot_update_u8x64_icelake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b8x64_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x64_finalize_icelake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x64_icelake;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_icelake;
@@ -1824,14 +1824,14 @@ using u8_icelake_quads_kit_t = uncompiled_kit_t;
 struct u8_alder_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_alder_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x32_state_alder_t;
+    using accumulator_t = nk_dot_state_u8x32_alder_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x32_init_alder;
-    static constexpr auto update_accumulator = nk_dot_u8x32_update_alder;
+    static constexpr auto init_accumulator = nk_dot_init_u8x32_alder;
+    static constexpr auto update_accumulator = nk_dot_update_u8x32_alder;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x32_finalize_alder;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x32_alder;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_alder;
@@ -1847,14 +1847,14 @@ using u8_alder_quads_kit_t = uncompiled_kit_t;
 struct u8_sierra_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x32_state_sierra_t;
+    using accumulator_t = nk_dot_state_u8x32_sierra_t;
     using step_vec_t = nk_b256_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x32_init_sierra;
-    static constexpr auto update_accumulator = nk_dot_u8x32_update_sierra;
+    static constexpr auto init_accumulator = nk_dot_init_u8x32_sierra;
+    static constexpr auto update_accumulator = nk_dot_update_u8x32_sierra;
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x32_finalize_sierra;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x32_sierra;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_sierra;
@@ -1870,14 +1870,14 @@ using u8_sierra_quads_kit_t = uncompiled_kit_t;
 struct u8_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x16_state_neonsdot_t;
+    using accumulator_t = nk_dot_state_u8x16_neonsdot_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x16_init_neonsdot;
-    static constexpr auto update_accumulator = nk_dot_u8x16_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_u8x16_neonsdot;
+    static constexpr auto update_accumulator = nk_dot_update_u8x16_neonsdot;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_neonsdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x16_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_neonsdot;
@@ -1893,14 +1893,14 @@ using u8_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct u8_v128_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x16_state_v128_t;
+    using accumulator_t = nk_dot_state_u8x16_v128_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x16_init_v128;
-    static constexpr auto update_accumulator = nk_dot_u8x16_update_v128;
+    static constexpr auto init_accumulator = nk_dot_init_u8x16_v128;
+    static constexpr auto update_accumulator = nk_dot_update_u8x16_v128;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_v128;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x16_v128;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_v128;
@@ -1916,14 +1916,14 @@ using u8_v128_quads_kit_t = uncompiled_kit_t;
 struct u8_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x16_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_u8x16_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x16_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_u8x16_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_u8x16_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_u8x16_v128relaxed;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x16_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_v128;
@@ -1939,14 +1939,14 @@ using u8_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct u8_powervsx_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::u8_t;
-    using accumulator_t = nk_dot_u8x16_state_powervsx_t;
+    using accumulator_t = nk_dot_state_u8x16_powervsx_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u8x16_init_powervsx;
-    static constexpr auto update_accumulator = nk_dot_u8x16_update_powervsx;
+    static constexpr auto init_accumulator = nk_dot_init_u8x16_powervsx;
+    static constexpr auto update_accumulator = nk_dot_update_u8x16_powervsx;
     static constexpr auto load_step = nk_load_b128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_b8x16_powervsx_;
-    static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_powervsx;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u8x16_powervsx;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_powervsx_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_serial;
@@ -1958,18 +1958,18 @@ using u8_powervsx_quads_kit_t = uncompiled_kit_t;
 
 /** u4x2 inner-product distance kit - serial reference. Two unsigned nibbles per
  *  byte, so a step of 16 dimensions rides in a 64-bit vec. The dot lanes end in
- *  @c i32 like every other integral kit, even though @c dot_result_t is unsigned. */
+ *  @c i32 like every other integral kit, even though @c dot_output_t is unsigned. */
 struct u4x2_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::u4x2_t;
-    using accumulator_t = nk_dot_u4x16_state_serial_t;
+    using accumulator_t = nk_dot_state_u4x16_serial_t;
     using step_vec_t = nk_b64_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u4x16_init_serial;
-    static constexpr auto update_accumulator = nk_dot_u4x16_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_u4x16_serial;
+    static constexpr auto update_accumulator = nk_dot_update_u4x16_serial;
     static constexpr auto load_step = nk_load_b64_serial_;
     static constexpr auto load_tail = nk_partial_load_b4x16_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u4x16_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u4x16_serial;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_serial_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_serial;
@@ -1982,14 +1982,14 @@ struct u4x2_serial_quads_kit_t {
 struct u4x2_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::u4x2_t;
-    using accumulator_t = nk_dot_u4x32_state_haswell_t;
+    using accumulator_t = nk_dot_state_u4x32_haswell_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u4x32_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_u4x32_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_u4x32_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_u4x32_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b4x32_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u4x32_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_haswell;
@@ -2005,14 +2005,14 @@ using u4x2_haswell_quads_kit_t = uncompiled_kit_t;
 struct u4x2_icelake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     using scalar_t = nk::u4x2_t;
-    using accumulator_t = nk_dot_u4x128_state_icelake_t;
+    using accumulator_t = nk_dot_state_u4x128_icelake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u4x128_init_icelake;
-    static constexpr auto update_accumulator = nk_dot_u4x128_update_icelake;
+    static constexpr auto init_accumulator = nk_dot_init_u4x128_icelake;
+    static constexpr auto update_accumulator = nk_dot_update_u4x128_icelake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b4x128_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_u4x128_finalize_icelake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u4x128_icelake;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_skylake;
@@ -2028,14 +2028,14 @@ using u4x2_icelake_quads_kit_t = uncompiled_kit_t;
 struct u4x2_neonsdot_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
     using scalar_t = nk::u4x2_t;
-    using accumulator_t = nk_dot_u4x32_state_neonsdot_t;
+    using accumulator_t = nk_dot_state_u4x32_neonsdot_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u4x32_init_neonsdot;
-    static constexpr auto update_accumulator = nk_dot_u4x32_update_neonsdot;
+    static constexpr auto init_accumulator = nk_dot_init_u4x32_neonsdot;
+    static constexpr auto update_accumulator = nk_dot_update_u4x32_neonsdot;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b4x32_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_neonsdot;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u4x32_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_neonsdot;
@@ -2051,14 +2051,14 @@ using u4x2_neonsdot_quads_kit_t = uncompiled_kit_t;
 struct u4x2_v128relaxed_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     using scalar_t = nk::u4x2_t;
-    using accumulator_t = nk_dot_u4x32_state_v128relaxed_t;
+    using accumulator_t = nk_dot_state_u4x32_v128relaxed_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u4x32_init_v128relaxed;
-    static constexpr auto update_accumulator = nk_dot_u4x32_update_v128relaxed;
+    static constexpr auto init_accumulator = nk_dot_init_u4x32_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_update_u4x32_v128relaxed;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_v128relaxed;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u4x32_v128relaxed;
     static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_v128_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_serial;
@@ -2072,14 +2072,14 @@ using u4x2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 struct u1x8_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     using scalar_t = nk::u1x8_t;
-    using accumulator_t = nk_dot_u1x128_state_serial_t;
+    using accumulator_t = nk_dot_state_u1x128_serial_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u1x128_init_serial;
-    static constexpr auto update_accumulator = nk_dot_u1x128_update_serial;
+    static constexpr auto init_accumulator = nk_dot_init_u1x128_serial;
+    static constexpr auto update_accumulator = nk_dot_update_u1x128_serial;
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b1x128_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_serial;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u1x128_serial;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_serial_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_u1_serial;
@@ -2092,14 +2092,14 @@ struct u1x8_serial_quads_kit_t {
 struct u1x8_haswell_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     using scalar_t = nk::u1x8_t;
-    using accumulator_t = nk_dot_u1x128_state_haswell_t;
+    using accumulator_t = nk_dot_state_u1x128_haswell_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u1x128_init_haswell;
-    static constexpr auto update_accumulator = nk_dot_u1x128_update_haswell;
+    static constexpr auto init_accumulator = nk_dot_init_u1x128_haswell;
+    static constexpr auto update_accumulator = nk_dot_update_u1x128_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b1x128_haswell_;
-    static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_haswell;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u1x128_haswell;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_haswell_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u1_haswell;
@@ -2115,14 +2115,14 @@ using u1x8_haswell_quads_kit_t = uncompiled_kit_t;
 struct u1x8_icelake_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     using scalar_t = nk::u1x8_t;
-    using accumulator_t = nk_dot_u1x512_state_icelake_t;
+    using accumulator_t = nk_dot_state_u1x512_icelake_t;
     using step_vec_t = nk_b512_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u1x512_init_icelake;
-    static constexpr auto update_accumulator = nk_dot_u1x512_update_icelake;
+    static constexpr auto init_accumulator = nk_dot_init_u1x512_icelake;
+    static constexpr auto update_accumulator = nk_dot_update_u1x512_icelake;
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b1x512_skylake_;
-    static constexpr auto reduce_accumulators = nk_dot_u1x512_finalize_icelake;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u1x512_icelake;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_icelake_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_icelake_;
     static constexpr auto compute_norms = nk_reduce_moments_u1_skylake;
@@ -2138,14 +2138,14 @@ using u1x8_icelake_quads_kit_t = uncompiled_kit_t;
 struct u1x8_neon_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     using scalar_t = nk::u1x8_t;
-    using accumulator_t = nk_dot_u1x128_state_neon_t;
+    using accumulator_t = nk_dot_state_u1x128_neon_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u1x128_init_neon;
-    static constexpr auto update_accumulator = nk_dot_u1x128_update_neon;
+    static constexpr auto init_accumulator = nk_dot_init_u1x128_neon;
+    static constexpr auto update_accumulator = nk_dot_update_u1x128_neon;
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b1x128_neon_;
-    static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_neon;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u1x128_neon;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_neon_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_u1_neon;
@@ -2162,14 +2162,14 @@ using u1x8_neon_quads_kit_t = uncompiled_kit_t;
 struct u1x8_v128_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128_k;
     using scalar_t = nk::u1x8_t;
-    using accumulator_t = nk_dot_u1x128_state_v128_t;
+    using accumulator_t = nk_dot_state_u1x128_v128_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u1x128_init_v128;
-    static constexpr auto update_accumulator = nk_dot_u1x128_update_v128;
+    static constexpr auto init_accumulator = nk_dot_init_u1x128_v128;
+    static constexpr auto update_accumulator = nk_dot_update_u1x128_v128;
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b1x128_serial_;
-    static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_v128;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u1x128_v128;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_v128_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u1_serial;
@@ -2186,14 +2186,14 @@ using u1x8_v128_quads_kit_t = uncompiled_kit_t;
 struct u1x8_powervsx_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     using scalar_t = nk::u1x8_t;
-    using accumulator_t = nk_dot_u1x128_state_powervsx_t;
+    using accumulator_t = nk_dot_state_u1x128_powervsx_t;
     using step_vec_t = nk_b128_vec_t;
     using finalized_vec_t = nk_b128_vec_t;
-    static constexpr auto init_accumulator = nk_dot_u1x128_init_powervsx;
-    static constexpr auto update_accumulator = nk_dot_u1x128_update_powervsx;
+    static constexpr auto init_accumulator = nk_dot_init_u1x128_powervsx;
+    static constexpr auto update_accumulator = nk_dot_update_u1x128_powervsx;
     static constexpr auto load_step = nk_load_b128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_b1x128_powervsx_;
-    static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_powervsx;
+    static constexpr auto reduce_accumulators = nk_dot_finalize_u1x128_powervsx;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_powervsx_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_u1_serial;
@@ -2627,7 +2627,7 @@ using e4m3_neon_rmscast_kit_t = uncompiled_kit_t;
  *  @p elementwise_kit_type_: a block-scaled target as its planar reference, any other as its
  *  values. Refuses a width that ends mid storage value, and a block-scaled source, which only ever
  *  arrives as the stored scalar itself and is copied. */
-template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename elementwise_kit_type_, nk::a_dtype scalar_type_>
 nk_status_t cast_into(void const* from, nk_dtype_t from_dtype, nk::vector_span<scalar_type_> target) noexcept {
     std::size_t const dimensions = target.size();
     if (dimensions % nk_dimensions_per_value(from_dtype)) return nk_unexpected_dimensions_k;
@@ -2641,7 +2641,7 @@ nk_status_t cast_into(void const* from, nk_dtype_t from_dtype, nk::vector_span<s
 }
 
 /** Casts the stored @p source into the row of @p to_dtype at @p to, mirroring @ref cast_into. */
-template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename elementwise_kit_type_, nk::a_dtype scalar_type_>
 nk_status_t cast_from(nk::vector_view<scalar_type_> source, void* to, nk_dtype_t to_dtype) noexcept {
     std::size_t const dimensions = source.size();
     if (dimensions % nk_dimensions_per_value(to_dtype)) return nk_unexpected_dimensions_k;
@@ -2828,7 +2828,7 @@ struct rmscast_ladder<nk::nvfp4_t, caps_> {
 
 /** RMS-casts the f32 @p row of @p dimensions into @p target through @p rmscast_kit_type_: a plain
  *  row as its values, a block-scaled one as its reference, strided alike by its code bytes. */
-template <typename rmscast_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename rmscast_kit_type_, nk::a_dtype scalar_type_>
 nk_status_t rmscast_row(f32_t const* row, nk::vector_span<scalar_type_> target, std::size_t dimensions) noexcept {
     std::size_t const target_stride = scales_offset(scalar_type_::dtype(), dimensions);
     if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
@@ -2846,7 +2846,7 @@ nk_status_t rmscast_row(f32_t const* row, nk::vector_span<scalar_type_> target, 
  *  agree, else a cast, at unit RMS from @c f32 or @c f64 when @p kernel is angular and some kit
  *  narrows into the scalar, as an angular index is blind to magnitude and narrow floats spend their
  *  range on direction. NumKong narrows only from @c f32, so @c f64 rows widen into @p widened. */
-template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_dtype scalar_type_>
 void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk::vector_span<scalar_type_> target,
                 nk::vector_span<f32_t> widened) noexcept {
     byte_t const* const from = source.row(row);
@@ -2874,7 +2874,7 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
 
 /** Rows @b [first,first+count) of @p source in @p scalar_type_: viewed when they already are,
  *  else imported through @ref import_row into the leading rows of @p staging. */
-template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_dtype scalar_type_>
 nk::matrix_view<scalar_type_> import_rows(rows_view_t source, std::size_t first, std::size_t count,
                                           nk_kernel_kind_t kernel, nk::matrix_span<scalar_type_> staging,
                                           nk::vector_span<f32_t> widened) noexcept {
@@ -2887,7 +2887,7 @@ nk::matrix_view<scalar_type_> import_rows(rows_view_t source, std::size_t first,
 
 /** Writes the stored row at @p native, one row of @p scalar_type_, as row @p row of @p target in
  *  its scalar: a byte move when they agree, else a cast. */
-template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename elementwise_kit_type_, nk::a_dtype scalar_type_>
 void export_row(void const* native, rows_span_t target, std::size_t row) noexcept {
     if (target.dtype == scalar_type_::dtype()) {
         std::memcpy(target.row(row), native, packed_bytes(target.dtype, target.columns));
@@ -2932,9 +2932,9 @@ inline void sample_projection(std::span<f32_t const> values, u64_t seed, std::sp
  *  row's scales copied into @p scales, whose rows sit the code stride divided by the format's
  *  block bytes apart. */
 template <nk::a_block_scaled_dtype scalar_type_>
-nk::scaled_matrix_view<scalar_type_> scaled_rows(nk::matrix_view<scalar_type_> rows,
-                                                 nk::matrix_span<typename scalar_type_::scale_t> scales) noexcept {
-    using view_t = nk::scaled_matrix_view<scalar_type_>;
+nk::block_scaled_matrix_view<scalar_type_> scaled_rows(
+    nk::matrix_view<scalar_type_> rows, nk::matrix_span<typename scalar_type_::scale_t> scales) noexcept {
+    using view_t = nk::block_scaled_matrix_view<scalar_type_>;
     std::size_t const stride = static_cast<std::size_t>(rows.stride_bytes(0));
     std::size_t const blocks = rows.extent(1) / view_t::block_size, codes_bytes = blocks * view_t::block_bytes;
     assert(stride % view_t::block_bytes == 0 && "Rows reach the packed products in place at whole blocks a stride");
@@ -2950,11 +2950,11 @@ nk::scaled_matrix_view<scalar_type_> scaled_rows(nk::matrix_view<scalar_type_> r
 }
 
 /** One finalize read two ways: the native dots, and the distances derived from them. */
-template <typename dot_result_type_, std::size_t fan_out_ = quad_lanes_k>
+template <typename dot_output_type_, std::size_t fan_out_ = quad_lanes_k>
 struct scores_result {
 
     /** Native dot products in kernel lane order, before any distance conversion. */
-    std::array<dot_result_type_, fan_out_> dots;
+    std::array<dot_output_type_, fan_out_> dots;
 
     /** The distances derived from @c dots, lane for lane. */
     std::array<f32_t, fan_out_> distances;
@@ -2968,7 +2968,7 @@ inline constexpr bool quads_compensated = std::is_invocable_v<                  
     decltype(kit_::reduce_accumulators),                                                       //
     typename kit_::accumulator_t const*, typename kit_::accumulator_t const*,                  //
     typename kit_::accumulator_t const*, typename kit_::accumulator_t const*,                  //
-    std::size_t, typename kit_::scalar_t::dot_result_t, typename kit_::finalized_vec_t const*, //
+    std::size_t, typename kit_::scalar_t::dot_output_t, typename kit_::finalized_vec_t const*, //
     typename kit_::finalized_vec_t*>;
 
 /** Whether @p kit_ finalizes @p kernel: dot, and the metrics its throughs derive from it. */
@@ -3394,7 +3394,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 /** Per-lane @c 1 - dot of four native dots, each through @ref inner_product_distance. */
 template <a_quads_kit kit_>
 [[gnu::always_inline]] inline quad<f32_t> inner_product_distance_(typename kit_::finalized_vec_t const& dots) noexcept {
-    using raw_t = typename kit_::scalar_t::dot_result_t::raw_t;
+    using raw_t = typename kit_::scalar_t::dot_output_t::raw_t;
     static_assert(sizeof(dots) == sizeof(quad<raw_t>), "Every dense kit finalizes four 32-bit dots");
     quad<raw_t> const lanes = std::bit_cast<quad<raw_t>>(dots);
     return {inner_product_distance(lanes[0]), inner_product_distance(lanes[1]), inner_product_distance(lanes[2]),
@@ -3443,7 +3443,7 @@ template <a_quads_kit kit_>
  *  @b 1-to-4. NumKong's finalize reads all four accumulators, so all four start initialized.
  */
 template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
-[[gnu::always_inline]] inline scores_result<typename kit_::scalar_t::dot_result_t, fan_out_> invoke_scores_( //
+[[gnu::always_inline]] inline scores_result<typename kit_::scalar_t::dot_output_t, fan_out_> invoke_scores_( //
     nk_kernel_kind_t kernel,                                                                                 //
     nk::vector_view<typename kit_::scalar_t> query,                                                          //
     vector_norms<typename kit_::scalar_t> query_norms,                                                       //
@@ -3457,7 +3457,7 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     using scalar_t = typename kit_::scalar_t;
     using accumulator_t = typename kit_::accumulator_t;
     using step_vec_t = typename kit_::step_vec_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     constexpr std::size_t dims_per_value = nk::dimensions_per_value<scalar_t>();
 
     // Always allocate & initialize all 4 state slots. The 4-way shape of NumKong's
@@ -3517,7 +3517,7 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     using finalized_vec_t = typename kit_::finalized_vec_t;
     alignas(64) finalized_vec_t dot_products_vec;
     if constexpr (quads_compensated<kit_>) {
-        quad<typename dot_result_t::raw_t> sums {};
+        quad<typename dot_output_t::raw_t> sums {};
         for (std::size_t lane = 0; lane != fan_out_; ++lane) sums[lane] = candidates_norms[lane].sum;
         finalized_vec_t const candidate_sums = std::bit_cast<finalized_vec_t>(sums);
         kit_::reduce_accumulators(&accumulators[0], &accumulators[1], &accumulators[2], &accumulators[3],
@@ -3533,8 +3533,8 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     for (std::size_t lane = 0; lane != fan_out_; ++lane) sumsqs[lane] = candidates_norms[lane].sumsq;
     quad<f32_t> const distances_array = convert_to_distances<kit_>(kernel, dot_products_vec, query_norms.sumsq,
                                                                    std::bit_cast<finalized_vec_t>(sumsqs));
-    quad<dot_result_t> const dots_array = std::bit_cast<quad<dot_result_t>>(dot_products_vec);
-    scores_result<dot_result_t, fan_out_> scores;
+    quad<dot_output_t> const dots_array = std::bit_cast<quad<dot_output_t>>(dot_products_vec);
+    scores_result<dot_output_t, fan_out_> scores;
     for (std::size_t lane = 0; lane != fan_out_; ++lane) {
         scores.dots[lane] = dots_array[lane];
         scores.distances[lane] = distances_array[lane];
@@ -3557,7 +3557,7 @@ template <a_quads_kit kit_>
 [[gnu::always_inline]] inline vector_norms<typename kit_::scalar_t> norms(
     nk::vector_view<typename kit_::scalar_t> vec) noexcept {
     using scalar_t = typename kit_::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     // NumKong's moments count dimensions and write its raw types; a block-scaled row passes as its
     // reference, strided by one block's code bytes.
     typename scalar_t::reduce_moments_sum_t sum;
@@ -3572,7 +3572,7 @@ template <a_quads_kit kit_>
         status = kit_::compute_norms(vec.raw_values_data(), vec.size(), sizeof(scalar_t), &sum.raw_, &sumsq.raw_,
                                      nullptr);
     assert(status == nk_success_k && "A CPU tier reduces any vector, given no stream");
-    return {static_cast<dot_result_t>(sum), static_cast<typename scalar_t::squared_norm_t>(sumsq)};
+    return {static_cast<dot_output_t>(sum), static_cast<typename scalar_t::squared_norm_t>(sumsq)};
 }
 
 /**
@@ -3610,7 +3610,7 @@ inline quad<f32_t> distances(                                  //
 
 /** 1-to-4 native dots and the distances derived from them, from one finalize, under @p kernel. */
 template <a_quads_kit kit_>
-inline scores_result<typename kit_::scalar_t::dot_result_t> scores( //
+inline scores_result<typename kit_::scalar_t::dot_output_t> scores( //
     nk_kernel_kind_t kernel,                                        //
     nk::vector_view<typename kit_::scalar_t> query,                 //
     vector_norms<typename kit_::scalar_t> query_norms,              //
@@ -3624,7 +3624,7 @@ inline scores_result<typename kit_::scalar_t::dot_result_t> scores( //
 /** As @c scores, while streaming @p next_candidates toward L2 one line per line scored, so the walk's next quad
  *  arrives as this one finishes. */
 template <a_quads_kit kit_, typename prefetcher_type_>
-inline scores_result<typename kit_::scalar_t::dot_result_t> scores( //
+inline scores_result<typename kit_::scalar_t::dot_output_t> scores( //
     nk_kernel_kind_t kernel,                                        //
     nk::vector_view<typename kit_::scalar_t> query,                 //
     vector_norms<typename kit_::scalar_t> query_norms,              //
@@ -5455,7 +5455,7 @@ using u8_rvv_tiles_kit_t = uncompiled_kit_t;
 /** Packed-dots capability cascade for every scalar, over the same @p caps_ bitmask as
  *  @c quads_ladder: matrix engines first, then the quads ladder's SIMD rungs, then LoongArch
  *  and RVV. Scalars no tier packs keep the primary template's @c no_tiles_kit_t. */
-template <nk::a_numeric_dtype scalar_, nk_capability_t caps_>
+template <nk::a_dtype scalar_, nk_capability_t caps_>
 struct tiles_ladder {
     using kit_t = no_tiles_kit_t;
     static constexpr bool has_tiles_k = false;

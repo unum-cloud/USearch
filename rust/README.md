@@ -38,7 +38,7 @@ use usearch::*;
 let options = DenseOptions {
     dimensions: 4,
     metric: DenseMetric::Angular,
-    quantization: Scalar::I8,
+    quantization: DType::I8,
     ..DenseOptions::default()
 };
 let index = DenseIndex::init_ram(&options, &[])?;
@@ -70,13 +70,13 @@ Every metric derives from a single inner-product kernel with pre-computed magnit
 - `DenseMetric::Hamming` - bit-level, over `u1x8` vectors alone.
 - `DenseMetric::Jaccard` - bit-level, over `u1x8` vectors alone.
 
-### Rows & Scalars
+### Rows & DTypes
 
 `rows` views a packed slab; a dataset whose rows are padded to a wider pitch passes `MatrixView::from_raw_parts` instead, which takes the byte stride directly.
 The scalar type of the input is independent of the stored quantization, so the `f32` slab of the Quickstart lands in an `i8` index with nothing converted beforehand.
 The scalar types are NumKong's, so nothing needs re-wrapping to move between the two crates, `f16` and `bf16` included, emulated where the CPU has no native support.
 
-| Rust type                      | `Scalar`                       |
+| Rust type                      | `DType`                        |
 | :----------------------------- | :----------------------------- |
 | `f64`, `f32`                   | `F64`, `F32`                   |
 | `bf16`, `f16`                  | `BF16`, `F16`                  |
@@ -92,7 +92,7 @@ use numkong::u1x8;
 let options = DenseOptions {
     dimensions: 8,
     metric: DenseMetric::Hamming,
-    quantization: Scalar::U1x8,
+    quantization: DType::U1x8,
     ..DenseOptions::default()
 };
 let index = DenseIndex::init_ram(&options, &[])?;
@@ -130,7 +130,7 @@ let matches = index.search(&queries, 10, &mut other)?;
 The export points into its arena, so no verb reaches it while the export lives.
 `ArrowRows::new` and `keys_from_arrow` read rows and keys from any `ArrowColumn`, such as a wrapper over the `FFI_ArrowSchema` and `FFI_ArrowArray` of `arrow::ffi`, and `DenseVectors::to_arrow`, `Matches::keys_to_arrow`, `Matches::distances_to_arrow` and `DenseProducts::to_arrow` write rows, keys, distances and ragged products.
 `ArrowExport::into_parts` hands a host export to a consumer that takes the structures by value.
-Sequences and shapes cross as a `Tape`, so the tape converters stay unbound.
+Sequences and shapes cross as a `TapeView`, so the tape converters stay unbound.
 
 ### Search
 
@@ -179,7 +179,7 @@ let matches = index.on(&executor).search(&rows(&query, 768)?, DenseSearchConfig 
 A predicate is `Fn` and `Sync`, since the executor's threads call it together.
 `Predicate::each` answers one key at a time, asked as candidates are scored, while `Predicate::batch` answers a slice of keys into a slice of `Admission`s, each starting as `Admission::Reject`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
 `Predicate::batch(&handler).cheap()` asks it as candidates arrive instead.
-A VRAM handle refuses a host predicate with `Status::Device`.
+A VRAM handle refuses a host predicate with `Status::Unsupported`.
 
 Every long verb's config takes a `progress` handler, called with the units finished so far and the units the call finishes if it runs to the end.
 Answering `ControlFlow::Break(())` stops the call at the next increment boundary.
@@ -358,7 +358,7 @@ Read an index's size, memory and dispatched classes, the kernels compiled in and
 ```rust
 let description = index.describe()?;
 println!("{} entries in {} bytes", description.size, description.memory_usage);
-println!("dispatched to {} and {}", description.cpu_class(), description.gpu_class());
+println!("dispatched to {:?} and {:?}", description.cpu_class(), description.gpu_class());
 println!("compiled for {}", usearch::capabilities_compiled());
 println!("available here {}", usearch::capabilities_available());
 
@@ -375,16 +375,16 @@ println!("{} entries under {key}, contained: {}", index.count(key)?, index.conta
 ## Sequence Indexes
 
 A `SequenceIndex` searches proteins, DNA, RNA and UTF-8 text, each under the metric made for it.
-Its sequences cross as one `Tape`, the Apache Arrow `Binary` layout of bytes end to end around one more offset than entries: `Tape::of` packs separate entries, and `Tape::new` views the two runs of an Arrow column as they are.
+Its sequences cross as one `TapeView`, the Apache Arrow `Binary` layout of bytes end to end around one more offset than entries: `TapeView::of` packs separate entries, and `TapeView::new` views the two runs of an Arrow column as they are.
 
 ```rust
 let options = SequenceOptions { metric: SequenceMetric::UTF8Containment, ..SequenceOptions::default() };
 let index = SequenceIndex::init_ram(&options, &[])?;
-let words = Tape::of(["The Quick Brown Fox", "jumps over the lazy dog", "a single step"]);
+let words = TapeView::of(["The Quick Brown Fox", "jumps over the lazy dog", "a single step"]);
 index.insert([Key::from(1u64), Key::from(2u64), Key::from(3u64)], words)?;
 
 let mut arena = Arena::new()?;
-let matches = index.search(Tape::of(["LAZY DOG"]), 1, &mut arena)?;
+let matches = index.search(TapeView::of(["LAZY DOG"]), 1, &mut arena)?;
 assert_eq!(matches.query(0)?.keys, [Key::from(2u64)]);
 ```
 
@@ -404,7 +404,7 @@ A DNA overlap keeps no sketch and refuses any.
 Inputs are raw bytes, which the library folds into classes itself, so there is nothing to pack.
 A checkpoint records the classes and costs, so loads and views take none.
 Stored sequences read back folded: packed class codes for proteins, class bytes for DNA, and case-folded UTF-8 for text.
-`get` writes a key's sequences into an arena as `TapeEntries`, and `count` reports a key's entries with their total and largest byte lengths.
+`get` writes a key's sequences into an arena as `Tape`, and `count` reports a key's entries with their total and largest byte lengths.
 The verbs come from `SequenceVerbs`, and the receivers, reports and plans work as the dense ones do: `refine` and `reshard` take a `SequenceRefinePlan` or a `SequenceReshardPlan` and answer a `RefineReport`.
 
 ## Shape Indexes
@@ -416,16 +416,16 @@ Its tape holds `[x, y, z]` points end to end, with offsets that count points, as
 let index = ShapesIndex::init_ram(&ShapesOptions::default(), &[])?; // Chamfer over f32 points
 let pair: [[f32; 3]; 2] = [[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]];
 let triple: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [0.0, 1.5, 0.0]];
-index.insert([Key::from(1u64), Key::from(2u64)], Tape::of([&pair[..], &triple[..]]))?;
+index.insert([Key::from(1u64), Key::from(2u64)], TapeView::of([&pair[..], &triple[..]]))?;
 
 let probe: [[f32; 3]; 2] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
 let mut arena = Arena::new()?;
-let matches = index.search(Tape::of([&probe[..]]), 1, &mut arena)?;
+let matches = index.search(TapeView::of([&probe[..]]), 1, &mut arena)?;
 assert_eq!(matches.query(0)?.keys, [Key::from(1u64)]);
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
-`ProteinSuperposition` and `RnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
+`ProteinSuperposition` and `RNASuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `ShapesOptions` freezes every shape's point count.
 `get::<Value>` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `count` reports a key's total and largest point counts.
 
@@ -470,7 +470,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives every placement but the devices, which you always name.
 
 ```rust
 use std::path::Path;
@@ -498,9 +498,8 @@ let loaded = DenseIndex::load_ram("index.safegraphs")?;
 let gpu = Executor::for_vram(ExecutorForVRAMConfig { devices: &[0], ..ExecutorForVRAMConfig::default() })?;
 let placed = DenseIndex::load_vram(DenseLoadVRAMConfig {
     executor: Some(&gpu),
-    devices: &[0],
     ..DenseLoadVRAMConfig::from("index.safegraphs")
-})?;
+}, &[0])?;
 let viewed = DenseIndex::view_ram("index.safegraphs")?;          // read-only, served from the mapping
 let metadata = DenseIndex::metadata("index.safegraphs")?;        // geometry without loading a shard
 let monolith = index.on(&executor).save_buffer(&mut arena)?;     // one monolith, in memory
@@ -593,6 +592,7 @@ threads.drain(Mood::Spinning)?;                                           // wai
 `for_nvme` takes an `NVMEClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
 `for_vram` takes positions in the listing `gpu_devices` fills, and `device_from_name("rocm:0")` reads one position from its vendor's name for the device.
 `for_vram_adopting` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, and stays `unsafe`, since every stream must be live on its device.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
 An executor is `Send` but not `Sync`, so two threads that genuinely overlap take one apiece, while index handles stay freely shared.
 Dropping an executor drains it, then frees it.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
@@ -635,7 +635,7 @@ match index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena) {
 ```
 
 `Status` leaves success to `Result`, so an `Error` never holds `Status::Deferred`, the status of a call not yet final.
-`Status`, `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar` print through `Display` and parse through `FromStr` the names the C tables own, such as `"out-of-memory"` or `"angular"`.
+`Status`, `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `DType` print through `Display` and parse through `FromStr` the names the C tables own, such as `"out-of-memory"` or `"angular"`.
 A panic inside a predicate, progress handler or value lookup aborts the process, since it cannot unwind through the library, so handlers report through what they capture.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 

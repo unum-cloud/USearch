@@ -74,19 +74,19 @@ int main(void) {
     if (outcome.status != usearch_status_success_k) goto cleanup;
     usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &index, .outcome = &outcome, .dimensions = 128,
                                                         .metric = usearch_dense_metric_angular_k,
-                                                        .quantization = usearch_scalar_bf16_k});
+                                                        .quantization = usearch_dtype_bf16_k});
     if (outcome.status != usearch_status_success_k) goto cleanup;
 
     // Populate:
     usearch_dense_insert(&(usearch_dense_insert_t) {
         .index = index, .executor = executor, .outcome = &outcome, .count = 2,
-        .keys = {keys, sizeof(usearch_key_t)}, .vectors = {vectors, sizeof(vectors[0]), 128, usearch_scalar_f32_k}});
+        .keys = {keys, sizeof(usearch_key_t)}, .vectors = {vectors, sizeof(vectors[0]), 128, usearch_dtype_f32_k}});
     if (outcome.status != usearch_status_success_k) goto cleanup;
 
     // Search one query; a zero stride would repeat it across a larger `count`.
     usearch_dense_search(&(usearch_dense_search_t) {
         .index = index, .executor = executor, .outcome = &outcome, .count = 1,
-        .queries = {vectors[0], 0, 128, usearch_scalar_f32_k}, .matches = &matches, .arena = arena, .wanted = 10});
+        .queries = {vectors[0], 0, 128, usearch_dtype_f32_k}, .matches = &matches, .arena = arena, .wanted = 10});
     if (outcome.status != usearch_status_success_k) goto cleanup;
     printf("Found %zu matches\n", matches.counts[0]);
 
@@ -105,12 +105,12 @@ Every call here blocks, so its outcome is final by the time it returns.
 
 A dense index holds fixed-width vectors under one metric, with the `dimensions`, `quantization`, `connectivity` and `values_per_key` its constructor froze.
 
-### Rows & Scalars
+### Rows & DTypes
 
 A batch of rows is a `usearch_rows_view_t`: a base pointer, a byte stride, the values per row, and the scalar kind they hold, converted on the way in where it differs from storage.
 A zero stride repeats the first row, as in BLAS, and the call's `count` alone is the batch axis.
 Vectors are quantized on insertion into the index's `quantization`, from `f64` down to `i8`, `u8`, the four 8- and 6-bit floats `e5m2`, `e4m3`, `e3m2` and `e2m3`, and packed 4- and 1-bit integers.
-The library compiles the storage types `USEARCH_DENSE_DTYPES` lists of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`, and refuses the rest with `usearch_status_unsupported_k`.
+The library compiles the storage types `USEARCH_DENSE_DTYPES` lists of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2`, `e2m3` and `nvfp4`, and refuses the rest with `usearch_status_unsupported_k`.
 The precompiled binaries and a default CMake build hold `bf16`, `u1x8`, `i8` and `e4m3`, and `usearch_dense_dtypes_compiled` reports the set as a mask.
 
 USearch comes pre-packaged with NumKong, bringing SIMD-accelerated distance kernels for x86, Arm, RISC-V and GPUs.
@@ -119,10 +119,10 @@ The dense metric kinds are:
 - `usearch_dense_metric_inner_k` - Inner Product distance, $1 - \sum_i a_i b_i$, unnormalized and scale-sensitive.
 - `usearch_dense_metric_angular_k` - Cosine distance, $1 - \frac{\sum_i a_i b_i}{\sqrt{\sum_i a_i^2} \sqrt{\sum_i b_i^2}}$, in $[0, 2]$ and blind to magnitude.
 - `usearch_dense_metric_euclidean_k` - Euclidean distance, $\sqrt{\sum_i (a_i - b_i)^2}$, zero only for identical vectors.
-- `usearch_dense_metric_hamming_k` - Hamming distance, $\sum_i a_i \oplus b_i$, over `usearch_scalar_u1x8_k` bit sets.
-- `usearch_dense_metric_jaccard_k` - Jaccard distance, $\frac{\sum_i a_i \oplus b_i}{\sum_i a_i \lor b_i}$, in $[0, 1]$, over `usearch_scalar_u1x8_k` bit sets.
+- `usearch_dense_metric_hamming_k` - Hamming distance, $\sum_i a_i \oplus b_i$, over `usearch_dtype_u1x8_k` bit sets.
+- `usearch_dense_metric_jaccard_k` - Jaccard distance, $\frac{\sum_i a_i \oplus b_i}{\sum_i a_i \lor b_i}$, in $[0, 1]$, over `usearch_dtype_u1x8_k` bit sets.
 
-`usearch_scalar_name`, `usearch_dense_metric_name` and their `_from_name` inverses spell these sets the way every binding parses them; an inverse writes through its out-parameter and refuses a name it does not know with `usearch_status_invalid_argument_k`, leaving the output as it was.
+`usearch_dtype_name`, `usearch_dense_metric_name` and their `_from_name` inverses spell these sets the way every binding parses them; an inverse writes through its out-parameter and refuses a name it does not know with `usearch_status_invalid_argument_k`, leaving the output as it was.
 
 ### Search
 
@@ -135,7 +135,7 @@ Higher expansion values buy recall at the cost of latency; zero derives a defaul
 usearch_traversal_stats_t stats = {0};
 usearch_dense_search(&(usearch_dense_search_t) {
     .index = index, .executor = executor, .outcome = &outcome, .count = 1,
-    .queries = {query, 0, 128, usearch_scalar_f32_k}, .matches = &matches, .arena = arena,
+    .queries = {query, 0, 128, usearch_dtype_f32_k}, .matches = &matches, .arena = arena,
     .wanted = 10, .expansion_factor = 128, .stats = &stats});
 ```
 
@@ -155,7 +155,7 @@ void admits_tenant(usearch_key_t const* keys, usearch_admission_t* admissions, s
 uint8_t tenant = 7;
 usearch_dense_search(&(usearch_dense_search_t) {
     .index = index, .executor = executor, .outcome = &outcome, .count = 1,
-    .queries = {query, 0, 128, usearch_scalar_f32_k}, .matches = &matches, .arena = arena,
+    .queries = {query, 0, 128, usearch_dtype_f32_k}, .matches = &matches, .arena = arena,
     .wanted = 10, .predicate = {admits_tenant, &tenant}});
 ```
 
@@ -209,10 +209,10 @@ When a predicate is selective enough that no `wanted` can be guessed upfront, a 
 ```c
 usearch_dense_search_stream_t stream = NULL;
 usearch_dense_search_stream_init(&(usearch_dense_search_stream_init_t) {
-    .stream = &stream, .index = index, .outcome = &outcome, .query = {query, 0, 128, usearch_scalar_f32_k}});
+    .stream = &stream, .outcome = &outcome, .index = index, .query = {query, 0, 128, usearch_dtype_f32_k}});
 do {
     usearch_dense_search_stream_next(&(usearch_dense_search_stream_next_t) {
-        .index = index, .executor = executor, .outcome = &outcome, .stream = stream,
+        .stream = stream, .outcome = &outcome, .index = index, .executor = executor,
         .matches = &matches, .arena = arena, .wanted = 10});
     // ... keep the matches that pass, and stop once enough did ...
 } while (outcome.status == usearch_status_success_k && matches.counts[0] != 0);
@@ -237,7 +237,7 @@ usearch_refine_report_t report = {0};
 do {
     usearch_dense_refine(&(usearch_dense_refine_t) {
         .index = index, .executor = executor, .outcome = &outcome, .report = &report});
-} while (outcome.status == usearch_status_success_k && report.verdict == usearch_refine_improved_k);
+} while (outcome.status == usearch_status_success_k && report.verdict == usearch_refine_verdict_improved_k);
 ```
 
 Searches may run throughout on a RAM handle, while a VRAM handle rewrites neighbors in place and admits no overlapping search.
@@ -265,7 +265,7 @@ do {
     if (outcome.status == usearch_status_cancelled_k)
         printf("Stopped in %s at %zu of %zu\n", usearch_phase_name(phase.phase), phase.completed, phase.total);
 } while (outcome.status == usearch_status_cancelled_k ||
-         (outcome.status == usearch_status_success_k && report.verdict == usearch_refine_improved_k));
+         (outcome.status == usearch_status_success_k && report.verdict == usearch_refine_verdict_improved_k));
 usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {
     .index = index, .executor = executor, .outcome = &outcome, .plan = plan, .report = &report});
 usearch_dense_refine_plan_free(plan);
@@ -331,7 +331,7 @@ usearch_matches_tape_view_t products = {0};
 size_t required = 0;
 usearch_dense_multiply(&(usearch_dense_multiply_t) {
     .index = index, .executor = executor, .outcome = &outcome, .count = m,
-    .left = {left_rows, 128 * sizeof(float), 128, usearch_scalar_f32_k},
+    .left = {left_rows, 128 * sizeof(float), 128, usearch_dtype_f32_k},
     .products = &products, .required = &required, .arena = arena, .wanted = 256});
 for (size_t row = 0; row != m; ++row)
     for (size_t pair = products.offsets[row]; pair != products.offsets[row + 1]; ++pair)
@@ -352,7 +352,7 @@ usearch_matches_tape_view_t documents = {0};
 size_t written = 0;
 usearch_dense_maxsim(&(usearch_dense_maxsim_t) {
     .index = index, .executor = executor, .outcome = &outcome, .count = 4,
-    .queries = {query_tokens, 128 * sizeof(float), 128, usearch_scalar_f32_k}, .rows_per_query = 32,
+    .queries = {query_tokens, 128 * sizeof(float), 128, usearch_dtype_f32_k}, .rows_per_query = 32,
     .matches = &documents, .written = &written, .arena = arena, .wanted = 10});
 ```
 
@@ -381,7 +381,9 @@ usearch_dense_health(&(usearch_dense_health_t) {
 // `reachability.reachable` of `reachability.audited` entries are found by some search
 ```
 
-`usearch_capabilities_compiled` and `usearch_capabilities_available` name the SIMD and GPU capabilities the library was built with and the machine offers, and `description.cpu_class` or `description.gpu_class` names the class an index dispatched to, which `usearch_cpu_class_name` and `usearch_gpu_class_name` spell.
+`usearch_capabilities_compiled` and `usearch_capabilities_available` write the names of the SIMD capabilities the library was built with and the machine offers into your buffer.
+When they fill it, the list may be cut, so grow it and call again.
+`description.cpu_class` or `description.gpu_class` names the class an index dispatched to, which `usearch_cpu_class_name` and `usearch_gpu_class_name` spell.
 `cpu_class_ceiling` on every RAM and NVMe call that creates an index or an executor caps that pick: dispatch takes the newest compiled class whose capabilities fit both the ceiling and what the CPU runs, so a class the CPU lacks narrows the pick rather than refusing it.
 `gpu_class_ceiling` on every VRAM call that creates one caps the best class every named device loads, and a ceiling no named device loads answers `usearch_status_unsupported_k`.
 `usearch_version` reports the linked library's version, which may differ from the `USEARCH_VERSION_MAJOR` family of macros the caller compiled against.
@@ -402,12 +404,12 @@ usearch_key_t words[3] = {{.bytes[15] = 1}, {.bytes[15] = 2}, {.bytes[15] = 3}};
 usearch_sequence_insert(&(usearch_sequence_insert_t) {
     .index = sequences, .executor = executor, .outcome = &outcome, .count = 3,
     .keys = {words, sizeof(usearch_key_t)},
-    .sequences = {.data = tape, .layout = usearch_tape_u64_k, .offsets = {.u64 = offsets}, .scalar = usearch_scalar_u8_k}});
+    .sequences = {.data = tape, .layout = usearch_tape_layout_u64_k, .offsets = {.u64 = offsets}, .dtype = usearch_dtype_u8_k}});
 
 uint64_t const query_offsets[2] = {0, 6};
 usearch_sequence_search(&(usearch_sequence_search_t) {
     .index = sequences, .executor = executor, .outcome = &outcome, .count = 1,
-    .queries = {.data = "sitten", .layout = usearch_tape_u64_k, .offsets = {.u64 = query_offsets}, .scalar = usearch_scalar_u8_k},
+    .queries = {.data = "sitten", .layout = usearch_tape_layout_u64_k, .offsets = {.u64 = query_offsets}, .dtype = usearch_dtype_u8_k},
     .matches = &matches, .arena = arena, .wanted = 3});
 ```
 
@@ -446,12 +448,12 @@ float const points[] = {
 uint64_t const offsets[] = {0, 4, 8, 12};
 usearch_key_t const keys[] = {molecule, molecule, other_molecule};
 usearch_tape_view_t const tape = {
-    .data = points, .layout = usearch_tape_u64_k, .offsets = {.u64 = offsets}, .scalar = usearch_scalar_f32_k};
+    .data = points, .layout = usearch_tape_layout_u64_k, .offsets = {.u64 = offsets}, .dtype = usearch_dtype_f32_k};
 
 usearch_shapes_index_t index = NULL;
 usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {
     .index = &index, .outcome = &outcome, .metric = usearch_shapes_metric_wasserstein_procrustes_k,
-    .quantization = usearch_scalar_f16_k, .values_per_key = 64});
+    .quantization = usearch_dtype_f16_k, .values_per_key = 64});
 usearch_shapes_insert(&(usearch_shapes_insert_t) {
     .index = index, .executor = executor, .outcome = &outcome, .count = 3,
     .keys = {keys, sizeof(usearch_key_t)}, .shapes = tape});
@@ -476,7 +478,7 @@ These four are invariant to rotation, reflection, translation and point order.
 Warping-Procrustes pairs the points of two ordered chains along a monotone path, alternated with the best proper rotation; the fit preserves handedness and anchors both ends.
 `protein-superposition` and `rna-superposition` score one minus the TM-score of ordered C-alpha backbones and C3' traces, telling mirror images and reversed chains apart.
 A non-zero `points` freezes the count, rejecting insertions of any other with `usearch_status_shape_mismatch_k`.
-The verbs are the sequence ones, where `get` converts to an `outputs_scalar` and returns each shape in its inserted pose, and `count` reports a key's total and largest point counts.
+The verbs are the sequence ones, where `get` converts to an `outputs_dtype` and returns each shape in its inserted pose, and `count` reports a key's total and largest point counts.
 The engine serves all seven kinds in RAM and on NVMe over `f16` or `f32` points, refusing other quantizations and `view_ram` with `usearch_status_unsupported_k`, and all seven on NVIDIA, AMD and Apple GPUs, where Apple stores `f16` points alone; `sample`, `health` and cursors with `starts` and `links` serve RAM indexes and NVMe views.
 The stand-in scores Chamfer and Hausdorff in the frame the points arrive in, refuses the transport and ordered kinds and quantizations other than `f16` and `f32` with `usearch_status_unsupported_k`, and refuses every VRAM verb with `usearch_status_device_k`.
 
@@ -576,7 +578,8 @@ Every dense verb is exported for every residency, and the engine answers what a 
 ### GPUs
 
 A VRAM index lives on the devices its `vram` options name, one shard per device, and a VRAM executor drives it through the non-blocking stream it opens on each device and destroys with itself.
-Passing your own in `streams`, one per device and never a default stream, has the executor adopt them instead: a CUDA or HIP stream becomes the executor's, which synchronizes and destroys it when freed, a Metal command queue on Apple is retained, and a refused creation leaves every stream yours.
+Passing your own in `streams`, one per device and never a default stream, has the executor adopt them instead, or your Metal command queues on Apple.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
 A call without an executor runs on each device's null legacy stream:
 
 ```c
@@ -587,7 +590,7 @@ usearch_executor_for_vram(&(usearch_executor_for_vram_t) {.executor = &gpu, .out
 usearch_dense_index_t index = NULL;
 usearch_dense_init_vram(&(usearch_dense_init_vram_t) {
     .index = &index, .outcome = &outcome, .metric = usearch_dense_metric_inner_k,
-    .quantization = usearch_scalar_bf16_k, .dimensions = 1024, .vram = {&device, 1}});
+    .quantization = usearch_dtype_bf16_k, .dimensions = 1024, .vram = {&device, 1}});
 usearch_dense_reserve(&(usearch_dense_reserve_t) {
     .index = index, .executor = gpu, .outcome = &outcome, .capacity = 1000000});
 ```
@@ -603,7 +606,7 @@ cudaHostAlloc((void**)&rows, 4096 * 1024 * sizeof(float), cudaHostAllocDefault);
 // ... fill 4096 rows ...
 usearch_dense_insert(&(usearch_dense_insert_t) {
     .index = index, .executor = gpu, .outcome = &outcome, .count = 4096,
-    .keys = {row_keys, sizeof(usearch_key_t)}, .vectors = {rows, 1024 * sizeof(float), 1024, usearch_scalar_f32_k}});
+    .keys = {row_keys, sizeof(usearch_key_t)}, .vectors = {rows, 1024 * sizeof(float), 1024, usearch_dtype_f32_k}});
 ```
 
 An arena of a VRAM executor names where its outputs land: `usearch_residency_vram_k` is __device memory__, and `usearch_residency_ram_k` is page-locked host memory.
@@ -667,7 +670,7 @@ for (size_t shard = 0; shard != 2; ++shard)
     usearch_dense_search(&(usearch_dense_search_t) {
         .index = shards[shard], .executor = executors[shard], .outcome = &outcomes[shard],
         .completion = usearch_completion_deferred_k, .count = 32,
-        .queries = {queries, 128 * sizeof(float), 128, usearch_scalar_f32_k},
+        .queries = {queries, 128 * sizeof(float), 128, usearch_dtype_f32_k},
         .matches = &matches[shard], .arena = arenas[shard], .wanted = 10});
 while (usearch_outcome_status(&outcomes[0]) == usearch_status_deferred_k ||
        usearch_outcome_status(&outcomes[1]) == usearch_status_deferred_k)
@@ -685,9 +688,12 @@ So a caller that reads success may resubmit on the same executor or free a handl
 A call submitted while another holds the executor finishes at once with `usearch_status_contended_k`, and nothing queues, so submitting never allocates.
 Every `*_free` waits until each executor call naming its handle has ended, so a handle may be dropped at any moment, though never from a callback of a call naming it.
 Frees return nothing and cannot fail, so free children before their parents: cursors, streams and plans before their index, and arenas before their executor.
-`usearch_dense_close` and its sequence, shapes and geospatial twins return nothing: they wait out the calls running on the index, then release everything it holds at once, leaving a small shell that answers every later call on the index, and on its cursors, plans and streams, with `usearch_status_uninitialized_k`.
+`usearch_dense_close` and its sequence, shapes and geospatial twins wait out the calls running on the index, then release everything it holds at once, leaving a small shell that answers every later call on the index, and on its cursors, plans and streams, with `usearch_status_uninitialized_k`.
 While a plan opened on the index is open, the release waits until that plan is finished or freed.
+A close takes its handle and an outcome, final on return, and succeeds on `NULL` and on a handle closed before.
+It answers `usearch_status_device_k` when a device could not finish the work queued on it: the handle is closed all the same, and the memory that device may still use stays allocated until the process ends.
 Never close or free an index from a callback of a call naming it, as either would wait on that call.
+Never close an executor from a callback of the call it holds either: the thread serving that call gets `usearch_status_contended_k` and the executor stays open, while any other thread waits forever.
 Close exists for languages that share references, where the last owner is unknown; C, C++ and Rust may call the free alone, which closes first when no close ran.
 The handles a reshard's lists name are the exception: each must outlive the call and, with a plan, that plan's free.
 Waits, drains and frees only wait: none of them runs another thread's call.
@@ -720,7 +726,7 @@ usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor,
 ```
 
 Threads interleave across the named domains, so a half-size executor takes half of every socket rather than all of one, and the default stops at 7/8 of the cores it spawns on, those near the one domain it names or the whole machine, because full occupancy starves ordered publication.
-`usearch_executor_for_vram` opens one non-blocking stream per device and destroys it with the executor, or adopts the caller's `streams`, a CUDA or HIP stream becoming the executor's and a Metal queue retained, and `usearch_executor_for_nvme` spawns one thread per submission ring.
+`usearch_executor_for_vram` opens one non-blocking stream per device and destroys it with the executor, or adopts the caller's `streams`, which the caller destroys after it, and `usearch_executor_for_nvme` spawns one thread per submission ring.
 An executor's kind must match the residency of every handle it drives, and a mismatch reports `usearch_status_device_k`.
 
 A `NULL` executor is accepted by every verb and runs the call on the caller's own thread, final when it returns whatever its `completion`, which suits size lookups and other short calls.
@@ -751,7 +757,7 @@ for (size_t i = 0; i != 2; ++i) {
     size_t rows_count = 0;
     usearch_dense_get(&(usearch_dense_get_t) {
         .index = index, .executor = executor, .outcome = &outcome, .key = keys[i],
-        .vectors = &rows, .written = &rows_count, .arena = arena, .outputs_scalar = usearch_scalar_f32_k});
+        .vectors = &rows, .written = &rows_count, .arena = arena, .outputs_dtype = usearch_dtype_f32_k});
     if (outcome.status != usearch_status_success_k) break;
     // `rows.data` holds `rows_count` vectors `rows.stride` bytes apart,
     // valid until the next call given `arena`
@@ -766,7 +772,7 @@ A `NULL` or closed arena is refused with `usearch_status_uninitialized_k`, input
 A GPU executor's arena, in either residency, grows, fills and frees on the first stream of the executor that made it, so it serves only calls on that executor.
 A `NULL` executor is refused with `usearch_status_device_k`, while C doesn't check for another executor, as every SDK does.
 Free every arena before the executor that made it.
-`usearch_arena_close` releases an arena's memory ahead of its free, and answers `usearch_status_contended_k` while an export of its outputs is open, which leaves the arena open.
+`usearch_arena_close` releases an arena's memory ahead of its free, and answers `usearch_status_contended_k` while its outputs are held, which leaves the arena open.
 It answers `usearch_status_device_k` when some of that memory could not be freed, as the driver refused or a failed device may still write it, and the arena is closed all the same.
 `usearch_executor_residency` answers where an executor computes: `usearch_residency_vram_k` when it drives GPUs, and `usearch_residency_ram_k` for any other and for `NULL`.
 

@@ -28,7 +28,7 @@ func skipWithoutSequenceMetric(t *testing.T, metric SequenceMetric) {
 }
 
 // randomSequences draws count lowercase sequences of 8 to 16 bytes.
-func randomSequences(count uint, seed int64) Tape {
+func randomSequences(count uint, seed int64) TapeView {
 	generator := rand.New(rand.NewSource(seed))
 	sequences := make([][]byte, count)
 	for position := range sequences {
@@ -51,7 +51,7 @@ func TestSequenceSearchFindsTheInsertedEntry(t *testing.T) {
 	t.Parallel()
 	options := DefaultSequenceOptions()
 	skipWithoutSequenceMetric(t, options.Metric)
-	index, err := SequenceInitRam(options, nil)
+	index, err := SequenceInitRAM(options, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -101,7 +101,7 @@ func nucleotideSimilarities(self, near int8) []int8 {
 func searchFirst(t *testing.T, options SequenceOptions, query string, sequences ...string) (*SequenceIndex, []Key, []Distance) {
 	t.Helper()
 	skipWithoutSequenceMetric(t, options.Metric)
-	index, err := SequenceInitRam(options, nil)
+	index, err := SequenceInitRAM(options, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestSequenceContainmentFindsTheHoldingText(t *testing.T) {
 		t.Errorf("the holding text found %v at %v", keys, distances)
 	}
 	options.Costs = &SequenceCosts{Similarities: make([]int8, 256*256), Gap: 1}
-	if _, err := SequenceInitRam(options, nil); !errors.Is(err, StatusConfigMismatch) {
+	if _, err := SequenceInitRAM(options, nil); !errors.Is(err, StatusConfigMismatch) {
 		t.Errorf("a containment with costs initializes with %v", err)
 	}
 }
@@ -199,7 +199,7 @@ func TestSequenceMetricsReadBackFromTheirNames(t *testing.T) {
 func buildSequence(t *testing.T, executor *Executor, count, first uint, seed int64) *SequenceIndex {
 	t.Helper()
 	skipWithoutSequenceMetric(t, DefaultSequenceOptions().Metric)
-	index, err := SequenceInitRam(DefaultSequenceOptions(), nil)
+	index, err := SequenceInitRAM(DefaultSequenceOptions(), nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -226,10 +226,10 @@ func sizeSequence(t *testing.T, index *SequenceIndex) uint {
 	return description.Size
 }
 
-func TestSequenceInitRamStartsEmpty(t *testing.T) {
+func TestSequenceInitRAMStartsEmpty(t *testing.T) {
 	t.Parallel()
 	if SequenceMetricsCompiled()&(1<<DefaultSequenceOptions().Metric) == 0 {
-		if _, err := SequenceInitRam(DefaultSequenceOptions(), nil); !errors.Is(err, StatusUnsupported) {
+		if _, err := SequenceInitRAM(DefaultSequenceOptions(), nil); !errors.Is(err, StatusUnsupported) {
 			t.Errorf("a left-out metric initializes with %v", err)
 		}
 		return
@@ -242,9 +242,9 @@ func TestSequenceInitRamStartsEmpty(t *testing.T) {
 	}
 }
 
-func TestSequenceInitVramSurfacesTheLibraryStatus(t *testing.T) {
+func TestSequenceInitVRAMSurfacesTheLibraryStatus(t *testing.T) {
 	t.Parallel()
-	index, err := SequenceInitVram(DefaultSequenceOptions(), nil)
+	index, err := SequenceInitVRAM(DefaultSequenceOptions(), []int32{0})
 	if err != nil {
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Status == StatusSuccess || refusal.Status == StatusDeferred {
@@ -322,9 +322,9 @@ func TestSequenceSavesAndLoads(t *testing.T) {
 		t.Errorf("the monolith's metadata must read: %v", err)
 	}
 	loaded := []func() (*SequenceIndex, error){
-		func() (*SequenceIndex, error) { return SequenceLoadRam(path, nil) },
-		func() (*SequenceIndex, error) { return SequenceLoadRamBuffer(buffer, nil) },
-		func() (*SequenceIndex, error) { return SequenceViewRam(path) },
+		func() (*SequenceIndex, error) { return SequenceLoadRAM(path, nil) },
+		func() (*SequenceIndex, error) { return SequenceLoadRAMBuffer(buffer, nil) },
+		func() (*SequenceIndex, error) { return SequenceViewRAM(path) },
 	}
 	for position, load := range loaded {
 		copied, err := load()
@@ -344,12 +344,12 @@ func TestSequenceSavesAndLoads(t *testing.T) {
 	}
 
 	// An NVMe view resolves keys only through the key table it was opened with.
-	drives, err := ExecutorForNvme(&ExecutorForNvmeConfig{Threads: 1})
+	drives, err := ExecutorForNVME(&ExecutorForNVMEConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}
 	defer drives.Close()
-	keyed, err := SequenceViewNvme(path, &SequenceViewNvmeConfig{Executor: drives, KeyTableLimit: ^uint(0)})
+	keyed, err := SequenceViewNVME(path, &SequenceViewNVMEConfig{Executor: drives, KeyTableLimit: ^uint(0)})
 	if err != nil {
 		t.Fatalf("the checkpoint must open on NVMe: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestSequenceSavesAndLoads(t *testing.T) {
 	if stats, err := keyed.On(drives).Count(KeyFromUint64(17)); err != nil || stats.Entries != 1 {
 		t.Errorf("a keyed NVMe view counted %+v: %v", stats, err)
 	}
-	keyless, err := SequenceViewNvme(path, &SequenceViewNvmeConfig{Executor: drives})
+	keyless, err := SequenceViewNVME(path, &SequenceViewNVMEConfig{Executor: drives})
 	if err != nil {
 		t.Fatalf("the checkpoint must open on NVMe: %v", err)
 	}

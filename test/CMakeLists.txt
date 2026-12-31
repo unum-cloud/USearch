@@ -1,14 +1,16 @@
 # The header-only suite: the basic graph index and the utilities under it. ForkUnion, NumKong and yyjson appear as the
 # tests' own tools - the ISA-specific atomic references, the SDK's compiled pools, the tensors, the checkpoint files -
-# never through the library.
+# never through the library. The C handles come from `src/` as headers too, over a stand-in for the GPU drivers.
 add_executable(
     usearch_test_header_only header_only.cpp utilities/ram_buffers.cpp utilities/ram_tables.cpp basic/sentences.cpp
                              basic/bioinformatics.cpp basic/meshes.cpp
 )
 usearch_setup_target(usearch_test_header_only HOST SDK)
-target_include_directories(usearch_test_header_only PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/tools)
+target_include_directories(
+    usearch_test_header_only PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/tools ${PROJECT_SOURCE_DIR}/src
+)
 target_link_libraries(
-    usearch_test_header_only PRIVATE fmt::fmt yyjson forkunion::cpp forkunion::header numkong::cpp stringzilla::types
+    usearch_test_header_only PRIVATE fmt::fmt yyjson forkunion::cpp forkunion::header numkong::cpp stringzilla::header
 )
 add_test(NAME usearch_test_header_only COMMAND usearch_test_header_only)
 

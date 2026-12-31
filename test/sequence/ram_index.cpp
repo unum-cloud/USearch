@@ -54,10 +54,6 @@ constexpr std::size_t text_symbols_k = 24;
 /** The nucleotides, whose short windows recur across templates. */
 constexpr std::string_view overlap_alphabet_k = "ACGT";
 
-/** Symbols in an alignment's nucleotide template, and in a containment's, whose longer windows need
- *  more: few, so no window hash collision meets the exact oracle. */
-constexpr std::size_t alignment_symbols_k = 12, overlap_symbols_k = 24;
-
 using sequence_index_t =
     sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
 using sequence_value_t = sequence_index_t::value_t;
@@ -147,6 +143,20 @@ constexpr alignment_costs_t nucleotide_costs() noexcept {
 
 constexpr alignment_costs_t nucleotide_costs_k = nucleotide_costs();
 
+/** @p codes packed behind the count of unused slots, as the metric reads them. */
+static std::string packed_sequence(std::span<u32_t const> codes) {
+    std::size_t const data_bytes = (codes.size() * packed_code_bits_k + 7) / 8;
+    std::string packed(1 + data_bytes, '\0');
+    packed[0] = static_cast<char>(data_bytes * 8 / packed_code_bits_k - codes.size());
+    for (std::size_t index = 0; index != codes.size(); ++index)
+        for (u32_t bit = 0; bit != packed_code_bits_k; ++bit) {
+            std::size_t const position = index * packed_code_bits_k + bit;
+            packed[1 + position / 8] = static_cast<char>(static_cast<u8_t>(packed[1 + position / 8]) |
+                                                         ((codes[index] >> bit & 1u) << (position % 8)));
+        }
+    return packed;
+}
+
 /** The codes of @p packed: its bits read low first from the byte past the first, as many as
  *  fit less the unused slots that first byte counts. */
 static std::vector<u32_t> unpacked_codes(std::string_view packed) {
@@ -162,20 +172,6 @@ static std::vector<u32_t> unpacked_codes(std::string_view packed) {
         codes.push_back(code);
     }
     return codes;
-}
-
-/** @p codes packed behind the count of unused slots, as the metric reads them. */
-static std::string packed_sequence(std::span<u32_t const> codes) {
-    std::size_t const data_bytes = (codes.size() * packed_code_bits_k + 7) / 8;
-    std::string packed(1 + data_bytes, '\0');
-    packed[0] = static_cast<char>(data_bytes * 8 / packed_code_bits_k - codes.size());
-    for (std::size_t index = 0; index != codes.size(); ++index)
-        for (u32_t bit = 0; bit != packed_code_bits_k; ++bit) {
-            std::size_t const position = index * packed_code_bits_k + bit;
-            packed[1 + position / 8] = static_cast<char>(static_cast<u8_t>(packed[1 + position / 8]) |
-                                                         ((codes[index] >> bit & 1u) << (position % 8)));
-        }
-    return packed;
 }
 
 /** The alignment cost between two packed sequences under @p costs through the two-row
@@ -207,6 +203,10 @@ struct sequence_handmade_t {
     std::array<sequence_value_t, 3> values;
     std::array<std::array<u32_t, 3>, 3> distances;
 };
+
+/** Symbols in an alignment's nucleotide template, and in a containment's, whose longer windows need
+ *  more: few, so no window hash collision meets the exact oracle. */
+constexpr std::size_t alignment_symbols_k = 12, overlap_symbols_k = 24;
 
 struct containment_fixture_t {
     using index_t = sequence_index_t;
@@ -536,27 +536,6 @@ void test_alignment_kit(u64_t seed) {
     }
 }
 
-/** @p text as the packed class codes @p alphabet folds its bytes into. */
-static std::string packed_classes(std::string_view text, alignment_alphabet_t const& alphabet) {
-    std::string packed(packed_codes_bytes(text.size()), '\0');
-    alphabet.pack(bytes_of(text.data(), text.size()), bytes_of(packed.data(), packed.size()));
-    return packed;
-}
-
-/** @p text as the class codes @p alphabet folds its bytes into, one a byte. */
-static std::string encoded_classes(std::string_view text, alignment_alphabet_t const& alphabet) {
-    std::string encoded(text.size(), '\0');
-    alphabet.encode(bytes_of(text.data(), text.size()), bytes_of(encoded.data(), encoded.size()));
-    return encoded;
-}
-
-/** The reverse complement of @p text over A, C, G and T. */
-static std::string complement_text(std::string_view text) {
-    std::string image;
-    for (std::size_t symbol = text.size(); symbol != 0; --symbol) image.push_back(dna_complement(text[symbol - 1]));
-    return image;
-}
-
 /** The byte similarities an index scoring by @p metric folds unless it names its own. */
 static std::vector<i8_t> own_similarities(usearch_sequence_metric_t metric) {
     std::vector<i8_t> similarities(alignment_byte_alphabet_k * alignment_byte_alphabet_k);
@@ -577,6 +556,13 @@ static std::vector<std::string> generate_texts(std::size_t count, u64_t seed, st
         for (std::size_t symbol = length_distribution(random_generator); symbol != 0; --symbol)
             texts[text].push_back(alphabet[symbol_distribution(random_generator)]);
     return texts;
+}
+
+/** @p text as the packed class codes @p alphabet folds its bytes into. */
+static std::string packed_classes(std::string_view text, alignment_alphabet_t const& alphabet) {
+    std::string packed(packed_codes_bytes(text.size()), '\0');
+    alphabet.pack(bytes_of(text.data(), text.size()), bytes_of(packed.data(), packed.size()));
+    return packed;
 }
 
 /** The smooth sketch of the alignment kit @p capability_ picks against the serial kit's: the tables
@@ -743,6 +729,20 @@ void test_hash_sketch_kit(u64_t seed) {
     }
 }
 
+/** @p text as the class codes @p alphabet folds its bytes into, one a byte. */
+static std::string encoded_classes(std::string_view text, alignment_alphabet_t const& alphabet) {
+    std::string encoded(text.size(), '\0');
+    alphabet.encode(bytes_of(text.data(), text.size()), bytes_of(encoded.data(), encoded.size()));
+    return encoded;
+}
+
+/** The reverse complement of @p text over A, C, G and T. */
+static std::string complement_text(std::string_view text) {
+    std::string image;
+    for (std::size_t symbol = text.size(); symbol != 0; --symbol) image.push_back(dna_complement(text[symbol - 1]));
+    return image;
+}
+
 /**
  *  @brief The banded overlap of @p query over @p stored by the reference the C header states,
  *      sharing no code with the kits.
@@ -869,6 +869,23 @@ void test_banded_overlap_kit(u64_t seed) {
     std::vector<std::string> stored;
     for (std::string const& read : reads) stored.push_back(encoded_classes(read, alphabet));
 
+    // A moved metric keeps its query, and the one it left prepares an empty query rather than
+    // taking it for the query it gave away.
+    {
+        metric_t given;
+        expect_equal(given.init(1, costs), status_code_t::success_k);
+        given.reset(std::string_view {stored[0]});
+        metric_t taken {std::move(given)};
+        expect_equal(given.init(1, costs), status_code_t::success_k);
+        given.reset(std::string_view {});
+        for (auto& [scored, query] : {std::pair<metric_t&, std::string_view> {taken, stored[0]}, {given, {}}}) {
+            std::array<u32_t, 1> distance;
+            expect_true(scored.push(std::string_view {stored[7]}) == metric_staging_t::staged_k);
+            scored.drain(distance, unbounded_radius<u32_t>());
+            expect_equal(distance[0], banded_overlap_reference(query, stored[7], costs));
+        }
+    }
+
     metric_t metric;
     expect_equal(metric.init(reads_k, costs), status_code_t::success_k);
     for (u32_t const radius : {unbounded_radius<u32_t>(), u32_t {100}}) {
@@ -897,62 +914,6 @@ void test_banded_overlap_kit(u64_t seed) {
         }
     }
 }
-
-/** The alignment fixture over 64-bit node IDs, which a saved neighbors column records. */
-struct alignment_wide_fixture_t : unit_alignment_fixture_t {
-    using index_t =
-        sequence::ram_index<uuid128_t, u64_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
-
-    static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
-        return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
-    }
-};
-
-/** Alignment over storage: generated strings, the empty one, and one crossing a 4 KiB block,
- *  ragged entries the view locates through its directory, viewed at 32-bit and 64-bit node IDs. */
-struct alignment_nvme_fixture_t {
-    using ram_fixture_t = unit_alignment_fixture_t;
-    using wide_fixture_t = alignment_wide_fixture_t;
-    using shard_index_t =
-        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
-    using scratch_metric_t = alignment_metric<alignment_ladder<sz_cap_any_k>::kit_t, basic_nvme_scratch_t>;
-    using query_t = std::string_view;
-    using coordinates_t = no_fixed_coordinates_t;
-    static constexpr std::string_view metric_token_k = "protein-alignment";
-    template <typename engine_type_, typename node_id_type_ = u32_t>
-    using nvme_t = us::basic::nvme_indexes<codec_t, uuid128_t, node_id_type_, u32_t, engine_type_, fu::pool_t>;
-
-    std::vector<std::string> texts;
-
-    explicit alignment_nvme_fixture_t(u64_t seed) {
-        texts = generate_packed_texts(30, stream_key(seed, "nvme"));
-        texts.emplace_back();
-        std::vector<u32_t> codes(8000, 0);
-        codes[7000] = 1;
-        texts.push_back(packed_sequence(codes));
-    }
-    std::size_t size() const noexcept { return texts.size(); }
-    template <typename index_type_>
-    typename index_type_::value_t make_value(std::size_t entry,
-                                             typename index_type_::allocator_t const& allocator) const {
-        typename index_type_::value_t value(allocator);
-        [[maybe_unused]] sz::status_t const assigned = value.assign(texts[entry]);
-        return value;
-    }
-    static expected<scratch_metric_t> make_scratch_metric(basic_nvme_scratch_t const& allocator,
-                                                          std::size_t staging) noexcept {
-        scratch_metric_t metric {allocator};
-        status_t const ready = metric.init(staging, unit_costs_k);
-        return {std::move(metric), ready};
-    }
-    expected<query_t> query_of(std::size_t entry, basic_nvme_scratch_t const&) const noexcept {
-        return {texts[entry], status_code_t::success_k};
-    }
-    static expected<query_t> stored_query(std::string_view stored, basic_nvme_scratch_t const&) noexcept {
-        return {stored, status_code_t::success_k};
-    }
-    bool matches(std::size_t entry, std::string_view view) const noexcept { return view == texts[entry]; }
-};
 
 /** 5000 strings over sharded indexes, as @c test_basic_sharded checks, against the alignment oracle
  *  over every string. */
@@ -1359,12 +1320,12 @@ void test_sequence_sketched_round_trip(u64_t seed, usearch_residency_t residency
         insert.outcome = &outcome;
         insert.count = bound - first;
         insert.keys = {keys.data() + first, sizeof(usearch_key_t)};
-        insert.sequences = tools::tape_of(tape.data(), offsets.data() + first, usearch_scalar_u8_k);
+        insert.sequences = tools::tape_of(tape.data(), offsets.data() + first, usearch_dtype_u8_k);
         insert.expansion_factor = expansion_k;
         if (held() && !outcome.message) usearch_sequence_insert(&insert);
         expect_true(!outcome.message, "{}", outcome.message ? outcome.message : "");
     };
-    usearch_tape_view_t const sequences = tools::tape_of(tape.data(), offsets.data(), usearch_scalar_u8_k);
+    usearch_tape_view_t const sequences = tools::tape_of(tape.data(), offsets.data(), usearch_dtype_u8_k);
     auto const expect_entries_first = [&](usearch_sequence_index_t searched, usearch_executor_t searching,
                                           std::size_t checked) {
         usearch_matches_view_t matches {};
@@ -1509,7 +1470,7 @@ void expect_scores_through_abi(u64_t seed, usearch_sequence_metric_t metric, use
     usearch_executor_for_ram_t placement {};
     placement.executor = &executor, placement.outcome = &outcome;
     if (!outcome.message) usearch_executor_for_ram(&placement);
-    usearch_tape_view_t const sequences = tools::tape_of(tape.data(), offsets.data(), usearch_scalar_u8_k);
+    usearch_tape_view_t const sequences = tools::tape_of(tape.data(), offsets.data(), usearch_dtype_u8_k);
     usearch_sequence_insert_t insert {};
     insert.index = index, insert.executor = executor, insert.outcome = &outcome, insert.count = values.size();
     insert.keys = {keys.data(), sizeof(usearch_key_t)}, insert.sequences = sequences;
@@ -1651,6 +1612,62 @@ void test_alignment_own_costs() {
     alignment_costs_t refused = dna_costs;
     expect_equal(mixed.fold_complement(refused), status_code_t::config_mismatch_k);
 }
+
+/** The alignment fixture over 64-bit node IDs, which a saved neighbors column records. */
+struct alignment_wide_fixture_t : unit_alignment_fixture_t {
+    using index_t =
+        sequence::ram_index<uuid128_t, u64_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
+
+    static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
+        return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
+    }
+};
+
+/** Alignment over storage: generated strings, the empty one, and one crossing a 4 KiB block,
+ *  ragged entries the view locates through its directory, viewed at 32-bit and 64-bit node IDs. */
+struct alignment_nvme_fixture_t {
+    using ram_fixture_t = unit_alignment_fixture_t;
+    using wide_fixture_t = alignment_wide_fixture_t;
+    using shard_index_t =
+        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+    using scratch_metric_t = alignment_metric<alignment_ladder<sz_cap_any_k>::kit_t, basic_nvme_scratch_t>;
+    using query_t = std::string_view;
+    using coordinates_t = no_fixed_coordinates_t;
+    static constexpr std::string_view metric_token_k = "protein-alignment";
+    template <typename engine_type_, typename node_id_type_ = u32_t>
+    using nvme_t = us::basic::nvme_indexes<codec_t, uuid128_t, node_id_type_, u32_t, engine_type_, fu::pool_t>;
+
+    std::vector<std::string> texts;
+
+    explicit alignment_nvme_fixture_t(u64_t seed) {
+        texts = generate_packed_texts(30, stream_key(seed, "nvme"));
+        texts.emplace_back();
+        std::vector<u32_t> codes(8000, 0);
+        codes[7000] = 1;
+        texts.push_back(packed_sequence(codes));
+    }
+    std::size_t size() const noexcept { return texts.size(); }
+    template <typename index_type_>
+    typename index_type_::value_t make_value(std::size_t entry,
+                                             typename index_type_::allocator_t const& allocator) const {
+        typename index_type_::value_t value(allocator);
+        [[maybe_unused]] sz::status_t const assigned = value.assign(texts[entry]);
+        return value;
+    }
+    static expected<scratch_metric_t> make_scratch_metric(basic_nvme_scratch_t const& allocator,
+                                                          std::size_t staging) noexcept {
+        scratch_metric_t metric {allocator};
+        status_t const ready = metric.init(staging, unit_costs_k);
+        return {std::move(metric), ready};
+    }
+    expected<query_t> query_of(std::size_t entry, basic_nvme_scratch_t const&) const noexcept {
+        return {texts[entry], status_code_t::success_k};
+    }
+    static expected<query_t> stored_query(std::string_view stored, basic_nvme_scratch_t const&) noexcept {
+        return {stored, status_code_t::success_k};
+    }
+    bool matches(std::size_t entry, std::string_view view) const noexcept { return view == texts[entry]; }
+};
 
 void run_sequence_cases() {
     u64_t const seed = test_run.settings.seed;

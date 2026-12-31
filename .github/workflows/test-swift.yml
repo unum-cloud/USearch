@@ -9,6 +9,8 @@ permissions:
   contents: read
 
 env:
+  # SwiftPM reads it from its NumKong checkout in .build/checkouts, and takes no absolute path
+  NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
   WASMTIME_VERSION: v50.0.1
   SWIFT_VERSION: 6.4.0
 
@@ -17,26 +19,25 @@ jobs:
     name: Build Swift Artifacts
     uses: ./.github/workflows/build-swift.yml
 
-  # USearch links the zipped XCFramework or artifact bundle a release would ship, and NumKong the one its `swift` preset
-  # builds from the submodule.
+  # USearch links the zipped artifact bundle a release would ship, and NumKong the one its `swift` preset builds
+  # from the submodule.
   test_swift_macos:
     name: Test Swift on macOS
     needs: build_swift_artifacts
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      USEARCH_SWIFT_ARTIFACT: USearchC.xcframework.zip
-      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.xcframework
+      USEARCH_SWIFT_ARTIFACT: USearchC.artifactbundle.zip
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Download XCFramework
+      - name: Download Artifact Bundle
         uses: actions/download-artifact@v8
         with:
-          name: swift-xcframework
-      - name: Build NumKong XCFramework
+          name: swift-artifactbundle
+      - name: Build NumKong Artifact Bundle
         working-directory: numkong
         run: |
           cmake --preset swift
@@ -91,7 +92,6 @@ jobs:
         arch: [x86_64, aarch64]
     env:
       USEARCH_SWIFT_ARTIFACT: USearchC.artifactbundle.zip
-      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -122,7 +122,6 @@ jobs:
         arch: [amd64, arm64]
     env:
       USEARCH_SWIFT_ARTIFACT: USearchC.artifactbundle.zip
-      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -224,7 +223,6 @@ jobs:
         shell: bash
     env:
       USEARCH_SWIFT_ARTIFACT: USearchC.artifactbundle.zip
-      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
     steps:
       - name: Install Wasmtime
         run: |

@@ -47,7 +47,7 @@ option(USEARCH_BUILD_STUB "Compile a brute-force stand-in for the C 99 interface
 option(USEARCH_BUILD_WOLFRAM "Compile a native library for the Wolfram Language bindings" OFF)
 option(USEARCH_BUILD_PYTHON "Compile the CPython extension; `scikit-build-core` switches it on" OFF)
 option(USEARCH_BUILD_NODE "Compile the Node addon; `cmake-js` switches it on" OFF)
-option(USEARCH_BUILD_SWIFT "Package the static library for SwiftPM, as an XCFramework or an artifact bundle" OFF)
+option(USEARCH_BUILD_SWIFT "Package the static library as the artifact bundle SwiftPM links" OFF)
 option(USEARCH_BUILD_TOOLS "Compile the command-line tools in tools/, and their MPI build where MPI is found" OFF)
 set(USEARCH_CUDA_ARCH ""
     CACHE STRING "NVIDIA code the index variants, tests and benchmarks build for: empty, all, native or one like 100f"
@@ -388,34 +388,30 @@ else ()
 endif ()
 include(cmake/usearch_install.cmake)
 
-# The C library as SwiftPM links it: an XCFramework on Apple platforms and an SE-0482 artifact bundle elsewhere, packed
-# by NumKong's script beside the C headers and their module map. Each build adds its target to the artifact in
-# USEARCH_SWIFT_DIRECTORY, so a release fills one artifact from a build per target.
+# The C library as SwiftPM links it: an SE-0482 artifact bundle, packed by NumKong's script beside the C headers and
+# their module map. Each build adds its target to the bundle in USEARCH_SWIFT_DIRECTORY, so a release fills one bundle
+# from a build per target.
 if (USEARCH_BUILD_SWIFT)
     set(USEARCH_SWIFT_DIRECTORY "${PROJECT_BINARY_DIR}" CACHE PATH "Where the Swift artifact lands")
-    set(USEARCH_SWIFT_SDK "" CACHE STRING "The Apple SDK the archive targets, like `macosx` or `iphonesimulator`")
-    set(USEARCH_SWIFT_TRIPLES "${CMAKE_SYSTEM_PROCESSOR}-unknown-linux-gnu"
+    if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        set(usearch_swift_system_ "apple-macosx")
+    else ()
+        set(usearch_swift_system_ "unknown-linux-gnu")
+    endif ()
+    set(USEARCH_SWIFT_TRIPLES "${CMAKE_SYSTEM_PROCESSOR}-${usearch_swift_system_}"
         CACHE STRING "Swift target triples the artifact bundle serves"
     )
-    if (APPLE)
-        set(usearch_swift_target_ -D "NUMKONG_SWIFT_SDK=${USEARCH_SWIFT_SDK}" -D
-                                  "NUMKONG_SWIFT_ARCHITECTURE=${CMAKE_OSX_ARCHITECTURES}"
-        )
-    else ()
-        set(usearch_swift_target_ -D "NUMKONG_SWIFT_TRIPLES=$<JOIN:${USEARCH_SWIFT_TRIPLES},,>" -D
-                                  "NUMKONG_SWIFT_VERSION=${PROJECT_VERSION}"
-        )
-    endif ()
     set(usearch_swift_headers_ "${PROJECT_BINARY_DIR}/swift_headers")
     add_custom_target(
         usearch_swift ALL
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/c/usearch"
                 "${usearch_swift_headers_}/usearch"
-        COMMAND "${CMAKE_COMMAND}" -E copy "${PROJECT_SOURCE_DIR}/include/module.modulemap" "${usearch_swift_headers_}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${PROJECT_SOURCE_DIR}/c/module.modulemap" "${usearch_swift_headers_}"
         COMMAND
             "${CMAKE_COMMAND}" -D NUMKONG_SWIFT_MODULE=USearchC -D "NUMKONG_SWIFT_ARCHIVE=$<TARGET_FILE:usearch_static>"
             -D "NUMKONG_SWIFT_HEADERS=${usearch_swift_headers_}" -D "NUMKONG_SWIFT_DIRECTORY=${USEARCH_SWIFT_DIRECTORY}"
-            ${usearch_swift_target_} -P "${numkong_SOURCE_DIR}/cmake/numkong_swift_artifact.cmake"
+            -D "NUMKONG_SWIFT_TRIPLES=$<JOIN:${USEARCH_SWIFT_TRIPLES},,>" -D "NUMKONG_SWIFT_VERSION=${PROJECT_VERSION}"
+            -P "${numkong_SOURCE_DIR}/cmake/numkong_swift_artifact.cmake"
         DEPENDS usearch_static
         VERBATIM
     )

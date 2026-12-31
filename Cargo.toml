@@ -36,10 +36,10 @@ harness = false
 [dependencies]
 # Each `rev` is the one `cmake/usearch_siblings.cmake` pins, so the crates and the C library hold one
 # copy of every sibling; CMake builds each crate's tree in place of downloading it again.
-forkunion = { version = "4.0.0-rc.1", git = "https://github.com/ashvardanian/ForkUnion", rev = "85d1f08b8345d6bbfc374c7d688cc3896a71acf2", default-features = false }
-numkong = { version = "8.0.0-rc.1", git = "https://github.com/ashvardanian/NumKong", rev = "59c6dd5184d00883bc2da6612acac6e80bffbb75" }
+forkunion = { version = "4.0.0-rc.1", git = "https://github.com/ashvardanian/ForkUnion", rev = "db31d7dafef7323bc7c23e5fe7a55e95c083e5b4", default-features = false }
+numkong = { version = "8.0.0-rc.1", git = "https://github.com/ashvardanian/NumKong", rev = "30418355ba791ad9e6fcedf1544267f52dcd268a" }
 smashtable = { version = "1.0.0-rc.1", git = "https://github.com/ashvardanian/SmashTable", rev = "ce3c412932374495f9ba8c0be0d27609e0928836" }
-stringzilla = { version = "6.0.0-rc.1", git = "https://github.com/ashvardanian/StringZilla", rev = "d898e2e4d03bb4cda6eb44f85fdbe2988dd6250d", default-features = false }
+stringzilla = { version = "6.0.0-rc.1", git = "https://github.com/ashvardanian/StringZilla", rev = "34f99d2cfed1cd9191b81a7e677b5c3950cd27fa", default-features = false }
 
 # Which implementation of the C interface gets linked. Each is a whole implementation rather than
 # a knob on one, so they are mutually exclusive and `build.rs` refuses a pair rather than choosing.
@@ -60,5 +60,7 @@ stub = []
 cmake = "0.1"
 
 [dev-dependencies]
+# The `Deferred` examples allocate on a GPU stream, whose vendors NumKong exports with `std`.
+numkong = { version = "8.0.0-rc.1", git = "https://github.com/ashvardanian/NumKong", rev = "30418355ba791ad9e6fcedf1544267f52dcd268a", features = ["std"] }
 rand = "0.10"
 rand_chacha = "0.10" # reproducible across platforms, unlike the thread generator

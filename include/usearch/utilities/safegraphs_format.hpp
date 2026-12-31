@@ -724,7 +724,7 @@ struct safegraphs_metadata_t {
     /** The metric the graph was built for; empty when the producer omitted it. */
     safegraphs_name_t metric;
 
-    /** Element type of every part's value column - the stored scalar's own token. */
+    /** Element type of every part's value column - the stored dtype's own token. */
     dtype_t value_dtype = dtype_t::unknown_k;
 
     /** Element type of every part's key column. */

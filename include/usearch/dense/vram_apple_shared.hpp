@@ -187,7 +187,7 @@ enum metal_scan_t : unsigned int {
 /** Every scalar a launch passes, bound at @c metal_arguments_buffer_k; an attend's scratch, its
  *  @c attend_scratch_bytes, closes each walk's slice. A row's @c code_fragments_per_row are what
  *  a kit dots, its fragments or a block-scaled row's code fragments, whose scales start
- *  @c scales_offset bytes in, past the whole packed row for a scalar without them. A walk's query
+ *  @c scales_offset bytes in, past the whole packed row for a dtype without them. A walk's query
  *  rows sit @c queries_stride fragments apart, a token's heads apart in an attend, which navigates
  *  by each token's first head, folding as its @c metal_attend_folding_t says. A scan splits the
  *  rows into @c scan_ranges ranges. */

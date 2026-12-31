@@ -26,6 +26,8 @@
 #include <random>          // `std::mt19937`, `std::normal_distribution`, `std::uniform_int_distribution` - drawn inputs
 #include <regex>           // `std::regex` - the filter
 #include <source_location> // `std::source_location` - where a check failed
+#include <span>            // `std::span` - where a capability list lands
+#include <string>          // `std::string` - the capability lists
 #include <string_view>     // `std::string_view` - the settings' names
 #include <system_error>    // `std::errc` - whether a number parsed
 #include <thread>          // `std::this_thread::yield` - the bounded waits
@@ -66,13 +68,22 @@ inline void install_test_signal_handlers() noexcept;
 /** The names the C interface reports for this build and this machine. */
 struct machine_t {
     char const* version = nullptr;
-    char const* compiled = nullptr;
-    char const* available = nullptr;
+    std::string compiled;
+    std::string available;
 };
+
+/** The list @p read writes, in text grown until it fits. */
+inline std::string read_names(std::size_t (*read)(std::span<char>)) {
+    std::string names(8, '\0');
+    std::size_t length = 0;
+    while ((length = read(names)) + 1 >= names.size()) names.resize(names.size() * 2);
+    names.resize(length);
+    return names;
+}
 
 /** Probes the names @c machine_t reports. */
 inline machine_t probe_machine() noexcept {
-    return {usearch_version_name(), usearch_capabilities_compiled(), usearch_capabilities_available()};
+    return {usearch_version_name(), read_names(us::capabilities_compiled), read_names(us::capabilities_available)};
 }
 
 /** Prints the version line, then the capabilities as "- Compiled for:" and "- This machine:". */
@@ -610,105 +621,8 @@ static_assert(!us::a_terrain_handler<counting_terrain_t>, "a terrain fills tiles
 static_assert(us::a_terrain_handler<flat_terrain_t>,
               "A terrain writing only its own tiles is safe on every thread, so the SDK takes it");
 
-#pragma region Modality Fixtures
-
 /** The most entries a fixture holds, so its storage is a fixed array. */
 static constexpr std::size_t fixture_capacity = 64;
-
-/** Random lowercase words of 8 to 16 bytes, as one byte tape. */
-struct sequence_fixture_t {
-    using index_t = us::sequence_index_t;
-    using on_t = us::sequence_index_on<usearch_completion_blocking_k>;
-    using refine_plan_t = us::sequence_refine_plan_t;
-    using reshard_plan_t = us::sequence_reshard_plan_t;
-    using raw_t = usearch_sequence_index_t;
-    static constexpr char const* name = "sequence";
-
-    std::uint8_t bytes[fixture_capacity * 16] {};
-    std::uint64_t offsets[fixture_capacity + 1] {};
-    std::size_t entries = 0;
-
-    sequence_fixture_t(std::size_t count, std::uint32_t seed) : entries(count) {
-        expect_true(count <= fixture_capacity, "A sequence fixture holds at most its capacity");
-        std::mt19937 generator {seed};
-        std::uniform_int_distribution<int> letter {'a', 'z'}, length {8, 16};
-        for (std::size_t entry = 0; entry != count; ++entry) {
-            std::uint64_t end = offsets[entry];
-            for (int byte = length(generator); byte != 0; --byte) bytes[end++] = letter(generator);
-            offsets[entry + 1] = end;
-        }
-    }
-    us::tape_view<std::uint8_t> batch() const { return {bytes, std::span<std::uint64_t const>(offsets, entries + 1)}; }
-    static us::expected<index_t> init() {
-        return index_t::init_ram({.metric = usearch_sequence_metric_utf8_containment_k});
-    }
-    us::status_t insert(on_t const& on, std::span<usearch_key_t const> keys) const { return on.insert(keys, batch()); }
-};
-
-/** Random clouds of 4 to 12 points in the unit cube, as one point tape. */
-struct shapes_fixture_t {
-    using index_t = us::shapes_index_t;
-    using on_t = us::shapes_index_on<usearch_completion_blocking_k>;
-    using refine_plan_t = us::shapes_refine_plan_t;
-    using reshard_plan_t = us::shapes_reshard_plan_t;
-    using raw_t = usearch_shapes_index_t;
-    static constexpr char const* name = "shapes";
-
-    float points[fixture_capacity * 12 * 3] {};
-    std::uint64_t offsets[fixture_capacity + 1] {};
-    std::size_t entries = 0;
-
-    shapes_fixture_t(std::size_t count, std::uint32_t seed) : entries(count) {
-        expect_true(count <= fixture_capacity, "A shapes fixture holds at most its capacity");
-        std::mt19937 generator {seed};
-        std::uniform_real_distribution<float> coordinate {0, 1};
-        std::uniform_int_distribution<int> length {4, 12};
-        for (std::size_t entry = 0; entry != count; ++entry) {
-            std::uint64_t const begin = offsets[entry], end = begin + length(generator);
-            for (std::uint64_t scalar = begin * 3; scalar != end * 3; ++scalar) points[scalar] = coordinate(generator);
-            offsets[entry + 1] = end;
-        }
-    }
-    us::tape_view<float> batch() const { return {points, std::span<std::uint64_t const>(offsets, entries + 1)}; }
-    static us::expected<index_t> init() {
-        return index_t::init_ram({.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_scalar_f32_k});
-    }
-    us::status_t insert(on_t const& on, std::span<usearch_key_t const> keys) const {
-        return on.insert<float>(keys, batch());
-    }
-};
-
-/** An observation at @p latitude and @p longitude, every other field unrecorded. */
-static usearch_geospatial_observation_t observation_at(double latitude, double longitude) {
-    double const unrecorded = std::numeric_limits<double>::quiet_NaN();
-    return {latitude,   longitude,  unrecorded, unrecorded, unrecorded, unrecorded,
-            unrecorded, unrecorded, unrecorded, unrecorded, unrecorded};
-}
-
-/** Random positions between the 60th parallels, every other field unrecorded. */
-struct geospatial_fixture_t {
-    using index_t = us::geospatial_index_t;
-    using on_t = us::geospatial_index_on<usearch_completion_blocking_k>;
-    using refine_plan_t = us::geospatial_refine_plan_t;
-    using reshard_plan_t = us::geospatial_reshard_plan_t;
-    using raw_t = usearch_geospatial_index_t;
-    static constexpr char const* name = "geospatial";
-
-    usearch_geospatial_observation_t observations[fixture_capacity] {};
-    std::size_t entries = 0;
-
-    geospatial_fixture_t(std::size_t count, std::uint32_t seed) : entries(count) {
-        expect_true(count <= fixture_capacity, "A geospatial fixture holds at most its capacity");
-        std::mt19937 generator {seed};
-        std::uniform_real_distribution<double> latitude {-60, 60}, longitude {-180, 180};
-        for (std::size_t entry = 0; entry != count; ++entry)
-            observations[entry] = observation_at(latitude(generator), longitude(generator));
-    }
-    static us::expected<index_t> init() { return index_t::init_ram({}); }
-    us::status_t insert(on_t const& on, std::span<usearch_key_t const> keys) const {
-        return on.insert(keys, std::span<usearch_geospatial_observation_t const>(observations, entries));
-    }
-};
 
 /** A host index of @p fixture_type_ holding @p count random entries under consecutive keys from
  *  @p first_key. */
@@ -729,20 +643,6 @@ static std::size_t size_of(index_type_ const& index) {
     auto [description, describe_status] = index.describe();
     expect_success(describe_status, "describing an index");
     return description.size;
-}
-
-#pragma endregion Modality Fixtures
-
-/** A metric kind reads back from its own spelling, and a word no kind spells is refused. */
-template <typename metric_type_>
-static void check_metric_name(char const* (*name_of)(metric_type_),
-                              us::expected<metric_type_> (*from_name)(usearch_bytes_view_t), metric_type_ metric) {
-    char const* const spelled = name_of(metric);
-    expect_true(spelled && std::strlen(spelled) != 0, "Every metric kind has a name");
-    auto [read, status] = from_name(us::bytes_view(spelled));
-    expect_true(!status.failed() && read == metric, "A metric kind reads back from its own name");
-    expect_true(from_name(us::bytes_view("no-such-metric")).status == us::status_code_t::invalid_argument_k,
-                "A word no metric kind spells must be refused");
 }
 
 /** A sample draws distinct keys placed in three dimensions, never draws a shown key again, and
@@ -920,6 +820,18 @@ static void test_plans_and_reshards(us::executor_t const& executor) {
     }
 }
 
+/** A metric kind reads back from its own spelling, and a word no kind spells is refused. */
+template <typename metric_type_>
+static void check_metric_name(char const* (*name_of)(metric_type_),
+                              us::expected<metric_type_> (*from_name)(usearch_bytes_view_t), metric_type_ metric) {
+    char const* const spelled = name_of(metric);
+    expect_true(spelled && std::strlen(spelled) != 0, "Every metric kind has a name");
+    auto [read, status] = from_name(us::bytes_view(spelled));
+    expect_true(!status.failed() && read == metric, "A metric kind reads back from its own name");
+    expect_true(from_name(us::bytes_view("no-such-metric")).status == us::status_code_t::invalid_argument_k,
+                "A word no metric kind spells must be refused");
+}
+
 /** Every sequence searched for comes back first under its own key, at distance zero, and survives a
  *  checkpoint. */
 static void test_sequences(us::executor_t const& executor, us::arena_t& arena) {
@@ -982,7 +894,8 @@ static void test_sequences(us::executor_t const& executor, us::arena_t& arena) {
 
     // A VRAM index either opens on a GPU or answers the library's own refusal.
     {
-        auto [device, status] = us::sequence_index_t::init_vram({});
+        std::int32_t const first_device = 0;
+        auto [device, status] = us::sequence_index_t::init_vram({.vram = {&first_device, 1}});
         if (status.failed()) expect_true(status.code != us::status_code_t::deferred_k, "A refusal is final");
         else {
             auto [described, describe_status] = device.describe();
@@ -1056,10 +969,43 @@ static void test_sequence_metrics(us::executor_t const& executor, us::arena_t& a
     }
 }
 
+/** Random clouds of 4 to 12 points in the unit cube, as one point tape. */
+struct shapes_fixture_t {
+    using index_t = us::shapes_index_t;
+    using on_t = us::shapes_index_on<usearch_completion_blocking_k>;
+    using refine_plan_t = us::shapes_refine_plan_t;
+    using reshard_plan_t = us::shapes_reshard_plan_t;
+    using raw_t = usearch_shapes_index_t;
+    static constexpr char const* name = "shapes";
+
+    float points[fixture_capacity * 12 * 3] {};
+    std::uint64_t offsets[fixture_capacity + 1] {};
+    std::size_t entries = 0;
+
+    shapes_fixture_t(std::size_t count, std::uint32_t seed) : entries(count) {
+        expect_true(count <= fixture_capacity, "A shapes fixture holds at most its capacity");
+        std::mt19937 generator {seed};
+        std::uniform_real_distribution<float> coordinate {0, 1};
+        std::uniform_int_distribution<int> length {4, 12};
+        for (std::size_t entry = 0; entry != count; ++entry) {
+            std::uint64_t const begin = offsets[entry], end = begin + length(generator);
+            for (std::uint64_t scalar = begin * 3; scalar != end * 3; ++scalar) points[scalar] = coordinate(generator);
+            offsets[entry + 1] = end;
+        }
+    }
+    us::tape_view<float> batch() const { return {points, std::span<std::uint64_t const>(offsets, entries + 1)}; }
+    static us::expected<index_t> init() {
+        return index_t::init_ram({.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_dtype_f32_k});
+    }
+    us::status_t insert(on_t const& on, std::span<usearch_key_t const> keys) const {
+        return on.insert<float>(keys, batch());
+    }
+};
+
 /** Shapes of different point counts share one batch, and each finds itself first. */
 static void test_shapes(us::executor_t const& executor, us::arena_t& arena) {
     auto [index, index_status] = us::shapes_index_t::init_ram(
-        {.metric = usearch_shapes_metric_hausdorff_k, .quantization = usearch_scalar_f32_k});
+        {.metric = usearch_shapes_metric_hausdorff_k, .quantization = usearch_dtype_f32_k});
     expect_success(index_status, "creating a shapes index");
     us::shapes_index_on<usearch_completion_blocking_k> const on = index.on(executor);
 
@@ -1102,6 +1048,13 @@ static void test_shapes(us::executor_t const& executor, us::arena_t& arena) {
     expect_true(
         std::strcmp(us::shapes_metric_name(usearch_shapes_metric_gromov_wasserstein_k), "gromov-wasserstein") == 0,
         "Shapes metric names are spelled with dashes");
+}
+
+/** An observation at @p latitude and @p longitude, every other field unrecorded. */
+static usearch_geospatial_observation_t observation_at(double latitude, double longitude) {
+    double const unrecorded = std::numeric_limits<double>::quiet_NaN();
+    return {latitude,   longitude,  unrecorded, unrecorded, unrecorded, unrecorded,
+            unrecorded, unrecorded, unrecorded, unrecorded, unrecorded};
 }
 
 /** An observation searched for comes back first at zero chord metres, and a radius admits only
@@ -1147,36 +1100,6 @@ static void test_geospatial(us::executor_t const& executor, us::arena_t& arena) 
     std::remove(path);
 }
 
-/** Mirrors the Quickstart of <tt>cpp/README.md</tt> line by line, which a C++ test cannot run
- *  verbatim. It differs in three lines: <tt>int main()</tt> becomes this function, the final
- *  @c std::printf becomes @c fmt::println and also writes the count into @p found, and the
- *  includes and the namespace alias sit at the top of this file. */
-static int quickstart(std::size_t& found) {
-    auto [index, index_status] = us::dense_index_t::init_ram(
-        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_i8_k, .dimensions = 4});
-    if (index_status.failed()) return 1;
-    us::status_t const reserved = index.reserve(1000); // the calling thread; inserts grow on demand anyway
-
-    usearch_key_t keys[2] {};
-    keys[0].bytes[15] = 42;
-    keys[1].bytes[15] = 43;
-    float const slab[8] = {0.2f, 0.1f, 0.2f, 0.1f, 0.1f, 0.2f, 0.1f, 0.2f};
-    if (reserved.failed() || index.insert<float>(keys, {slab, 2, 4}).failed()) return 1;
-
-    auto [executor, executor_status] = us::executor_t::for_ram();
-    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
-    auto [local_arena, local_arena_status] = us::arena_t::make();
-    float const query[4] = {0.2f, 0.1f, 0.2f, 0.1f};
-    auto [local, local_status] = index.search<float>({query, 1, 4}, 10, local_arena);          // the calling thread
-    auto [pooled, pooled_status] = index.on(executor).search<float>({query, 1, 4}, 10, arena); // blocks on the executor
-    if (local_status.failed() || pooled_status.failed()) return 1;
-    us::deferred<usearch_matches_view_t> call = index.deferred(executor).search<float>({slab, 2, 4}, 10, arena);
-    auto [matches, status] = call.wait(); // blocks until final; destruction waits too
-    if (status.failed()) return 1;
-    fmt::println("Found {} and {} matches", local.counts[0], found = matches.counts[1]);
-    return 0;
-}
-
 /** A host arena reports host memory, a GPU-less listing answers a count, and the linked library
  *  names its version. */
 static void test_arena_devices_and_version() {
@@ -1192,17 +1115,23 @@ static void test_arena_devices_and_version() {
     expect_true(us::device_from_name("cuda:4096").status == us::status_code_t::device_k,
                 "A GPU name must spell a device this process drives");
     expect_true(!us::version_name().empty(), "The library must name its version");
+    expect_true(read_names(us::capabilities_compiled).starts_with("serial") &&
+                    read_names(us::capabilities_available).starts_with("serial"),
+                "The library must name its capabilities");
     auto [replacement, replacement_status] = us::arena_t::make();
     expect_success(replacement_status, "making a second host arena");
     usearch_arena_t const replacing = replacement.handle();
     arena = std::move(replacement);
     expect_true(arena.handle() == replacing && !replacement.handle(), "Assigning must take the arena from its source");
-    expect_true(usearch_arena_export_open(arena.handle()) == usearch_status_success_k, "An idle arena must export");
-    expect_true(arena.close() == us::status_code_t::contended_k, "An open export must refuse the close");
-    usearch_arena_export_close(arena.handle());
-    expect_true(usearch_arena_export_open(arena.handle()) == usearch_status_success_k,
-                "An arena whose close was refused must stay usable");
-    usearch_arena_export_close(arena.handle());
+    usearch_outcome_t held {};
+    usearch_arena_hold_outputs_t holding {.arena = arena.handle(), .outcome = &held};
+    usearch_arena_hold_outputs(&holding);
+    expect_true(held.status == usearch_status_success_k, "The outputs of an idle arena must be held");
+    expect_true(arena.close() == us::status_code_t::contended_k, "Held outputs must refuse the close");
+    usearch_arena_release_outputs(arena.handle());
+    usearch_arena_hold_outputs(&holding);
+    expect_true(held.status == usearch_status_success_k, "An arena whose close was refused must stay usable");
+    usearch_arena_release_outputs(arena.handle());
     expect_success(arena.close(), "closing an arena");
     expect_success(us::executor_t {}.drain(usearch_mood_spinning_k), "draining the calling thread");
     expect_true(us::executor_t {}.residency() == usearch_residency_ram_k, "The calling thread must compute in RAM");
@@ -1215,7 +1144,7 @@ static case_result_t test_vram_search_into_ram() {
     auto [executor, executor_status] = us::executor_t::for_vram({.vram = devices});
     if (executor_status.failed()) return case_result_t::skipped(executor_status.note);
     auto [index, index_status] = us::dense_index_t::init_vram({.metric = usearch_dense_metric_angular_k,
-                                                               .quantization = usearch_scalar_bf16_k,
+                                                               .quantization = usearch_dtype_bf16_k,
                                                                .dimensions = 2,
                                                                .vram = devices});
     if (index_status.failed()) return case_result_t::skipped(index_status.note);
@@ -1240,11 +1169,41 @@ static case_result_t test_vram_search_into_ram() {
     return {};
 }
 
+/** Mirrors the Quickstart of <tt>cpp/README.md</tt> line by line, which a C++ test cannot run
+ *  verbatim. It differs in three lines: <tt>int main()</tt> becomes this function, the final
+ *  @c std::printf becomes @c fmt::println and also writes the count into @p found, and the
+ *  includes and the namespace alias sit at the top of this file. */
+static int quickstart(std::size_t& found) {
+    auto [index, index_status] = us::dense_index_t::init_ram(
+        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_dtype_i8_k, .dimensions = 4});
+    if (index_status.failed()) return 1;
+    us::status_t const reserved = index.reserve(1000); // the calling thread; inserts grow on demand anyway
+
+    usearch_key_t keys[2] {};
+    keys[0].bytes[15] = 42;
+    keys[1].bytes[15] = 43;
+    float const slab[8] = {0.2f, 0.1f, 0.2f, 0.1f, 0.1f, 0.2f, 0.1f, 0.2f};
+    if (reserved.failed() || index.insert<float>(keys, {slab, 2, 4}).failed()) return 1;
+
+    auto [executor, executor_status] = us::executor_t::for_ram();
+    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
+    auto [local_arena, local_arena_status] = us::arena_t::make();
+    float const query[4] = {0.2f, 0.1f, 0.2f, 0.1f};
+    auto [local, local_status] = index.search<float>({query, 1, 4}, 10, local_arena);          // the calling thread
+    auto [pooled, pooled_status] = index.on(executor).search<float>({query, 1, 4}, 10, arena); // blocks on the executor
+    if (local_status.failed() || pooled_status.failed()) return 1;
+    us::deferred<usearch_matches_view_t> call = index.deferred(executor).search<float>({slab, 2, 4}, 10, arena);
+    auto [matches, status] = call.wait(); // blocks until final; destruction waits too
+    if (status.failed()) return 1;
+    fmt::println("Found {} and {} matches", local.counts[0], found = matches.counts[1]);
+    return 0;
+}
+
 /** The README's Quickstart finds both of its entries, skipping with the library's note in a build
  *  that leaves its @c i8 index out. */
 static case_result_t test_readme_quickstart() {
     auto [probe, probe_status] = us::dense_index_t::init_ram(
-        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_i8_k, .dimensions = 4});
+        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_dtype_i8_k, .dimensions = 4});
     if (probe_status.code == us::status_code_t::unsupported_k) return case_result_t::skipped(probe_status.note);
     std::size_t found = 0;
     expect_true(quickstart(found) == 0 && found == 2, "The README's Quickstart must find both entries");
@@ -1348,7 +1307,7 @@ static void test_awaited_calls() {
     auto [executor, executor_status] = us::executor_t::for_ram();
     expect_success(executor_status, "spawning an executor");
     auto [index, index_status] = us::dense_index_t::init_ram(
-        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_bf16_k, .dimensions = 4});
+        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_dtype_bf16_k, .dimensions = 4});
     expect_success(index_status, "creating an index");
     usearch_key_t const keys[2] = {key_of(1), key_of(2)};
     float const rows[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
@@ -1363,7 +1322,7 @@ static void test_awaited_calls() {
     auto [west_executor, west_executor_status] = us::executor_t::for_ram();
     expect_success(west_executor_status, "spawning a second executor");
     auto [west, west_status] = us::dense_index_t::init_ram(
-        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_bf16_k, .dimensions = 4});
+        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_dtype_bf16_k, .dimensions = 4});
     expect_success(west_status, "creating a second shard");
     usearch_key_t const west_keys[1] = {key_of(3)};
     expect_success(west.insert<float>(west_keys, {&rows[1][0], 1, 4}), "inserting on the calling thread");
@@ -1397,7 +1356,7 @@ static void test_dense_round_trip() {
     auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
     expect_success(arena_status, "making an arena");
     usearch_dense_init_ram_t const geometry {.metric = usearch_dense_metric_angular_k,
-                                             .quantization = usearch_scalar_bf16_k,
+                                             .quantization = usearch_dtype_bf16_k,
                                              .dimensions = dimensions,
                                              .connectivity = 16};
     auto [index, index_status] = us::dense_index_t::init_ram(geometry);
@@ -1472,6 +1431,14 @@ static void test_dense_round_trip() {
 
     char const* const path = "usearch_test_cpp.safegraphs";
     expect_success(on.save(us::bytes_view(path)), "saving a monolith");
+    {
+        std::size_t loads = 0;
+        auto count_load = [&](std::size_t, std::size_t) noexcept { return ++loads, usearch_continue_k; };
+        auto [loaded, status] = us::dense_index_t::load_ram(
+            {.path = us::bytes_view(path), .progress = us::progress_t {count_load}.raw()});
+        expect_success(status, "loading the monolith");
+        expect_true(loads != 0, "A load must report to the handler its arguments name");
+    }
     // RAM copies a checkpoint in, so a view in place serves it from storage.
     {
         auto [storage, storage_status] = us::executor_t::for_nvme({.threads = 1});
@@ -1535,15 +1502,6 @@ static void test_dense_round_trip() {
     std::remove(path);
 }
 
-/** A case over a member this build's selections leave out, skipped for @p reason. */
-static case_result_t skip_left_out(char const* reason) noexcept { return case_result_t::skipped(reason); }
-
-/** @p reason when @p mask, as a @c usearch_*_compiled query answers it, leaves out the member of
- *  value @p value, else null. */
-static char const* left_out(std::uint64_t mask, unsigned value, char const* reason) noexcept {
-    return value < 64 && ((mask >> value) & 1) ? nullptr : reason;
-}
-
 /** Every modality a build leaves out whole refuses its constructor as unsupported. */
 static case_result_t test_left_out_modalities() {
     bool checked = false;
@@ -1554,7 +1512,7 @@ static case_result_t test_left_out_modalities() {
     }
     if (!usearch_shapes_metrics_compiled()) {
         auto [index, status] = us::shapes_index_t::init_ram(
-            {.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_scalar_f32_k});
+            {.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_dtype_f32_k});
         expect_true(status.code == us::status_code_t::unsupported_k, "A build without shapes refuses them");
         checked = true;
     }
@@ -1566,12 +1524,76 @@ static case_result_t test_left_out_modalities() {
     return checked ? case_result_t {} : case_result_t::skipped("built with every modality");
 }
 
+/** Random lowercase words of 8 to 16 bytes, as one byte tape. */
+struct sequence_fixture_t {
+    using index_t = us::sequence_index_t;
+    using on_t = us::sequence_index_on<usearch_completion_blocking_k>;
+    using refine_plan_t = us::sequence_refine_plan_t;
+    using reshard_plan_t = us::sequence_reshard_plan_t;
+    using raw_t = usearch_sequence_index_t;
+    static constexpr char const* name = "sequence";
+
+    std::uint8_t bytes[fixture_capacity * 16] {};
+    std::uint64_t offsets[fixture_capacity + 1] {};
+    std::size_t entries = 0;
+
+    sequence_fixture_t(std::size_t count, std::uint32_t seed) : entries(count) {
+        expect_true(count <= fixture_capacity, "A sequence fixture holds at most its capacity");
+        std::mt19937 generator {seed};
+        std::uniform_int_distribution<int> letter {'a', 'z'}, length {8, 16};
+        for (std::size_t entry = 0; entry != count; ++entry) {
+            std::uint64_t end = offsets[entry];
+            for (int byte = length(generator); byte != 0; --byte) bytes[end++] = letter(generator);
+            offsets[entry + 1] = end;
+        }
+    }
+    us::tape_view<std::uint8_t> batch() const { return {bytes, std::span<std::uint64_t const>(offsets, entries + 1)}; }
+    static us::expected<index_t> init() {
+        return index_t::init_ram({.metric = usearch_sequence_metric_utf8_containment_k});
+    }
+    us::status_t insert(on_t const& on, std::span<usearch_key_t const> keys) const { return on.insert(keys, batch()); }
+};
+
+/** Random positions between the 60th parallels, every other field unrecorded. */
+struct geospatial_fixture_t {
+    using index_t = us::geospatial_index_t;
+    using on_t = us::geospatial_index_on<usearch_completion_blocking_k>;
+    using refine_plan_t = us::geospatial_refine_plan_t;
+    using reshard_plan_t = us::geospatial_reshard_plan_t;
+    using raw_t = usearch_geospatial_index_t;
+    static constexpr char const* name = "geospatial";
+
+    usearch_geospatial_observation_t observations[fixture_capacity] {};
+    std::size_t entries = 0;
+
+    geospatial_fixture_t(std::size_t count, std::uint32_t seed) : entries(count) {
+        expect_true(count <= fixture_capacity, "A geospatial fixture holds at most its capacity");
+        std::mt19937 generator {seed};
+        std::uniform_real_distribution<double> latitude {-60, 60}, longitude {-180, 180};
+        for (std::size_t entry = 0; entry != count; ++entry)
+            observations[entry] = observation_at(latitude(generator), longitude(generator));
+    }
+    static us::expected<index_t> init() { return index_t::init_ram({}); }
+    us::status_t insert(on_t const& on, std::span<usearch_key_t const> keys) const {
+        return on.insert(keys, std::span<usearch_geospatial_observation_t const>(observations, entries));
+    }
+};
+
+/** A case over a member this build's selections leave out, skipped for @p reason. */
+static case_result_t skip_left_out(char const* reason) noexcept { return case_result_t::skipped(reason); }
+
+/** @p reason when @p mask, as a @c usearch_*_compiled query answers it, leaves out the member of
+ *  value @p value, else null. */
+static char const* left_out(std::uint64_t mask, unsigned value, char const* reason) noexcept {
+    return value < 64 && ((mask >> value) & 1) ? nullptr : reason;
+}
+
 int main(int argc, char** argv) {
     start_test_run(argc, argv);
     std::uint64_t const dense = usearch_dense_dtypes_compiled(), sequence = usearch_sequence_metrics_compiled();
     std::uint64_t const shapes = usearch_shapes_metrics_compiled(),
                         geospatial = usearch_geospatial_relations_compiled();
-    char const* const needs_bf16 = left_out(dense, usearch_scalar_bf16_k, "built without bf16 in USEARCH_DENSE_DTYPES");
+    char const* const needs_bf16 = left_out(dense, usearch_dtype_bf16_k, "built without bf16 in USEARCH_DENSE_DTYPES");
     char const* const needs_containment = left_out(sequence, usearch_sequence_metric_utf8_containment_k,
                                                    "built without utf8-containment in USEARCH_SEQUENCE_METRICS");
     char const* const needs_sequences = needs_containment ? needs_containment
@@ -1579,7 +1601,7 @@ int main(int argc, char** argv) {
                                             ? "built without every sequence metric in USEARCH_SEQUENCE_METRICS"
                                             : nullptr;
     // Every shapes case stores f32 points, so it needs that width too
-    char const* const needs_shapes_f32 = left_out(usearch_shapes_dtypes_compiled(), usearch_scalar_f32_k,
+    char const* const needs_shapes_f32 = left_out(usearch_shapes_dtypes_compiled(), usearch_dtype_f32_k,
                                                   "built without f32 in USEARCH_SHAPES_DTYPES");
     char const* const needs_chamfer = needs_shapes_f32 ? needs_shapes_f32
                                                        : left_out(shapes, usearch_shapes_metric_chamfer_k,
@@ -1590,31 +1612,10 @@ int main(int argc, char** argv) {
                                                        "built without hausdorff in USEARCH_SHAPES_METRICS");
     char const* const needs_near = left_out(geospatial, usearch_geospatial_relation_near_k,
                                             "built without near in USEARCH_GEOSPATIAL_RELATIONS");
-    run_test_case("test_left_out_modalities", test_left_out_modalities);
-    if (needs_bf16) {
-        for (char const* label : {"test_readme_quickstart", "test_arena_devices_and_version", "test_awaited_calls",
-                                  "test_dense_round_trip"})
-            run_test_case(label, skip_left_out, needs_bf16);
-    }
-    else {
-        run_test_case("test_readme_quickstart", test_readme_quickstart);
-        run_test_case("test_arena_devices_and_version", test_arena_devices_and_version);
-        run_test_case("test_vram_search_into_ram", test_vram_search_into_ram);
-        run_test_case("test_awaited_calls", test_awaited_calls);
-        run_test_case("test_dense_round_trip", test_dense_round_trip);
-    }
     auto [executor, executor_status] = us::executor_t::for_ram();
     if (!expect_success(executor_status, "spawning an executor")) return finish_test_run();
     auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
     if (!expect_success(arena_status, "making an arena")) return finish_test_run();
-    if (needs_containment) run_test_case("test_sequences", skip_left_out, needs_containment);
-    else run_test_case("test_sequences", test_sequences, executor, arena);
-    if (needs_sequences) run_test_case("test_sequence_metrics", skip_left_out, needs_sequences);
-    else run_test_case("test_sequence_metrics", test_sequence_metrics, executor, arena);
-    if (needs_hausdorff) run_test_case("test_shapes", skip_left_out, needs_hausdorff);
-    else run_test_case("test_shapes", test_shapes, executor, arena);
-    if (needs_near) run_test_case("test_geospatial", skip_left_out, needs_near);
-    else run_test_case("test_geospatial", test_geospatial, executor, arena);
     if (needs_containment)
         run_test_case("test_plans_and_reshards<sequence_fixture_t>", skip_left_out, needs_containment);
     else
@@ -1627,5 +1628,26 @@ int main(int argc, char** argv) {
     else
         run_test_case("test_plans_and_reshards<geospatial_fixture_t>", test_plans_and_reshards<geospatial_fixture_t>,
                       executor);
+    if (needs_containment) run_test_case("test_sequences", skip_left_out, needs_containment);
+    else run_test_case("test_sequences", test_sequences, executor, arena);
+    if (needs_sequences) run_test_case("test_sequence_metrics", skip_left_out, needs_sequences);
+    else run_test_case("test_sequence_metrics", test_sequence_metrics, executor, arena);
+    if (needs_hausdorff) run_test_case("test_shapes", skip_left_out, needs_hausdorff);
+    else run_test_case("test_shapes", test_shapes, executor, arena);
+    if (needs_near) run_test_case("test_geospatial", skip_left_out, needs_near);
+    else run_test_case("test_geospatial", test_geospatial, executor, arena);
+    if (needs_bf16) {
+        for (char const* label : {"test_arena_devices_and_version", "test_readme_quickstart", "test_awaited_calls",
+                                  "test_dense_round_trip"})
+            run_test_case(label, skip_left_out, needs_bf16);
+    }
+    else {
+        run_test_case("test_arena_devices_and_version", test_arena_devices_and_version);
+        run_test_case("test_vram_search_into_ram", test_vram_search_into_ram);
+        run_test_case("test_readme_quickstart", test_readme_quickstart);
+        run_test_case("test_awaited_calls", test_awaited_calls);
+        run_test_case("test_dense_round_trip", test_dense_round_trip);
+    }
+    run_test_case("test_left_out_modalities", test_left_out_modalities);
     return finish_test_run();
 }

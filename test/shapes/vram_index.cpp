@@ -27,7 +27,7 @@
 #include <limits>    // `std::numeric_limits` - the node-ID type's sentinel
 #include <span>      // `std::span` - a cloud's coordinates
 #include <string>    // `std::string` - the cases' labels
-#include <vector>    // `std::vector` - the tape and its offsets
+#include <vector>    // `std::vector` - the offsets into the tape
 
 #include <usearch_features.h> // `shapes_dtype_compiled` - the widths the class units define bundles for
 
@@ -117,26 +117,6 @@ static void generate_clouds(cloud_kind_t kind, u64_t seed, nk::matrix_span<f64_t
         }
         }
     }
-}
-
-/** How far a serial distance under @p kernel between packs of @p scalar_type_ points, @p points of
- *  them in all, may lie from the exact @p distance by the kernels' error bound: relative to it for
- *  Chamfer and Hausdorff, and for the transports through the root of the bound on
- *  Wasserstein-Procrustes' squared distance or Gromov-Wasserstein's loss, relative to the square of
- *  @p radii , the sum of the clouds' largest radii. */
-template <typename scalar_type_>
-static f64_t shapes_error_bound(nk_kernel_kind_t kernel, std::size_t points, f64_t radii, f64_t distance) {
-    constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
-    if (kernel == nk_kernel_chamfers_packed_k) return nk_chamfers_error_bound(dtype_k, points).relative * distance;
-    if (kernel == nk_kernel_hausdorffs_packed_k) return nk_hausdorffs_error_bound(dtype_k).relative * distance;
-    // Wasserstein-Procrustes reports the root of its squared distance, Gromov-Wasserstein half the
-    // root of its loss, and both parts of their records scale with the square of the radii.
-    bool const gromov = kernel == nk_kernel_gromovwassersteins_packed_k;
-    f64_t const root_scale = gromov ? 0.5 : 1.0;
-    nk_error_bound_t const bound = gromov ? nk_gromovwassersteins_error_bound(dtype_k, points)
-                                          : nk_wassersteinprocrustes_error_bound(dtype_k, points);
-    f64_t const squared = (bound.magnitude + bound.absolute) * radii * radii;
-    return root_scale * std::fmin(std::sqrt(squared), root_scale * squared / distance);
 }
 
 #if USEARCH_ARCH_CUDA_
@@ -229,6 +209,26 @@ static status_t score_serially(nk_kernel_kind_t kernel, void const* first, void 
     }
 }
 
+/** How far a serial distance under @p kernel between packs of @p scalar_type_ points, @p points of
+ *  them in all, may lie from the exact @p distance by the kernels' error bound: relative to it for
+ *  Chamfer and Hausdorff, and for the transports through the root of the bound on
+ *  Wasserstein-Procrustes' squared distance or Gromov-Wasserstein's loss, relative to the square of
+ *  @p radii , the sum of the clouds' largest radii. */
+template <typename scalar_type_>
+static f64_t shapes_error_bound(nk_kernel_kind_t kernel, std::size_t points, f64_t radii, f64_t distance) {
+    constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
+    if (kernel == nk_kernel_chamfers_packed_k) return nk_chamfers_error_bound(dtype_k, points).relative * distance;
+    if (kernel == nk_kernel_hausdorffs_packed_k) return nk_hausdorffs_error_bound(dtype_k).relative * distance;
+    // Wasserstein-Procrustes reports the root of its squared distance, Gromov-Wasserstein half the
+    // root of its loss, and both parts of their records scale with the square of the radii.
+    bool const gromov = kernel == nk_kernel_gromovwassersteins_packed_k;
+    f64_t const root_scale = gromov ? 0.5 : 1.0;
+    nk_error_bound_t const bound = gromov ? nk_gromovwassersteins_error_bound(dtype_k, points)
+                                          : nk_wassersteinprocrustes_error_bound(dtype_k, points);
+    f64_t const squared = (bound.magnitude + bound.absolute) * radii * radii;
+    return root_scale * std::fmin(std::sqrt(squared), root_scale * squared / distance);
+}
+
 /**
  *  @brief One collection of @p count clouds of @p kind and as many held-out queries of
  *      @p scalar_type_ as it holds, @c recall_samples_k at most, built on the GPU in the face
@@ -273,7 +273,7 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     auto stored_cloud = [&](std::size_t entry) noexcept {
         return to_span(stored.view().row(entry).as_vector()).first(points[entry] * 3);
     };
-    std::vector<byte_t, nk::aligned_allocator<byte_t>> tape(offsets.back());
+    nk::vector<byte_t> tape = make_vector<byte_t>(offsets.back());
     nk::vector<f64_t> radii = make_vector<f64_t>(clouds_count);
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
         expect_true(
@@ -484,7 +484,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
         if (!expect_true(serial_kit_t::pack_size(points[entry], &pack_bytes) == nk_success_k)) return;
         offsets.push_back(offsets.back() + pack_bytes);
     }
-    std::vector<byte_t, nk::aligned_allocator<byte_t>> tape(offsets.back());
+    nk::vector<byte_t> tape = make_vector<byte_t>(offsets.back());
     nk::vector<scalar_type_> stored = make_vector<scalar_type_>(shapes_max_points_k * 3);
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
         for (std::size_t coordinate = 0; coordinate != points[entry] * 3; ++coordinate)
@@ -592,7 +592,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
     for (std::size_t coordinate = 0; coordinate != vast_points_k * 3; ++coordinate)
         vast[coordinate] = narrowed_value<scalar_type_>(static_cast<f64_t>(coordinate % 97) / 8);
     std::size_t const vast_offsets[] = {nk_default_alignment_k, nk_default_alignment_k + vast_bytes};
-    std::vector<byte_t, nk::aligned_allocator<byte_t>> vast_tape(vast_offsets[1]);
+    nk::vector<byte_t> vast_tape = make_vector<byte_t>(vast_offsets[1]);
     expect_true(serial_kit_t::pack(reinterpret_cast<typename scalar_type_::raw_t const*>(vast.data()), vast_points_k,
                                    vast_tape.data() + vast_offsets[0]) == nk_success_k);
     vram_index_t vast_index {kernel, cell_vendor_t::storage(executor, device)};
@@ -774,14 +774,14 @@ static void run_shapes_vram_class_cases(cell_vendor_t::executor_t& executor, cha
          cloud_kind_t::molecular_k, 16}};
     u64_t const seed = test_run.settings.seed;
     // A width `USEARCH_SHAPES_DTYPES` leaves out has no bundle to link against.
-    if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k))
+    if constexpr (shapes_dtype_compiled(usearch_dtype_f16_k))
         for (cell_t const& cell : f16_cells)
             if (transports_k || cell.kernel == chamfer_k || cell.kernel == hausdorff_k)
                 run_test_case(
                     fmt::format("test_shapes_vram_collection<nk::f16_t>({}, {})", gpu_class, cell.label).c_str(),
                     test_shapes_vram_family<nk::f16_t, gpu_class_>, stream_key(seed, cell.name), executor, cell.kernel,
                     cell.kind, cell.count);
-    if constexpr (shapes_dtype_compiled(usearch_scalar_f32_k) &&
+    if constexpr (shapes_dtype_compiled(usearch_dtype_f32_k) &&
                   (gpu_class_ == cuda_f32_class_k || gpu_class_ == hip_f32_class_k))
         for (cell_t const& cell : f32_cells)
             if (transports_k || cell.kernel == chamfer_k)
@@ -791,11 +791,11 @@ static void run_shapes_vram_class_cases(cell_vendor_t::executor_t& executor, cha
                     cell.kind, cell.count);
     for (auto const& [kernel, label] : extreme_kernels_k) {
         if (!transports_k && shapes_family_of(kernel) != chamfer_k) continue;
-        if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k))
+        if constexpr (shapes_dtype_compiled(usearch_dtype_f16_k))
             run_test_case(fmt::format("test_shapes_vram_extremes<nk::f16_t>({}, {})", gpu_class, label).c_str(),
                           test_shapes_vram_family_extremes<nk::f16_t, gpu_class_>, stream_key(seed, "extremes"),
                           executor, kernel);
-        if constexpr (transports_k && shapes_dtype_compiled(usearch_scalar_f32_k))
+        if constexpr (transports_k && shapes_dtype_compiled(usearch_dtype_f32_k))
             run_test_case(fmt::format("test_shapes_vram_extremes<nk::f32_t>({}, {})", gpu_class, label).c_str(),
                           test_shapes_vram_family_extremes<nk::f32_t, gpu_class_>, stream_key(seed, "extremes"),
                           executor, kernel);
@@ -903,7 +903,7 @@ void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
         {"gromov-collinear", "nk_kernel_gromovwassersteins_packed_k, cloud_kind_t::collinear_k", gromov_k,
          cloud_kind_t::collinear_k, 32}};
     u64_t const seed = test_run.settings.seed;
-    if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k)) {
+    if constexpr (shapes_dtype_compiled(usearch_dtype_f16_k)) {
         for (cell_t const& cell : cells)
             run_test_case(
                 fmt::format("test_shapes_vram_collection<nk::f16_t>(gpu_vendor_t::apple_k, {})", cell.label).c_str(),
@@ -924,7 +924,7 @@ void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
         }
     }
     // Only a kept f32 reaches the Metal precision rule rather than the selection's refusal
-    if constexpr (!shapes_dtype_compiled(usearch_scalar_f32_k)) return;
+    if constexpr (!shapes_dtype_compiled(usearch_dtype_f32_k)) return;
     // The C interface names devices by their place in the listing, which `device` belongs to.
     std::int32_t const devices[] = {static_cast<std::int32_t>(&device - test::gpu_devices().data())};
     run_test_case("usearch_shapes_init_vram", [&] {
@@ -940,7 +940,7 @@ void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
                       : kept_in(compiled, usearch_shapes_metric_gromov_wasserstein_k)
                           ? usearch_shapes_metric_gromov_wasserstein_k
                           : usearch_shapes_metric_wasserstein_procrustes_k;
-        init.quantization = usearch_scalar_f32_k;
+        init.quantization = usearch_dtype_f32_k;
         init.vram = {devices, 1};
         usearch_shapes_init_vram(&init);
         expect_status(outcome, usearch_status_unsupported_k);

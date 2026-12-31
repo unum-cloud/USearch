@@ -15,7 +15,7 @@
  *  offers it, a fourth row measures one 16×16 tile of distances per call - gather, pack, and the
  *  depth walk - so the tile engine's primitive throughput reads next to 256 quads-path distances.
  *
- *  Rows are named <tt>dense.ram_metric.<kernel>.<scalar>.<caps>.<shape>.<dimensions></tt>, like
+ *  Rows are named <tt>dense.ram_metric.<kernel>.<dtype>.<caps>.<shape>.<dimensions></tt>, like
  *  <tt>dense.ram_metric.dot.f32.neon.1to4.768d</tt>, and every setting has a default:
  *
  *  @verbatim
@@ -184,14 +184,21 @@ inline machine_t probe_machine() noexcept {
     return machine;
 }
 
+/** Spells @p mask as NumKong names its capabilities, growing the text until the list fits. */
+inline std::string names_of(nk_capability_t mask) {
+    std::string names(32, '\0');
+    std::size_t length = 0;
+    while ((length = nk_capabilities_name(mask, names.data(), names.size())) + 1 >= names.size())
+        names.resize(names.size() * 2);
+    names.resize(length);
+    return names;
+}
+
 /** Prints the version line, then the capabilities as "- Compiled for:" and "- This machine:". */
 inline void print(machine_t const& machine) {
-    char compiled[NUMKONG_CAPABILITIES_NAME_CAPACITY], detected[NUMKONG_CAPABILITIES_NAME_CAPACITY];
-    nk_capabilities_name(machine.compiled, compiled, sizeof(compiled));
-    nk_capabilities_name(machine.detected, detected, sizeof(detected));
     fmt::println("USearch {}.{}.{}", USEARCH_VERSION_MAJOR, USEARCH_VERSION_MINOR, USEARCH_VERSION_PATCH);
-    fmt::println("- Compiled for: {}", compiled);
-    fmt::println("- This machine: {}", detected);
+    fmt::println("- Compiled for: {}", names_of(machine.compiled));
+    fmt::println("- This machine: {}", names_of(machine.detected));
 }
 
 /** Everything a benchmark reads, built once in @c main and passed down by reference. */
@@ -301,7 +308,7 @@ struct adjacency_simulator_t {
 /** Owning row-major candidate matrix plus per-row precomputed norms. Two fields only. */
 template <typename scalar_>
 struct candidate_pool {
-    nk::tensor<scalar_, nk::aligned_allocator<scalar_, 64>, 2> matrix;
+    nk::tensor<scalar_, nk::heap_allocator<scalar_, 64>, 2> matrix;
     std::vector<vector_norms<scalar_>> norms;
 };
 
@@ -317,7 +324,7 @@ static nk::expected<candidate_pool<scalar_>> make_candidate_pool(std::size_t dim
     // A power of two, so cyclic indexing masks instead of taking a modulo on every iteration
     std::size_t const row_count = std::bit_ceil(target_rows);
 
-    auto [matrix, status] = nk::tensor<scalar_, nk::aligned_allocator<scalar_, 64>, 2>::zeros({row_count, dim});
+    auto [matrix, status] = nk::tensor<scalar_, nk::heap_allocator<scalar_, 64>, 2>::zeros({row_count, dim});
     if (nk::failed(status)) return {{}, status};
     candidate_pool<scalar_> pool {std::move(matrix), {}};
     for (std::size_t row = 0; row < row_count; ++row) fill_cyclic(pool.matrix.span().row(row).as_vector(), row);
@@ -466,7 +473,7 @@ static void measure_distances_tile(loop_t& loop, environment_t const& env, std::
     if constexpr (nk::a_block_scaled_dtype<scalar_>) {
         std::size_t const row_bytes = static_cast<std::size_t>(rows.stride_bytes(0));
         auto [table, table_status] = block_scales_of<scalar_>::tensor_t::zeros(
-            {max_of(queries_k, rows_k), row_bytes / nk::scaled_matrix_view<scalar_>::block_bytes});
+            {max_of(queries_k, rows_k), row_bytes / nk::block_scaled_matrix_view<scalar_>::block_bytes});
         if (nk::failed(table_status)) return loop.skip("scales allocation failed");
         scales_table = std::move(table), scales = scales_table.span();
     }
@@ -476,7 +483,7 @@ static void measure_distances_tile(loop_t& loop, environment_t const& env, std::
     if (nk::failed(packed_status)) return loop.skip("packed allocation failed");
     byte_t* const pack = reinterpret_cast<byte_t*>(packed.data());
     if (failed(scorer_t::pack(queries, pack, scales))) return loop.skip("pack failed");
-    auto [dots, dots_status] = nk::matrix<typename scalar_::dot_result_t>::zeros({rows_k, scorer_t::dots_columns_k});
+    auto [dots, dots_status] = nk::matrix<typename scalar_::dot_output_t>::zeros({rows_k, scorer_t::dots_columns_k});
     if (nk::failed(dots_status)) return loop.skip("dots allocation failed");
     auto [distances, distances_status] = nk::matrix<f32_t>::zeros({rows_k, queries_k});
     if (nk::failed(distances_status)) return loop.skip("distances allocation failed");
@@ -491,80 +498,80 @@ static void measure_distances_tile(loop_t& loop, environment_t const& env, std::
 
 /** Runs the 1-to-1 and 1-to-4 USearch rows for one tuple; unadapted tuples have none. */
 template <nk_kernel_kind_t kernel_, typename scalar_, nk_capability_t caps_>
-static void bench_quads(environment_t const& env, std::string_view kernel_name, std::string_view scalar_name,
+static void bench_quads(environment_t const& env, std::string_view kernel_name, std::string_view dtype_name,
                         std::string_view caps_name) {
     if constexpr (a_quads_supported_kernel<kernel_, scalar_, caps_>)
         for (std::size_t const dim : dimensions_to_bench) {
             run_benchmark(env,
-                          fmt::format("dense.ram_metric.{}.{}.{}.1to1.{}d", kernel_name, scalar_name, caps_name, dim),
+                          fmt::format("dense.ram_metric.{}.{}.{}.1to1.{}d", kernel_name, dtype_name, caps_name, dim),
                           measure_distance<kernel_, scalar_, caps_>, dim);
             run_benchmark(env,
-                          fmt::format("dense.ram_metric.{}.{}.{}.1to4.{}d", kernel_name, scalar_name, caps_name, dim),
+                          fmt::format("dense.ram_metric.{}.{}.{}.1to4.{}d", kernel_name, dtype_name, caps_name, dim),
                           measure_distances_quad<kernel_, scalar_, caps_>, dim);
         }
 }
 
 /** Runs the matrix-engine row for one tuple; tuples without a tiles kit have none. */
 template <nk_kernel_kind_t kernel_, typename scalar_, nk_capability_t caps_>
-static void bench_tiles(environment_t const& env, std::string_view kernel_name, std::string_view scalar_name,
+static void bench_tiles(environment_t const& env, std::string_view kernel_name, std::string_view dtype_name,
                         std::string_view caps_name) {
     if constexpr (a_tiles_supported_kernel<kernel_, scalar_, caps_>)
         for (std::size_t const dim : dimensions_to_bench)
             run_benchmark(env,
-                          fmt::format("dense.ram_metric.{}.{}.{}.tiles.{}d", kernel_name, scalar_name, caps_name, dim),
+                          fmt::format("dense.ram_metric.{}.{}.{}.tiles.{}d", kernel_name, dtype_name, caps_name, dim),
                           measure_distances_tile<kernel_, scalar_, caps_>, dim);
 }
 
 template <nk_kernel_kind_t kernel_, typename scalar_>
-static void bench_kernel(environment_t const& env, std::string_view kernel_name, std::string_view scalar_name) {
+static void bench_kernel(environment_t const& env, std::string_view kernel_name, std::string_view dtype_name) {
     // The NumKong baseline is caps-agnostic: its `nk::default_capabilities()` mask picks the best backend it holds.
     if constexpr (a_quads_scoped_kernel<kernel_, scalar_>)
         for (std::size_t const dim : dimensions_to_bench)
-            run_benchmark(env, fmt::format("dense.ram_metric.{}.{}.numkong.1to1.{}d", kernel_name, scalar_name, dim),
+            run_benchmark(env, fmt::format("dense.ram_metric.{}.{}.numkong.1to1.{}d", kernel_name, dtype_name, dim),
                           measure_baseline<kernel_, scalar_>, dim);
     // Newest silicon first, every architecture's tiers in one list - the concept gates silently
     // absorb any tier without a kit, which is every tier of another architecture.
-    bench_quads<kernel_, scalar_, nk_cap_diamond_k>(env, kernel_name, scalar_name, "diamond");
-    bench_tiles<kernel_, scalar_, nk_cap_graniteamx_k>(env, kernel_name, scalar_name, "graniteamx");
-    bench_quads<kernel_, scalar_, nk_cap_sierra_k>(env, kernel_name, scalar_name, "sierra");
-    bench_tiles<kernel_, scalar_, nk_cap_sapphireamx_k>(env, kernel_name, scalar_name, "sapphireamx");
-    bench_quads<kernel_, scalar_, nk_cap_genoa_k>(env, kernel_name, scalar_name, "genoa");
-    bench_quads<kernel_, scalar_, nk_cap_alder_k>(env, kernel_name, scalar_name, "alder");
-    bench_quads<kernel_, scalar_, nk_cap_icelake_k>(env, kernel_name, scalar_name, "icelake");
-    bench_quads<kernel_, scalar_, nk_cap_skylake_k>(env, kernel_name, scalar_name, "skylake");
-    bench_quads<kernel_, scalar_, nk_cap_haswell_k>(env, kernel_name, scalar_name, "haswell");
-    bench_quads<kernel_, scalar_, nk_cap_neonfp8_k>(env, kernel_name, scalar_name, "neonfp8");
-    bench_tiles<kernel_, scalar_, nk_cap_smebi32_k>(env, kernel_name, scalar_name, "smebi32");
-    bench_tiles<kernel_, scalar_, nk_cap_sme_k>(env, kernel_name, scalar_name, "sme");
-    bench_quads<kernel_, scalar_, nk_cap_neonbfdot_k>(env, kernel_name, scalar_name, "neonbfdot");
-    bench_quads<kernel_, scalar_, nk_cap_neonfhm_k>(env, kernel_name, scalar_name, "neonfhm");
-    bench_quads<kernel_, scalar_, nk_cap_neonsdot_k>(env, kernel_name, scalar_name, "neonsdot");
-    bench_quads<kernel_, scalar_, nk_cap_neon_k>(env, kernel_name, scalar_name, "neon");
-    bench_quads<kernel_, scalar_, nk_cap_v128relaxed_k>(env, kernel_name, scalar_name, "v128relaxed");
-    bench_quads<kernel_, scalar_, nk_cap_v128_k>(env, kernel_name, scalar_name, "v128");
-    bench_quads<kernel_, scalar_, nk_cap_powervsx_k>(env, kernel_name, scalar_name, "powervsx");
-    bench_quads<kernel_, scalar_, nk_cap_serial_k>(env, kernel_name, scalar_name, "serial");
+    bench_quads<kernel_, scalar_, nk_cap_diamond_k>(env, kernel_name, dtype_name, "diamond");
+    bench_tiles<kernel_, scalar_, nk_cap_graniteamx_k>(env, kernel_name, dtype_name, "graniteamx");
+    bench_quads<kernel_, scalar_, nk_cap_sierra_k>(env, kernel_name, dtype_name, "sierra");
+    bench_tiles<kernel_, scalar_, nk_cap_sapphireamx_k>(env, kernel_name, dtype_name, "sapphireamx");
+    bench_quads<kernel_, scalar_, nk_cap_genoa_k>(env, kernel_name, dtype_name, "genoa");
+    bench_quads<kernel_, scalar_, nk_cap_alder_k>(env, kernel_name, dtype_name, "alder");
+    bench_quads<kernel_, scalar_, nk_cap_icelake_k>(env, kernel_name, dtype_name, "icelake");
+    bench_quads<kernel_, scalar_, nk_cap_skylake_k>(env, kernel_name, dtype_name, "skylake");
+    bench_quads<kernel_, scalar_, nk_cap_haswell_k>(env, kernel_name, dtype_name, "haswell");
+    bench_quads<kernel_, scalar_, nk_cap_neonfp8_k>(env, kernel_name, dtype_name, "neonfp8");
+    bench_tiles<kernel_, scalar_, nk_cap_smebi32_k>(env, kernel_name, dtype_name, "smebi32");
+    bench_tiles<kernel_, scalar_, nk_cap_sme_k>(env, kernel_name, dtype_name, "sme");
+    bench_quads<kernel_, scalar_, nk_cap_neonbfdot_k>(env, kernel_name, dtype_name, "neonbfdot");
+    bench_quads<kernel_, scalar_, nk_cap_neonfhm_k>(env, kernel_name, dtype_name, "neonfhm");
+    bench_quads<kernel_, scalar_, nk_cap_neonsdot_k>(env, kernel_name, dtype_name, "neonsdot");
+    bench_quads<kernel_, scalar_, nk_cap_neon_k>(env, kernel_name, dtype_name, "neon");
+    bench_quads<kernel_, scalar_, nk_cap_v128relaxed_k>(env, kernel_name, dtype_name, "v128relaxed");
+    bench_quads<kernel_, scalar_, nk_cap_v128_k>(env, kernel_name, dtype_name, "v128");
+    bench_quads<kernel_, scalar_, nk_cap_powervsx_k>(env, kernel_name, dtype_name, "powervsx");
+    bench_quads<kernel_, scalar_, nk_cap_serial_k>(env, kernel_name, dtype_name, "serial");
 }
 
 template <typename scalar_>
-static void bench_scalar(environment_t const& env, std::string_view scalar_name) {
+static void bench_dtype(environment_t const& env, std::string_view dtype_name) {
     // Binary inputs run dot/hamming/jaccard instead of dot/angular/euclidean.
-    bench_kernel<nk_kernel_dot_k, scalar_>(env, "dot", scalar_name);
+    bench_kernel<nk_kernel_dot_k, scalar_>(env, "dot", dtype_name);
     if constexpr (std::is_same_v<scalar_, nk::u1x8_t>) {
-        bench_kernel<nk_kernel_hamming_k, scalar_>(env, "hamming", scalar_name);
-        bench_kernel<nk_kernel_jaccard_k, scalar_>(env, "jaccard", scalar_name);
+        bench_kernel<nk_kernel_hamming_k, scalar_>(env, "hamming", dtype_name);
+        bench_kernel<nk_kernel_jaccard_k, scalar_>(env, "jaccard", dtype_name);
     }
     else {
-        bench_kernel<nk_kernel_angular_k, scalar_>(env, "angular", scalar_name);
-        bench_kernel<nk_kernel_euclidean_k, scalar_>(env, "euclidean", scalar_name);
+        bench_kernel<nk_kernel_angular_k, scalar_>(env, "angular", dtype_name);
+        bench_kernel<nk_kernel_euclidean_k, scalar_>(env, "euclidean", dtype_name);
     }
 }
 
 /** Benches every storage dtype of @p dtypes_, the ladder's prefix this build compiles, so a dtype
  *  the build cuts is never instantiated. */
 template <nk_dtype_t... dtypes_>
-static void bench_stored_scalars(environment_t const& env, dtype_list<dtypes_...>) {
-    (bench_scalar<typename nk::type_for<dtypes_>::type>(env, nk::type_for<dtypes_>::type::dtype_name()), ...);
+static void bench_stored_dtypes(environment_t const& env, dtype_list<dtypes_...>) {
+    (bench_dtype<typename nk::type_for<dtypes_>::type>(env, nk::type_for<dtypes_>::type::dtype_name()), ...);
 }
 
 } // namespace unum::usearch::bench
@@ -576,8 +583,8 @@ int main(int argc, char** argv) {
     print(env.settings);
 
     // NumKong's own references always, then the storage dtypes the library compiles.
-    bench_scalar<nk::f64_t>(env, "f64");
-    bench_scalar<nk::f32_t>(env, "f32");
-    bench_stored_scalars(env, dense_dtypes_t {});
+    bench_dtype<nk::f64_t>(env, "f64");
+    bench_dtype<nk::f32_t>(env, "f32");
+    bench_stored_dtypes(env, dense_dtypes_t {});
     return 0;
 }

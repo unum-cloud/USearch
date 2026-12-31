@@ -12,6 +12,7 @@ Date: November 12, 2026
 """
 
 import contextlib
+from functools import partial
 from operator import attrgetter
 
 import numpy as np
@@ -31,7 +32,7 @@ from usearch import (
     GeospatialRelation,
     GeospatialReshardPlan,
     InvalidArgumentError,
-    NVMeClass,
+    NVMEClass,
     On,
     Phase,
     RefineReport,
@@ -186,7 +187,7 @@ def test_modality_enums_carry_the_library_spellings():
 def test_init_vram_surfaces_the_library_status(modality: type):
     """A VRAM index either opens on a GPU or raises the status the library answered, never one of the binding's."""
     try:
-        index = modality.init_vram()
+        index = modality.init_vram(devices=[0])
     except Error as refusal:
         status = refusal.status
     else:
@@ -194,6 +195,20 @@ def test_init_vram_surfaces_the_library_status(modality: type):
         return
     assert isinstance(status, Status)
     assert status not in (Status.SUCCESS, Status.DEFERRED)
+
+
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_vram_constructors_name_their_devices(modality: type):
+    """No VRAM constructor guesses a GPU: leaving `devices` out is a `TypeError`, and the library refuses none."""
+    for construct in (
+        modality.init_vram,
+        partial(modality.load_vram, "absent.safegraphs"),
+        partial(modality.load_vram_buffer, b""),
+    ):
+        with pytest.raises(TypeError):
+            construct()
+    with pytest.raises(InvalidArgumentError):
+        modality.init_vram(devices=[])
 
 
 @requires_member(SequenceMetric.UTF8_CONTAINMENT)
@@ -456,7 +471,7 @@ def test_nvme_view_counts_keys_only_with_a_key_table(modality: type, executor, t
     """An NVMe view holding no key table refuses key lookups rather than scanning, and one holding a table answers."""
     path = str(tmp_path / "index.safegraphs")
     build(modality, 16, executor, seed=seed).on(executor).save(path)
-    disk = Executor.for_nvme(threads=1, nvme_class=NVMeClass.POSIX)
+    disk = Executor.for_nvme(threads=1, nvme_class=NVMEClass.POSIX)
     with pytest.raises(UnsupportedError):
         modality.view_nvme(path, executor=disk).on(disk).count(3)
     assert modality.view_nvme(path, executor=disk, key_table_limit=1 << 20).on(disk).count(3) == 1

@@ -12,8 +12,8 @@ function (usearch_member selection_ name_)
     set(usearch_${selection_}_${name_}_family_ ${arg_FAMILY} PARENT_SCOPE)
 endfunction ()
 
-# Declares @p family_ of @p selection_ and its GPU kernel units: one `BUNDLE` every stored scalar shares, or one per
-# scalar under `F16` and `F32`. A CPU-only family names none.
+# Declares @p family_ of @p selection_ and its GPU kernel units: one `BUNDLE` every stored dtype shares, or one per
+# dtype under `F16` and `F32`. A CPU-only family names none.
 function (usearch_family selection_ family_)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "" "BUNDLE;F16;F32")
     set(usearch_${selection_}_families_ ${usearch_${selection_}_families_} ${family_} PARENT_SCOPE)
@@ -77,7 +77,7 @@ function (usearch_members_option selection_ default_ description_)
     set(usearch_${selection_}_bundles_ ${bundles_} PARENT_SCOPE)
 endfunction ()
 
-# Dense storage dtypes, at their `usearch_scalar_t` values, each compiled by its own kernel unit.
+# Dense storage dtypes, at their `usearch_dtype_t` values, each compiled by its own kernel unit.
 usearch_member(DENSE_DTYPES bf16 VALUE 3 FAMILY bf16)
 usearch_member(DENSE_DTYPES u1x8 VALUE 22 FAMILY u1)
 usearch_member(DENSE_DTYPES i8 VALUE 10 FAMILY i8)
@@ -123,7 +123,7 @@ usearch_family(SHAPES_METRICS wasserstein_procrustes F16 wasserstein_procrustes_
 usearch_family(SHAPES_METRICS warping_procrustes F16 warping_procrustes_f16 F32 warping_procrustes_f32)
 usearch_family(SHAPES_METRICS superposition F16 superposition_f16 F32 superposition_f32)
 
-# Shapes storage widths, at their `usearch_scalar_t` values; a kept width keeps its own units of every kept walk family.
+# Shapes storage widths, at their `usearch_dtype_t` values; a kept width keeps its own units of every kept walk family.
 usearch_member(SHAPES_DTYPES f16 VALUE 4 FAMILY f16)
 usearch_member(SHAPES_DTYPES f32 VALUE 2 FAMILY f32)
 usearch_family(SHAPES_DTYPES f16)

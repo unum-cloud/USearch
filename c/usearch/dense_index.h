@@ -224,7 +224,7 @@ typedef struct usearch_dense_refine_plan_handle_t* usearch_dense_refine_plan_t;
 typedef struct usearch_dense_reshard_plan_handle_t* usearch_dense_reshard_plan_t;
 
 /** The dense metric kinds supported out of the box, with SIMD kernels dispatched by the
- *  machine's capabilities. The last two read their vectors as @c usearch_scalar_u1x8_k bit sets
+ *  machine's capabilities. The last two read their vectors as @c usearch_dtype_u1x8_k bit sets
  *  and refuse any other quantization; the first four refuse that one. */
 typedef enum usearch_dense_metric_t {
 
@@ -255,7 +255,7 @@ typedef enum usearch_dense_metric_t {
 } usearch_dense_metric_t;
 
 /** The canonical spelling of a metric kind, as @c usearch_dense_metric_inner_k spells
- *  "inner"; the same lifts @c usearch_scalar_name and its kin provide for the shared sets. */
+ *  "inner"; the same lifts @c usearch_dtype_name and its kin provide for the shared sets. */
 USEARCH_EXPORT char const* usearch_dense_metric_name(usearch_dense_metric_t metric);
 
 /** Reads a metric kind back into @p metric, or fails with @c usearch_status_invalid_argument_k. */
@@ -281,11 +281,11 @@ typedef struct usearch_dense_init_ram_t {
     /** The metric kind used for distance calculations between vectors. */
     usearch_dense_metric_t metric;
 
-    /** The scalar type vectors are stored & quantized into. A build compiles the members its
+    /** The dtype vectors are stored & quantized into. A build compiles the members its
      *  @c USEARCH_DENSE_DTYPES lists of bf16, u1x8, i8, e4m3, f16, u8, e5m2, i4x2, u4x2, e3m2,
      *  e2m3 and nvfp4, by default bf16, u1x8, i8 and e4m3, as @c usearch_dense_dtypes_compiled
      *  reports, and refuses the rest with @c usearch_status_unsupported_k. */
-    usearch_scalar_t quantization;
+    usearch_dtype_t quantization;
 
     /** The number of dimensions in the indexed vectors. */
     size_t dimensions;
@@ -318,7 +318,7 @@ typedef struct usearch_dense_init_ram_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c cpu_class_ceiling no class takes.
  *  - @c usearch_status_config_mismatch_k Zero @c dimensions, @c dimensions a packed
- *    quantization like @c usearch_scalar_u1x8_k leaves a storage value partly filled by, or a
+ *    quantization like @c usearch_dtype_u1x8_k leaves a storage value partly filled by, or a
  *    @c connectivity that is not a power of two.
  */
 USEARCH_EXPORT void usearch_dense_init_ram(usearch_dense_init_ram_t* arguments);
@@ -336,8 +336,8 @@ typedef struct usearch_dense_init_vram_t {
     /** The metric kind used for distance calculations between vectors. */
     usearch_dense_metric_t metric;
 
-    /** The scalar type vectors are stored & quantized into. */
-    usearch_scalar_t quantization;
+    /** The dtype vectors are stored & quantized into. */
+    usearch_dtype_t quantization;
 
     /** The number of dimensions in the indexed vectors. */
     size_t dimensions;
@@ -367,7 +367,8 @@ typedef struct usearch_dense_init_vram_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices.
- *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes.
+ *  - @c usearch_status_invalid_argument_k A @c vram naming no device, or a @c gpu_class_ceiling
+ *    no class takes.
  *  - @c usearch_status_config_mismatch_k Zero @c dimensions, a @c connectivity that is not a
  *    power of two, or on NVIDIA and AMD a geometry whose walks cannot fit the device's shared
  *    memory.
@@ -380,7 +381,7 @@ typedef struct usearch_dense_load_ram_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_dense_index_t* index;
 
-    /** The executor the read fans out over, one shard per thread. */
+    /** Scheduled: the executor the read fans out over, one shard per thread. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -462,7 +463,7 @@ typedef struct usearch_dense_load_vram_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_dense_index_t* index;
 
-    /** The executor the upload runs on, one stream per device. */
+    /** Scheduled: the executor the upload runs on, one stream per device. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -505,7 +506,7 @@ typedef struct usearch_dense_load_vram_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k An empty @c path, a checkpoint or part path that does not
- *    parse, or a @c gpu_class_ceiling no class takes.
+ *    parse, a @c vram naming no device, or a @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header or its key
  *    column does not parse, or its connectivity or dimensions are unusable.
  *  - @c usearch_status_unknown_kind_k An unknown quantization, a metric its quantization does not
@@ -530,7 +531,7 @@ typedef struct usearch_dense_load_ram_buffer_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_dense_index_t* index;
 
-    /** The executor the copy fans out over. */
+    /** Scheduled: the executor the copy fans out over. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -562,7 +563,7 @@ typedef struct usearch_dense_load_ram_buffer_t {
     /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
     size_t values_per_key;
 
-    /** The @b optional handler, called with bytes placed. */
+    /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_dense_load_ram_buffer_t;
 
@@ -600,7 +601,7 @@ typedef struct usearch_dense_load_vram_buffer_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_dense_index_t* index;
 
-    /** The executor the upload runs on, one stream per device. */
+    /** Scheduled: the executor the upload runs on, one stream per device. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -632,7 +633,7 @@ typedef struct usearch_dense_load_vram_buffer_t {
     /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
     size_t values_per_key;
 
-    /** The @b optional handler, called with bytes placed. */
+    /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_dense_load_vram_buffer_t;
 
@@ -641,8 +642,8 @@ typedef struct usearch_dense_load_vram_buffer_t {
  *      reporting and cancelling like @c usearch_dense_load_ram_buffer.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k An empty @c buffer, or a @c gpu_class_ceiling
- *    no class takes.
+ *  - @c usearch_status_invalid_argument_k An empty @c buffer, a @c vram naming no device, or a
+ *    @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_malformed_k The manifest lists no part, or a part, its header or its key
  *    column does not parse, or its connectivity or dimensions are unusable.
  *  - @c usearch_status_unknown_kind_k An unknown quantization, a metric its quantization does not
@@ -695,7 +696,8 @@ typedef struct usearch_dense_view_nvme_t {
     /** Output for the new, read-only index, written by the time the call is final. */
     usearch_dense_index_t* index;
 
-    /** The NVMe executor the call is ordered on; the headers come through blocking reads. */
+    /** Scheduled: the NVMe executor the call is ordered on; the headers come through blocking
+     *  reads. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -740,14 +742,14 @@ typedef struct usearch_dense_view_nvme_t {
  *  - @c usearch_status_out_of_memory_k The key table passes @c key_table_limit.
  *  - @c usearch_status_invalid_argument_k An empty @c path, @c NULL paths for a nonzero count,
  *    or a path that does not parse or names a base off its medium's block.
- *  - @c usearch_status_config_mismatch_k Parts disagreeing with each other, with the scalar or
+ *  - @c usearch_status_config_mismatch_k Parts disagreeing with each other, with the dtype or
  *    with @c nvme.
  *  - @c usearch_status_unsupported_k A transport identifier in a build without SPDK, a quantization
  *    this build leaves out, or a @c cpu_class_ceiling below every compiled class this CPU runs.
  *  - @c usearch_status_malformed_k The manifest names no part, or a manifest or header does not
  *    parse.
  *  - @c usearch_status_unknown_kind_k An unknown quantization, a metric its quantization does not
- *    score, or a kernel the stored scalar's kits cannot finalize.
+ *    score, or a kernel the stored dtype's kits cannot finalize.
  */
 USEARCH_EXPORT void usearch_dense_view_nvme(usearch_dense_view_nvme_t* arguments);
 
@@ -757,7 +759,8 @@ typedef struct usearch_dense_load_nvme_t {
     /** Output for the new, writable index, written by the time the call is final. */
     usearch_dense_index_t* index;
 
-    /** The NVMe executor the call is ordered on; the headers come through blocking reads. */
+    /** Scheduled: the NVMe executor the call is ordered on; the headers come through blocking
+     *  reads. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -819,16 +822,26 @@ typedef struct usearch_dense_load_nvme_t {
  *  - @c usearch_status_contended_k Another writable handle holds the manifest's lock.
  *  - @c usearch_status_io_k A part or the manifest that cannot be opened for writing.
  *  - @c usearch_status_out_of_memory_k The key table passes @c key_table_limit.
- *  - @c usearch_status_config_mismatch_k Parts disagreeing with each other or with the scalar.
+ *  - @c usearch_status_config_mismatch_k Parts disagreeing with each other or with the dtype.
  *  - @c usearch_status_malformed_k The manifest names no part, or a manifest or header does not
  *    parse.
  *  - @c usearch_status_unknown_kind_k An unknown quantization, a metric its quantization does not
- *    score, or a kernel the stored scalar's kits cannot finalize.
+ *    score, or a kernel the stored dtype's kits cannot finalize.
  */
 USEARCH_EXPORT void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments);
 
+/** The arguments of @c usearch_dense_close. */
+typedef struct usearch_dense_close_t {
+
+    /** The handle to be closed; @c NULL and one already closed succeed. */
+    usearch_dense_index_t index;
+
+    /** Output for the outcome, final on return. */
+    usearch_outcome_t* outcome;
+} usearch_dense_close_t;
+
 /**
- *  @brief Closes @p index: every later call on it, or on a cursor, plan or stream made from it,
+ *  @brief Closes @c index: every later call on it, or on a cursor, plan or stream made from it,
  *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
  *      small shell; @c NULL and a second close do nothing.
  *
@@ -839,8 +852,13 @@ USEARCH_EXPORT void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments
  *  finished or freed. Never call it from a callback of a call naming the index, which it would wait
  *  on. Close exists for languages that share references, where the last owner is unknown; C, C++
  *  and Rust may call @ref usearch_dense_free alone, which closes first when no close ran.
+ *
+ *  @par Statuses:
+ *  - @c usearch_status_device_k A GPU did not finish an earlier change, whatever its call answered,
+ *    or an NVIDIA or AMD one failed a copy out of host memory, which stays allocated until the
+ *    process ends. The index is closed all the same; a release left to a plan reports nothing here.
  */
-USEARCH_EXPORT void usearch_dense_close(usearch_dense_index_t index);
+USEARCH_EXPORT void usearch_dense_close(usearch_dense_close_t* arguments);
 
 /**
  *  @brief Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so
@@ -859,7 +877,7 @@ typedef struct usearch_dense_reserve_t {
     /** The handle to be resized. */
     usearch_dense_index_t index;
 
-    /** The executor the growth runs on. */
+    /** Scheduled: the executor the growth runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -880,7 +898,7 @@ typedef struct usearch_dense_reserve_t {
  *  - @c usearch_status_read_only_k The handle is an NVMe view.
  *  - @c usearch_status_unsupported_k The handle is a loaded NVMe one.
  *  - @c usearch_status_uninitialized_k No shard is placed.
- *  - @c usearch_status_unknown_kind_k The stored scalar's kits cannot finalize the metric.
+ *  - @c usearch_status_unknown_kind_k The stored dtype's kits cannot finalize the metric.
  *  - @c usearch_status_config_mismatch_k On VRAM, a shard's neighbors live on another device or no
  *    walk fits the device.
  *  - @c usearch_status_overflow_k @c capacity passes a shard's ceiling, its ID space, its chunk
@@ -895,7 +913,7 @@ typedef struct usearch_dense_clear_t {
     /** The handle to be cleared. */
     usearch_dense_index_t index;
 
-    /** The executor the erasure runs on. */
+    /** Scheduled: the executor the erasure runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -924,7 +942,7 @@ typedef struct usearch_dense_insert_t {
     /** The handle to be populated. */
     usearch_dense_index_t index;
 
-    /** The executor driving the batch; its kind must match the handle's residency. */
+    /** Scheduled: the executor driving the batch; its kind must match the handle's residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -973,7 +991,7 @@ typedef struct usearch_dense_insert_t {
  *  usearch_dense_insert(&(usearch_dense_insert_t){
  *      .index = index, .executor = executor, .outcome = &outcome,
  *      .count = 256, .keys = {keys, sizeof(usearch_key_t)},
- *      .vectors = {rows_base, 128 * sizeof(float), 128, usearch_scalar_f32_k}});
+ *      .vectors = {rows_base, 128 * sizeof(float), 128, usearch_dtype_f32_k}});
  *  if (outcome.status != usearch_status_success_k) report(outcome.message);
  *  @endcode
  *
@@ -992,7 +1010,7 @@ typedef struct usearch_dense_refine_t {
     /** The handle to be refined. */
     usearch_dense_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1128,7 +1146,7 @@ typedef struct usearch_dense_refine_plan_finish_t {
     /** The handle the plan was opened on. */
     usearch_dense_index_t index;
 
-    /** The executor the plan was opened with. */
+    /** Scheduled: the executor the plan was opened with. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1173,7 +1191,7 @@ typedef struct usearch_dense_health_t {
     /** The handle to be audited. */
     usearch_dense_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1212,7 +1230,7 @@ typedef struct usearch_dense_search_t {
     /** The handle to be queried. */
     usearch_dense_index_t index;
 
-    /** The executor driving the batch; its kind must match the handle's residency. */
+    /** Scheduled: the executor driving the batch; its kind must match the handle's residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1314,7 +1332,7 @@ typedef struct usearch_dense_search_t {
  *  usearch_outcome_t outcome = {0};
  *  usearch_dense_search(&(usearch_dense_search_t){
  *      .index = index, .executor = executor, .outcome = &outcome,
- *      .count = 32, .queries = {rows_base, 256 * sizeof(float), 256, usearch_scalar_f32_k},
+ *      .count = 32, .queries = {rows_base, 256 * sizeof(float), 256, usearch_dtype_f32_k},
  *      .matches = &matches, .arena = arena, .wanted = 10,
  *      .predicate = {admits_tenant, &tenant}});
  *  // Query 3's nearest key, valid until the next call given arena.
@@ -1336,7 +1354,7 @@ typedef struct usearch_dense_count_t {
     /** The handle to be queried. */
     usearch_dense_index_t index;
 
-    /** The executor the lookup runs on. */
+    /** Scheduled: the executor the lookup runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1374,7 +1392,7 @@ typedef struct usearch_dense_get_t {
     /** The handle to be queried. */
     usearch_dense_index_t index;
 
-    /** The executor whose stream or thread copies the vectors; its kind must match the
+    /** Scheduled: the executor whose stream or thread copies the vectors; its kind must match the
      *  residency. */
     usearch_executor_t executor;
 
@@ -1396,8 +1414,8 @@ typedef struct usearch_dense_get_t {
     /** Memory for @c vectors, rewound by the call. */
     usearch_arena_t arena;
 
-    /** The scalar type to export as, converted from storage where it differs. */
-    usearch_scalar_t outputs_scalar;
+    /** The dtype to export as, converted from storage where it differs. */
+    usearch_dtype_t outputs_dtype;
 } usearch_dense_get_t;
 
 /**
@@ -1407,7 +1425,7 @@ typedef struct usearch_dense_get_t {
  *  The vectors span @c written entries; an absent key leaves @c vectors->data @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_unknown_kind_k An unknown @c outputs_scalar.
+ *  - @c usearch_status_unknown_kind_k An unknown @c outputs_dtype.
  *  - @c usearch_status_shape_mismatch_k Sub-byte vectors ending inside a byte.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, another call holds the
@@ -1432,11 +1450,11 @@ typedef struct usearch_dense_reshard_t {
     /** Target handles the entries move into, each named once. */
     size_t targets_count;
 
-    /** Array of @c targets_count handles of the sources' residency, scalar, class, metric and
+    /** Array of @c targets_count handles of the sources' residency, dtype, class, metric and
      *  geometry, each a source itself or empty. */
     usearch_dense_index_t const* targets;
 
-    /** The executor every move and the closing rounds fan out over. */
+    /** Scheduled: the executor every move and the closing rounds fan out over. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1560,7 +1578,7 @@ typedef struct usearch_dense_reshard_t {
  *    handle named twice among the sources or among the targets, a @c plan without an executor, a
  *    finished one, or one opened with another executor.
  *  - @c usearch_status_read_only_k A handle is an NVMe view.
- *  - @c usearch_status_config_mismatch_k A handle unlike the first source in residency, scalar,
+ *  - @c usearch_status_config_mismatch_k A handle unlike the first source in residency, dtype,
  *    class, metric or geometry, or on a device the executor does not drive.
  *  - @c usearch_status_config_mismatch_k A target neither a source nor empty, a source cut into
  *    targets that include it, or a placement of another residency than the handles'.
@@ -1579,7 +1597,7 @@ USEARCH_EXPORT void usearch_dense_reshard(usearch_dense_reshard_t* arguments);
 /** The arguments of @c usearch_dense_reshard_plan_finish. */
 typedef struct usearch_dense_reshard_plan_finish_t {
 
-    /** The executor the plan was opened with. */
+    /** Scheduled: the executor the plan was opened with. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1621,24 +1639,24 @@ USEARCH_EXPORT void usearch_dense_reshard_plan_free(usearch_dense_reshard_plan_t
 /** The arguments of @c usearch_dense_cursor_init. */
 typedef struct usearch_dense_cursor_init_t {
 
-    /** The handle to be scanned. */
-    usearch_dense_index_t index;
-
-    /** The @b optional executor whose first thread's memory domain holds the cursor's state;
-     *  @c NULL keeps it on no domain. */
-    usearch_executor_t executor;
+    /** Output for the new cursor; @c NULL on failure. */
+    usearch_dense_cursor_t* cursor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
+
+    /** The handle to be scanned. */
+    usearch_dense_index_t index;
+
+    /** Placement only: the @b optional executor, busy or not, whose first thread's memory domain
+     *  holds the cursor's state; @c NULL keeps it on no domain. */
+    usearch_executor_t executor;
 
     /** The @b optional count of @c starts; zero walks every entry as stored. */
     size_t starts_count;
 
     /** The keys to walk from, in the order the walk begins with them. */
     usearch_key_t const* starts;
-
-    /** Output for the new cursor; @c NULL on failure. */
-    usearch_dense_cursor_t* cursor;
 } usearch_dense_cursor_init_t;
 
 /**
@@ -1651,6 +1669,7 @@ typedef struct usearch_dense_cursor_init_t {
  *  first stored entry.
  *
  *  @par Statuses:
+ *  - @c usearch_status_uninitialized_k A closed @c executor.
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
  */
 USEARCH_EXPORT void usearch_dense_cursor_init(usearch_dense_cursor_init_t* arguments);
@@ -1658,20 +1677,20 @@ USEARCH_EXPORT void usearch_dense_cursor_init(usearch_dense_cursor_init_t* argum
 /** The arguments of @c usearch_dense_cursor_next. */
 typedef struct usearch_dense_cursor_next_t {
 
-    /** The handle the cursor was opened on. */
-    usearch_dense_index_t index;
-
-    /** The executor the pull runs on. */
-    usearch_executor_t executor;
+    /** The cursor to advance. */
+    usearch_dense_cursor_t cursor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
 
+    /** The handle the cursor was opened on. */
+    usearch_dense_index_t index;
+
+    /** Scheduled: the executor the pull runs on. */
+    usearch_executor_t executor;
+
     /** Blocking, the default, or deferred. */
     usearch_completion_t completion;
-
-    /** The cursor to advance. */
-    usearch_dense_cursor_t cursor;
 
     /** Output for the identities, inside @c arena. */
     usearch_keys_view_t* keys;
@@ -1719,7 +1738,7 @@ typedef struct usearch_dense_sample_t {
     /** The handle to be sampled. */
     usearch_dense_index_t index;
 
-    /** The executor the draws run on; its kind must match the handle's residency. */
+    /** Scheduled: the executor the draws run on; its kind must match the handle's residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1736,7 +1755,7 @@ typedef struct usearch_dense_sample_t {
     /** The keys already shown: never drawn again, and the paths reach toward them. */
     usearch_keys_view_t shown;
 
-    /** Where the @c shown keys sit, @c shown_count rows of three @c usearch_scalar_f32_k values,
+    /** Where the @c shown keys sit, @c shown_count rows of three @c usearch_dtype_f32_k values,
      *  the points later draws are placed against. */
     usearch_rows_view_t shown_coordinates;
 
@@ -1759,7 +1778,7 @@ typedef struct usearch_dense_sample_t {
      *  a draw with none counting zero, inside @c arena. */
     usearch_matches_view_t* parents;
 
-    /** Output for where each draw is placed, @c written rows of three @c usearch_scalar_f32_k
+    /** Output for where each draw is placed, @c written rows of three @c usearch_dtype_f32_k
      *  values, inside @c arena. */
     usearch_rows_view_t* coordinates;
 
@@ -1802,7 +1821,7 @@ typedef struct usearch_dense_sample_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c shown or @c focus for a nonzero count, or
- *    @c shown_coordinates not three @c usearch_scalar_f32_k columns.
+ *    @c shown_coordinates not three @c usearch_dtype_f32_k columns.
  *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  */
@@ -1814,11 +1833,11 @@ typedef struct usearch_dense_search_stream_init_t {
     /** Output for the new stream; @c NULL on failure. */
     usearch_dense_search_stream_t* stream;
 
-    /** The handle to be queried. */
-    usearch_dense_index_t index;
-
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
+
+    /** The handle to be queried. */
+    usearch_dense_index_t index;
 
     /** The single query row. */
     usearch_rows_view_t query;
@@ -1839,20 +1858,20 @@ USEARCH_EXPORT void usearch_dense_search_stream_init(usearch_dense_search_stream
 /** The arguments of @c usearch_dense_search_stream_next. */
 typedef struct usearch_dense_search_stream_next_t {
 
-    /** The handle the stream was opened on. */
-    usearch_dense_index_t index;
-
-    /** The executor the pull runs on. */
-    usearch_executor_t executor;
+    /** The stream to advance. */
+    usearch_dense_search_stream_t stream;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
 
+    /** The handle the stream was opened on. */
+    usearch_dense_index_t index;
+
+    /** Scheduled: the executor the pull runs on. */
+    usearch_executor_t executor;
+
     /** Blocking, the default, or deferred. */
     usearch_completion_t completion;
-
-    /** The stream to advance. */
-    usearch_dense_search_stream_t stream;
 
     /** Output for the pull, as one row of a search inside @c arena: up to @c wanted more matches,
      *  their number in @c matches->counts[0], zero once the walk is drained. */
@@ -1887,7 +1906,7 @@ typedef struct usearch_dense_save_t {
     /** The handle to be written. */
     usearch_dense_index_t index;
 
-    /** The executor the write fans out over, one shard per thread or stream. */
+    /** Scheduled: the executor the write fans out over, one shard per thread or stream. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1925,7 +1944,7 @@ typedef struct usearch_dense_save_buffer_t {
     /** The handle to be written. */
     usearch_dense_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1940,7 +1959,7 @@ typedef struct usearch_dense_save_buffer_t {
     /** Memory for @c monolith, rewound by the call. */
     usearch_arena_t arena;
 
-    /** The @b optional handler, called with bytes written. */
+    /** The @b optional handler, called with shards written. */
     usearch_progress_t progress;
 } usearch_dense_save_buffer_t;
 
@@ -1966,7 +1985,7 @@ typedef struct usearch_dense_save_buffer_t {
  *    holds the handle.
  *  - @c usearch_status_unsupported_k The handle is an NVMe view or a loaded NVMe one.
  *  - @c usearch_status_uninitialized_k No shard is placed, or the executor holds no pool workers.
- *  - @c usearch_status_unknown_kind_k The stored scalar has no interchange dtype.
+ *  - @c usearch_status_unknown_kind_k The stored dtype has no interchange one.
  *  - @c usearch_status_config_mismatch_k The executor drives no stream on some VRAM shard's
  *    device.
  */
@@ -1986,8 +2005,8 @@ typedef struct usearch_dense_metadata_t {
     /** The metric kind the checkpoint scores with. */
     usearch_dense_metric_t metric;
 
-    /** The scalar type its rows are stored & quantized into. */
-    usearch_scalar_t quantization;
+    /** The dtype its rows are stored & quantized into. */
+    usearch_dtype_t quantization;
 
     /** Scalars per stored vector. */
     size_t dimensions;
@@ -1999,7 +2018,7 @@ typedef struct usearch_dense_metadata_t {
 /** The arguments of @c usearch_dense_metadata_read. */
 typedef struct usearch_dense_metadata_read_t {
 
-    /** The executor the read runs on. */
+    /** Scheduled: the executor the read runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -2030,7 +2049,7 @@ USEARCH_EXPORT void usearch_dense_metadata_read(usearch_dense_metadata_read_t* a
 /** The arguments of @c usearch_dense_metadata_read_buffer. */
 typedef struct usearch_dense_metadata_read_buffer_t {
 
-    /** The executor the read runs on. */
+    /** Scheduled: the executor the read runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -2093,7 +2112,7 @@ typedef struct usearch_dense_describe_t {
     /** The handle to be described. */
     usearch_dense_index_t index;
 
-    /** The executor the report runs on. */
+    /** Scheduled: the executor the report runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -2116,7 +2135,7 @@ typedef struct usearch_dense_multiply_t {
     /** The handle supplying the right-hand rows. */
     usearch_dense_index_t index;
 
-    /** The executor driving the batch; its kind must match the handle's residency. */
+    /** Scheduled: the executor driving the batch; its kind must match the handle's residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -2212,7 +2231,7 @@ typedef struct usearch_dense_multiply_t {
  *      .arena = &arena, .executor = executor, .residency = usearch_residency_ram_k, .outcome = &outcome});
  *  usearch_dense_multiply(&(usearch_dense_multiply_t){
  *      .index = index, .executor = executor, .outcome = &outcome,
- *      .count = m, .left = {a, a_stride, k, usearch_scalar_f32_k}, .products = &c, .arena = arena});
+ *      .count = m, .left = {a, a_stride, k, usearch_dtype_f32_k}, .products = &c, .arena = arena});
  *  for (size_t row = 0; row != m; ++row)
  *      for (size_t pair = c.offsets[row]; pair != c.offsets[row + 1]; ++pair)
  *          accumulate(row, c.keys[pair], c.scores[pair]);
@@ -2237,7 +2256,7 @@ typedef struct usearch_dense_maxsim_t {
     /** The handle holding one token row per entry, several sharing a key. */
     usearch_dense_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -2334,7 +2353,7 @@ typedef struct usearch_dense_maxsim_t {
  *  usearch_outcome_t outcome = {0};
  *  usearch_dense_maxsim(&(usearch_dense_maxsim_t){
  *      .index = index, .executor = executor, .outcome = &outcome,
- *      .count = 4, .queries = {query_tokens, 128 * sizeof(float), 128, usearch_scalar_f32_k}, .rows_per_query = 32,
+ *      .count = 4, .queries = {query_tokens, 128 * sizeof(float), 128, usearch_dtype_f32_k}, .rows_per_query = 32,
  *      .matches = &documents, .arena = arena, .wanted = 10});
  *  @endcode
  *

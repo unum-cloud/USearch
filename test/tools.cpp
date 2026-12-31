@@ -61,14 +61,14 @@ struct arrow_fixture;
 template <>
 struct arrow_fixture<dense_verbs_t> {
     nk::matrix<nk::f32_t> vectors;
-    usearch_dense_metadata_t geometry {usearch_dense_metric_angular_k, usearch_scalar_bf16_k, arrow_dimensions_k, 0};
+    usearch_dense_metadata_t geometry {usearch_dense_metric_angular_k, usearch_dtype_bf16_k, arrow_dimensions_k, 0};
     static constexpr char left_out_k[] = "built without bf16 in USEARCH_DENSE_DTYPES";
-    static bool compiled() noexcept { return kept_in(usearch_dense_dtypes_compiled(), usearch_scalar_bf16_k); }
+    static bool compiled() noexcept { return kept_in(usearch_dense_dtypes_compiled(), usearch_dtype_bf16_k); }
 
     explicit arrow_fixture(u64_t seed) : vectors(make_vectors<nk::f32_t>(arrow_entries_k, arrow_dimensions_k, seed)) {}
     usearch_rows_view_t values() const noexcept {
         return {vectors.data(), static_cast<std::size_t>(vectors.stride_bytes(0)), arrow_dimensions_k,
-                usearch_scalar_f32_k};
+                usearch_dtype_f32_k};
     }
     usearch_rows_view_t queries() const noexcept { return values(); }
 };
@@ -92,7 +92,7 @@ struct arrow_fixture<sequence_verbs_t> {
             offsets.push_back(symbols.size());
         }
     }
-    usearch_tape_view_t values() const noexcept { return tape_of(symbols.data(), offsets.data(), usearch_scalar_u8_k); }
+    usearch_tape_view_t values() const noexcept { return tape_of(symbols.data(), offsets.data(), usearch_dtype_u8_k); }
     usearch_tape_view_t queries() const noexcept { return values(); }
 };
 
@@ -100,12 +100,12 @@ template <>
 struct arrow_fixture<shapes_verbs_t> {
     std::vector<f32_t> coordinates;
     std::vector<std::size_t> offsets {0};
-    usearch_shapes_metadata_t geometry {usearch_shapes_metric_chamfer_k, usearch_scalar_f32_k, 0, 0};
+    usearch_shapes_metadata_t geometry {usearch_shapes_metric_chamfer_k, usearch_dtype_f32_k, 0, 0};
     static constexpr char left_out_k[] =
         "built without chamfer in USEARCH_SHAPES_METRICS or f32 in USEARCH_SHAPES_DTYPES";
     static bool compiled() noexcept {
         return kept_in(usearch_shapes_metrics_compiled(), usearch_shapes_metric_chamfer_k) &&
-               kept_in(usearch_shapes_dtypes_compiled(), usearch_scalar_f32_k);
+               kept_in(usearch_shapes_dtypes_compiled(), usearch_dtype_f32_k);
     }
 
     explicit arrow_fixture(u64_t seed) {
@@ -117,7 +117,7 @@ struct arrow_fixture<shapes_verbs_t> {
             offsets.push_back(offsets.back() + arrow_cloud_points_k);
     }
     usearch_tape_view_t values() const noexcept {
-        return tape_of(coordinates.data(), offsets.data(), usearch_scalar_f32_k);
+        return tape_of(coordinates.data(), offsets.data(), usearch_dtype_f32_k);
     }
     usearch_tape_view_t queries() const noexcept { return values(); }
 };
@@ -315,6 +315,21 @@ static case_result_t test_slots_skip_foreign() {
     return {};
 }
 
+/** Every name a choice flag takes past its first, which leaves the choice to the verb, spells the
+ *  enumerator it selects as the library does. */
+static void test_choice_names_match_the_library() {
+    for (std::size_t index = 1; index != tools::residencies_k.size(); ++index)
+        expect_true(tools::residency_names_k[index] == usearch_residency_name(tools::residencies_k[index]));
+    for (std::size_t index = 1; index != tools::cpu_class_ceilings_k.size(); ++index)
+        expect_true(tools::cpu_class_ceiling_names_k[index] ==
+                    usearch_cpu_class_name(tools::cpu_class_ceilings_k[index]));
+    for (std::size_t index = 1; index != tools::gpu_class_ceilings_k.size(); ++index)
+        expect_true(tools::gpu_class_ceiling_names_k[index] ==
+                    usearch_gpu_class_name(tools::gpu_class_ceilings_k[index]));
+    for (std::size_t index = 1; index != tools::nvme_classes_k.size(); ++index)
+        expect_true(tools::nvme_class_names_k[index] == usearch_nvme_class_name(tools::nvme_classes_k[index]));
+}
+
 #if USEARCH_OS_WINDOWS_
 
 /** Points standard input at a pipe a child process fills from @p path, for mode @c r, or standard
@@ -445,25 +460,10 @@ static void expect_arrow_table(arrow_input_t& input, arrow_table_t const& table)
     if (!expect_true(arrow_rows_of(input, vectors, rows).empty() &&
                      arrow_keys_of(input, identifiers, widened, keys).empty()))
         return;
-    expect_true(rows.columns == arrow_dimensions_k && rows.scalar == usearch_scalar_f32_k &&
+    expect_true(rows.columns == arrow_dimensions_k && rows.dtype == usearch_dtype_f32_k &&
                 std::memcmp(rows.data, table.embeddings.data(), table.embeddings.size() * sizeof(f32_t)) == 0);
     expect_true(std::bit_cast<uuid128_t>(keys.data[1]) == uuid_of(static_cast<u64_t>(table.identifiers[1])));
     expect_true(input.next(more).empty() && !more);
-}
-
-/** Every name a choice flag takes past its first, which leaves the choice to the verb, spells the
- *  enumerator it selects as the library does. */
-static void test_choice_names_match_the_library() {
-    for (std::size_t index = 1; index != tools::residencies_k.size(); ++index)
-        expect_true(tools::residency_names_k[index] == usearch_residency_name(tools::residencies_k[index]));
-    for (std::size_t index = 1; index != tools::cpu_class_ceilings_k.size(); ++index)
-        expect_true(tools::cpu_class_ceiling_names_k[index] ==
-                    usearch_cpu_class_name(tools::cpu_class_ceilings_k[index]));
-    for (std::size_t index = 1; index != tools::gpu_class_ceilings_k.size(); ++index)
-        expect_true(tools::gpu_class_ceiling_names_k[index] ==
-                    usearch_gpu_class_name(tools::gpu_class_ceilings_k[index]));
-    for (std::size_t index = 1; index != tools::nvme_classes_k.size(); ++index)
-        expect_true(tools::nvme_class_names_k[index] == usearch_nvme_class_name(tools::nvme_classes_k[index]));
 }
 
 /** Arrow crosses real pipes on the standard descriptors in either framing, a stream cut before its

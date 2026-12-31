@@ -36,9 +36,6 @@
 namespace unum::usearch::test::shapes {
 using namespace unum::usearch::shapes;
 
-/** Points in the smallest generated cloud. */
-constexpr std::size_t shapes_min_points_k = 12;
-
 /** Points in the largest generated cloud, which sizes every stack buffer below. */
 constexpr std::size_t shapes_max_points_k = 16;
 
@@ -56,22 +53,6 @@ void visit_shapes_kernels(visit_type_&& visit, std::index_sequence<positions_...
 template <typename visit_type_>
 void for_each_shapes_kernel(visit_type_&& visit) {
     visit_shapes_kernels(visit, std::make_index_sequence<shapes_kernels_k.size()> {});
-}
-
-/** One storage rounding at @p magnitude: relative 1e-3 in @c f16 and 1e-6 in @c f32, above an ulp
- *  of either. */
-template <typename scalar_type_>
-constexpr f64_t storage_precision(f64_t magnitude) noexcept {
-    return magnitude * (std::is_same_v<scalar_type_, nk::f16_t> ? 1e-3 : 1e-6);
-}
-
-/** The largest coordinate magnitude of @p cloud, the scale its storage rounds at. */
-template <typename scalar_type_>
-f64_t cloud_extent(std::vector<scalar_type_> const& cloud) noexcept {
-    f64_t extent = 0;
-    for (scalar_type_ const coordinate : cloud)
-        extent = std::fmax(extent, std::fabs(widened_value<scalar_type_>(coordinate)));
-    return extent;
 }
 
 static std::array<f64_t, 3> cross_product(std::array<f64_t, 3> const& first,
@@ -92,6 +73,9 @@ static std::array<f64_t, 3> rotate_point(std::array<f64_t, 3> const& point,
         rotated[dimension] = point[dimension] + 2 * (rotation[0] * twist[dimension] + turn[dimension]);
     return rotated;
 }
+
+/** Points in the smallest generated cloud. */
+constexpr std::size_t shapes_min_points_k = 12;
 
 /** Draws @p count clouds of @b [points,3] interleaved coordinates in @p scalar_type_, as the file's
  *  docblock says. */
@@ -142,6 +126,112 @@ std::vector<std::vector<scalar_type_>> make_clouds(std::size_t count, u64_t seed
     }
     return clouds;
 }
+
+/** Three dumbbells of lengths 1, 2 and 3 whose packs lie along their first axes, so every kind
+ *  between two of them is half the gap of their lengths. */
+template <typename value_type_, typename distance_type_>
+struct shapes_handmade {
+    std::array<value_type_, 3> values;
+    std::array<std::array<distance_type_, 3>, 3> distances;
+};
+
+/** One kit scoring one kind: values packed from @ref make_clouds through the scenario's ledgered
+ *  allocator, held to the serial tier's metric, which every tier must match. */
+template <typename kit_type_, nk_kernel_kind_t kernel_>
+struct shapes_fixture {
+    using kit_t = kit_type_;
+    using scalar_t = typename kit_t::scalar_t;
+    using index_t = shapes::ram_index<kit_t, uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
+    using value_t = typename index_t::value_t;
+    using allocator_t = typename index_t::allocator_t;
+    using distance_t = typename index_t::distance_t;
+    using metric_t = shapes_metric<kit_t, kernel_>;
+    static constexpr nk_kernel_kind_t kernel_k = kernel_;
+
+    /** Procrustes solves a rotation per distance, so its scenarios grow half the nodes - measured:
+     *  half keeps its @c test_basic_scenarios at the 173 s it took over 24 samples. */
+    static constexpr std::size_t growth_nodes_k = basic_growth_nodes_k /
+                                                  (kernel_ == nk_kernel_wassersteinprocrustes_packed_k ? 2 : 1);
+
+    static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
+        return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
+    }
+    static metric_t make_metric() noexcept {
+        metric_t metric(forkunion_allocator_t {});
+        return metric;
+    }
+    static codec<kit_t> make_codec() noexcept { return {}; }
+    static uuid128_t make_key(std::size_t ordinal) {
+        return std::bit_cast<uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x5A5A5Aull), ordinal});
+    }
+    static distance_t oracle(value_t const& query, value_t const& stored) noexcept {
+        shapes_metric<typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t, kernel_> metric(
+            forkunion_allocator_t {});
+        metric.reset(query);
+        std::array<distance_t, 1> distances {};
+        if (metric.push(stored) != metric_staging_t::staged_k) return (std::numeric_limits<distance_t>::max)();
+        metric.drain(distances, unbounded_radius<distance_t>());
+        return metric.status() == status_code_t::success_k ? distances[0] : (std::numeric_limits<distance_t>::max)();
+    }
+
+    /** Whether two values hold the same cloud, as the codec saves it. */
+    static bool value_equals(value_t const& first, value_t const& second) noexcept {
+        if (first.max_points() != second.max_points()) return false;
+        codec<kit_t> const shapes_codec;
+        std::array<scalar_t, shapes_max_points_k * 3> first_points, second_points;
+        bool const saved = succeeded(shapes_codec.save(first, std::as_writable_bytes(std::span {first_points}))) &&
+                           succeeded(shapes_codec.save(second, std::as_writable_bytes(std::span {second_points})));
+        std::size_t const bytes = shapes_codec.storage_requirements(first);
+        return saved && std::memcmp(first_points.data(), second_points.data(), bytes) == 0;
+    }
+
+    /** Packs @p cloud alone through @p allocator, as the codec's load does. */
+    static value_t pack(std::span<scalar_t const> cloud, allocator_t const& allocator) noexcept {
+        std::array<std::span<scalar_t const>, 1> const clouds {cloud};
+        auto [packed, pack_status] = value_t::make(clouds, allocator, kit_t::pack_size, kit_t::pack);
+        if (failed(pack_status)) std::abort();
+        return std::move(packed);
+    }
+
+    static shapes_handmade<value_t, distance_t> make_handmade(allocator_t const& allocator) {
+        shapes_handmade<value_t, distance_t> handmade {{}, {{{0, 0.5, 1}, {0.5, 0, 0.5}, {1, 0.5, 0}}}};
+        for (std::size_t length = 1; length != 4; ++length) {
+            std::array<scalar_t, 6> dumbbell {};
+            dumbbell[3] = make_scalar<scalar_t>(static_cast<unsigned>(length));
+            handmade.values[length - 1] = pack(dumbbell, allocator);
+        }
+        return handmade;
+    }
+
+    static std::vector<value_t> make_values(std::size_t count, u64_t seed, allocator_t const& allocator) {
+        std::vector<value_t> values;
+        values.reserve(count);
+        for (std::vector<scalar_t> const& cloud : make_clouds<scalar_t>(count, seed))
+            values.push_back(pack(cloud, allocator));
+        return values;
+    }
+};
+
+using chamfer_fixture_t = shapes_fixture<shapes_ladder<nk::f32_t, nk_cap_any_k>::kit_t, nk_kernel_chamfers_packed_k>;
+using procrustes_fixture_t =
+    shapes_fixture<shapes_ladder<nk::f16_t, nk_cap_any_k>::kit_t, nk_kernel_wassersteinprocrustes_packed_k>;
+
+using warping_procrustes_f32_fixture_t =
+    shapes_fixture<shapes_ladder<nk::f32_t, nk_cap_any_k>::kit_t, nk_kernel_warpingprocrustes_packed_k>;
+using warping_procrustes_f16_fixture_t =
+    shapes_fixture<shapes_ladder<nk::f16_t, nk_cap_any_k>::kit_t, nk_kernel_warpingprocrustes_packed_k>;
+
+static_assert(us::basic::a_value<chamfer_fixture_t::value_t>, "The chamfer fixture's value is one the index stores");
+static_assert(a_metric<chamfer_fixture_t::metric_t, chamfer_fixture_t::value_t, chamfer_fixture_t::distance_t>,
+              "Chamfer scores shapes as a metric the index walks with");
+static_assert(a_metric<procrustes_fixture_t::metric_t, procrustes_fixture_t::value_t, procrustes_fixture_t::distance_t>,
+              "Procrustes scores shapes as a metric the index walks with");
+static_assert(a_transparent_metric<procrustes_fixture_t::metric_t>,
+              "Procrustes also takes query forms other than the stored shape");
+static_assert(a_value_codec<codec<chamfer_fixture_t::kit_t>, chamfer_fixture_t::value_t>,
+              "The chamfer codec stores shapes the index saves and loads");
+static_assert(a_value_codec<codec<procrustes_fixture_t::kit_t>, procrustes_fixture_t::value_t>,
+              "The Procrustes codec stores shapes the index saves and loads");
 
 /** A cloud's points in @c f64, centered on its centroid and turned onto its principal axes. */
 using shapes_points_t = std::vector<std::array<f64_t, 3>>;
@@ -217,32 +307,6 @@ static f64_t squared_distance(std::array<f64_t, 3> const& first, std::array<f64_
     f64_t sum = 0;
     for (std::size_t axis = 0; axis != 3; ++axis) sum += (first[axis] - second[axis]) * (first[axis] - second[axis]);
     return sum;
-}
-
-/** Chamfer or Hausdorff between @p first and @p second, the best of the 8 flips of the axes. */
-static f64_t nearest_reference(nk_kernel_kind_t kernel, shapes_points_t const& first,
-                               shapes_points_t const& second) noexcept {
-    f64_t best = std::numeric_limits<f64_t>::infinity();
-    for (unsigned flip = 0; flip != 8; ++flip) {
-        shapes_points_t flipped = second;
-        for (std::array<f64_t, 3>& point : flipped)
-            for (std::size_t axis = 0; axis != 3; ++axis) point[axis] *= (flip >> axis) & 1 ? -1 : 1;
-        f64_t sums[2] {}, maxima[2] {};
-        for (std::size_t side = 0; side != 2; ++side) {
-            shapes_points_t const& from = side ? flipped : first;
-            shapes_points_t const& to = side ? first : flipped;
-            for (std::array<f64_t, 3> const& point : from) {
-                f64_t nearest = std::numeric_limits<f64_t>::infinity();
-                for (std::array<f64_t, 3> const& partner : to)
-                    nearest = std::fmin(nearest, squared_distance(point, partner));
-                sums[side] += std::sqrt(nearest) / static_cast<f64_t>(from.size());
-                maxima[side] = std::fmax(maxima[side], std::sqrt(nearest));
-            }
-        }
-        best = std::fmin(
-            best, kernel == nk_kernel_chamfers_packed_k ? (sums[0] + sums[1]) / 2 : std::fmax(maxima[0], maxima[1]));
-    }
-    return best;
 }
 
 /** The exact transport plan between @c n rows and @c m columns of uniform weights under @p costs,
@@ -369,6 +433,49 @@ static f64_t procrustes_reference(shapes_points_t const& first, shapes_points_t 
     return best;
 }
 
+/** How far a kit's distance between two clouds may stray from @ref shapes_distance_reference.
+ *  Packing rounds each turned point once into @p scalar_type_, moving it by at most √3 × u × r,
+ *  with u the unit roundoff and r the largest radius of its cloud, and every kind moves by at
+ *  most the sum of the two shifts. */
+template <typename scalar_type_>
+f64_t shapes_storage_bound(std::span<scalar_type_ const> first_cloud, std::span<scalar_type_ const> second_cloud) {
+    f64_t const unit_roundoff = std::ldexp(1.0, -static_cast<int>(scalar_type_::mantissa_bits()) - 1);
+    f64_t radii = 0;
+    for (shapes_points_t const& points :
+         {shapes_points_reference(first_cloud), shapes_points_reference(second_cloud)}) {
+        f64_t largest = 0;
+        for (std::array<f64_t, 3> const& point : points) largest = std::fmax(largest, squared_distance(point, {}));
+        radii += std::sqrt(largest);
+    }
+    return std::sqrt(3.0) * unit_roundoff * radii;
+}
+
+/** Chamfer or Hausdorff between @p first and @p second, the best of the 8 flips of the axes. */
+static f64_t nearest_reference(nk_kernel_kind_t kernel, shapes_points_t const& first,
+                               shapes_points_t const& second) noexcept {
+    f64_t best = std::numeric_limits<f64_t>::infinity();
+    for (unsigned flip = 0; flip != 8; ++flip) {
+        shapes_points_t flipped = second;
+        for (std::array<f64_t, 3>& point : flipped)
+            for (std::size_t axis = 0; axis != 3; ++axis) point[axis] *= (flip >> axis) & 1 ? -1 : 1;
+        f64_t sums[2] {}, maxima[2] {};
+        for (std::size_t side = 0; side != 2; ++side) {
+            shapes_points_t const& from = side ? flipped : first;
+            shapes_points_t const& to = side ? first : flipped;
+            for (std::array<f64_t, 3> const& point : from) {
+                f64_t nearest = std::numeric_limits<f64_t>::infinity();
+                for (std::array<f64_t, 3> const& partner : to)
+                    nearest = std::fmin(nearest, squared_distance(point, partner));
+                sums[side] += std::sqrt(nearest) / static_cast<f64_t>(from.size());
+                maxima[side] = std::fmax(maxima[side], std::sqrt(nearest));
+            }
+        }
+        best = std::fmin(
+            best, kernel == nk_kernel_chamfers_packed_k ? (sums[0] + sums[1]) / 2 : std::fmax(maxima[0], maxima[1]));
+    }
+    return best;
+}
+
 /** Gromov-Wasserstein's square loss: 32 Frank-Wolfe steps with exact line searches from the best
  *  proper and improper Wasserstein-Procrustes plans and from the product plan, the least loss. */
 static f64_t gromov_reference(shapes_points_t const& first, shapes_points_t const& second) {
@@ -455,129 +562,6 @@ f64_t shapes_distance_reference(nk_kernel_kind_t kernel, std::span<scalar_type_ 
     }
 }
 
-/** How far a kit's distance between two clouds may stray from @ref shapes_distance_reference.
- *  Packing rounds each turned point once into @p scalar_type_, moving it by at most √3 × u × r,
- *  with u the unit roundoff and r the largest radius of its cloud, and every kind moves by at
- *  most the sum of the two shifts. */
-template <typename scalar_type_>
-f64_t shapes_storage_bound(std::span<scalar_type_ const> first_cloud, std::span<scalar_type_ const> second_cloud) {
-    f64_t const unit_roundoff = std::ldexp(1.0, -static_cast<int>(scalar_type_::mantissa_bits()) - 1);
-    f64_t radii = 0;
-    for (shapes_points_t const& points :
-         {shapes_points_reference(first_cloud), shapes_points_reference(second_cloud)}) {
-        f64_t largest = 0;
-        for (std::array<f64_t, 3> const& point : points) largest = std::fmax(largest, squared_distance(point, {}));
-        radii += std::sqrt(largest);
-    }
-    return std::sqrt(3.0) * unit_roundoff * radii;
-}
-
-/** Three dumbbells of lengths 1, 2 and 3 whose packs lie along their first axes, so every kind
- *  between two of them is half the gap of their lengths. */
-template <typename value_type_, typename distance_type_>
-struct shapes_handmade {
-    std::array<value_type_, 3> values;
-    std::array<std::array<distance_type_, 3>, 3> distances;
-};
-
-/** One kit scoring one kind: values packed from @ref make_clouds through the scenario's ledgered
- *  allocator, held to the serial tier's metric, which every tier must match. */
-template <typename kit_type_, nk_kernel_kind_t kernel_>
-struct shapes_fixture {
-    using kit_t = kit_type_;
-    using scalar_t = typename kit_t::scalar_t;
-    using index_t = shapes::ram_index<kit_t, uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
-    using value_t = typename index_t::value_t;
-    using allocator_t = typename index_t::allocator_t;
-    using distance_t = typename index_t::distance_t;
-    using metric_t = shapes_metric<kit_t, kernel_>;
-    static constexpr nk_kernel_kind_t kernel_k = kernel_;
-
-    /** Procrustes solves a rotation per distance, so its scenarios grow half the nodes - measured:
-     *  half keeps its @c test_basic_scenarios at the 173 s it took over 24 samples. */
-    static constexpr std::size_t growth_nodes_k = basic_growth_nodes_k /
-                                                  (kernel_ == nk_kernel_wassersteinprocrustes_packed_k ? 2 : 1);
-
-    static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
-        return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
-    }
-    static metric_t make_metric() noexcept {
-        metric_t metric(forkunion_allocator_t {});
-        return metric;
-    }
-    static codec<kit_t> make_codec() noexcept { return {}; }
-    static uuid128_t make_key(std::size_t ordinal) {
-        return std::bit_cast<uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x5A5A5Aull), ordinal});
-    }
-    static distance_t oracle(value_t const& query, value_t const& stored) noexcept {
-        shapes_metric<typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t, kernel_> metric(
-            forkunion_allocator_t {});
-        metric.reset(query);
-        std::array<distance_t, 1> distances {};
-        if (metric.push(stored) != metric_staging_t::staged_k) return (std::numeric_limits<distance_t>::max)();
-        metric.drain(distances, unbounded_radius<distance_t>());
-        return metric.status() == status_code_t::success_k ? distances[0] : (std::numeric_limits<distance_t>::max)();
-    }
-
-    /** Whether two values hold the same cloud, as the codec saves it. */
-    static bool value_equals(value_t const& first, value_t const& second) noexcept {
-        if (first.max_points() != second.max_points()) return false;
-        codec<kit_t> const shapes_codec;
-        std::array<scalar_t, shapes_max_points_k * 3> first_points, second_points;
-        bool const saved = succeeded(shapes_codec.save(first, std::as_writable_bytes(std::span {first_points}))) &&
-                           succeeded(shapes_codec.save(second, std::as_writable_bytes(std::span {second_points})));
-        std::size_t const bytes = shapes_codec.storage_requirements(first);
-        return saved && std::memcmp(first_points.data(), second_points.data(), bytes) == 0;
-    }
-
-    /** Packs @p cloud alone through @p allocator, as the codec's load does. */
-    static value_t pack(std::span<scalar_t const> cloud, allocator_t const& allocator) noexcept {
-        std::array<std::span<scalar_t const>, 1> const clouds {cloud};
-        auto [packed, pack_status] = value_t::make(clouds, allocator, kit_t::pack_size, kit_t::pack);
-        if (failed(pack_status)) std::abort();
-        return std::move(packed);
-    }
-
-    static shapes_handmade<value_t, distance_t> make_handmade(allocator_t const& allocator) {
-        shapes_handmade<value_t, distance_t> handmade {{}, {{{0, 0.5, 1}, {0.5, 0, 0.5}, {1, 0.5, 0}}}};
-        for (std::size_t length = 1; length != 4; ++length) {
-            std::array<scalar_t, 6> dumbbell {};
-            dumbbell[3] = make_scalar<scalar_t>(static_cast<unsigned>(length));
-            handmade.values[length - 1] = pack(dumbbell, allocator);
-        }
-        return handmade;
-    }
-
-    static std::vector<value_t> make_values(std::size_t count, u64_t seed, allocator_t const& allocator) {
-        std::vector<value_t> values;
-        values.reserve(count);
-        for (std::vector<scalar_t> const& cloud : make_clouds<scalar_t>(count, seed))
-            values.push_back(pack(cloud, allocator));
-        return values;
-    }
-};
-
-using chamfer_fixture_t = shapes_fixture<shapes_ladder<nk::f32_t, nk_cap_any_k>::kit_t, nk_kernel_chamfers_packed_k>;
-using procrustes_fixture_t =
-    shapes_fixture<shapes_ladder<nk::f16_t, nk_cap_any_k>::kit_t, nk_kernel_wassersteinprocrustes_packed_k>;
-
-using warping_procrustes_f32_fixture_t =
-    shapes_fixture<shapes_ladder<nk::f32_t, nk_cap_any_k>::kit_t, nk_kernel_warpingprocrustes_packed_k>;
-using warping_procrustes_f16_fixture_t =
-    shapes_fixture<shapes_ladder<nk::f16_t, nk_cap_any_k>::kit_t, nk_kernel_warpingprocrustes_packed_k>;
-
-static_assert(us::basic::a_value<chamfer_fixture_t::value_t>, "The chamfer fixture's value is one the index stores");
-static_assert(a_metric<chamfer_fixture_t::metric_t, chamfer_fixture_t::value_t, chamfer_fixture_t::distance_t>,
-              "Chamfer scores shapes as a metric the index walks with");
-static_assert(a_metric<procrustes_fixture_t::metric_t, procrustes_fixture_t::value_t, procrustes_fixture_t::distance_t>,
-              "Procrustes scores shapes as a metric the index walks with");
-static_assert(a_transparent_metric<procrustes_fixture_t::metric_t>,
-              "Procrustes also takes query forms other than the stored shape");
-static_assert(a_value_codec<codec<chamfer_fixture_t::kit_t>, chamfer_fixture_t::value_t>,
-              "The chamfer codec stores shapes the index saves and loads");
-static_assert(a_value_codec<codec<procrustes_fixture_t::kit_t>, procrustes_fixture_t::value_t>,
-              "The Procrustes codec stores shapes the index saves and loads");
-
 /** Rounds of @p metric: the first pack as the query, the rest staged as they fit, drained within
  *  @p radius into @p distances. */
 template <typename fixture_type_, typename metric_type_>
@@ -612,7 +596,7 @@ void test_shapes_kernels(u64_t seed) {
         counting_allocator_t const allocator {ledger};
         std::vector<std::vector<scalar_t>> clouds = make_clouds<scalar_t>(candidates_k + 1,
                                                                           stream_key(seed, "kernels"));
-        // The first candidate is the query with one coordinate negated, which every scalar holds
+        // The first candidate is the query with one coordinate negated, which every dtype holds
         // exactly.
         clouds[1] = clouds[0];
         for (std::size_t point = 0; point != clouds[1].size() / 3; ++point)
@@ -658,7 +642,7 @@ typename fixture_type_::distance_t score_pair(typename fixture_type_::metric_t& 
 
 /** Warping-Procrustes through the fixture's kit: finite and symmetric bit for bit, zero against itself
  *  and a rigidly moved copy to the storage precision of every matched pair, clearly not against its
- *  mirror image or its reversal, L/√2 between segments of lengths L and 2L near the scalar's range,
+ *  mirror image or its reversal, L/√2 between segments of lengths L and 2L near the dtype's range,
  *  NaN once either side holds a NaN or an infinite coordinate, zero between two empty chains and +∞
  *  between an empty chain and any other. */
 template <typename fixture_type_>
@@ -699,7 +683,7 @@ void test_shapes_warping_procrustes(u64_t seed) {
             }
 
         // A quarter turn about z and a shift, (x, y, z) to (24 - y, x, z), keeps every coordinate
-        // in [8, 16], where each scalar holds it exactly; negating x mirrors the chain.
+        // in [8, 16], where each dtype holds it exactly; negating x mirrors the chain.
         std::vector<scalar_t> const& chain = chains[0];
         std::size_t const points = chain.size() / 3;
         std::vector<scalar_t> moved = chain, mirrored = chain, reversed(chain.size());
@@ -885,6 +869,22 @@ void test_shapes_superposition(u64_t seed) {
         expect_contract.template operator()<rna_superposition_scale<typename kit_t::distance_t>>(0.3);
     }
     expect_equal(ledger.live_bytes, 0);
+}
+
+/** One storage rounding at @p magnitude: relative 1e-3 in @c f16 and 1e-6 in @c f32, above an ulp
+ *  of either. */
+template <typename scalar_type_>
+constexpr f64_t storage_precision(f64_t magnitude) noexcept {
+    return magnitude * (std::is_same_v<scalar_type_, nk::f16_t> ? 1e-3 : 1e-6);
+}
+
+/** The largest coordinate magnitude of @p cloud, the scale its storage rounds at. */
+template <typename scalar_type_>
+f64_t cloud_extent(std::vector<scalar_type_> const& cloud) noexcept {
+    f64_t extent = 0;
+    for (scalar_type_ const coordinate : cloud)
+        extent = std::fmax(extent, std::fabs(widened_value<scalar_type_>(coordinate)));
+    return extent;
 }
 
 /** A save returns each cloud's inserted pose within one storage rounding, and a reload, which packs

@@ -20,7 +20,7 @@ from std.ffi import c_int, c_size_t
 from std.memory import ArcPointer, stack_allocation
 from std.sys.info import size_of
 
-from usearch.basic import TapeEntries, TapeViewArguments, TapeView, _no_tape
+from usearch.basic import Tape, TapeViewArguments, TapeView, _no_tape
 from usearch.dense import (
     DenseBatch,
     DenseCursorInitArguments,
@@ -127,7 +127,7 @@ struct ShapesOptions(ImplicitlyCopyable):
     var metric: ShapesMetric
     """The kind comparing two shapes."""
     var quantization: ScalarKind
-    """The scalar type points are stored in: `F16` or `F32`, any other refused with `UNSUPPORTED`."""
+    """The dtype points are stored in: `F16` or `F32`, any other refused with `UNSUPPORTED`."""
     var points: c_size_t
     """The frozen point count when every entry has one; zero admits any count."""
     var connectivity: c_size_t
@@ -147,7 +147,7 @@ struct ShapesOptions(ImplicitlyCopyable):
 
         Args:
             metric: The kind the graph is frozen under.
-            quantization: The scalar type points are stored in: `F16` or `F32`.
+            quantization: The dtype points are stored in: `F16` or `F32`.
             points: The frozen point count when every entry has one; zero admits any count.
             connectivity: The connections-per-node bound; zero derives.
             values_per_key: Upper bound on entries sharing one key; zero is unbounded.
@@ -166,7 +166,7 @@ struct ShapesMetadata(Defaultable, ImplicitlyCopyable):
     var metric: ShapesMetric
     """The kind the checkpoint compares shapes with."""
     var quantization: ScalarKind
-    """The scalar type its points are stored in."""
+    """The dtype its points are stored in."""
     var points: c_size_t
     """The frozen point count, or zero for any count."""
     var connectivity: c_size_t
@@ -641,7 +641,7 @@ struct ShapesGetArguments(ImplicitlyCopyable):
     var shapes: Pointer[TapeViewArguments, MutUntrackedOrigin]
     var written: Pointer[c_size_t, MutUntrackedOrigin]
     var arena: Address
-    var outputs_scalar: ScalarKind
+    var outputs_dtype: ScalarKind
 
 
 @fieldwise_init
@@ -816,7 +816,7 @@ struct _ShapesGetCall[dtype: DType, kind: ScalarKind, origin: ImmOrigin](Call):
 
     comptime Arguments = ShapesGetArguments
     comptime Outputs = ShapesGetOutputs
-    comptime Result = TapeEntries[Self.dtype, Self.origin, 3]
+    comptime Result = Tape[Self.dtype, Self.origin, 3]
     comptime symbol: StaticString = "usearch_shapes_get"
     var key: Key
     var arena: ArenaHandle
@@ -1227,11 +1227,11 @@ struct _ShapesCursorNextCall[origin: ImmOrigin](Call):
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
+            self.cursor,
+            head.outcome,
             head.index,
             head.executor,
-            head.outcome,
             head.completion,
-            self.cursor,
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
@@ -1329,8 +1329,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
         vram_origin: ImmOrigin, //
     ](
         library: Library,
-        options: ShapesOptions = ShapesOptions(),
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        options: ShapesOptions,
+        vram: VRAMOptions[vram_origin],
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -1509,7 +1509,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -1554,7 +1554,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -2003,7 +2003,7 @@ trait ShapesVerbs:
 
     def get[
         dtype: DType, kind: ScalarKind = ScalarKind.of[dtype]()
-    ](self, key: Key, mut arena: Arena) raises Error -> TapeEntries[dtype, ImmOrigin(origin_of(arena)), 3]:
+    ](self, key: Key, mut arena: Arena) raises Error -> Tape[dtype, ImmOrigin(origin_of(arena)), 3]:
         """Exports every shape stored under one key into a passed arena, in insertion order and in the
         pose it was inserted in. Calls `usearch_shapes_get`.
 
@@ -2428,12 +2428,12 @@ struct ShapesCursor[origin: ImmOrigin]:
         outcome[unsafe_offset=0] = Outcome()
         _cross(
             DenseCursorInitArguments(
+                created.unsafe_origin_cast[MutUntrackedOrigin](),
+                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 index[].address,
                 NULL_ADDRESS,
-                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_size_t(starts_count),
                 starts,
-                created.unsafe_origin_cast[MutUntrackedOrigin](),
             ),
             index[].library.symbols().shapes_cursor_init,
         )

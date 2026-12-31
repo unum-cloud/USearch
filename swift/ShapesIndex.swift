@@ -7,7 +7,7 @@
  *      Warping-Procrustes, and protein and RNA superposition.
  *
  *  Every batch crosses as one tape of points, so a shape is its coordinates, `x`, `y` and `z` of
- *  each point in turn, and a batch an array of them; the scalar is each call's own type parameter.
+ *  each point in turn, and a batch an array of them; the dtype is each call's own type parameter.
  *  The verbs, receivers, plans and reports are the dense index's.
  */
 
@@ -54,12 +54,12 @@ public struct ShapesMetric: Hashable, Sendable, CustomStringConvertible {
     init(raw: usearch_shapes_metric_t) { self.raw = raw }
 }
 
-/// The construction options of a shapes index, as `initRam` and `initVram` freeze them.
+/// The construction options of a shapes index, as `initRAM` and `initVRAM` freeze them.
 public struct ShapesOptions: Sendable {
     /// The distance kind.
     public var metric: ShapesMetric
-    /// The scalar points are stored in, `f16` or `f32`.
-    public var quantization: Scalar
+    /// The dtype points are stored in, `f16` or `f32`.
+    public var quantization: DType
     /// The point count every entry must have; zero admits any.
     public var points: Int
     /// The bound on connections per node in the graph; zero derives.
@@ -77,7 +77,7 @@ public struct ShapesOptions: Sendable {
     /// A Chamfer index over `f32` points of any count, with every optional field derived.
     public init(
         metric: ShapesMetric = .chamfer,
-        quantization: Scalar = .f32,
+        quantization: DType = .f32,
         points: Int = 0,
         connectivity: Int = 0,
         valuesPerKey: Int = 0,
@@ -103,8 +103,8 @@ public struct ShapesMetadata: Sendable {
 
     /// The distance kind the checkpoint scores with.
     public var metric: ShapesMetric { ShapesMetric(raw: raw.metric) }
-    /// The scalar its points are stored in.
-    public var quantization: Scalar { Scalar(raw: raw.quantization) }
+    /// The dtype its points are stored in.
+    public var quantization: DType { DType(raw: raw.quantization) }
     /// The point count every entry has, or zero for any.
     public var points: Int { raw.points }
     /// The connections-per-node bound the graph was built with.
@@ -240,17 +240,24 @@ public final class ShapesIndex: @unchecked Sendable {
     /// Waits out the calls running on the index, then releases its memory and files at once, so
     /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
     /// closing again does nothing, and `deinit` frees the small handle left.
-    public func close() { usearch_shapes_close(raw) }
+    /// Throws `.device`, the index closed all the same, when a GPU did not finish an earlier
+    /// change, health check or save of it.
+    public func close() throws(Error) {
+        let callState = CallState()
+        var arguments = usearch_shapes_close_t(index: raw, outcome: callState.outcome)
+        usearch_shapes_close(&arguments)
+        try callState.wait()
+    }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
-    public static func initRam(
+    public static func initRAM(
         _ options: ShapesOptions = ShapesOptions(),
         memoryDomains: [Int32] = []
-    ) throws(USearchError) -> ShapesIndex {
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
-        try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(memoryDomains) { (domains) throws(Error) in
             var arguments = usearch_shapes_init_ram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -269,14 +276,15 @@ public final class ShapesIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Initializes an empty, mutable index in device memory; an empty list takes device zero.
-    public static func initVram(
+    /// Initializes an empty, mutable index in device memory; an empty list of devices fails
+    /// `.invalidArgument`.
+    public static func initVRAM(
         _ options: ShapesOptions = ShapesOptions(),
-        devices: [Int32] = []
-    ) throws(USearchError) -> ShapesIndex {
+        devices: [Int32]
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
-        try callState.pass(devices) { (passedDevices) throws(USearchError) in
+        try callState.pass(devices) { (passedDevices) throws(Error) in
             var arguments = usearch_shapes_init_vram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -296,15 +304,15 @@ public final class ShapesIndex: @unchecked Sendable {
 
     /// Copies a checkpoint into a new, mutable index in host memory. A cancelled or failed load
     /// creates no index.
-    public static func loadRam(
+    public static func loadRAM(
         _ path: String,
-        config: DenseLoadRamConfig = DenseLoadRamConfig()
-    ) throws(USearchError) -> ShapesIndex {
+        config: DenseLoadRAMConfig = DenseLoadRAMConfig()
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_shapes_load_ram_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -326,15 +334,15 @@ public final class ShapesIndex: @unchecked Sendable {
     }
 
     /// Copies a checkpoint into a new, mutable index in device memory.
-    public static func loadVram(
+    public static func loadVRAM(
         _ path: String,
-        config: DenseLoadVramConfig = DenseLoadVramConfig()
-    ) throws(USearchError) -> ShapesIndex {
+        config: DenseLoadVRAMConfig
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(config.devices) { (devices) throws(Error) in
                 var arguments = usearch_shapes_load_vram_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -354,16 +362,16 @@ public final class ShapesIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRam` does a path.
-    public static func loadRamBuffer(
+    /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRAM` does a path.
+    public static func loadRAMBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadRamBufferConfig = DenseLoadRamBufferConfig()
-    ) throws(USearchError) -> ShapesIndex {
+        config: DenseLoadRAMBufferConfig = DenseLoadRAMBufferConfig()
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_shapes_load_ram_buffer_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -384,17 +392,17 @@ public final class ShapesIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Copies a checkpoint from a buffer into a new index in device memory, as `loadVram` does a
+    /// Copies a checkpoint from a buffer into a new index in device memory, as `loadVRAM` does a
     /// path.
-    public static func loadVramBuffer(
+    public static func loadVRAMBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadVramBufferConfig = DenseLoadVramBufferConfig()
-    ) throws(USearchError) -> ShapesIndex {
+        config: DenseLoadVRAMBufferConfig
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(config.devices) { (devices) throws(Error) in
                 var arguments = usearch_shapes_load_vram_buffer_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -415,13 +423,13 @@ public final class ShapesIndex: @unchecked Sendable {
     }
 
     /// Serves a checkpoint in place through a memory mapping, as a read-only index.
-    public static func viewRam(
+    public static func viewRAM(
         _ path: String,
         cpuClassCeiling: CPUClass? = nil
-    ) throws(USearchError) -> ShapesIndex {
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_shapes_view_ram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -435,13 +443,13 @@ public final class ShapesIndex: @unchecked Sendable {
 
     /// Serves a checkpoint in place from NVMe drives, read through the executor's submission rings,
     /// as a read-only index.
-    public static func viewNvme(
+    public static func viewNVME(
         _ path: String,
-        config: BasicViewNvmeConfig = BasicViewNvmeConfig()
-    ) throws(USearchError) -> ShapesIndex {
+        config: BasicViewNVMEConfig = BasicViewNVMEConfig()
+    ) throws(Error) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             withPaths(config.paths) { nvme in
                 var arguments = usearch_shapes_view_nvme_t(
                     index: index,
@@ -463,10 +471,10 @@ public final class ShapesIndex: @unchecked Sendable {
     public static func metadataRead(
         _ path: String,
         executor: Executor? = nil
-    ) throws(USearchError) -> ShapesMetadata {
+    ) throws(Error) -> ShapesMetadata {
         let callState = CallState()
         let metadata = callState.slots(ShapesMetadata())
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_shapes_metadata_read_t(
                 executor: executor?.raw,
                 outcome: callState.outcome,
@@ -484,7 +492,7 @@ public final class ShapesIndex: @unchecked Sendable {
     public static func metadataReadBuffer(
         _ buffer: RawSpan,
         executor: Executor? = nil
-    ) throws(USearchError) -> ShapesMetadata {
+    ) throws(Error) -> ShapesMetadata {
         let callState = CallState()
         let metadata = callState.slots(ShapesMetadata())
         buffer.withUnsafeBytes { bytes in
@@ -505,7 +513,7 @@ public final class ShapesIndex: @unchecked Sendable {
     private static func adopted(
         _ index: UnsafeMutablePointer<usearch_shapes_index_t?>,
         _ callState: CallState
-    ) throws(USearchError) -> ShapesIndex {
+    ) throws(Error) -> ShapesIndex {
         try callState.wait()
         return ShapesIndex(raw: try created(index))
     }
@@ -523,18 +531,18 @@ public final class ShapesIndex: @unchecked Sendable {
     private var here: ShapesIndexOn { ShapesIndexOn(index: self, executor: nil) }
 
     /// Reserves room for a total number of entries and points, the current ones included.
-    public func reserve(entries: Int, points: Int = 0) throws(USearchError) {
+    public func reserve(entries: Int, points: Int = 0) throws(Error) {
         try here.reserve(entries: entries, points: points)
     }
 
     /// Erases all entries, keeping the reserved capacity and the frozen metric.
-    public func clear() throws(USearchError) { try here.clear() }
+    public func clear() throws(Error) { try here.clear() }
 
     /// Reports the frozen metadata and the current counters in one call.
-    public func describe() throws(USearchError) -> ShapesIndexDescription { try here.describe() }
+    public func describe() throws(Error) -> ShapesIndexDescription { try here.describe() }
 
     /// The entries stored under a key, with the extent of their points.
-    public func count(key: Key) throws(USearchError) -> ShapesKeyStats { try here.count(key: key) }
+    public func count(key: Key) throws(Error) -> ShapesKeyStats { try here.count(key: key) }
 
     /// Retrieves every shape stored under a key into `arena`, converted to `Value` and in its
     /// inserted pose, in insertion order; an absent key yields none.
@@ -542,7 +550,7 @@ public final class ShapesIndex: @unchecked Sendable {
         key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> TapeEntries<Value> {
+    ) throws(Error) -> Tape<Value> {
         try here.get(key: key, as: value, arena: arena)
     }
 
@@ -552,18 +560,18 @@ public final class ShapesIndex: @unchecked Sendable {
         keys: [Key],
         shapes: [[Value]],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
+    ) throws(Error) {
         try here.insert(keys: keys, shapes: shapes, config: config)
     }
 
     /// Re-selects the neighbors of every stored entry against the finished graph, healing islands.
     @discardableResult
-    public func refine(config: ShapesRefineConfig = ShapesRefineConfig()) throws(USearchError) -> DenseRefineReport {
+    public func refine(config: ShapesRefineConfig = ShapesRefineConfig()) throws(Error) -> DenseRefineReport {
         try here.refine(config: config)
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability { try here.health() }
+    public func health() throws(Error) -> DenseReachability { try here.health() }
 
     /// Resolves query shapes into up to `wanted` matches apiece, written in `arena`.
     public func search<Value: ScalarValue>(
@@ -571,7 +579,7 @@ public final class ShapesIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
+    ) throws(Error) -> Matches {
         try here.search(queries, wanted: wanted, arena: arena, config: config)
     }
 
@@ -583,7 +591,7 @@ public final class ShapesIndex: @unchecked Sendable {
         sources: [ShapesIndex],
         targets: [ShapesIndex],
         config: ShapesReshardConfig = ShapesReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(Error) -> DenseRefineReport {
         try here.reshard(sources: sources, targets: targets, config: config)
     }
 
@@ -592,13 +600,13 @@ public final class ShapesIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
+    ) throws(Error) -> DenseDraws {
         try here.sample(wanted: wanted, arena: arena, config: config)
     }
 
     /// Writes the index under a path: one monolith for a lone shard, or a manifest beside the
     /// parts.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
         try here.save(path: path, config: config)
     }
 
@@ -606,13 +614,13 @@ public final class ShapesIndex: @unchecked Sendable {
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
+    ) throws(Error) -> Monolith {
         try here.saveBuffer(arena: arena, config: config)
     }
 
     /// Opens a snapshot walk over the current contents; with `starts`, from those keys
     /// breadth-first.
-    public func cursor(starts: [Key] = []) throws(USearchError) -> ShapesCursor {
+    public func cursor(starts: [Key] = []) throws(Error) -> ShapesCursor {
         try ShapesCall(index: self, executor: nil, callState: CallState()).cursor(starts: starts)
     }
 }
@@ -628,27 +636,27 @@ public struct ShapesIndexOn: Sendable {
 
     /// Runs one verb, blocking until it is final.
     private func run<Value>(
-        _ verb: (ShapesCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Value {
+        _ verb: (ShapesCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Value {
         try verb(ShapesCall(index: index, executor: executor, callState: CallState())).wait()
     }
 
     /// Reserves room for a total number of entries and points.
-    public func reserve(entries: Int, points: Int = 0) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.reserve(entries, points) }
+    public func reserve(entries: Int, points: Int = 0) throws(Error) {
+        try run { (call) throws(Error) in try call.reserve(entries, points) }
     }
 
     /// Erases all entries.
-    public func clear() throws(USearchError) { try run { (call) throws(USearchError) in try call.clear() } }
+    public func clear() throws(Error) { try run { (call) throws(Error) in try call.clear() } }
 
     /// Reports the frozen metadata and the current counters.
-    public func describe() throws(USearchError) -> ShapesIndexDescription {
-        try run { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> ShapesIndexDescription {
+        try run { (call) throws(Error) in try call.describe() }
     }
 
     /// The entries stored under a key, with the extent of their points.
-    public func count(key: Key) throws(USearchError) -> ShapesKeyStats {
-        try run { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> ShapesKeyStats {
+        try run { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every shape stored under a key into `arena`, converted to `Value`.
@@ -656,8 +664,8 @@ public struct ShapesIndexOn: Sendable {
         key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> TapeEntries<Value> {
-        try run { (call) throws(USearchError) in try call.get(key, as: value, arena: arena) }
+    ) throws(Error) -> Tape<Value> {
+        try run { (call) throws(Error) in try call.get(key, as: value, arena: arena) }
     }
 
     /// Inserts shapes under their keys, all or nothing.
@@ -665,19 +673,19 @@ public struct ShapesIndexOn: Sendable {
         keys: [Key],
         shapes: [[Value]],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.insert(keys, shapes, config: config) }
+    ) throws(Error) {
+        try run { (call) throws(Error) in try call.insert(keys, shapes, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry, healing islands.
     @discardableResult
-    public func refine(config: ShapesRefineConfig = ShapesRefineConfig()) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.refine(config: config) }
+    public func refine(config: ShapesRefineConfig = ShapesRefineConfig()) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability {
-        try run { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> DenseReachability {
+        try run { (call) throws(Error) in try call.health() }
     }
 
     /// Resolves query shapes into up to `wanted` matches apiece.
@@ -686,8 +694,8 @@ public struct ShapesIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
-        try run { (call) throws(USearchError) in try call.search(queries, wanted: wanted, arena: arena, config: config)
+    ) throws(Error) -> Matches {
+        try run { (call) throws(Error) in try call.search(queries, wanted: wanted, arena: arena, config: config)
         }
     }
 
@@ -698,20 +706,20 @@ public struct ShapesIndexOn: Sendable {
         sources: [ShapesIndex],
         targets: [ShapesIndex],
         config: ShapesReshardConfig = ShapesReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.reshard(sources: sources, targets: targets, config: config) }
+    ) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.reshard(sources: sources, targets: targets, config: config) }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
     @discardableResult
-    public func finish(_ plan: ShapesRefinePlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: ShapesRefinePlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
     @discardableResult
-    public func finish(_ plan: ShapesReshardPlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: ShapesReshardPlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys into `arena`.
@@ -719,21 +727,21 @@ public struct ShapesIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
-        try run { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> DenseDraws {
+        try run { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
+        try run { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena`.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
-        try run { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Monolith {
+        try run { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 
 }
@@ -748,8 +756,8 @@ public struct ShapesIndexDeferredOn: Sendable {
 
     /// Submits one verb, whose call state its `Deferred` keeps until final.
     private func submit<Value>(
-        _ verb: (ShapesCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Deferred<Value> {
+        _ verb: (ShapesCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Deferred<Value> {
         Deferred(
             try verb(
                 ShapesCall(index: index, executor: executor, callState: CallState(usearch_completion_deferred_k))
@@ -758,23 +766,23 @@ public struct ShapesIndexDeferredOn: Sendable {
     }
 
     /// Reserves room for a total number of entries and points.
-    public func reserve(entries: Int, points: Int = 0) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.reserve(entries, points) }
+    public func reserve(entries: Int, points: Int = 0) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.reserve(entries, points) }
     }
 
     /// Erases all entries.
-    public func clear() throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.clear() }
+    public func clear() throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.clear() }
     }
 
     /// Reports the frozen metadata and the current counters.
-    public func describe() throws(USearchError) -> Deferred<ShapesIndexDescription> {
-        try submit { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> Deferred<ShapesIndexDescription> {
+        try submit { (call) throws(Error) in try call.describe() }
     }
 
     /// The entries stored under a key, with the extent of their points.
-    public func count(key: Key) throws(USearchError) -> Deferred<ShapesKeyStats> {
-        try submit { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> Deferred<ShapesKeyStats> {
+        try submit { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every shape stored under a key into `arena`, converted to `Value`.
@@ -782,8 +790,8 @@ public struct ShapesIndexDeferredOn: Sendable {
         key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> Deferred<TapeEntries<Value>> {
-        try submit { (call) throws(USearchError) in try call.get(key, as: value, arena: arena) }
+    ) throws(Error) -> Deferred<Tape<Value>> {
+        try submit { (call) throws(Error) in try call.get(key, as: value, arena: arena) }
     }
 
     /// Inserts shapes under their keys, all or nothing.
@@ -791,20 +799,20 @@ public struct ShapesIndexDeferredOn: Sendable {
         keys: [Key],
         shapes: [[Value]],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.insert(keys, shapes, config: config) }
+    ) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.insert(keys, shapes, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry, healing islands.
     public func refine(
         config: ShapesRefineConfig = ShapesRefineConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.refine(config: config) }
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> Deferred<DenseReachability> {
-        try submit { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> Deferred<DenseReachability> {
+        try submit { (call) throws(Error) in try call.health() }
     }
 
     /// Resolves query shapes into up to `wanted` matches apiece.
@@ -813,8 +821,8 @@ public struct ShapesIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Deferred<Matches> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<Matches> {
+        try submit { (call) throws(Error) in
             try call.search(queries, wanted: wanted, arena: arena, config: config)
         }
     }
@@ -825,20 +833,20 @@ public struct ShapesIndexDeferredOn: Sendable {
         sources: [ShapesIndex],
         targets: [ShapesIndex],
         config: ShapesReshardConfig = ShapesReshardConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in
             try call.reshard(sources: sources, targets: targets, config: config)
         }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
-    public func finish(_ plan: ShapesRefinePlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: ShapesRefinePlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
-    public func finish(_ plan: ShapesReshardPlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: ShapesReshardPlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys into `arena`.
@@ -846,21 +854,21 @@ public struct ShapesIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> Deferred<DenseDraws> {
-        try submit { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> Deferred<DenseDraws> {
+        try submit { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena`.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Deferred<Monolith> {
-        try submit { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Deferred<Monolith> {
+        try submit { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 }
 
@@ -879,7 +887,7 @@ struct ShapesCall {
     /// Whether the call blocks or returns once submitted.
     private var completion: usearch_completion_t { callState.completion }
 
-    func reserve(_ entries: Int, _ points: Int) throws(USearchError) -> Submission<Void> {
+    func reserve(_ entries: Int, _ points: Int) throws(Error) -> Submission<Void> {
         var arguments = usearch_shapes_reserve_t(
             index: index.raw,
             executor: executor?.raw,
@@ -892,7 +900,7 @@ struct ShapesCall {
         return try callState.submitted()
     }
 
-    func clear() throws(USearchError) -> Submission<Void> {
+    func clear() throws(Error) -> Submission<Void> {
         var arguments = usearch_shapes_clear_t(
             index: index.raw,
             executor: executor?.raw,
@@ -903,7 +911,7 @@ struct ShapesCall {
         return try callState.submitted()
     }
 
-    func describe() throws(USearchError) -> Submission<ShapesIndexDescription> {
+    func describe() throws(Error) -> Submission<ShapesIndexDescription> {
         let description = callState.slots(ShapesIndexDescription())
         var arguments = usearch_shapes_describe_t(
             index: index.raw,
@@ -916,7 +924,7 @@ struct ShapesCall {
         return try callState.submitted(description)
     }
 
-    func count(_ key: Key) throws(USearchError) -> Submission<ShapesKeyStats> {
+    func count(_ key: Key) throws(Error) -> Submission<ShapesKeyStats> {
         let stats = callState.slots(ShapesKeyStats())
         var arguments = usearch_shapes_count_t(
             index: index.raw,
@@ -934,9 +942,9 @@ struct ShapesCall {
         _ key: Key,
         as value: Value.Type,
         arena: Arena
-    ) throws(USearchError) -> Submission<TapeEntries<Value>> {
+    ) throws(Error) -> Submission<Tape<Value>> {
         try arena.serves(executor)
-        let entries = callState.slots(TapeEntries<Value>(arena: ArenaWrite(arena), endIndex: 0, valuesPerElement: 3))
+        let entries = callState.slots(Tape<Value>(arena: ArenaWrite(arena), endIndex: 0, valuesPerElement: 3))
         var arguments = usearch_shapes_get_t(
             index: index.raw,
             executor: executor?.raw,
@@ -946,7 +954,7 @@ struct ShapesCall {
             shapes: entries.pointer(to: \.tape)!,
             written: entries.pointer(to: \.endIndex)!,
             arena: arena.raw,
-            outputs_scalar: Value.scalarKind.raw
+            outputs_dtype: Value.dtype.raw
         )
         usearch_shapes_get(&arguments)
         return try callState.submitted(entries)
@@ -956,15 +964,15 @@ struct ShapesCall {
         _ keys: [Key],
         _ shapes: [[Value]],
         config: DenseInsertConfig
-    ) throws(USearchError) -> Submission<Void> {
+    ) throws(Error) -> Submission<Void> {
         // The key run holds no count of its own, so only this side can see it disagree.
         guard keys.count == shapes.count else {
-            throw USearchError(status: .shapeMismatch, message: "the key count does not match the shape count")
+            throw Error(status: .shapeMismatch, message: "the key count does not match the shape count")
         }
         callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(keys) { (keys) throws(USearchError) in
-            try callState.pass(tape: shapes, valuesPerElement: 3) { (tape) throws(USearchError) in
+        try callState.pass(keys) { (keys) throws(Error) in
+            try callState.pass(tape: shapes, valuesPerElement: 3) { (tape) throws(Error) in
                 var arguments = usearch_shapes_insert_t(
                     index: index.raw,
                     executor: executor?.raw,
@@ -983,7 +991,7 @@ struct ShapesCall {
         return try callState.submitted()
     }
 
-    func refine(config: ShapesRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
+    func refine(config: ShapesRefineConfig) throws(Error) -> Submission<DenseRefineReport> {
         callState.stats = config.stats
         callState.plan = config.plan
         try CallState.requireFinal(config.plan?.opener)
@@ -1009,7 +1017,7 @@ struct ShapesCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: ShapesRefinePlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: ShapesRefinePlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1025,7 +1033,7 @@ struct ShapesCall {
         return try callState.submitted(report)
     }
 
-    func health() throws(USearchError) -> Submission<DenseReachability> {
+    func health() throws(Error) -> Submission<DenseReachability> {
         let reachability = callState.slots(DenseReachability())
         var arguments = usearch_shapes_health_t(
             index: index.raw,
@@ -1043,11 +1051,11 @@ struct ShapesCall {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig
-    ) throws(USearchError) -> Submission<Matches> {
+    ) throws(Error) -> Submission<Matches> {
         callState.stats = config.stats
         try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.count))
-        try callState.pass(tape: queries, valuesPerElement: 3) { (tape) throws(USearchError) in
+        try callState.pass(tape: queries, valuesPerElement: 3) { (tape) throws(Error) in
             var arguments = usearch_shapes_search_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1074,7 +1082,7 @@ struct ShapesCall {
         sources: [ShapesIndex],
         targets: [ShapesIndex],
         config: ShapesReshardConfig
-    ) throws(USearchError) -> Submission<DenseRefineReport> {
+    ) throws(Error) -> Submission<DenseRefineReport> {
         callState.sources = sources
         callState.targets = targets
         callState.stats = config.stats
@@ -1107,7 +1115,7 @@ struct ShapesCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: ShapesReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: ShapesReshardPlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1122,19 +1130,19 @@ struct ShapesCall {
         return try callState.submitted(report)
     }
 
-    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(USearchError) -> Submission<DenseDraws> {
+    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(Error) -> Submission<DenseDraws> {
         // The call reads one count for both, so only this side can see the keys and places
         // disagree.
         guard config.shownCoordinates.count == 3 * config.shown.count else {
-            throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
+            throw Error(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
         callState.stats = config.stats
         try arena.serves(executor)
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(config.shown) { (shown) throws(USearchError) in
-            try callState.pass(config.focus) { (focus) throws(USearchError) in
-                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(USearchError) in
+        try callState.pass(config.shown) { (shown) throws(Error) in
+            try callState.pass(config.focus) { (focus) throws(Error) in
+                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(Error) in
                     var arguments = usearch_shapes_sample_t(
                         index: index.raw,
                         executor: executor?.raw,
@@ -1164,9 +1172,9 @@ struct ShapesCall {
         return try callState.submitted(draws)
     }
 
-    func save(_ path: String, config: DenseSaveConfig) throws(USearchError) -> Submission<Void> {
+    func save(_ path: String, config: DenseSaveConfig) throws(Error) -> Submission<Void> {
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_shapes_save_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1180,7 +1188,7 @@ struct ShapesCall {
         return try callState.submitted()
     }
 
-    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(USearchError) -> Submission<Monolith> {
+    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(Error) -> Submission<Monolith> {
         try arena.serves(executor)
         let monolith = callState.slots(Monolith(arena: ArenaWrite(arena)))
         var arguments = usearch_shapes_save_buffer_t(
@@ -1196,16 +1204,16 @@ struct ShapesCall {
         return try callState.submitted(monolith)
     }
 
-    func cursor(starts: [Key]) throws(USearchError) -> ShapesCursor {
+    func cursor(starts: [Key]) throws(Error) -> ShapesCursor {
         let cursor = callState.slots(usearch_shapes_cursor_t?.none)
-        try callState.pass(starts) { (run) throws(USearchError) in
+        try callState.pass(starts) { (run) throws(Error) in
             var arguments = usearch_shapes_cursor_init_t(
+                cursor: cursor,
+                outcome: callState.outcome,
                 index: index.raw,
                 executor: nil,
-                outcome: callState.outcome,
                 starts_count: starts.count,
-                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self),
-                cursor: cursor
+                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self)
             )
             usearch_shapes_cursor_init(&arguments)
         }
@@ -1231,12 +1239,12 @@ public final class ShapesCursor {
     deinit { usearch_shapes_cursor_free(raw) }
 
     /// Copies up to `wanted` next keys into `arena`; an empty batch means the walk is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try pull(wanted, false, arena, nil).keys
     }
 
     /// Copies up to `wanted` next keys into `arena`, each with the keys it links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try pull(wanted, true, arena, nil)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
@@ -1251,17 +1259,17 @@ public final class ShapesCursor {
         _ linked: Bool,
         _ arena: Arena,
         _ executor: Executor?
-    ) throws(USearchError) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
+    ) throws(Error) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
         let callState = CallState()
         try arena.serves(executor)
         let keys = callState.slots(DenseKeys(arena: ArenaWrite(arena), endIndex: 0))
         let links = callState.slots(usearch_keys_tape_view_t())
         var arguments = usearch_shapes_cursor_next_t(
+            cursor: raw,
+            outcome: callState.outcome,
             index: index.raw,
             executor: executor?.raw,
-            outcome: callState.outcome,
             completion: callState.completion,
-            cursor: raw,
             keys: keys.pointer(to: \.keys)!,
             links: linked ? links : nil,
             written: keys.pointer(to: \.endIndex)!,
@@ -1283,12 +1291,12 @@ public struct ShapesCursorOn {
 
     /// Copies up to `wanted` next keys into `arena` on the executor; an empty batch means the walk
     /// is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try cursor.pull(wanted, false, arena, executor).keys
     }
 
     /// Copies up to `wanted` next keys into `arena` on the executor, with the keys each links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try cursor.pull(wanted, true, arena, executor)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }

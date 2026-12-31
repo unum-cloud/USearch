@@ -32,18 +32,19 @@ import cloud.unum.usearch.DenseIndex.Sample;
 import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.CPUClass;
 import cloud.unum.usearch.Types.Call;
+import cloud.unum.usearch.Types.DType;
 import cloud.unum.usearch.Types.Deferred;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.GPUClass;
 import cloud.unum.usearch.Types.Handle;
 import cloud.unum.usearch.Types.Key;
+import cloud.unum.usearch.Types.LoadPath;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.PhaseProgress;
 import cloud.unum.usearch.Types.Progress;
-import cloud.unum.usearch.Types.Scalar;
 import cloud.unum.usearch.Types.Status;
-import cloud.unum.usearch.Types.USearchException;
+import cloud.unum.usearch.Types.StatusException;
 import cloud.unum.usearch.Types.Verb;
 
 /**
@@ -60,9 +61,9 @@ import cloud.unum.usearch.Types.Verb;
  * run on the executor's threads and must not throw; an exception escaping one terminates the process.
  *
  * <pre>{@code
- * try (Executor pool = Executor.forRam(new int[0], null, 0);
+ * try (Executor pool = Executor.forRAM(new int[0], null, 0);
  *         Arena arena = new Arena(pool, Residency.RAM);
- *         ShapesIndex index = ShapesIndex.initRam(new ShapesOptions(), new int[0])) {
+ *         ShapesIndex index = ShapesIndex.initRAM(new ShapesOptions(), new int[0])) {
  *     Tape shapes = Tape.ofPoints(new float[] {0, 0, 0, 1, 0, 0}, new float[] {0, 0, 0, 0, 2, 0, 0, 0, 2});
  *     index.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, shapes);
  *     Matches matches = index.on(pool).search(shapes, 1, arena);
@@ -126,7 +127,7 @@ public final class ShapesIndex implements AutoCloseable {
          * Reads a kind back from the spelling {@link #toString} gives it. Calls
          * {@code usearch_shapes_metric_from_name}.
          *
-         * @throws USearchException INVALID_ARGUMENT on a name the library does not spell.
+         * @throws StatusException INVALID_ARGUMENT on a name the library does not spell.
          */
         public static ShapesMetric fromName(String name) {
             return of(BasicCalls.fromName(METRIC_FROM_NAME, name));
@@ -140,7 +141,7 @@ public final class ShapesIndex implements AutoCloseable {
     public static final class ShapesOptions {
 
         private ShapesMetric metric = ShapesMetric.CHAMFER;
-        private Scalar quantization = Scalar.F32;
+        private DType quantization = DType.F32;
         private long points = 0;
         private long connectivity = 0;
         private long valuesPerKey = 0;
@@ -157,8 +158,8 @@ public final class ShapesIndex implements AutoCloseable {
             return this;
         }
 
-        /** The scalar type points are stored in: F16 or F32, any other refused as UNSUPPORTED. */
-        public ShapesOptions quantization(Scalar quantization) {
+        /** The dtype points are stored in: F16 or F32, any other refused as UNSUPPORTED. */
+        public ShapesOptions quantization(DType quantization) {
             this.quantization = quantization;
             return this;
         }
@@ -213,16 +214,16 @@ public final class ShapesIndex implements AutoCloseable {
      * The kind and point storage a checkpoint froze. Mirrors {@code usearch_shapes_metadata_t}.
      *
      * @param metric the comparison kind the checkpoint was built under.
-     * @param quantization the scalar type its points are stored in.
+     * @param quantization the dtype its points are stored in.
      * @param points the point count every entry has, or zero where they vary.
      * @param connectivity the connections per node the graph was built with.
      */
-    public record ShapesMetadata(ShapesMetric metric, Scalar quantization, long points, long connectivity) {
+    public record ShapesMetadata(ShapesMetric metric, DType quantization, long points, long connectivity) {
 
         static ShapesMetadata lift(MemorySegment struct, long at) {
             return new ShapesMetadata(
                     ShapesMetric.of((int) METADATA_METRIC.get(struct, at)),
-                    Scalar.of((int) METADATA_QUANTIZATION.get(struct, at)),
+                    DType.of((int) METADATA_QUANTIZATION.get(struct, at)),
                     (long) METADATA_POINTS.get(struct, at),
                     (long) METADATA_CONNECTIVITY.get(struct, at));
         }
@@ -236,9 +237,10 @@ public final class ShapesIndex implements AutoCloseable {
      * @param capacity the entries hosted without growing again.
      * @param totalPoints the points of every stored entry summed.
      * @param memoryUsage the bytes the handle holds, payload storage included.
-     * @param cpuClass the CPU class dispatch picked, as {@code usearch_cpu_class_name} spells it.
-     * @param gpuClass the GPU class dispatch picked; "unknown" for a host index.
+     * @param cpuClass the CPU class dispatch picked on this machine; null on VRAM.
+     * @param gpuClass the GPU class dispatch picked on the index's devices; null for a host index.
      * @param shardsCount the live shards.
+     * @param loadPath how the last load from a path read the parts onto the devices.
      */
     public record ShapesIndexDescription(
             ShapesMetadata metadata,
@@ -246,9 +248,10 @@ public final class ShapesIndex implements AutoCloseable {
             long capacity,
             long totalPoints,
             long memoryUsage,
-            String cpuClass,
-            String gpuClass,
-            long shardsCount) {
+            @Nullable CPUClass cpuClass,
+            @Nullable GPUClass gpuClass,
+            long shardsCount,
+            LoadPath loadPath) {
 
         static ShapesIndexDescription lift(MemorySegment description) {
             return new ShapesIndexDescription(
@@ -257,9 +260,10 @@ public final class ShapesIndex implements AutoCloseable {
                     (long) DESCRIPTION_CAPACITY.get(description, 0L),
                     (long) DESCRIPTION_TOTAL_POINTS.get(description, 0L),
                     (long) DESCRIPTION_MEMORY_USAGE.get(description, 0L),
-                    Library.text(CPU_CLASS_NAME, (int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
-                    Library.text(GPU_CLASS_NAME, (int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
-                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L));
+                    CPUClass.of((int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
+                    GPUClass.of((int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
+                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L),
+                    LoadPath.of((int) DESCRIPTION_LOAD_PATH.get(description, 0L)));
         }
     }
 
@@ -534,8 +538,8 @@ public final class ShapesIndex implements AutoCloseable {
         }
 
         /** Runs {@link ShapesIndex#get} on this receiver's executor. */
-        public Tape get(Key key, Scalar outputsScalar, Arena arena) {
-            return block(getting(key, outputsScalar, arena));
+        public Tape get(Key key, DType outputsDType, Arena arena) {
+            return block(getting(key, outputsDType, arena));
         }
 
         /** Runs {@link ShapesIndex#insert(Key[], Tape)} on this receiver's executor. */
@@ -644,8 +648,8 @@ public final class ShapesIndex implements AutoCloseable {
         }
 
         /** Submits {@link ShapesIndex#get}. Calls {@code usearch_shapes_get}. */
-        public Deferred<Tape> get(Key key, Scalar outputsScalar, Arena arena) {
-            return submit(getting(key, outputsScalar, arena));
+        public Deferred<Tape> get(Key key, DType outputsDType, Arena arena) {
+            return submit(getting(key, outputsDType, arena));
         }
 
         /** Submits {@link ShapesIndex#insert(Key[], Tape, DenseInsertConfig)}. Calls {@code usearch_shapes_insert}. */
@@ -726,7 +730,7 @@ public final class ShapesIndex implements AutoCloseable {
      *
      * @param entries the desired total number of entries, including the current size.
      * @param points the desired total points.
-     * @throws USearchException READ_ONLY on a view.
+     * @throws StatusException READ_ONLY on a view.
      */
     public void reserve(long entries, long points) {
         block(reserving(entries, points));
@@ -757,19 +761,19 @@ public final class ShapesIndex implements AutoCloseable {
 
     /**
      * Retrieves every shape stored under a key into {@code arena}, in insertion order and in its
-     * inserted pose, converted to {@code outputsScalar}. Calls {@code usearch_shapes_get}.
+     * inserted pose, converted to {@code outputsDType}. Calls {@code usearch_shapes_get}.
      *
      * @return the tape read in place, of no entries when the key holds nothing.
-     * @throws USearchException CONTENDED when the arena serves another call.
+     * @throws StatusException CONTENDED when the arena serves another call.
      */
-    public Tape get(Key key, Scalar outputsScalar, Arena arena) {
-        return block(getting(key, outputsScalar, arena));
+    public Tape get(Key key, DType outputsDType, Arena arena) {
+        return block(getting(key, outputsDType, arena));
     }
 
     /**
      * Inserts shapes under their keys, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #insert(Key[], Tape, DenseInsertConfig)} names.
+     * @throws StatusException the statuses {@link #insert(Key[], Tape, DenseInsertConfig)} names.
      */
     public void insert(Key[] keys, Tape shapes) {
         block(inserting(keys, shapes, new DenseInsertConfig()));
@@ -779,7 +783,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Inserts a tape of shapes under their keys, point counts free to differ - all-or-nothing per call. Calls
      * {@code usearch_shapes_insert}.
      *
-     * @throws USearchException SHAPE_MISMATCH when the key count and the tape's entries disagree,
+     * @throws StatusException SHAPE_MISMATCH when the key count and the tape's entries disagree,
      *     or an entry's point count differs from a frozen one, READ_ONLY on a view, and OVERFLOW when a key already holds {@code valuesPerKey} entries.
      */
     public void insert(Key[] keys, Tape shapes, DenseInsertConfig config) {
@@ -789,7 +793,7 @@ public final class ShapesIndex implements AutoCloseable {
     /**
      * Runs one round over every stored entry, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #refine(ShapesRefineConfig)} names.
+     * @throws StatusException the statuses {@link #refine(ShapesRefineConfig)} names.
      */
     public RefineReport refine() {
         return block(BasicCalls.refining(FAMILY, new ShapesRefineConfig().rounds(), this));
@@ -799,7 +803,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Re-selects the neighbors of every stored entry against the finished graph, as
      * {@link DenseIndex#refine(DenseIndex.DenseRefineConfig)} does. Calls {@code usearch_shapes_refine}.
      *
-     * @throws USearchException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
+     * @throws StatusException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
      */
     public RefineReport refine(ShapesRefineConfig config) {
         return block(BasicCalls.refining(FAMILY, config.rounds(), this));
@@ -809,7 +813,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Closes the round a cancel left in hand and reopens the index; a refused call leaves the plan
      * live for another try. Calls {@code usearch_shapes_refine_plan_finish}.
      *
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one.
      */
     public RefineReport refinePlanFinish(ShapesRefinePlan plan) {
@@ -825,7 +829,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Resolves a tape of queries into up to {@code wanted} nearest matches apiece, with every other
      * knob derived.
      *
-     * @throws USearchException the statuses {@link #search(Tape, DenseSearchConfig, Arena)} names.
+     * @throws StatusException the statuses {@link #search(Tape, DenseSearchConfig, Arena)} names.
      */
     public Matches search(Tape queries, long wanted, Arena arena) {
         return block(searching(queries, new DenseSearchConfig(wanted), arena));
@@ -835,7 +839,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Performs k-Nearest Neighbors Search for a tape of queries, by a walk or an exact scan. Calls
      * {@code usearch_shapes_search}.
      *
-     * @throws USearchException CONTENDED when the arena serves another call.
+     * @throws StatusException CONTENDED when the arena serves another call.
      */
     public Matches search(Tape queries, DenseSearchConfig config, Arena arena) {
         return block(searching(queries, config, arena));
@@ -845,7 +849,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Moves the entries of {@code sources} into {@code targets}, then runs a round on every target that
      * took entries, as {@link DenseIndex#reshard} does. Calls {@code usearch_shapes_reshard}.
      *
-     * @throws USearchException INVALID_ARGUMENT on no sources or targets or an index named twice,
+     * @throws StatusException INVALID_ARGUMENT on no sources or targets or an index named twice,
      *     CONFIG_MISMATCH on another kind or a target neither a source nor empty, and UNSUPPORTED on
      *     one index as its own only source and target.
      */
@@ -857,7 +861,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Closes the rounds a cancel stopped and reopens every index the plan names; a refused call leaves
      * the plan live for another try. Calls {@code usearch_shapes_reshard_plan_finish}.
      *
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one.
      */
     public RefineReport reshardPlanFinish(ShapesReshardPlan plan) {
@@ -876,7 +880,7 @@ public final class ShapesIndex implements AutoCloseable {
      * Writes the index under a path: one monolith for a lone shard, or a manifest beside one part per
      * shard. Calls {@code usearch_shapes_save}.
      *
-     * @throws USearchException IO when the destination cannot be written.
+     * @throws StatusException IO when the destination cannot be written.
      */
     public void save(String path) {
         block(DenseCalls.saving(FAMILY.save(), path, null));
@@ -899,10 +903,10 @@ public final class ShapesIndex implements AutoCloseable {
      * Creates an empty, mutable index in host memory. Calls {@code usearch_shapes_init_ram}.
      *
      * @param memoryDomains NUMA node ids to place shards on; an empty list derives every node.
-     * @throws USearchException UNKNOWN_KIND on an unknown kind, and UNSUPPORTED on points stored
+     * @throws StatusException UNKNOWN_KIND on an unknown kind, and UNSUPPORTED on points stored
      *     other than F16 or F32.
      */
-    public static ShapesIndex initRam(ShapesOptions options, int[] memoryDomains) {
+    public static ShapesIndex initRAM(ShapesOptions options, int[] memoryDomains) {
         return create(INIT_RAM, null, call -> {
             options.fill(call);
             call.ram(call.arguments, INIT_RAM.at("ram"), memoryDomains);
@@ -916,9 +920,10 @@ public final class ShapesIndex implements AutoCloseable {
     /**
      * Creates an empty, mutable index in device memory. Calls {@code usearch_shapes_init_vram}.
      *
-     * @throws USearchException DEVICE when no device answers or the build has no GPU kernels.
+     * @throws StatusException INVALID_ARGUMENT for an empty list of devices, and DEVICE when no device
+     *     answers or the build has no GPU kernels.
      */
-    public static ShapesIndex initVram(ShapesOptions options, int[] devices) {
+    public static ShapesIndex initVRAM(ShapesOptions options, int[] devices) {
         return create(INIT_VRAM, null, call -> {
             options.fill(call);
             call.vram(call.arguments, INIT_VRAM.at("vram"), devices);
@@ -934,9 +939,9 @@ public final class ShapesIndex implements AutoCloseable {
      *
      * @param shardCapacity the entries one shard may hold before another opens; zero holds 2^32 - 2.
      * @param connectivity the neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
-     * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
+     * @throws StatusException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
      */
-    public static ShapesIndex loadRam(
+    public static ShapesIndex loadRAM(
             String path,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -952,7 +957,7 @@ public final class ShapesIndex implements AutoCloseable {
     }
 
     /** Copies a monolith from a buffer into a new index in host memory. Calls {@code usearch_shapes_load_ram_buffer}. */
-    public static ShapesIndex loadRamBuffer(
+    public static ShapesIndex loadRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -968,7 +973,7 @@ public final class ShapesIndex implements AutoCloseable {
     }
 
     /** Copies a checkpoint into a new index in device memory. Calls {@code usearch_shapes_load_vram}. */
-    public static ShapesIndex loadVram(
+    public static ShapesIndex loadVRAM(
             String path,
             @Nullable Executor executor,
             int[] devices,
@@ -984,7 +989,7 @@ public final class ShapesIndex implements AutoCloseable {
     }
 
     /** Copies a monolith from a buffer into a new index in device memory. Calls {@code usearch_shapes_load_vram_buffer}. */
-    public static ShapesIndex loadVramBuffer(
+    public static ShapesIndex loadVRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] devices,
@@ -1003,9 +1008,9 @@ public final class ShapesIndex implements AutoCloseable {
      * Serves a checkpoint in place through a memory mapping, as a read-only index. Calls
      * {@code usearch_shapes_view_ram}.
      *
-     * @throws USearchException UNSUPPORTED where the engine maps no shapes checkpoint.
+     * @throws StatusException UNSUPPORTED where the engine maps no shapes checkpoint.
      */
-    public static ShapesIndex viewRam(String path) {
+    public static ShapesIndex viewRAM(String path) {
         return create(VIEW_RAM, null, call -> call.path(VIEW_RAM.at("path"), path));
     }
 
@@ -1018,7 +1023,7 @@ public final class ShapesIndex implements AutoCloseable {
      * @param keyTableLimit bytes of a key table held on the executor's memory domain, which counts,
      *     reads, samples and a cursor's start keys need; zero holds none.
      */
-    public static ShapesIndex viewNvme(
+    public static ShapesIndex viewNVME(
             String path,
             @Nullable Executor executor,
             String[] paths,
@@ -1057,13 +1062,15 @@ public final class ShapesIndex implements AutoCloseable {
     /**
      * Waits out the calls running on the index, then releases its memory and files at once, so
      * every later call on it and on its cursors, plans and streams fails with
-     * {@code UNINITIALIZED}. It never throws and closing again does nothing; the cleaner frees the
-     * small handle left once the index and every cursor made from it are unreachable. Calls
-     * {@code usearch_shapes_close}.
+     * {@code UNINITIALIZED}. Closing again does nothing; the cleaner frees the small handle left once
+     * the index and every cursor made from it are unreachable. Calls {@code usearch_shapes_close}.
+     *
+     * @throws StatusException DEVICE, the index closed all the same, when a GPU did not finish an
+     *     earlier change, health check or save of it.
      */
     @Override
     public void close() {
-        Library.release(FAMILY.close(), handle.address());
+        Library.settle(FAMILY.close(), handle.address());
         Reference.reachabilityFence(this);
     }
 
@@ -1089,13 +1096,13 @@ public final class ShapesIndex implements AutoCloseable {
         return BasicCalls.counting(FAMILY, key, KEY_STATS, ShapesKeyStats::lift);
     }
 
-    private static Request<Tape> getting(Key key, Scalar outputsScalar, Arena arena) {
+    private static Request<Tape> getting(Key key, DType outputsDType, Arena arena) {
         return new Request<>(GET, call -> {
             call.key(GET.at("key"), key);
             MemorySegment shapes = call.output(GET_SHAPES, BasicCalls.TAPE_VIEW);
             MemorySegment written = call.output(GET_WRITTEN, Library.SIZE);
             call.arena(GET_ARENA, arena);
-            call.enumeration(GET_OUTPUTS_SCALAR, outputsScalar.code());
+            call.enumeration(GET_OUTPUTS_DTYPE, outputsDType.code());
             return () -> Tape.lift(call, shapes, written.get(Library.SIZE, 0), 3);
         });
     }
@@ -1103,7 +1110,7 @@ public final class ShapesIndex implements AutoCloseable {
     private static Request<Void> inserting(Key[] keys, Tape shapes, DenseInsertConfig config) {
         // The call has one count, so only this side sees the keys and the tape disagree.
         if (keys.length != shapes.count()) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the key count does not match the tape's entries");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the key count does not match the tape's entries");
         }
         return new Request<>(INSERT, call -> {
             call.size(INSERT_COUNT, keys.length);
@@ -1210,6 +1217,7 @@ public final class ShapesIndex implements AutoCloseable {
     private static final VarHandle DESCRIPTION_CPU_CLASS = Library.field(DESCRIPTION, "cpu_class");
     private static final VarHandle DESCRIPTION_GPU_CLASS = Library.field(DESCRIPTION, "gpu_class");
     private static final VarHandle DESCRIPTION_SHARDS_COUNT = Library.field(DESCRIPTION, "shards_count");
+    private static final VarHandle DESCRIPTION_LOAD_PATH = Library.field(DESCRIPTION, "load_path");
 
     /** {@code usearch_shapes_key_stats_t}. */
     private static final StructLayout KEY_STATS = MemoryLayout.structLayout(
@@ -1358,16 +1366,14 @@ public final class ShapesIndex implements AutoCloseable {
                     Library.POINTER.withName("shapes"),
                     Library.POINTER.withName("written"),
                     Library.POINTER.withName("arena"),
-                    Library.ENUM.withName("outputs_scalar"),
+                    Library.ENUM.withName("outputs_dtype"),
                     Library.padding()));
 
     private static final VarHandle GET_SHAPES = GET.field("shapes");
-    private static final VarHandle GET_OUTPUTS_SCALAR = GET.field("outputs_scalar");
+    private static final VarHandle GET_OUTPUTS_DTYPE = GET.field("outputs_dtype");
     private static final VarHandle GET_WRITTEN = GET.field("written");
     private static final VarHandle GET_ARENA = GET.field("arena");
 
     private static final MethodHandle METRIC_NAME = Library.namer("usearch_shapes_metric_name");
     private static final MethodHandle METRIC_FROM_NAME = BasicCalls.nameReader("usearch_shapes_metric_from_name");
-    private static final MethodHandle CPU_CLASS_NAME = Library.namer("usearch_cpu_class_name");
-    private static final MethodHandle GPU_CLASS_NAME = Library.namer("usearch_gpu_class_name");
 }

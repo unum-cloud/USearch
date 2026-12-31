@@ -11,11 +11,11 @@
  *
  *  Every vendor's device header provides the same surface: a vendor-prefixed listing into a
  *  caller's buffer, an executor with a static @c spawn over its driver and vendor ordinals whose
- *  streams satisfy @c a_gpu_stream, and a device arena, made from the executor's first stream,
- *  with @c allocate, @c contains, @c clear, @c upload and @c wait, beside a page-locked one for
+ *  streams satisfy @c a_gpu_stream, and a device arena on the device of the executor's first
+ *  stream, with @c allocate, @c contains, @c clear and @c release, beside a page-locked one for
  *  outputs in RAM where the vendor keeps device memory apart. The driver tables, the stream
  *  owners, the executors, the concepts and the spawn below sit in the Shared VRAM regions, which
- *  UForm and UStore carry word for word.
+ *  every sibling engine also has, and @c selftest @c --siblings lists where they differ.
  */
 #pragma once
 
@@ -28,7 +28,7 @@
 #include <concepts>    // `std::same_as`, `std::convertible_to` - the stream and executor concepts
 #include <span>        // `std::span` - the listing written
 #include <type_traits> // `std::is_enum_v`, `std::is_same_v` - a kernel symbol's arguments
-#include <utility>     // `std::to_underlying`, `std::exchange` - a kernel symbol's enum arguments, moved arenas
+#include <utility>     // `std::to_underlying` - a kernel symbol's enum arguments
 #include <variant>     // `std::variant`, `std::monostate` - one alternative per vendor
 
 #include <numkong/types.h> // `nk_dtype_t` - a kernel symbol's dtype argument
@@ -144,8 +144,7 @@ using gpu_executor_t = std::variant<std::monostate, cuda_executor_t, hip_executo
  *      @p memory_arguments.
  *
  *  One stream per distinct device over their vendor ordinals, which every shard there shares: the
- *  executor opens it, or adopts the entry of @p streams beside the device, a refused spawn leaving
- *  every one of them the caller's.
+ *  executor opens it, or adopts the device's entry of @p streams, which stays the caller's.
  *
  *  @par Statuses:
  *  - @c invalid_argument_k No device is named, one repeats beside @p streams, or a stream is null
@@ -168,7 +167,7 @@ expected<gpu_executor_t> spawn_gpu_executor(gpu_drivers_t& drivers, std::span<gp
         int const ordinal = static_cast<int>(device.vendor_ordinal);
         std::size_t earlier = 0;
         while (earlier != ordinals_count && ordinals[earlier] != ordinal) ++earlier;
-        // Two adopted streams on one device would leave one of them unowned.
+        // One stream per device drives every shard there, so a second would go unused.
         if (earlier != ordinals_count && !streams.empty())
             return {{}, {status_code_t::invalid_argument_k, "Each adopted stream needs its own device"}};
         if (earlier == ordinals_count) ordinals[ordinals_count++] = ordinal;
@@ -189,6 +188,35 @@ expected<gpu_executor_t> spawn_gpu_executor(gpu_drivers_t& drivers, std::span<gp
 }
 
 #pragma endregion Shared VRAM
+
+/** Allocates off the host arena a call fanning out over @p executor carves its per-shard lists
+ *  from, or refuses every request on an executor without streams. */
+template <typename value_type_, a_gpu_executor executor_type_>
+arena_allocator<value_type_, forkunion_allocator_t> host_allocator_of(executor_type_& executor) noexcept {
+    if (!executor.size()) return {};
+    return arena_allocator<value_type_, forkunion_allocator_t> {executor.stream(0).memory.host_arena};
+}
+
+/**
+ *  @brief Frees every stream's contexts and run, once that stream drained, and the host arena, so
+ *      memory a large call grew returns until the next call grows it again.
+ *
+ *  @par Statuses:
+ *  - @c contended_k Another call holds the @p executor.
+ *  - @c device_k A device failed its work, whose stream keeps its memory.
+ */
+template <a_gpu_executor executor_type_>
+status_t release_scratch(executor_type_& executor) noexcept {
+    auto [claim, claim_status] = executor.claim();
+    if (failed(claim_status)) return claim_status;
+    for (std::size_t index = 0; index != executor.size(); ++index) {
+        typename executor_type_::stream_t& stream = executor.stream(index);
+        if (status_t const drained = stream.wait(); failed(drained)) return drained;
+        stream.memory.release(stream);
+        stream.memory.host_arena.reset();
+    }
+    return status_code_t::success_k;
+}
 
 /** The position in @p executor of its stream on vendor ordinal @p ordinal, or its size where it
  *  drives none there: the one lookup a call pairs each shard with a stream through. */
@@ -218,24 +246,22 @@ struct gpu_arena_of<metal_executor_t> {
     using type = metal_unified_arena_t;
 };
 
-/** What @ref pinned_arena asks of a vendor's driver on one stream's device: a copy into page-locked
- *  pages behind the work queued so far, and the end of that work, through no event a call on the
- *  stream may be using. */
-inline bool download_pages(cuda_executor_t::stream_t const& stream, void* pages, void const* source,
-                           std::size_t bytes) noexcept {
-    return succeeded(stream.bind()) &&
-           cuda_copy_async(stream.handle.api(), pages, source, bytes, stream.handle) == cuda_success_k;
-}
-inline bool synchronize(cuda_executor_t::stream_t const& stream) noexcept {
-    return succeeded(stream.bind()) && stream.handle.api().stream_synchronize(stream.handle) == cuda_success_k;
-}
-inline bool download_pages(hip_executor_t::stream_t const& stream, void* pages, void const* source,
-                           std::size_t bytes) noexcept {
-    return succeeded(stream.bind()) && stream.handle.api().copy_async(pages, source, bytes, hip_copy_device_to_host_k,
-                                                                      stream.handle) == hip_success_k;
-}
-inline bool synchronize(hip_executor_t::stream_t const& stream) noexcept {
-    return succeeded(stream.bind()) && stream.handle.api().stream_synchronize(stream.handle) == hip_success_k;
+/** Whether the devices finished everything the streams of @p executor were given: waits on every
+ *  one of them, through no event a running call may be using, and gives the calling thread its
+ *  device back. An Apple GPU's work keeps the buffers it uses, so nothing waits for it. */
+template <a_gpu_executor executor_type_>
+bool synchronize(executor_type_& executor) noexcept {
+    if constexpr (std::is_same_v<executor_type_, metal_executor_t>) return true;
+    else {
+        caller_t<executor_type_> const caller {executor.stream(0).handle.api()};
+        bool finished = true;
+        for (std::size_t position = 0; position != executor.size(); ++position) {
+            typename executor_type_::stream_t& stream = executor.stream(position);
+            finished = succeeded(stream.bind()) &&
+                       static_cast<int>(stream.handle.api().stream_synchronize(stream.handle)) == 0 && finished;
+        }
+        return finished;
+    }
 }
 
 /** Page-locked RAM beside device memory, on one device: the alternative of @ref gpu_arena_t for
@@ -245,28 +271,20 @@ inline bool synchronize(hip_executor_t::stream_t const& stream) noexcept {
 template <a_gpu_executor executor_type_>
 struct pinned_arena {
 
+    /** The executor whose streams write it. */
+    using executor_t = executor_type_;
     using device_arena_t = typename gpu_arena_of<executor_type_>::type;
     using pinned_allocator_t = typename gpu_arena_of<executor_type_>::pinned_allocator_t;
     using pages_t = growing_arena<pinned_allocator_t>;
 
-    /** Rides the first stream of @p executor, as the device arena it holds does; @p executor stays
-     *  in place until the arena dies, as does @p refused, where a refused free is reported. */
-    explicit pinned_arena(executor_type_& executor, status_t* refused = nullptr) noexcept
-        : executor_(&executor), device_arena_(executor.stream(0), refused),
-          pages_(pinned_allocator_t {executor.stream(0), refused}) {}
-    pinned_arena(pinned_arena&& other) noexcept
-        : executor_(std::exchange(other.executor_, nullptr)), device_arena_(std::move(other.device_arena_)),
-          pages_(std::move(other.pages_)), copies_(std::exchange(other.copies_, status_code_t::success_k)) {}
-    pinned_arena& operator=(pinned_arena&& other) noexcept {
-        std::swap(executor_, other.executor_), std::swap(device_arena_, other.device_arena_);
-        std::swap(pages_, other.pages_), std::swap(copies_, other.copies_);
-        return *this;
-    }
-    ~pinned_arena() noexcept {
-        // One moved from drives nothing
-        if (executor_) [[maybe_unused]]
-            status_t const released = release();
-    }
+    /** Grows on the device of the first stream of @p executor and beside it, as the device arena it
+     *  holds does; @p refused, where a refused free is reported, outlives the arena. */
+    explicit pinned_arena(executor_type_ const& executor, status_t* refused = nullptr) noexcept
+        : device_arena_(executor.stream(0), refused),
+          pages_(pinned_allocator_t {executor.stream(0).handle.api(), device_arena_.device(), refused}) {}
+    pinned_arena(pinned_arena&&) noexcept = default;
+    pinned_arena& operator=(pinned_arena&&) noexcept = default;
+    ~pinned_arena() noexcept { [[maybe_unused]] status_t const released = release(); }
 
     /** Carves @p count values on the device for kernels, as the device arena does. */
     template <typename value_type_>
@@ -280,7 +298,7 @@ struct pinned_arena {
     template <typename value_type_>
     value_type_* allocate_pinned(std::size_t count) noexcept {
         if (wraps_on_multiply(count, sizeof(value_type_))) return nullptr;
-        if (failed(executor_->stream(0).bind())) return nullptr;
+        if (failed(device_arena_.bind())) return nullptr;
         std::byte* const carved = pages_.allocate(count * sizeof(value_type_), default_alignment_k);
         if (carved) copies_ = status_code_t::deferred_k;
         return reinterpret_cast<value_type_*>(carved);
@@ -294,30 +312,27 @@ struct pinned_arena {
     /** Whether @p address lies in the page-locked RAM. */
     bool contains_pinned(void const* address) const noexcept { return pages_.contains(address); }
 
-    /** Rewinds the arena, so the previous call's outputs die, keeping only its widest chunk; fails,
-     *  keeping every chunk as it is, where a copy may still write one. */
+    /** Bytes the chunks hold in either memory. */
+    std::size_t capacity() const noexcept { return device_arena_.capacity() + pages_.capacity(); }
+
+    /** Whether the streams must finish before the next @ref clear, which reuses every page. */
+    bool unsettled() const noexcept { return copies_ == status_code_t::deferred_k || device_arena_.unsettled(); }
+
+    /** Rewinds the arena, so the previous call's outputs die, keeping only its widest chunks, or
+     *  answers @c device_k, keeping them all, where the device cannot be selected. */
     status_t clear() noexcept {
-        if (status_t const settled = settle_(); failed(settled)) return settled;
-        if (status_t const rewound = device_arena_.clear(); failed(rewound)) return rewound;
-        pages_.clear();
-        return {};
+        if (status_t const bound = device_arena_.bind(); failed(bound)) return bound;
+        copies_ = status_code_t::success_k;
+        return pages_.clear(), device_arena_.clear();
     }
 
-    /** Frees every chunk, and answers @c device_k where the driver refused a free, or where the
-     *  device cannot be selected or a copy may still write the page-locked ones, which leaves
-     *  those allocated for good. */
+    /** Frees every chunk, or answers @c device_k where the driver refused a free, or where the
+     *  device cannot be selected, which leaves the page-locked ones allocated for good. */
     status_t release() noexcept {
-        // Device memory frees in the stream's order, behind the copies that read it
         status_t const released = device_arena_.release();
         if (!pages_.capacity()) return released;
-        if (status_t const settled = settle_(); failed(settled)) {
-            // Never freed, as the device may write them at any time from now on
-            pages_.abandon();
-            copies_ = status_code_t::success_k;
-            return settled;
-        }
         // The driver frees pages under any context, but not without one
-        if (failed(executor_->stream(0).bind())) return pages_.abandon(), status_code_t::device_k;
+        if (status_t const bound = device_arena_.bind(); failed(bound)) return pages_.abandon(), bound;
         pages_.reset();
         return failed(released) ? released : pages_.upstream().refused();
     }
@@ -328,24 +343,21 @@ struct pinned_arena {
         copies_ = status_code_t::success_k;
     }
 
-    /** Queues a copy of @p bytes of host memory at @p source to the device, for kernels to read. */
-    status_t upload(void* destination, void const* source, std::size_t bytes) noexcept {
-        return device_arena_.upload(destination, source, bytes);
-    }
-
-    /** Queues a copy of @p bytes of device memory at @p source to page-locked @p destination behind
-     *  the call's kernels. */
-    status_t download(void* destination, void const* source, std::size_t bytes) noexcept {
+    /** Queues a copy of @p bytes of device memory at @p source to page-locked @p destination on
+     *  @p stream, behind the call's kernels. */
+    status_t download(typename executor_type_::stream_t& stream, void* destination, void const* source,
+                      std::size_t bytes) noexcept {
         copies_ = status_code_t::deferred_k;
-        return download_pages(executor_->stream(0), destination, source, bytes) ? status_code_t::success_k
-                                                                                : status_code_t::device_k;
+        if (status_t const bound = stream.bind(); failed(bound)) return bound;
+        return stream.download_async({static_cast<byte_t*>(destination), bytes},
+                                     reinterpret_cast<std::uintptr_t>(source));
     }
 
-    /** Waits once for every copy the arena queued so far, sleeping on the stream's event, and for
-     *  an index's own copies where the executor has no other stream to queue them on. */
-    status_t wait() noexcept {
-        status_t const waited = device_arena_.wait();
-        if (succeeded(waited) && executor_->size() == 1) copies_ = status_code_t::success_k;
+    /** Waits once for every copy queued on the first stream of @p executor, sleeping on its event,
+     *  and so for an index's own copies where there is no other stream to queue them on. */
+    status_t wait(executor_type_& executor) noexcept {
+        status_t const waited = executor.stream(0).wait();
+        if (succeeded(waited) && executor.size() == 1) copies_ = status_code_t::success_k;
         return waited;
     }
 
@@ -356,20 +368,7 @@ struct pinned_arena {
 
   private:
 
-    /** Waits for every copy into the chunks, on each stream an index may have queued one, or fails
-     *  with @c device_k where one may still run. */
-    status_t settle_() noexcept {
-        for (std::size_t stream = 0; copies_ == status_code_t::deferred_k && stream != executor_->size(); ++stream)
-            if (!synchronize(executor_->stream(stream)))
-                return {status_code_t::device_k, "A copy may still write the arena"};
-        copies_ = status_code_t::success_k;
-        return {};
-    }
-
-    /** Whose streams write the arena. */
-    executor_type_* executor_ = nullptr;
-
-    /** What the kernels write, rewound and freed in the order of the stream. */
+    /** What the kernels write. */
     device_arena_t device_arena_;
 
     /** The page-locked chunks the copies fill. */
@@ -387,15 +386,16 @@ template <typename arena_type_>
 concept a_page_locked_arena = std::same_as<arena_type_, cuda_pinned_arena_t> ||
                               std::same_as<arena_type_, hip_pinned_arena_t>;
 
-/** Device memory a C-layer call writes its outputs to, on the vendor and first stream of the
- *  executor it was made for, page-locked RAM beside it, or none for host-resident calls; it serves
- *  calls on that executor alone, and dies before it. */
+/** Device memory a C-layer call writes its outputs to, on the vendor and first device of the
+ *  executor it was made for, page-locked RAM beside it, or none for host-resident calls. It keeps
+ *  nothing of that executor, whose streams a call passes in, so it may be freed once they are gone
+ *  and their devices finished. */
 struct gpu_arena_t {
     std::variant<std::monostate, cuda_device_arena_t, cuda_pinned_arena_t, hip_device_arena_t, hip_pinned_arena_t,
                  metal_unified_arena_t>
         arena;
 
-    /** Places the arena on @p executor 's vendor and first stream; none for no GPU. A free the
+    /** Places the arena on @p executor 's vendor and first device; none for no GPU. A free the
      *  driver refuses is reported by @ref release and through @p refused, which outlives it. */
     static gpu_arena_t on(gpu_executor_t& executor, status_t* refused = nullptr) noexcept {
         gpu_arena_t placed;
@@ -484,55 +484,70 @@ struct gpu_arena_t {
             arena);
     }
 
-    /** Rewinds the arena, so the previous call's outputs die, and answers @c device_k where a copy
-     *  may still write its page-locked RAM; the calling thread keeps the device it had current. */
-    status_t clear() noexcept {
+    /** Bytes the arena's chunks hold, none without a device. */
+    std::size_t capacity() const noexcept {
         return std::visit(
-            []<typename arena_type_>(arena_type_& typed) noexcept -> status_t {
-                if constexpr (std::is_same_v<arena_type_, std::monostate>) return {};
-                else {
-                    [[maybe_unused]] auto const caller = typed.caller();
-                    return typed.clear();
-                }
+            []<typename arena_type_>(arena_type_ const& typed) noexcept -> std::size_t {
+                if constexpr (std::is_same_v<arena_type_, std::monostate>) return 0;
+                else return typed.capacity();
             },
             arena);
+    }
+
+    /**
+     *  @brief Rewinds the arena, so the previous call's outputs die, once every stream of
+     *      @p executor finished with the chunks it frees and the pages it reuses; the calling
+     *      thread keeps the device it had current.
+     *
+     *  @par Statuses:
+     *  - @c device_k The @p executor drives no device of the arena's vendor, or one may still write
+     *    the arena, which keeps every chunk as it is.
+     */
+    status_t clear(gpu_executor_t* executor) noexcept {
+        return with_executor_(executor, [](auto& typed, auto& gpus) noexcept -> status_t {
+            if (typed.unsettled() && !synchronize(gpus))
+                return {status_code_t::device_k, "A device may still write the arena"};
+            [[maybe_unused]] auto const caller = typed.caller();
+            return typed.clear();
+        });
     }
 
     /**
      *  @brief Queues a copy of @p bytes of host memory at @p source to @p destination in the arena
-     *      on its executor's first stream; @p source must stay alive until @ref wait.
+     *      on the first stream of @p executor; @p source must stay alive until @ref wait.
      *
      *  @par Statuses:
-     *  - @c device_k The arena has no device.
+     *  - @c device_k The driver refused the copy, or @p executor drives no such device.
      */
-    status_t upload(void* destination, void const* source, std::size_t bytes) noexcept {
-        return std::visit(
-            [&]<typename arena_type_>(arena_type_& typed) noexcept -> status_t {
-                if constexpr (std::is_same_v<arena_type_, std::monostate>) return status_code_t::device_k;
-                else return typed.upload(destination, source, bytes);
-            },
-            arena);
+    status_t upload(gpu_executor_t* executor, void* destination, void const* source, std::size_t bytes) noexcept {
+        return with_executor_(executor, [&]<typename arena_type_>(arena_type_& typed, auto& gpus) noexcept -> status_t {
+            if constexpr (std::is_same_v<arena_type_, metal_unified_arena_t>)
+                return typed.upload(destination, source, bytes);
+            else if (status_t const bound = gpus.stream(0).bind(); failed(bound)) return bound;
+            else
+                return gpus.stream(0).upload_async(reinterpret_cast<std::uintptr_t>(destination),
+                                                   {static_cast<byte_t const*>(source), bytes});
+        });
     }
 
     /**
      *  @brief Queues a copy of @p bytes of device memory at @p source to page-locked
-     *      @p destination on the executor's first stream.
+     *      @p destination on the first stream of @p executor.
      *
      *  @par Statuses:
-     *  - @c device_k The arena is not @ref page_locked.
+     *  - @c device_k The arena is not @ref page_locked, or as @ref upload.
      */
-    status_t download(void* destination, void const* source, std::size_t bytes) noexcept {
-        return std::visit(
-            [&]<typename arena_type_>(arena_type_& typed) noexcept -> status_t {
-                if constexpr (a_page_locked_arena<arena_type_>) return typed.download(destination, source, bytes);
-                else return status_code_t::device_k;
-            },
-            arena);
+    status_t download(gpu_executor_t* executor, void* destination, void const* source, std::size_t bytes) noexcept {
+        return with_executor_(executor, [&]<typename arena_type_>(arena_type_& typed, auto& gpus) noexcept -> status_t {
+            if constexpr (a_page_locked_arena<arena_type_>)
+                return typed.download(gpus.stream(0), destination, source, bytes);
+            else return status_code_t::device_k;
+        });
     }
 
-    /** Drops the arena's memory, no call using it any more, or answers @c device_k where some stays
-     *  allocated, as a driver refused its free or a copy may still run; the calling thread keeps
-     *  the device it had current. */
+    /** Frees the arena's memory, which no call and no device uses any more, or answers @c device_k
+     *  where some stays allocated, as a driver refused its free; the calling thread keeps the
+     *  device it had current. */
     status_t release() noexcept {
         return std::visit(
             [this]<typename arena_type_>(arena_type_& typed) noexcept -> status_t {
@@ -561,13 +576,28 @@ struct gpu_arena_t {
             arena);
     }
 
-    /** Waits once for every copy queued since the last @ref clear; none is ever queued without a
-     *  device. */
-    status_t wait() noexcept {
+    /** Waits once for every copy queued on the first stream of @p executor; none is ever queued
+     *  without a device. */
+    status_t wait(gpu_executor_t* executor) noexcept {
+        return with_executor_(executor, []<typename arena_type_>(arena_type_& typed, auto& gpus) noexcept -> status_t {
+            if constexpr (std::is_same_v<arena_type_, metal_unified_arena_t>) return typed.wait();
+            else if constexpr (a_page_locked_arena<arena_type_>) return typed.wait(gpus);
+            else return gpus.stream(0).wait();
+        });
+    }
+
+  private:
+
+    /** What @p visitor answers for the arena and the GPUs of its vendor @p executor drives, success
+     *  for no arena, and @c device_k for no such GPUs. */
+    template <typename visitor_type_>
+    status_t with_executor_(gpu_executor_t* executor, visitor_type_&& visitor) noexcept {
         return std::visit(
-            []<typename arena_type_>(arena_type_& typed) noexcept -> status_t {
-                if constexpr (std::is_same_v<arena_type_, std::monostate>) return status_code_t::success_k;
-                else return typed.wait();
+            [&]<typename arena_type_>(arena_type_& typed) noexcept -> status_t {
+                if constexpr (std::is_same_v<arena_type_, std::monostate>) return {};
+                else if (auto* const gpus = std::get_if<typename arena_type_::executor_t>(executor))
+                    return visitor(typed, *gpus);
+                else return {status_code_t::device_k, "The GPU cannot write the arena's memory"};
             },
             arena);
     }

@@ -34,12 +34,12 @@ public enum SequenceMetric : int
     /// the other, at the shift most windows of 12 and 19 symbols vote for, on either strand. Bytes fold
     /// into the classes of A, C, G and T in either case, U read as T and any other byte as T. A stored
     /// sequence reads back as its class codes, one byte apiece.</summary>
-    DnaOverlap = 2,
+    DNAOverlap = 2,
     /// <summary>Window containment of UTF-8 text: the share of the query's distinct windows of 5 and 8
     /// bytes the stored side lacks, whatever the case. Text is case-folded before it is stored or
     /// scored, which may lengthen it up to three times, and a stored text reads back folded. Takes no
     /// costs.</summary>
-    Utf8Containment = 3,
+    UTF8Containment = 3,
 }
 
 /// <summary>The sequence spellings of <see cref="Names"/>.</summary>
@@ -86,7 +86,7 @@ public readonly record struct SequenceCosts(ReadOnlyMemory<sbyte> Similarities, 
         // The library reads whole tables, so only this side sees a shorter one.
         if (costs is not null && similarities.Length != 256 * 256)
         {
-            throw new USearchException(Status.ShapeMismatch, "similarities hold 256x256 scores");
+            throw new StatusException(Status.ShapeMismatch, "similarities hold 256x256 scores");
         }
 
         return similarities;
@@ -120,14 +120,14 @@ public readonly struct SequenceOptions
     public SequenceMetric Metric { get; init; }
 
     /// <summary>The optional costs; null for the metric's own, and refused for
-    /// <see cref="SequenceMetric.Utf8Containment"/>.</summary>
+    /// <see cref="SequenceMetric.UTF8Containment"/>.</summary>
     public SequenceCosts? Costs { get; init; }
 
     /// <summary>The connections-per-node bound of the graph; zero derives.</summary>
     public ulong Connectivity { get; init; }
 
     /// <summary>The bytes of the sketch in front of each stored sequence, a multiple of four; zero takes the
-    /// metric's default, and <see cref="SequenceMetric.DnaOverlap"/> keeps none and refuses any.</summary>
+    /// metric's default, and <see cref="SequenceMetric.DNAOverlap"/> keeps none and refuses any.</summary>
     public ulong SketchBytes { get; init; }
 
     /// <summary>The upper bound on entries sharing one key; zero is unbounded.</summary>
@@ -137,7 +137,7 @@ public readonly struct SequenceOptions
     public ulong ShardCapacity { get; init; }
 
     /// <summary>A UTF-8 containment index, with every optional field derived.</summary>
-    public static SequenceOptions Default => new() { Metric = SequenceMetric.Utf8Containment };
+    public static SequenceOptions Default => new() { Metric = SequenceMetric.UTF8Containment };
 }
 
 /// <summary>The scoring kind and geometry a checkpoint froze. Mirrors
@@ -179,14 +179,17 @@ public readonly struct SequenceIndexDescription
     /// <summary>The bytes the handle holds, payload storage included.</summary>
     public ulong MemoryUsage { get; init; }
 
-    /// <summary>The CPU class dispatch picked on this machine; "unknown" on VRAM.</summary>
-    public string CpuClass { get; init; }
+    /// <summary>The CPU class dispatch picked on this machine; null on VRAM.</summary>
+    public CPUClass? CPUClass { get; init; }
 
-    /// <summary>The GPU class dispatch picked on the index's devices; "unknown" for a host index.</summary>
-    public string GpuClass { get; init; }
+    /// <summary>The GPU class dispatch picked on the index's devices; null for a host index.</summary>
+    public GPUClass? GPUClass { get; init; }
 
     /// <summary>The live shards.</summary>
     public ulong ShardsCount { get; init; }
+
+    /// <summary>How the last load from a path read the parts onto the devices.</summary>
+    public LoadPath LoadPath { get; init; }
 }
 
 /// <summary>What one key holds, enough to size a buffer before retrieving it. Mirrors
@@ -226,7 +229,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
     /// machine runs; null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static SequenceIndex InitRam(
+    public static SequenceIndex InitRAM(
         SequenceOptions options, ReadOnlySpan<int> memoryDomains = default, CPUClass? cpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
@@ -235,17 +238,17 @@ public sealed unsafe class SequenceIndex : IDisposable
         fixed (sbyte* similarities = SequenceCosts.SimilaritiesOf(options.Costs))
         fixed (int* domains = memoryDomains)
         {
-            NativeSequenceInitRam arguments = new()
+            NativeSequenceInitRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Metric = options.Metric,
                 Costs = SequenceCosts.Lower(options.Costs, similarities, &costs),
                 Connectivity = (nuint)options.Connectivity, SketchBytes = (nuint)options.SketchBytes,
                 ValuesPerKey = (nuint)options.ValuesPerKey,
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_sequence_init_ram(&arguments);
@@ -257,11 +260,12 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Creates an empty, mutable sequence index in device memory. Calls
     /// <c>usearch_sequence_init_vram</c>.</summary>
     /// <param name="options">The metric, its costs, and the graph's bounds.</param>
-    /// <param name="devices">GPU positions to place one shard on apiece; empty derives one.</param>
+    /// <param name="devices">GPU positions to place one shard on apiece; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static SequenceIndex InitVram(
-        SequenceOptions options, ReadOnlySpan<int> devices = default, GPUClass? gpuClassCeiling = null)
+    public static SequenceIndex InitVRAM(
+        SequenceOptions options, ReadOnlySpan<int> devices, GPUClass? gpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
@@ -269,17 +273,17 @@ public sealed unsafe class SequenceIndex : IDisposable
         fixed (sbyte* similarities = SequenceCosts.SimilaritiesOf(options.Costs))
         fixed (int* ordinals = devices)
         {
-            NativeSequenceInitVram arguments = new()
+            NativeSequenceInitVRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Metric = options.Metric,
                 Costs = SequenceCosts.Lower(options.Costs, similarities, &costs),
                 Connectivity = (nuint)options.Connectivity, SketchBytes = (nuint)options.SketchBytes,
                 ValuesPerKey = (nuint)options.ValuesPerKey,
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_sequence_init_vram(&arguments);
@@ -302,7 +306,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
     /// four, written afresh as the sequences load; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static SequenceIndex LoadRam(
+    public static SequenceIndex LoadRAM(
         string path, ReadOnlySpan<int> memoryDomains = default,
         ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
@@ -314,14 +318,14 @@ public sealed unsafe class SequenceIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* domains = memoryDomains)
         {
-            NativeSequenceLoadRam arguments = new()
+            NativeSequenceLoadRAM arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -335,7 +339,8 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Copies a checkpoint into a new, mutable index in device memory. Calls
     /// <c>usearch_sequence_load_vram</c>.</summary>
     /// <param name="path">The checkpoint to read.</param>
-    /// <param name="devices">Where the parts land; empty takes device zero.</param>
+    /// <param name="devices">Where the parts land; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -346,8 +351,8 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
     /// four; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static SequenceIndex LoadVram(
-        string path, ReadOnlySpan<int> devices = default, ulong valuesPerKey = 0,
+    public static SequenceIndex LoadVRAM(
+        string path, ReadOnlySpan<int> devices, ulong valuesPerKey = 0,
         Executor? executor = null, GPUClass? gpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
     {
@@ -358,14 +363,14 @@ public sealed unsafe class SequenceIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* ordinals = devices)
         {
-            NativeSequenceLoadVram arguments = new()
+            NativeSequenceLoadVRAM arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -390,7 +395,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
     /// four; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static SequenceIndex LoadRamBuffer(
+    public static SequenceIndex LoadRAMBuffer(
         ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default,
         ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
@@ -401,14 +406,14 @@ public sealed unsafe class SequenceIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* domains = memoryDomains)
         {
-            NativeSequenceLoadRamBuffer arguments = new()
+            NativeSequenceLoadRAMBuffer arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Buffer = View(source, buffer.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -422,7 +427,8 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Copies a checkpoint from a buffer into a new, mutable index in device memory. Calls
     /// <c>usearch_sequence_load_vram_buffer</c>.</summary>
     /// <param name="buffer">The checkpoint's bytes.</param>
-    /// <param name="devices">Where the parts land; empty takes device zero.</param>
+    /// <param name="devices">Where the parts land; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -433,8 +439,8 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
     /// four; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static SequenceIndex LoadVramBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices = default,
+    public static SequenceIndex LoadVRAMBuffer(
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices,
         ulong valuesPerKey = 0, Executor? executor = null, GPUClass? gpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
     {
@@ -444,14 +450,14 @@ public sealed unsafe class SequenceIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* ordinals = devices)
         {
-            NativeSequenceLoadVramBuffer arguments = new()
+            NativeSequenceLoadVRAMBuffer arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Buffer = View(source, buffer.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -467,17 +473,17 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="path">The checkpoint to serve.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The read-only index.</returns>
-    public static SequenceIndex ViewRam(string path, CPUClass? cpuClassCeiling = null)
+    public static SequenceIndex ViewRAM(string path, CPUClass? cpuClassCeiling = null)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (byte* data = encoded)
         {
-            NativeSequenceViewRam arguments = new()
+            NativeSequenceViewRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Path = View(data, encoded.Length),
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
             };
             usearch_sequence_view_ram(&arguments);
         }
@@ -498,7 +504,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="sketchBytes">The bytes of the sketch each fetched sequence is sketched into as it
     /// lands, a multiple of four; zero keeps the checkpoint's.</param>
     /// <returns>The read-only index.</returns>
-    public static SequenceIndex ViewNvme(
+    public static SequenceIndex ViewNVME(
         string path, ReadOnlySpan<string> paths = default, Executor? executor = null,
         CPUClass? cpuClassCeiling = null, ulong keyTableLimit = 0, ulong sketchBytes = 0)
     {
@@ -511,11 +517,11 @@ public sealed unsafe class SequenceIndex : IDisposable
         {
             fixed (byte* data = encoded)
             {
-                NativeSequenceViewNvme arguments = new()
+                NativeSequenceViewNVME arguments = new()
                 {
                     Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    NVME = new NativeNVMEOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                     SketchBytes = (nuint)sketchBytes,
                     KeyTableLimit = (nuint)keyTableLimit,
                 };
@@ -606,7 +612,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     public bool Contains(Key key) => new SequenceIndexOn(this, null).Contains(key);
 
     /// <inheritdoc cref="SequenceIndexOn.Get"/>
-    public TapeEntries Get(Key key, Arena arena) => new SequenceIndexOn(this, null).Get(key, arena);
+    public Tape Get(Key key, Arena arena) => new SequenceIndexOn(this, null).Get(key, arena);
 
     /// <inheritdoc cref="SequenceIndexOn.Insert"/>
     public void Insert(
@@ -666,10 +672,12 @@ public sealed unsafe class SequenceIndex : IDisposable
 
     /// <summary>Waits out the calls running on the index, then releases its memory and files at once,
     /// so every later call on it and on its cursors, plans and streams fails with
-    /// <see cref="Status.Uninitialized"/>. It never throws and disposing again does nothing; the
-    /// finalizer frees the small handle left once nothing references the index or its cursors.
-    /// Calls <c>usearch_sequence_close</c>.</summary>
-    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_sequence_close);
+    /// <see cref="Status.Uninitialized"/>. Disposing again does nothing; the finalizer frees the small
+    /// handle left once nothing references the index or its cursors. Calls
+    /// <c>usearch_sequence_close</c>.</summary>
+    /// <exception cref="StatusException"><see cref="Status.Device"/>, the index disposed all the same,
+    /// when a GPU did not finish an earlier change, health check or save of it.</exception>
+    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_sequence_close).ThrowIfFailed();
 
     private static NativeBytesView View(byte* data, int length) =>
         new() { Data = (IntPtr)data, Length = (nuint)length };
@@ -730,7 +738,7 @@ public readonly unsafe struct SequenceIndexOn
     /// <param name="key">The identity to look for.</param>
     /// <param name="arena">Where the tape lands, rewound by the call.</param>
     /// <returns>The sequences, none when the key is absent, readable until the arena's next call.</returns>
-    public TapeEntries Get(Key key, Arena arena) => Calls.Block(new SequenceGetCall(this.Handles, key, arena)).Result;
+    public Tape Get(Key key, Arena arena) => Calls.Block(new SequenceGetCall(this.Handles, key, arena)).Result;
 
     /// <summary>Inserts a tape of sequences under their keys - the native batch operation, all or
     /// nothing per call. Calls <c>usearch_sequence_insert</c>.</summary>
@@ -874,7 +882,7 @@ public readonly struct SequenceIndexDeferredOn
     public Deferred<SequenceKeyStats> Count(Key key) => Calls.Defer(new SequenceCountCall(this.Handles, key));
 
     /// <inheritdoc cref="SequenceIndexOn.Get"/>
-    public Deferred<TapeEntries> Get(Key key, Arena arena) =>
+    public Deferred<Tape> Get(Key key, Arena arena) =>
         Calls.Defer(new SequenceGetCall(this.Handles, key, arena));
 
     /// <inheritdoc cref="SequenceIndexOn.Insert"/>
@@ -1124,9 +1132,10 @@ internal unsafe struct SequenceDescribeCall(CallHandles handles) : ICall<Sequenc
         {
             Metadata = SequenceMetadata.Lift(lowered->Metadata), Size = lowered->Size, Capacity = lowered->Capacity,
             MemoryUsage = lowered->MemoryUsage,
-            CpuClass = Marshal.PtrToStringUTF8(usearch_cpu_class_name(lowered->CpuClass)) ?? "unknown",
-            GpuClass = Marshal.PtrToStringUTF8(usearch_gpu_class_name(lowered->GpuClass)) ?? "unknown",
+            CPUClass = lowered->CPUClass == 0 ? null : (CPUClass)lowered->CPUClass,
+            GPUClass = lowered->GPUClass == 0 ? null : (GPUClass)lowered->GPUClass,
             ShardsCount = lowered->ShardsCount,
+            LoadPath = lowered->LoadPath,
         };
     }
 }
@@ -1159,9 +1168,9 @@ internal unsafe struct SequenceCountCall(CallHandles handles, Key key) : ICall<S
 }
 
 /// <summary>A retrieval; see <see cref="SequenceIndexOn.Get"/>.</summary>
-internal unsafe struct SequenceGetCall(CallHandles handles, Key key, Arena arena) : ICall<TapeEntries>
+internal unsafe struct SequenceGetCall(CallHandles handles, Key key, Arena arena) : ICall<Tape>
 {
-    public TapeEntries Result { get; private set; }
+    public Tape Result { get; private set; }
 
     public readonly void Submit(CallOutputs* outputs, Completion completion)
     {
@@ -1181,7 +1190,7 @@ internal unsafe struct SequenceGetCall(CallHandles handles, Key key, Arena arena
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new TapeEntries(
+        this.Result = new Tape(
             *(NativeTapeView*)outputs->View, (int)outputs->Written, 1, new Stamp(arena, outputs->Generation));
     }
 }
@@ -1201,7 +1210,7 @@ internal unsafe struct SequenceInsertCall(
         // The call has one count, so only this side sees the keys and the sequences disagree.
         if (keys.Length != sequences.Count)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, "the key count does not match the sequence count it accompanies");
         }
 
@@ -1505,7 +1514,7 @@ internal unsafe struct SequenceSampleCall(CallHandles handles, int wanted, Arena
         // The call reads three coordinates per shown key, so only this side sees the two disagree.
         if (shownCoordinates.Length != shown.Length * 3)
         {
-            throw new USearchException(Status.ShapeMismatch, "every shown key needs three coordinates");
+            throw new StatusException(Status.ShapeMismatch, "every shown key needs three coordinates");
         }
 
         nuint bound = Calls.Bound(wanted);
@@ -1524,7 +1533,7 @@ internal unsafe struct SequenceSampleCall(CallHandles handles, int wanted, Arena
             ShownCoordinates = new NativeRowsView
             {
                 Data = (IntPtr)this._shownCoordinates.Pointer, Stride = (nuint)(3 * sizeof(float)), Columns = 3,
-                Scalar = Scalar.F32,
+                DType = DType.F32,
             },
             FocusCount = (nuint)focus.Length,
             Focus = new NativeKeysView { Data = (IntPtr)this._focus.Pointer, Stride = (nuint)sizeof(Key) },
@@ -1643,10 +1652,10 @@ internal struct NativeSequenceDescription
     public nuint Size;
     public nuint Capacity;
     public nuint MemoryUsage;
-    public int CpuClass;
-    public int GpuClass;
+    public int CPUClass;
+    public int GPUClass;
     public nuint ShardsCount;
-    public int LoadPath;
+    public LoadPath LoadPath;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1658,7 +1667,7 @@ internal struct NativeSequenceKeyStats
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceInitRam
+internal unsafe struct NativeSequenceInitRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
@@ -1667,14 +1676,14 @@ internal unsafe struct NativeSequenceInitRam
     public nuint Connectivity;
     public nuint SketchBytes;
     public nuint ValuesPerKey;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceInitVram
+internal unsafe struct NativeSequenceInitVRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
@@ -1683,21 +1692,21 @@ internal unsafe struct NativeSequenceInitVram
     public nuint Connectivity;
     public nuint SketchBytes;
     public nuint ValuesPerKey;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceLoadRam
+internal unsafe struct NativeSequenceLoadRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -1707,15 +1716,15 @@ internal unsafe struct NativeSequenceLoadRam
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceLoadRamBuffer
+internal unsafe struct NativeSequenceLoadRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -1725,15 +1734,15 @@ internal unsafe struct NativeSequenceLoadRamBuffer
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceLoadVram
+internal unsafe struct NativeSequenceLoadVRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint SketchBytes;
@@ -1742,15 +1751,15 @@ internal unsafe struct NativeSequenceLoadVram
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceLoadVramBuffer
+internal unsafe struct NativeSequenceLoadVRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint SketchBytes;
@@ -1759,24 +1768,24 @@ internal unsafe struct NativeSequenceLoadVramBuffer
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceViewRam
+internal unsafe struct NativeSequenceViewRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeBytesView Path;
-    public int CpuClassCeiling;
+    public int CPUClassCeiling;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeSequenceViewNvme
+internal unsafe struct NativeSequenceViewNVME
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeNvmeOptions Nvme;
-    public int CpuClassCeiling;
+    public NativeNVMEOptions NVME;
+    public int CPUClassCeiling;
     public nuint SketchBytes;
     public nuint KeyTableLimit;
 }
@@ -1928,22 +1937,22 @@ internal unsafe struct NativeSequenceReshardPlanFinish
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeSequenceCursorInit
 {
+    public IntPtr* Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public nuint StartsCount;
     public Key* Starts;
-    public IntPtr* Cursor;
 }
 
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeSequenceCursorNext
 {
+    public IntPtr Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public Completion Completion;
-    public IntPtr Cursor;
     public NativeKeysView* Keys;
     public NativeKeysTapeView* Links;
     public nuint* Written;
@@ -2046,39 +2055,39 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_init_ram(NativeSequenceInitRam* arguments);
+    internal static partial void usearch_sequence_init_ram(NativeSequenceInitRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_init_vram(NativeSequenceInitVram* arguments);
+    internal static partial void usearch_sequence_init_vram(NativeSequenceInitVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_load_ram(NativeSequenceLoadRam* arguments);
+    internal static partial void usearch_sequence_load_ram(NativeSequenceLoadRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_load_ram_buffer(NativeSequenceLoadRamBuffer* arguments);
+    internal static partial void usearch_sequence_load_ram_buffer(NativeSequenceLoadRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_load_vram(NativeSequenceLoadVram* arguments);
+    internal static partial void usearch_sequence_load_vram(NativeSequenceLoadVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_load_vram_buffer(NativeSequenceLoadVramBuffer* arguments);
+    internal static partial void usearch_sequence_load_vram_buffer(NativeSequenceLoadVRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_view_ram(NativeSequenceViewRam* arguments);
+    internal static partial void usearch_sequence_view_ram(NativeSequenceViewRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_view_nvme(NativeSequenceViewNvme* arguments);
+    internal static partial void usearch_sequence_view_nvme(NativeSequenceViewNVME* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_sequence_close(IntPtr index);
+    internal static partial void usearch_sequence_close(NativeClose* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

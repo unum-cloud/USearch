@@ -24,7 +24,7 @@ cd csharp && dotnet test
 
 The package holds the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no sequence, shapes or geospatial member, which answer `Status.Unsupported`.
 The `relwithdebinfo` preset above compiles every member, and `-D USEARCH_SEQUENCE_METRICS`, `-D USEARCH_SHAPES_METRICS` and `-D USEARCH_GEOSPATIAL_RELATIONS` name a narrower set.
-`USearchCapabilities.DenseDTypesCompiled`, `ShapesMetricsCompiled`, `ShapesDTypesCompiled`, `SequenceMetricsCompiled` and `GeospatialRelationsCompiled` report what the loaded library holds, as masks.
+`Library.DenseDTypesCompiled`, `ShapesMetricsCompiled`, `ShapesDTypesCompiled`, `SequenceMetricsCompiled` and `GeospatialRelationsCompiled` report what the loaded library holds, as masks.
 
 ## Quickstart
 
@@ -36,21 +36,21 @@ using Cloud.Unum.USearch;
 DenseOptions options = DenseOptions.Default with  // Angular metric, BF16 quantization
 {
     Metric = DenseMetric.Angular,                 // Or Inner, Euclidean, Hamming, Jaccard
-    Quantization = Scalar.BF16,                   // Or F16, E5M2, E4M3, E3M2, E2M3, I8, U8, U1x8
+    Quantization = DType.BF16,                    // Or F16, E5M2, E4M3, E3M2, E2M3, I8, U8, U1x8
     Dimensions = 3,                               // Frozen at init; zero is refused
     Connectivity = 16,                            // Connections per node in the graph, optional
     ValuesPerKey = 1,                             // Upper bound on entries sharing one key, optional
 };
 
-using DenseIndex index = DenseIndex.InitRam(options);
+using DenseIndex index = DenseIndex.InitRAM(options);
 index.Reserve(1_000);                             // Optional capacity hint; inserts grow on demand
 
 Key[] keys = [42UL];
 float[] vector = [0.2f, 0.6f, 0.4f];
 index.Insert(keys, RowsView.RowsOf<float>(vector, dimensions: 3));                // On the caller's thread
 
-using Executor pool = Executor.ForRam();                                         // The threads a receiver names
-using Arena arena = new(pool, Residency.Ram);                                    // Where outputs land, reused
+using Executor pool = Executor.ForRAM();                                         // The threads a receiver names
+using Arena arena = new(pool, Residency.RAM);                                    // Where outputs land, reused
 Matches found = index.On(pool).Search(RowsView.RowsOf<float>(vector, 3), wanted: 10, arena); // The same verb, on the pool
 Key nearest = found[0].Keys[0];                                                  // 00000000-0000-0000-0000-00000000002a
 double distance = found[0].Distances[0];
@@ -60,7 +60,7 @@ double distance = found[0].Distances[0];
 
 `DenseOptions` is immutable, so a variant comes from `DenseOptions.Default with { ... }` rather than from mutating a value another handle may already have been built from.
 
-### Rows & Scalars
+### Rows & DTypes
 
 Every batch argument is a `RowsView`: a caller-owned slab viewed as rows of equal width, holding its row count, its logical width, its byte pitch, and the scalar kind its values hold.
 A single vector is a one-row matrix, and the input scalar type is independent of the stored quantization, since the library converts on ingest.
@@ -70,14 +70,14 @@ float[] rows = [0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f];
 RowsView packed = RowsView.RowsOf<float>(rows, dimensions: 3);              // Three rows, pitch 12 bytes
 
 byte[] bits = new byte[16];
-RowsView bitsets = RowsView.RowsOf<byte>(bits, dimensions: 64, Scalar.U1x8);   // Two rows, pitch 8 bytes
+RowsView bitsets = RowsView.RowsOf<byte>(bits, dimensions: 64, DType.U1x8);   // Two rows, pitch 8 bytes
 
 float[] padded = new float[2 * 8];
 RowsView strided = RowsView.StridedRowsOf<float>(                          // The layout a mapped dataset arrives in
-    padded, rows: 2, dimensions: 3, strideBytes: 8 * sizeof(float), Scalar.F32);
+    padded, rows: 2, dimensions: 3, strideBytes: 8 * sizeof(float), DType.F32);
 ```
 
-The kind travels with the slab rather than being derived from its element type, which is what makes the packed sub-byte kinds reachable: sixty-four `Scalar.U1x8` dimensions occupy eight bytes, not sixty-four.
+The kind travels with the slab rather than being derived from its element type, which is what makes the packed sub-byte kinds reachable: sixty-four `DType.U1x8` dimensions occupy eight bytes, not sixty-four.
 
 A `RowsView` only points at memory it never owns: it holds the `Memory<T>` it was built from, so the slab stays reachable for as long as the view is, and a deferred call pins it until final.
 
@@ -228,7 +228,7 @@ DenseOptions colbert = DenseOptions.Default with
 {
     Dimensions = 128,
     Metric = DenseMetric.Inner,      // Only the inner-product kinds score logits
-    Quantization = Scalar.BF16,
+    Quantization = DType.BF16,
     ValuesPerKey = 32,               // A document is one key holding its token rows
 };
 
@@ -249,35 +249,35 @@ Describe an index, audit how much of its graph a search reaches, count the entri
 DenseIndexDescription description = index.Describe();       // Metadata, size, capacity, memory, capabilities
 DenseReachability reachability = index.On(pool).Health();   // Audited, Reachable, DepthFromRoot
 ulong stored = index.On(pool).Count(key);                   // Entries under the key; Contains(key) tests for any
-string kernels = USearchCapabilities.CapabilitiesAvailable;
+string kernels = Library.CapabilitiesAvailable;
 ```
 
 `Health` measures how much of the graph a search reaches from the root; entries it misses stay unfound until a refinement re-links them.
-`USearchCapabilities` also reports the linked library's `Version` and the `CapabilitiesCompiled` into it, tied to no index.
+`Library` also reports the linked library's `Version` and the `CapabilitiesCompiled` into it, tied to no index.
 
 ## Sequence Indexes
 
 A sequence index searches proteins under alignment, DNA and RNA under overlap, and UTF-8 text under containment.
-Variable-length entries cross as a `TapeView<TElement>`, the Apache Arrow layout: elements end to end and one more offset than entries, which `Tape.Utf8` and `Tape.Bytes` pack and `Tape.Of` wraps an Arrow column as it is:
+Variable-length entries cross as a `TapeView<TElement>`, the Apache Arrow layout: elements end to end and one more offset than entries, which `TapeView.UTF8` and `TapeView.Bytes` pack and `TapeView.Of` wraps an Arrow column as it is:
 
 ```csharp
-using SequenceIndex index = SequenceIndex.InitRam(new SequenceOptions { Metric = SequenceMetric.Utf8Containment });
+using SequenceIndex index = SequenceIndex.InitRAM(new SequenceOptions { Metric = SequenceMetric.UTF8Containment });
 Key[] keys = [1UL, 2UL, 3UL];
-index.Insert(keys, Tape.Utf8("The quick brown fox", "A lazy dog", "Pack my box"));
+index.Insert(keys, TapeView.UTF8("The quick brown fox", "A lazy dog", "Pack my box"));
 
-Matches found = index.Search(Tape.Utf8("BROWN FOX"), wanted: 1, arena);
+Matches found = index.Search(TapeView.UTF8("BROWN FOX"), wanted: 1, arena);
 Key nearest = found[0].Keys[0];                   // Key 1, whatever the case
 double distance = found[0].Distances[0];          // under 2^-15: holds every query window
 ```
 
-`SequenceMetric.ProteinAlignment` aligns end to end under BLOSUM62, `SequenceMetric.DnaOverlap` aligns one read sliding over the other on either strand, and `SequenceMetric.Utf8Containment` scores the share of the query's windows the stored side lacks.
+`SequenceMetric.ProteinAlignment` aligns end to end under BLOSUM62, `SequenceMetric.DNAOverlap` aligns one read sliding over the other on either strand, and `SequenceMetric.UTF8Containment` scores the share of the query's windows the stored side lacks.
 Each metric stores a sequence folded, so `Get` returns the stored form rather than the inserted bytes: packed class codes for a protein, one class code a byte for DNA, and case-folded UTF-8 for text.
 Text folds its case inside the engine, so inputs are raw bytes and there is nothing to pack.
 Optional `SequenceCosts` give 256 × 256 similarities between raw bytes and a gap cost in place of the metric's own, and a containment refuses them.
 `SequenceOptions.SketchBytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.
 A DNA overlap keeps no sketch and refuses any.
 A checkpoint records the costs, so loads and views take none.
-`Get` writes a key's sequences into an arena as `TapeEntries`, read with `Entry<byte>`, and `Count` reports a key's total and largest byte lengths.
+`Get` writes a key's sequences into an arena as a `Tape`, read with `Entry<byte>`, and `Count` reports a key's total and largest byte lengths.
 The verbs, receivers, plans and reports are the dense ones: `Refine`, `Reshard` and their `SequenceRefinePlan` and `SequenceReshardPlan`, cursors and `Sample`, all reporting through `RefineReport` and `DenseTraversalStats`.
 
 ## Shape Indexes
@@ -286,19 +286,19 @@ A shape index searches 3D point clouds of any size, like molecules and conformer
 Its tape holds points end to end, `x`, `y` and `z` interleaved, with offsets that count points:
 
 ```csharp
-using ShapesIndex index = ShapesIndex.InitRam(ShapesOptions.Default);   // Chamfer over F32 points
+using ShapesIndex index = ShapesIndex.InitRAM(ShapesOptions.Default);   // Chamfer over F32 points
 Key[] keys = [1UL, 2UL];
 float[] pair = [0, 0, 0, 1.1f, 0, 0];
 float[] triple = [0, 0, 0, 1.5f, 0, 0, 0, 1.5f, 0];
-index.Insert(keys, Tape.Points(pair, triple));    // A 2-atom and a 3-atom molecule
+index.Insert(keys, TapeView.Points(pair, triple));    // A 2-atom and a 3-atom molecule
 
 float[] query = [0, 0, 0, 1.0f, 0, 0];
-Matches found = index.Search(Tape.Points(query), wanted: 1, arena);
+Matches found = index.Search(TapeView.Points(query), wanted: 1, arena);
 Key nearest = found[0].Keys[0];                   // Key 1
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
-`ProteinSuperposition` and `RnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
+`ProteinSuperposition` and `RNASuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `Points` freezes every shape's point count.
 `Get<TScalar>` converts each shape to the scalar it names and returns it in its inserted pose, and `Count` reports a key's total and largest point counts.
 
@@ -308,7 +308,7 @@ A geospatial index searches observations on and above the Earth, like photos, vi
 `GeospatialObservation` is the library's own eleven doubles, so an array of them crosses with no copy; a field no device recorded stays NaN, which only widens the tests that read it, and `GeospatialObservation.At` fills every field but the position that way:
 
 ```csharp
-using GeospatialIndex index = GeospatialIndex.InitRam(new GeospatialOptions());
+using GeospatialIndex index = GeospatialIndex.InitRAM(new GeospatialOptions());
 GeospatialObservation[] stops =
 [
     GeospatialObservation.At(51.5308, -0.1238),
@@ -344,17 +344,17 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement, except of devices, which a VRAM index always names.
 
 ```csharp
-using DenseIndex inRam = DenseIndex.InitRam(options, memoryDomains: [0, 1]);      // One graph per socket
-using DenseIndex inVram = DenseIndex.InitVram(options, devices: [0, 1, 2, 3]);    // Sharded, never replicated
-using DenseIndex uploaded = DenseIndex.LoadVram("index.safegraphs", devices: [0, 1]);
-using DenseIndex onDisk = DenseIndex.ViewNvme("index.safegraphs.json", paths: ["/mnt/nvme0"]);
+using DenseIndex inRAM = DenseIndex.InitRAM(options, memoryDomains: [0, 1]);      // One graph per socket
+using DenseIndex inVRAM = DenseIndex.InitVRAM(options, devices: [0, 1, 2, 3]);    // Sharded, never replicated
+using DenseIndex uploaded = DenseIndex.LoadVRAM("index.safegraphs", devices: [0, 1]);
+using DenseIndex onDisk = DenseIndex.ViewNVME("index.safegraphs.json", paths: ["/mnt/nvme0"]);
 ```
 
-`ViewNvme` holds a key table of up to `keyTableLimit` bytes, and without one, counts, reads, samples, MaxSim and hinted searches answer `Status.Unsupported`.
-`LoadNvme` takes the same arguments and opens a manifest writable for `Refine`.
+`ViewNVME` holds a key table of up to `keyTableLimit` bytes, and without one, counts, reads, samples, MaxSim and hinted searches answer `Status.Unsupported`.
+`LoadNVME` takes the same arguments and opens a manifest writable for `Refine`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization
@@ -366,11 +366,11 @@ await index.Deferred(pool).Save("index.safegraphs");                        // O
 
 DenseMetadata metadata = DenseIndex.MetadataRead("index.safegraphs", pool);  // Geometry without loading
 
-using DenseIndex restored = DenseIndex.LoadRam("index.safegraphs", executor: pool); // Checkpoint freezes the geometry
-using DenseIndex served = DenseIndex.ViewRam("index.safegraphs");                   // Mapped in place, read-only
+using DenseIndex restored = DenseIndex.LoadRAM("index.safegraphs", executor: pool); // Checkpoint freezes the geometry
+using DenseIndex served = DenseIndex.ViewRAM("index.safegraphs");                   // Mapped in place, read-only
 
 Monolith buffer = index.On(pool).SaveBuffer(arena);                         // Or one monolith in memory
-using DenseIndex copied = DenseIndex.LoadRamBuffer(buffer.Bytes, executor: pool);
+using DenseIndex copied = DenseIndex.LoadRAMBuffer(buffer.Bytes, executor: pool);
 ```
 
 `DenseMetadata` holds the four fields a checkpoint froze, so the placement and `ValuesPerKey` stay the constructor's to set.
@@ -415,18 +415,18 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 An executor owns host threads or device streams, and there is one factory per C constructor, each taking only what its hardware has:
 
 ```csharp
-using Executor threads = Executor.ForRam(threads: 8);                                 // Zero derives 7/8 of the cores
-using Executor domains = Executor.ForRam(16, memoryDomains: [0, 1]);                  // Threads across two NUMA nodes
-using Executor streams = Executor.ForVram(scratchLimit: 1 << 30);                     // One stream per device
-using Executor devices = Executor.ForVram([0, 1], cudaStreams);                       // Your streams, one per device
-using Executor uring = Executor.ForNvme(threads: 4, nvmeClass: NVMeClass.LinuxUring); // io_uring or refused
+using Executor threads = Executor.ForRAM(threads: 8);                                 // Zero derives 7/8 of the cores
+using Executor domains = Executor.ForRAM(memoryDomains: [0, 1], threads: 16);         // Threads across two NUMA nodes
+using Executor streams = Executor.ForVRAM(scratchLimit: 1 << 30);                     // One stream per device
+using Executor devices = Executor.ForVRAM([0, 1], streams: cudaStreams);              // Your streams, one per device
+using Executor uring = Executor.ForNVME(threads: 4, nvmeClass: NVMEClass.LinuxUring); // io_uring or refused
 
 threads.Drain(Mood.Spinning);                                          // Waits out the holding call, then keeps spinning
 ```
 
-`ForVram` has no thread count, since a single host thread drives one stream per device.
-Its devices are positions in `USearchCapabilities.GpuDevices`, and `Names.DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
-`ForNvme` submits through the `NVMeClass` it names, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
+`ForVRAM` has no thread count, since a single host thread drives one stream per device.
+Its devices are positions in `Library.GPUDevices`, and `Names.DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
+`ForNVME` submits through the `NVMEClass` it names, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
 Handles stay freely concurrent, so a caller wanting genuine concurrency gives each thread its own executor.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
@@ -434,11 +434,11 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
 An arena of an executor names its residency, and `new Arena()` makes host pages for the calling thread.
-`new Arena(executor, Residency.Ram)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `Residency.Vram` leaves them on the device.
-A view ends at its arena's next call or disposal, and an arena holds its executor open until disposed.
+`new Arena(executor, Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `Residency.VRAM` leaves them on the device.
+A view ends at its arena's next call or disposal, and an arena stays readable after its executor is disposed.
 
 ```csharp
-using Arena arena = new(pool, Residency.Ram);                      // new Arena() is host pages for the calling thread
+using Arena arena = new(pool, Residency.RAM);                      // new Arena() is host pages for the calling thread
 foreach (RowsView batch in batches)
 {
     Matches matches = index.On(pool).Search(batch, 10, arena);   // Rewinds: the last batch's matches are gone
@@ -458,14 +458,14 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 
 ## Errors
 
-Every failure arrives as a `USearchException` holding a `Status`, one enumerator per `usearch_status_*_k`, such as `ShapeMismatch`, `Io`, `Unsupported`, or `InvalidArgument`.
+Every failure arrives as a `StatusException` holding a `Status`, one enumerator per `usearch_status_*_k`, such as `ShapeMismatch`, `IO`, `Unsupported`, or `InvalidArgument`.
 Width and geometry checks belong to the library, which sees every row view's `columns`; the binding checks only what the C interface cannot see, like a key count against the rows it accompanies or a negative `wanted`.
 
 The closed sets spell themselves through the library's own name tables, so a message reads `usearch: shape-mismatch: ...` and parsing user text never restates a table:
 
 ```csharp
 string spelled = Status.ShapeMismatch.Name();          // "shape-mismatch"
-bool known = Names.TryParse("bf16", out Scalar scalar);
+bool known = Names.TryParse("bf16", out DType dtype);
 ```
 
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
@@ -481,7 +481,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 - __Arrow converters.__
   The Arrow converters of `c/usearch/arrow.h`, which view an Arrow column as an input and export an arena's output as one.
 - __Version numbers and class names.__
-  `usearch_version` and the CPU and GPU class spellings stay unbound; `USearchCapabilities.Version` answers the version as text.
+  `usearch_version` stays unbound, as `Library.Version` answers the version as text, and CPU and GPU classes spell themselves through `Name()` but read no spelling back.
 
 ## Design
 

@@ -124,7 +124,7 @@ struct [[nodiscard]] vram_amd_reshard_plan {
     using refine_plan_t = typename ram_indexes_t::refine_plan_t;
     using result_t = reshard_report_t;
     static_assert(vram_indexes_t::vector_dtype_k == ram_indexes_t::vector_dtype_k,
-                  "Rows cross as stored, so both residencies keep one scalar");
+                  "Rows cross as stored, so both residencies keep one dtype");
     static_assert(std::is_same_v<typename vram_indexes_t::key_t, typename ram_indexes_t::key_t>,
                   "Keys cross as stored, so both residencies keep one key");
 
@@ -608,8 +608,11 @@ struct [[nodiscard]] vram_amd_reshard_plan {
             // Every launch queued so far finishes before anything returns, as the buffers die with
             // the plan.
             status_t waited = status_code_t::success_k;
-            for (walk_context_t& walk : walks_)
-                if (status_t const drained = walk.wait(); failed(drained) && succeeded(waited)) waited = drained;
+            for (walk_context_t& walk : walks_) {
+                status_t const drained = walk.wait();
+                if (failed(drained)) walk.allocator().arena().abandon();
+                if (succeeded(waited)) waited = drained;
+            }
             if (failed(queued) || failed(waited)) {
                 fold_step_ = fold_step_t::cross_k;
                 return failed(queued) ? queued : waited;

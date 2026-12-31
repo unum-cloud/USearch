@@ -189,6 +189,10 @@ concept a_checkpoint_source_loader = requires(index_type_& index, util::checkpoi
 template <typename index_type_>
 concept an_spdk_reporting_index = requires(index_type_ const& index) { index.reads_spdk(); };
 
+/** Whether a GPU may still copy out of host memory of @p index_type_ , as NVIDIA's and AMD's do. */
+template <typename index_type_>
+concept a_draining_index = requires(index_type_& index) { index.drain(); };
+
 /**
  *  @brief One variant's bodies, every one a static member its verb table points at, taking the
  *      index as @c void* and casting it back to @p index_type_.
@@ -268,17 +272,28 @@ struct specialized_index {
         return config;
     }
 
-    static void* create(nk_kernel_kind_t kernel, dense::geometry_t geometry,
-                        util::forkunion_allocator_t tables) noexcept {
+    static util::expected<void*> create(nk_kernel_kind_t kernel, dense::geometry_t geometry,
+                                        util::forkunion_allocator_t tables) noexcept {
         st::default_allocator_t const heap;
-        if constexpr (viewed_k) return util::allocate_unique<index_t>(heap, tables).release();
+        util::allocated_pointer<index_t, st::default_allocator_t> created;
+        if constexpr (viewed_k) created = util::allocate_unique<index_t>(heap, tables);
         else if constexpr (is_ram_index<index_type_>)
-            return util::allocate_unique<index_t>(heap, kernel, geometry, tables, machine_cache_line_bytes()).release();
-        else return util::allocate_unique<index_t>(heap, kernel, geometry, tables).release();
+            created = util::allocate_unique<index_t>(heap, kernel, geometry, tables, machine_cache_line_bytes());
+        else created = util::allocate_unique<index_t>(heap, kernel, geometry, tables);
+        if (!created) return {nullptr, {util::status_code_t::out_of_memory_k, "Failed to allocate the index"}};
+        return {created.release(), util::status_code_t::success_k};
     }
-    static void destroy(void* index) noexcept {
+    static util::status_t destroy(void* index) noexcept {
+        util::status_t finished;
         if constexpr (viewed_k) of(index).release();
+        else if constexpr (a_draining_index<index_t>) finished = of(index).drain();
+        // A shard may also keep why a batch was refused or cancelled, which its call answered
+        if constexpr (is_vram_index<index_type_>)
+            for (std::size_t shard = 0; succeeded(finished) && shard != of(index).shards_count(); ++shard)
+                if (util::status_t const kept = of(index).shard(shard).status(); kept == util::status_code_t::device_k)
+                    finished = kept;
         util::allocated_pointer<index_t, st::default_allocator_t> {static_cast<index_t*>(index)}.reset();
+        return finished;
     }
     static void bound_shards(void* index, std::size_t nodes) noexcept {
         if constexpr (!viewed_k) of(index).bound_shards(nodes);
@@ -305,27 +320,26 @@ struct specialized_index {
         }
     }
     static util::status_t view(void* index, std::string_view path, std::span<std::string_view const> paths,
-                               std::size_t key_table_limit, usearch_executor_t executor) noexcept {
+                               std::size_t key_table_limit, executor_t* executor) noexcept {
         if constexpr (viewed_k) {
-            executor_t* const engines = executor ? std::get_if<executor_t>(&executor->residency) : nullptr;
-            if (key_table_limit && !engines) return util::status_code_t::invalid_argument_k;
+            if (key_table_limit && !executor) return util::status_code_t::invalid_argument_k;
             if (util::status_t const viewed = of(index).view(path, paths); failed(viewed) || !key_table_limit)
                 return viewed;
-            return of(index).hold_keys(util::forkunion_allocator_t {memory_domain_of(executor)}, key_table_limit,
-                                       *engines);
+            return of(index).hold_keys(util::forkunion_allocator_t {memory_domain_of(executor->threads())},
+                                       key_table_limit, *executor);
         }
         else return util::status_code_t::unsupported_k;
     }
     static util::status_t load_nvme(void* index, std::string_view path, std::size_t key_table_limit,
-                                    usearch_executor_t executor) noexcept
+                                    executor_t* executor) noexcept
         requires is_nvme_index<index_type_>
     {
-        executor_t* const engines = executor ? std::get_if<executor_t>(&executor->residency) : nullptr;
-        if (key_table_limit && !engines) return util::status_code_t::invalid_argument_k;
+        if (key_table_limit && !executor) return util::status_code_t::invalid_argument_k;
         if (util::status_t const loaded = of(index).load(path); failed(loaded) || !key_table_limit) return loaded;
-        return of(index).hold_keys(util::forkunion_allocator_t {memory_domain_of(executor)}, key_table_limit, *engines);
+        return of(index).hold_keys(util::forkunion_allocator_t {memory_domain_of(executor->threads())}, key_table_limit,
+                                   *executor);
     }
-    static util::status_t load_nvme(void*, std::string_view, std::size_t, usearch_executor_t) noexcept {
+    static util::status_t load_nvme(void*, std::string_view, std::size_t, executor_t*) noexcept {
         return util::status_code_t::unsupported_k;
     }
 
@@ -350,12 +364,6 @@ struct specialized_index {
     static std::size_t size(void const* index) noexcept { return of(index).size(); }
     static std::size_t capacity(void const* index) noexcept { return of(index).capacity(); }
     static std::size_t memory_usage(void const* index) noexcept { return of(index).memory_usage(); }
-
-    /** A view already is its checkpoint, so it answers @c unsupported_k. */
-    static util::expected<std::size_t> storage_requirements(void const* index) noexcept {
-        if constexpr (viewed_k) return {0, util::status_code_t::unsupported_k};
-        else return of(index).storage_requirements(save_config_of());
-    }
 
     static util::status_t serves_writes(void const* index) noexcept {
         if constexpr (viewed_k) return refuses_writes(index);
@@ -528,8 +536,8 @@ struct specialized_index {
         return between_swaps(index, [&]() noexcept { return of(index).count(keys, entries, executor); });
     }
 
-    /** Every tower casts the stored scalar into the rows' on its own side, a GPU one on the device;
-     *  Apple's reads the stored scalar alone. */
+    /** Every tower casts the stored dtype into the rows' on its own side, a GPU one on the device;
+     *  Apple's reads the stored dtype alone. */
     static util::status_t get(void* index, std::span<key_t const> keys, rows_span_t outputs,
                               std::span<std::size_t> entries, std::size_t wanted, executor_t& executor) noexcept {
         return between_swaps(index, [&]() noexcept { return of(index).get(keys, outputs, entries, wanted, executor); });
@@ -677,16 +685,6 @@ struct specialized_index {
             return between_swaps(index, [&]() noexcept { return of(index).sample(inputs, outputs, config, executor); });
     }
 
-    static util::status_t save(void* index, std::string_view path, executor_t& executor,
-                               progress_ticks_t& ticks) noexcept {
-        if constexpr (viewed_k) return util::status_code_t::unsupported_k;
-        else return of(index).save(path, save_config_of(), executor, ticks);
-    }
-    static util::status_t save_buffer(void* index, util::bytes_span_t buffer, executor_t& executor,
-                                      progress_ticks_t& ticks) noexcept {
-        if constexpr (viewed_k) return util::status_code_t::unsupported_k;
-        else return of(index).save(buffer, save_config_of(), executor, ticks);
-    }
     static util::status_t load(void* index, std::string_view path, executor_t& executor,
                                progress_ticks_t& ticks) noexcept {
         if constexpr (viewed_k) return refuses_writes(index);
@@ -702,6 +700,23 @@ struct specialized_index {
             return of(index).load(source, util::load_config_t {}, executor, ticks);
         else if (source.device != util::host_device_k) return util::status_code_t::unsupported_k;
         else return of(index).load(source.bytes, util::load_config_t {}, executor, ticks);
+    }
+
+    static util::status_t save(void* index, std::string_view path, executor_t& executor,
+                               progress_ticks_t& ticks) noexcept {
+        if constexpr (viewed_k) return util::status_code_t::unsupported_k;
+        else return of(index).save(path, save_config_of(), executor, ticks);
+    }
+    static util::status_t save_buffer(void* index, util::bytes_span_t buffer, executor_t& executor,
+                                      progress_ticks_t& ticks) noexcept {
+        if constexpr (viewed_k) return util::status_code_t::unsupported_k;
+        else return of(index).save(buffer, save_config_of(), executor, ticks);
+    }
+
+    /** A view already is its checkpoint, so it answers @c unsupported_k. */
+    static util::expected<std::size_t> storage_requirements(void const* index) noexcept {
+        if constexpr (viewed_k) return {0, util::status_code_t::unsupported_k};
+        else return of(index).storage_requirements(save_config_of());
     }
 
     /** The verb table of the variant, every entry one of the bodies above. */
@@ -727,7 +742,6 @@ struct specialized_index {
             .size = &size,
             .capacity = &capacity,
             .memory_usage = &memory_usage,
-            .storage_requirements = &storage_requirements,
             // Writes
             .serves_writes = &serves_writes,
             .reserve = &reserve,
@@ -754,10 +768,11 @@ struct specialized_index {
             .cursor_free = &cursor_free,
             .sample = &sample,
             // Persistence
-            .save = &save,
-            .save_buffer = &save_buffer,
             .load = &load,
             .load_buffer = &load_buffer,
+            .save = &save,
+            .save_buffer = &save_buffer,
+            .storage_requirements = &storage_requirements,
         };
     }
 };

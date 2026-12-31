@@ -167,9 +167,9 @@ struct vram_apple_indexes {
     /* Scalars and Views */
     using distance_t = typename index_t::distance_t;
     using scalar_t = typename index_t::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
 
-    /** NumKong's aggregation over the stored scalar's dots, what a MaxSim total sums in. */
+    /** NumKong's aggregation over the stored dtype's dots, what a MaxSim total sums in. */
     using total_t = typename scalar_t::reduce_moments_sum_t;
     using vector_view_t = typename index_t::vector_view_t;
     using vectors_view_t = typename index_t::vectors_view_t;
@@ -188,7 +188,7 @@ struct vram_apple_indexes {
     static_assert(an_index_family<index_t>,
                   "The sharded engine reaches its shards only through the index family concept");
 
-    /** The stored scalar vocabulary, re-exported for dispatchers gating crossing rows. */
+    /** The stored dtype vocabulary, re-exported for dispatchers gating crossing rows. */
     inline static constexpr nk_dtype_t vector_dtype_k = vector_dtype_;
 
     /** The Apple capabilities the kernels compiled under. */
@@ -652,7 +652,7 @@ struct vram_apple_indexes {
      *  reshard or save in flight refuses the call as @c contended_k.
      *
      *  @param[in] keys One caller identity per row; several rows may share one.
-     *  @param[in] new_rows The batch, one row per entry, in any scalar NumKong casts.
+     *  @param[in] new_rows The batch, one row per entry, in any dtype NumKong casts.
      *  @param[in] config The per-shard insertion configuration, applied uniformly.
      *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
      *
@@ -1269,7 +1269,7 @@ struct vram_apple_indexes {
      *  shard walks at once and the rankings merge as they finish. A failing shard keeps whatever
      *  the others already merged, so the reported count and the ranking always agree.
      *
-     *  @param[in] query The query, in the shards' stored scalar type.
+     *  @param[in] query The query, in the shards' stored dtype.
      *  @param[out] keys Keys of the merged ranking; the shorter of it and @p distances is the
      *      capacity. Resolved through the shards' key columns, so colliding ID spaces still merge
      *      into one ranking.
@@ -1320,7 +1320,7 @@ struct vram_apple_indexes {
      *  copied into its own columns of one host staging, and the copied columns merge query by query
      *  through the key columns.
      *
-     *  @param[in] queries The batch, one query per row, in any scalar NumKong casts.
+     *  @param[in] queries The batch, one query per row, in any dtype NumKong casts.
      *  @param[out] matches Merged rankings, one query per row, as many matches as its width: the
      *      keys, their distances in any score type, and per-query merged hit counts.
      *  @param[in] config The per-shard search configuration, applied uniformly.
@@ -1464,7 +1464,7 @@ struct vram_apple_indexes {
      *  @brief Graph products of a whole matrix of left-hand rows against every shard: each row
      *      keeps the pairs its walks scored, keys resolved and dots at their native width.
      *
-     *  @param[in] left The left-hand rows, one walk per row, in any scalar NumKong casts.
+     *  @param[in] left The left-hand rows, one walk per row, in any dtype NumKong casts.
      *  @param[out] products The tape the kept pairs land on, one run per left-hand row from its
      *      offset, each up to the tape's stride of pairs: each pair's key and its dot in any
      *      product type; unified memory, which the host writes.
@@ -1511,7 +1511,7 @@ struct vram_apple_indexes {
             std::size_t const staged_rows = min_of(rows_count, window_rows_k);
             std::size_t const staged_entries = staged_rows * shards * wanted;
             growing_buffer<node_id_t, forkunion_allocator_t> ids_staging {shards_.allocator()};
-            growing_buffer<dot_result_t, forkunion_allocator_t> products_outputs {shards_.allocator()};
+            growing_buffer<dot_output_t, forkunion_allocator_t> products_outputs {shards_.allocator()};
             growing_buffer<u32_t, forkunion_allocator_t> counts_staging {shards_.allocator()};
             if (failed(ids_staging.resize_uninitialized(staged_entries)) ||
                 failed(products_outputs.resize_uninitialized(staged_entries)) ||
@@ -1528,7 +1528,7 @@ struct vram_apple_indexes {
                 for (std::size_t& count : scored.subspan(first, taking)) count = 0;
                 rows_view_t const window_left = left.slice(first, taking);
                 nk::matrix_span<node_id_t> const ids_wide {ids_staging.data(), taking, shards * wanted};
-                nk::matrix_span<dot_result_t> const products_wide {products_outputs.data(), taking, shards * wanted};
+                nk::matrix_span<dot_output_t> const products_wide {products_outputs.data(), taking, shards * wanted};
                 auto shard_ids = [&](std::size_t shard) noexcept {
                     return ids_wide[nk::all, shard_columns(shard), nk::slice];
                 };
@@ -1550,7 +1550,7 @@ struct vram_apple_indexes {
                 // whichever pairs came first.
                 auto merge_shard = [&](std::size_t shard, traversal_context_t const&) noexcept {
                     nk::matrix_span<node_id_t> const ids = shard_ids(shard);
-                    nk::matrix_span<dot_result_t> const dots = shard_products(shard);
+                    nk::matrix_span<dot_output_t> const dots = shard_products(shard);
                     std::span<u32_t> const scored_counts = shard_counts(shard);
                     typename index_t::keyed_t const& shard_keys = shards_[shard].index->keys();
                     for (std::size_t row = 0; row != taking; ++row) {
@@ -1675,7 +1675,7 @@ struct vram_apple_indexes {
                 return {{}, status_code_t::overflow_k};
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
-            scratch_allocator_t const scratch {executor.host_arena};
+            scratch_allocator_t const scratch = host_allocator_of<byte_t>(executor);
             growing_buffer<key_t, scratch_allocator_t> row_keys {scratch};
             growing_buffer<distance_t, scratch_allocator_t> row_distances {scratch};
             growing_buffer<std::size_t, scratch_allocator_t> row_counts {scratch};
@@ -1855,7 +1855,7 @@ struct vram_apple_indexes {
      *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c invalid_argument_k A part path does not parse.
      *  - @c overflow_k A device ends before a part does.
      *  - @c cancelled_k or @c unsupported_layout_k The index keeps it, as @ref status says.
@@ -1878,7 +1878,7 @@ struct vram_apple_indexes {
      *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c overflow_k The @p buffer is shorter than the checkpoint.
      *  - @c cancelled_k or @c unsupported_layout_k The index keeps it, as @ref status says.
      */
@@ -1956,8 +1956,8 @@ struct vram_apple_indexes {
      *  @param[in] path The monolith's path, or the manifest's.
      *  @param[in] config The alignment, synchronization contract and provenance.
      *  @param[in,out] executor The streams the shard writes ride.
-     *  @param[in] on_saved Fires per finished shard with its index; answering @c cancel_k stops
-     *      the remaining shards and reports @c cancelled_k.
+     *  @param[in] on_saved Fires per finished shard with how many finished, of how many; answering
+     *      @c cancel_k stops the remaining shards and reports @c cancelled_k.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p config asks for @c concurrent_k or does not validate, the
@@ -1967,7 +1967,7 @@ struct vram_apple_indexes {
      *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c invalid_argument_k A part path or the manifest path does not parse.
      *  - @c overflow_k A device ends before a part does, a part is shorter than its header, or
      *    the manifest does not fit.
@@ -1995,7 +1995,7 @@ struct vram_apple_indexes {
      *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c overflow_k The @p buffer is shorter than the checkpoint, a part is shorter than its
      *    header, or the manifest does not fit.
      *  - @c unsupported_layout_k The index keeps it, as @ref status says.
@@ -2120,7 +2120,7 @@ struct vram_apple_indexes {
     bool contains(key_t const& key) const noexcept { return shards_.contains(key); }
 
     /**
-     *  @brief Copies up to @p wanted rows stored under @p key into @p vectors, in any scalar
+     *  @brief Copies up to @p wanted rows stored under @p key into @p vectors, in any dtype
      *      NumKong casts the stored one into, and reports the @b true total under that key.
      *
      *  A return above @p wanted means the copy truncated, so the caller resizes and asks again;
@@ -2169,10 +2169,10 @@ struct vram_apple_indexes {
 
     /**
      *  @brief The batched @c get: up to @p wanted rows of every key of @p keys, and every key's
-     *      true total, read from unified memory and cast into the rows' scalar on the host.
+     *      true total, read from unified memory and cast into the rows' dtype on the host.
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
-     *  @param[out] vectors @b [keys·wanted,dimensions] in any scalar NumKong casts the stored one
+     *  @param[out] vectors @b [keys·wanted,dimensions] in any dtype NumKong casts the stored one
      *      into, where row q · @p wanted + i is the i-th row of key q; refused with
      *      @c config_mismatch_k when the rows are another count or narrower than the index.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted
@@ -2216,12 +2216,10 @@ struct vram_apple_indexes {
 
         /** A fan-out of @p shards over @p executor, claimed by @c begin. */
         fanout_t(shards_t const& shards, executor_t& executor) noexcept
-            : shards_(shards), executor_(executor),
-              traversals_(arena_allocator<traversal_context_t*, forkunion_allocator_t> {executor.host_arena}),
-              visible_(arena_allocator<node_id_t, forkunion_allocator_t> {executor.host_arena}),
-              shard_ids_(arena_allocator<node_id_t, forkunion_allocator_t> {executor.host_arena}),
-              shard_distances_(arena_allocator<distance_t, forkunion_allocator_t> {executor.host_arena}),
-              frame_(arena_allocator<scored_node_t, forkunion_allocator_t> {executor.host_arena}) {}
+            : shards_(shards), executor_(executor), traversals_(host_allocator_of<traversal_context_t*>(executor)),
+              visible_(host_allocator_of<node_id_t>(executor)), shard_ids_(host_allocator_of<node_id_t>(executor)),
+              shard_distances_(host_allocator_of<distance_t>(executor)),
+              frame_(host_allocator_of<scored_node_t>(executor)) {}
 
         /** Whether @p executor drives a stream on every shard's device - shards sharing a device
          *  share its stream, and queue on it in order. */
@@ -2288,7 +2286,7 @@ struct vram_apple_indexes {
             auto [claim, claim_status] = executor_.claim();
             if (failed(claim_status)) return claim_status;
             claim_ = std::move(claim);
-            executor_.host_arena.clear();
+            if (executor_.size()) executor_.stream(0).memory.host_arena.clear();
             if (status_t const readied = pair_persistent(shards_, traversals_, executor_); failed(readied))
                 return readied;
             if (failed(visible_.resize(traversals_.size()))) return status_code_t::out_of_memory_k;
@@ -2446,7 +2444,7 @@ struct vram_apple_indexes {
         growing_buffer<std::size_t, scratch_allocator_t> shard_ends;
 
         /** One shard's best dot per nominee and token row, then the best over the shards. */
-        growing_buffer<dot_result_t, scratch_allocator_t> shard_dots, best_dots;
+        growing_buffer<dot_output_t, scratch_allocator_t> shard_dots, best_dots;
 
         explicit maxsim_scratch_t(scratch_allocator_t scratch) noexcept
             : nominees(scratch), ranked(scratch), group_ends(scratch), runs(scratch), nodes(scratch),
@@ -2523,7 +2521,7 @@ struct vram_apple_indexes {
         }
         if (failed(listed)) return listed;
 
-        for (dot_result_t& best : nominated.best_dots) best = dot_result_t::finite_min();
+        for (dot_output_t& best : nominated.best_dots) best = dot_output_t::finite_min();
         auto nodes_of = [&](std::size_t shard) noexcept {
             std::size_t const first = shard ? nominated.shard_ends[shard - 1] : 0;
             return to_span(nominated.nodes).subspan(first, nominated.shard_ends[shard] - first);
@@ -2542,10 +2540,10 @@ struct vram_apple_indexes {
         };
         if (status_t const rescored = fanout.for_each_shard(submit_shard, merge_shard, {}).status; failed(rescored))
             return rescored;
-        nk::matrix_span<dot_result_t> const best_dots {nominated.best_dots.data(), nominees_count, rows_per_query};
+        nk::matrix_span<dot_output_t> const best_dots {nominated.best_dots.data(), nominees_count, rows_per_query};
         for (std::size_t nominee = 0; nominee != nominees_count; ++nominee) {
             total_t total {};
-            for (dot_result_t const best : to_span(best_dots.row(nominee).as_vector())) total += total_t(best);
+            for (dot_output_t const best : to_span(best_dots.row(nominee).as_vector())) total += total_t(best);
             nominated.ranked[nominee] = {static_cast<u32_t>(nominee), total};
         }
         return status_code_t::success_k;
@@ -2560,7 +2558,7 @@ struct vram_apple_indexes {
                                         shards_.allocator());
     }
 
-    /** The rows under @p key across every shard into @p vectors in their scalar, as RAM's twin
+    /** The rows under @p key across every shard into @p vectors in their dtype, as RAM's twin
      *  gathers them, and the key's true total, under the caller's epoch and commit sequence: the
      *  body of both @ref get forms. */
     std::size_t get_(key_t const& key, rows_span_t vectors, std::size_t wanted) const noexcept {

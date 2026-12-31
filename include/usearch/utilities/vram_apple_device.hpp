@@ -17,7 +17,7 @@
 #pragma once
 
 #include <cstddef> // `std::size_t` - byte counts
-#include <cstring> // `std::strcmp`, `std::strncpy`, `std::memcpy` - names & staged bytes
+#include <cstring> // `std::strcmp`, `std::strlen`, `std::strncpy`, `std::memcpy` - names, texts & staged bytes
 
 #include <limits> // `std::numeric_limits` - the widest byte count
 #include <new>    // Placement `new` - a buffer's owner in its header
@@ -28,9 +28,11 @@
 #include <variant> // `std::monostate` - no selection to give back
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the executor's held word, the pipeline count
-#include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - the pipeline tables
+#include <forkunion/locks.hpp>   // `fu::fair_mutex<>` - the pipeline tables
 
 #include <numkong/tensor.hpp> // `nk::matrix_span` - where a walk's outputs land
+
+#include <smashtable/shared.hpp> // `st::default_allocator_t` - the executor's stream records
 
 #include "usearch/utilities/blocking_files.hpp" // `shared_library_t` - Metal opened at first use
 #include "usearch/utilities/ram_buffers.hpp" // `growing_arena`, `growing_buffer` - an arena's chunks, an executor's streams
@@ -141,11 +143,6 @@ inline void* metal_string(metal_api_t const& api, char const* text) noexcept { /
     return metal_send(api, reinterpret_cast<void*>(api.get_class("NSString")), "stringWithUTF8String:", text);
 }
 
-/** The NUL-terminated MSL texts one library compiles from, back to back: a source, then up to two
- *  appended to it, such as an attend's sink and the kernels instantiated over it, null past the
- *  last. Their addresses key the library, so each lives as long as the process's tables. */
-using metal_sources_t = std::array<char const*, 3>;
-
 /** One library of MSL source compiled for one Apple device and released with this owner; kernels
  *  are found by name, each built into a pipeline. */
 struct metal_module_t {
@@ -165,15 +162,15 @@ struct metal_module_t {
     }
 
     /**
-     *  @brief Compiles @p sources, joined in order, on @p device, which is the @c id<MTLDevice> the
-     *      library runs on.
+     *  @brief Compiles @p source, NUL-terminated MSL text, on @p device, which is the
+     *      @c id<MTLDevice> the library runs on.
      *
      *  @par Statuses:
-     *  - @c device_k The first source is missing, or the compiler rejected them.
+     *  - @c device_k The @p source is empty or unterminated, or the compiler rejected it.
      */
-    static expected<metal_module_t> load(metal_api_t const& api, void* device,
-                                         metal_sources_t const& sources) noexcept {
-        if (!sources[0] || !api || !device) return {{}, {status_code_t::device_k, "The device refused the MSL source"}};
+    static expected<metal_module_t> load(metal_api_t const& api, void* device, bytes_view_t source) noexcept {
+        if (source.empty() || source.back() != byte_t {0} || !api || !device)
+            return {{}, {status_code_t::device_k, "The device refused the MSL source"}};
         metal_module_t module;
         module.api_ = &api;
         module.device_ = device;
@@ -182,11 +179,9 @@ struct metal_module_t {
         metal_send<void>(api, options, "setLanguageVersion:", metal_language_k);
         metal_send<void>(api, options, "setMathMode:", metal_math_mode_safe_k);
         metal_send<void>(api, options, "setMathFloatingPointFunctions:", metal_math_functions_precise_k);
-        void* text = metal_string(api, sources[0]);
-        for (std::size_t part = 1; part != sources.size() && sources[part]; ++part)
-            text = metal_send(api, text, "stringByAppendingString:", metal_string(api, sources[part]));
         void* error = nullptr;
-        module.library_ = metal_send(api, device, "newLibraryWithSource:options:error:", text, options, &error);
+        module.library_ = metal_send(api, device, "newLibraryWithSource:options:error:",
+                                     metal_string(api, reinterpret_cast<char const*>(source.data())), options, &error);
         bool const compiler_unavailable = !module.library_ && error &&
                                           metal_send<bool>(api, metal_send(api, error, "localizedDescription"),
                                                            "containsString:", metal_string(api, "MTLCompilerService"));
@@ -227,6 +222,11 @@ struct metal_module_t {
 };
 
 #pragma endregion Shared VRAM Driver
+
+/** The NUL-terminated MSL texts one library compiles from, back to back: a source, then up to two
+ *  appended to it, such as an attend's sink and the kernels instantiated over it, null past the
+ *  last. Their addresses key the library, so each lives as long as the process's tables. */
+using metal_sources_t = std::array<char const*, 3>;
 
 /** A launch extent, laid out as @c MTLSize so it passes to Metal by value. */
 struct metal_size_t {
@@ -352,6 +352,21 @@ struct kernel_tables<metal_module_t> {
         return nullptr;
     }
 
+    /** Writes the texts of @p sources back to back into @p text, ended by one NUL. */
+    static status_t concatenate_(metal_sources_t const& sources,
+                                 growing_buffer<byte_t, forkunion_allocator_t>& text) noexcept {
+        std::size_t bytes = 1;
+        for (char const* source : sources) bytes += source ? std::strlen(source) : 0; // vendor-boundary
+        if (status_t const sized = text.resize(bytes); failed(sized)) return sized;
+        std::size_t written = 0;
+        for (char const* source : sources) { // vendor-boundary
+            std::size_t const length = source ? std::strlen(source) : 0;
+            if (length) std::memcpy(text.data() + written, source, length);
+            written += length;
+        }
+        return status_code_t::success_k;
+    }
+
     /** Builds the pipeline of @p name on @p device from @p sources unless built meanwhile, with
      *  @c guard_ held; a new one is published by a release of the count. */
     expected<metal_pipeline_state_t> build_(metal_api_t const& api, void* device, metal_sources_t const& sources,
@@ -366,7 +381,9 @@ struct kernel_tables<metal_module_t> {
                 library = pipelines_[position].library;
         if (library == libraries_count_) {
             if (library == libraries_capacity_k) return {{}, status_code_t::out_of_memory_k};
-            auto [compiled, load_status] = metal_module_t::load(api, device, sources);
+            growing_buffer<byte_t, forkunion_allocator_t> text {forkunion_allocator_t {no_memory_domain_k}};
+            if (failed(concatenate_(sources, text))) return {{}, status_code_t::out_of_memory_k};
+            auto [compiled, load_status] = metal_module_t::load(api, device, text);
             if (failed(load_status)) return {{}, load_status};
             libraries_[library] = std::move(compiled);
             ++libraries_count_;
@@ -394,7 +411,7 @@ struct kernel_tables<metal_module_t> {
     std::size_t libraries_count_ = 0;
 
     /** Held across a build, so each pipeline builds once. */
-    fu::fair_mutex_t guard_;
+    fu::fair_mutex<> guard_;
 };
 
 /** One listed Apple GPU's process-wide state: the table its calls go through, the device, its
@@ -642,14 +659,16 @@ struct metal_launch_t {
     }
 };
 
+#pragma region Shared VRAM Stream
+
 /** The state of a command buffer the device ran, @c MTLCommandBufferStatusCompleted. */
 inline constexpr std::size_t metal_completed_k = 4;
 
-/** Owned @c id<MTLCommandQueue> on one Apple GPU, the twin of @c cuda_stream_t; null rides the
- *  device's default queue, which its @ref metal_context_t keeps, so the stream names its device
+/** Owned @c id<MTLCommandQueue> on one Apple GPU, the twin of @c cuda_opened_stream_t; null rides
+ *  the device's default queue, which its @ref metal_context_t keeps, so the stream names its device
  *  and context. Every launch of a call encodes into one command buffer the stream keeps open and
- *  commits once, on a wait or its death, so one status covers the call. Move-only, and released
- *  when it dies. */
+ *  commits once, on a wait, a hand-off or its death, so one status covers the call. Move-only, and
+ *  released when it dies. */
 struct metal_stream_t {
 
     /** A stream on no device, which only fills the default of a record built later. */
@@ -721,6 +740,9 @@ struct metal_stream_t {
         return open_;
     }
 
+    /** Whether launches are encoded that the queue hasn't been given yet. */
+    bool encoding() const noexcept { return open_ != nullptr; }
+
     /** Hands over the open buffer and its reference, null when nothing was launched. */
     void* take_commands() noexcept { return std::exchange(open_, nullptr); }
 
@@ -740,6 +762,8 @@ struct metal_stream_t {
      *  none. */
     void* open_ = nullptr;
 };
+
+#pragma endregion Shared VRAM Stream
 
 /** The command buffer one caller's launches encode into on one queue until it records them, then
  *  committed and kept retained as Apple's event, the twin of @c cuda_event_t: a queue runs its
@@ -1038,6 +1062,11 @@ struct metal_scratch_t {
      *  their buffers and events. */
     growing_buffer<traversal_context_t, forkunion_allocator_t> contexts {forkunion_allocator_t {no_memory_domain_k}};
 
+    /** The host bytes a call's fan-out carves its per-shard lists from, on the executor's first
+     *  stream alone; rewound by each call under the claim and only grown, so a warm call allocates
+     *  nothing, and placed by first touch, as only the calling thread reads them. */
+    growing_arena<forkunion_allocator_t> host_arena {forkunion_allocator_t {no_memory_domain_k}};
+
     /** Keeps @p scratch_limit as the ceiling on the run, which waits for the first @ref reserve,
      *  and points the stream's kernels at the @c metal_kernels of @p runtime, which each device's
      *  context points at too. */
@@ -1076,10 +1105,14 @@ struct metal_scratch_t {
 
     /** Releases the contexts, then the run, once @p stream drained. */
     template <typename stream_type_>
-    void release(stream_type_ const&) noexcept {
+    void release([[maybe_unused]] stream_type_& stream) noexcept {
         contexts.reset();
         arena = {};
     }
+
+    /** Keeps nothing back after a failed wait, as every command buffer retains what it binds until
+     *  it finishes, so the contexts and the run free themselves. */
+    void abandon() noexcept {}
 };
 
 #pragma region Shared VRAM Executor
@@ -1143,11 +1176,12 @@ struct metal_executor_t {
         stream_t(stream_t const&) = delete;
         stream_t& operator=(stream_t const&) = delete;
 
-        /** Waits for an owned queue, then releases the memory; the queue is released after. A
-         *  record owning none, a placeholder or the device's default queue, waits for nothing. */
+        /** Waits for an owned queue, then releases the memory, or gives it up when the wait fails;
+         *  the queue is released after. A record owning none, a placeholder or the device's default
+         *  queue, waits for nothing. */
         ~stream_t() noexcept {
-            // After a failed wait the members free themselves, as command buffers retain bindings
-            if (handle.owned() && wait().succeeded()) memory.release(*this);
+            if (status_t const ready = handle.owned() ? wait() : bind(); ready.failed()) memory.abandon();
+            else memory.release(*this);
         }
 
         /**
@@ -1222,8 +1256,16 @@ struct metal_executor_t {
             return copy_async(target, reinterpret_cast<std::uintptr_t>(source.data()), source.size());
         }
 
-        /** Copies memory at @p source into @p target, as @ref copy_async does. */
+        /**
+         *  @brief Copies memory at @p source into @p target once the launches encoded before it
+         *      end, as they may write it; done when it returns.
+         *
+         *  @par Statuses:
+         *  - @c device_k The device failed the launches.
+         */
         status_t download_async(bytes_span_t target, std::uintptr_t source) noexcept {
+            if (handle.encoding())
+                if (status_t const waited = wait(); waited.failed()) return waited;
             return copy_async(reinterpret_cast<std::uintptr_t>(target.data()), source, target.size());
         }
 
@@ -1240,12 +1282,11 @@ struct metal_executor_t {
     metal_executor_t(metal_executor_t const&) = delete;
     metal_executor_t& operator=(metal_executor_t const&) = delete;
 
-    /** Exchanges the stream records, the ceiling and the host arena, none of which moves in
-     *  memory; the hold stays, since a move with a call in flight is misuse. */
+    /** Exchanges the stream records, none of which moves in memory; the hold stays, since a move
+     *  with a call in flight is misuse. */
     void swap(metal_executor_t& other) noexcept {
         std::swap(streams_, other.streams_);
         std::swap(streams_count_, other.streams_count_);
-        std::swap(host_arena, other.host_arena);
     }
 
     /**
@@ -1334,8 +1375,8 @@ struct metal_executor_t {
             if (!context) return {{}, {status_code_t::device_k, "Device is not listed"}};
             auto [opened, open_status] = open(*context);
             if (open_status.failed()) return {{}, open_status};
-            allocated_pointer<stream_t, forkunion_allocator_t>& record = executor.streams_[executor.streams_count_];
-            record = allocate_unique<stream_t>(forkunion_allocator_t {}, static_cast<std::size_t>(device),
+            allocated_pointer<stream_t, st::default_allocator_t>& record = executor.streams_[executor.streams_count_];
+            record = allocate_unique<stream_t>(st::default_allocator_t {}, static_cast<std::size_t>(device),
                                                std::move(opened));
             if (!record) return {{}, {status_code_t::out_of_memory_k, "No room for a stream record"}};
             ++executor.streams_count_;
@@ -1346,34 +1387,9 @@ struct metal_executor_t {
         return {std::move(executor), status_code_t::success_k};
     }
 
-    /** The host bytes a call's fan-out carves its per-shard lists from, rewound by each call under
-     *  the claim and only grown, so a warm call allocates nothing; placed by first touch, like the
-     *  calling thread's RAM arena, as only that thread reads them. */
-    growing_arena<forkunion_allocator_t> host_arena {forkunion_allocator_t {no_memory_domain_k}};
-
-    /**
-     *  @brief Frees every stream's contexts and run, once that stream drained, and the host arena,
-     *      so memory a large call grew returns until the next call grows it again.
-     *
-     *  @par Statuses:
-     *  - @c contended_k Another call holds the executor.
-     */
-    status_t release_scratch() noexcept {
-        auto [claim, claim_status] = this->claim();
-        if (failed(claim_status)) return claim_status;
-        for (std::size_t index = 0; index != streams_count_; ++index) {
-            stream_t& opened = *streams_[index];
-            if (status_t const ready = opened.handle.owned() ? opened.wait() : opened.bind(); failed(ready))
-                return ready;
-            opened.memory.release(opened);
-        }
-        host_arena.reset();
-        return status_code_t::success_k;
-    }
-
   private:
     /** One record per named entry, in the caller's order, each on the heap so it never moves. */
-    allocated_pointer<stream_t, forkunion_allocator_t> streams_[gpu_devices_capacity_k];
+    allocated_pointer<stream_t, st::default_allocator_t> streams_[gpu_devices_capacity_k];
     std::size_t streams_count_ = 0;
 
     /** One while a caller drives the streams, set and cleared through the class's atomic
@@ -1475,6 +1491,9 @@ struct metal_unified_bytes_allocator {
  *  the executor that made it, as every vendor's arena does. */
 struct metal_unified_arena_t {
 
+    /** The executor whose streams write it. */
+    using executor_t = metal_executor_t;
+
     /** Grows on the device of the executor's @p stream; a template only because that @c stream_t
      *  is declared after it. Metal refuses no free, so nothing is ever reported. */
     template <typename stream_type_>
@@ -1491,6 +1510,12 @@ struct metal_unified_arena_t {
 
     /** Whether @p address lies in the arena's chunks, which the next @ref clear reuses or frees. */
     bool contains(void const* address) const noexcept { return memory_.contains(address); }
+
+    /** Bytes the chunks hold, none once released. */
+    std::size_t capacity() const noexcept { return memory_.capacity(); }
+
+    /** Never, as work in flight keeps the buffers it uses. */
+    bool unsettled() const noexcept { return false; }
 
     /** Nothing to give the calling thread back, as Metal selects no device. */
     std::monostate caller() const noexcept { return {}; }

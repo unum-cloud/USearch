@@ -130,8 +130,8 @@ static bool usearch_js_sequence_costs_from_values(napi_env env, napi_value const
     return true;
 }
 
-/** <tt>initRam(metric, similarities, gap, connectivity, sketchBytes, valuesPerKey, memoryDomains,
- *  cpuClassCeiling, shardCapacity)</tt> and <tt>initVram(..., devices, gpuClassCeiling,
+/** <tt>initRAM(metric, similarities, gap, connectivity, sketchBytes, valuesPerKey, memoryDomains,
+ *  cpuClassCeiling, shardCapacity)</tt> and <tt>initVRAM(..., devices, gpuClassCeiling,
  *  shardCapacity)</tt> → an empty, mutable index. The costs are read during the call alone. */
 static napi_value usearch_js_sequence_init(napi_env env, napi_callback_info info, usearch_residency_t residency) {
     napi_value arguments[9];
@@ -197,8 +197,8 @@ static napi_value usearch_js_sequence_init_vram(napi_env env, napi_callback_info
     return usearch_js_sequence_init(env, info, usearch_residency_vram_k);
 }
 
-/** <tt>loadRam(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
- *  connectivity, sketchBytes)</tt> and <tt>loadVram(path, executor, devices, valuesPerKey,
+/** <tt>loadRAM(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
+ *  connectivity, sketchBytes)</tt> and <tt>loadVRAM(path, executor, devices, valuesPerKey,
  *  gpuClassCeiling, ...)</tt> → a new, mutable index; @c Buffer twins take any @c TypedArray. */
 static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info, usearch_residency_t residency,
                                            usearch_js_source_t source) {
@@ -309,7 +309,7 @@ static napi_value usearch_js_sequence_load_vram_buffer(napi_env env, napi_callba
     return usearch_js_sequence_load(env, info, usearch_residency_vram_k, usearch_js_source_buffer_k);
 }
 
-/** <tt>viewRam(path, cpuClassCeiling)</tt> → a read-only index serving the
+/** <tt>viewRAM(path, cpuClassCeiling)</tt> → a read-only index serving the
  *  checkpoint through a memory mapping. */
 static napi_value usearch_js_sequence_view_ram(napi_env env, napi_callback_info info) {
     napi_value arguments[2];
@@ -329,7 +329,7 @@ static napi_value usearch_js_sequence_view_ram(napi_env env, napi_callback_info 
     return usearch_js_sequence_adopt(env, &outcome, handle);
 }
 
-/** <tt>viewNvme(path, executor, paths, cpuClassCeiling, keyTableLimit, sketchBytes)</tt> → a
+/** <tt>viewNVME(path, executor, paths, cpuClassCeiling, keyTableLimit, sketchBytes)</tt> → a
  *  read-only index served from NVMe drives. */
 static napi_value usearch_js_sequence_view_nvme(napi_env env, napi_callback_info info) {
     napi_value arguments[6];
@@ -407,7 +407,9 @@ static napi_value usearch_js_sequence_close(napi_env env, napi_callback_info inf
         usearch_js_throw(env, usearch_status_internal_k, "The CompiledSequenceIndex is not attached");
         return NULL;
     }
-    usearch_sequence_close(index->handle);
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    usearch_sequence_close(&(usearch_sequence_close_t) {.index = index->handle, .outcome = &outcome});
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
     return usearch_js_undefined(env);
 }
 
@@ -513,7 +515,7 @@ static napi_value usearch_js_sequence_count(napi_env env, napi_callback_info inf
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>insert(executor, completion, keys, data, offsets, scalar, expansion, stats)</tt>. */
+/** <tt>insert(executor, completion, keys, data, offsets, dtype, expansion, stats)</tt>. */
 static napi_value usearch_js_sequence_insert(napi_env env, napi_callback_info info) {
     napi_value arguments[8], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 8, arguments, &self);
@@ -614,7 +616,7 @@ static napi_value usearch_js_sequence_refine_plan_finish(napi_env env, napi_call
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>search(executor, completion, data, offsets, scalar, arena, wanted, expansion, traversal,
+/** <tt>search(executor, completion, data, offsets, dtype, arena, wanted, expansion, traversal,
  *  stats)</tt> → @c {keys, scores, counts, columns}, viewed inside @p arena. */
 static napi_value usearch_js_sequence_search(napi_env env, napi_callback_info info) {
     napi_value arguments[10], self = NULL, deferred = NULL;
@@ -667,7 +669,7 @@ static napi_value usearch_js_sequence_get(napi_env env, napi_callback_info info)
     call->header.finish = usearch_js_finish_tape;
     // One byte per element.
     call->count = 1;
-    call->scalar = usearch_scalar_u8_k;
+    call->dtype = usearch_dtype_u8_k;
     get.outcome = &call->header.outcome;
     get.sequences = &call->tape;
     get.written = &call->written;
@@ -676,7 +678,7 @@ static napi_value usearch_js_sequence_get(napi_env env, napi_callback_info info)
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>sample(executor, completion, arena, wanted, shown, data, rows, columns, stride, scalar, focus,
+/** <tt>sample(executor, completion, arena, wanted, shown, data, rows, columns, stride, dtype, focus,
  *  seed, expansion)</tt> → @c {keys, entryOrdinals, parents, coordinates, draws} inside @p arena. */
 static napi_value usearch_js_sequence_sample(napi_env env, napi_callback_info info) {
     napi_value arguments[13], self = NULL, deferred = NULL;
@@ -687,7 +689,7 @@ static napi_value usearch_js_sequence_sample(napi_env env, napi_callback_info in
         index ? usearch_js_index_open(env, arguments, &local, &sample.executor, &sample.completion) : NULL;
     if (!call) return NULL;
     size_t seed = 0, placed = 0;
-    sample.shown_coordinates = (usearch_rows_view_t) {NULL, 3 * sizeof(float), 3, usearch_scalar_f32_k};
+    sample.shown_coordinates = (usearch_rows_view_t) {NULL, 3 * sizeof(float), 3, usearch_dtype_f32_k};
     if (!usearch_js_size_from_value(env, arguments[3], "wanted", &sample.wanted) ||
         !usearch_js_optional_keys(env, arguments[4], "shown", &call->header, 0, &sample.shown, &sample.shown_count) ||
         (!usearch_js_value_absent(env, arguments[5]) &&
@@ -712,7 +714,7 @@ static napi_value usearch_js_sequence_sample(napi_env env, napi_callback_info in
                                       .keys = arguments[4],
                                       .focus = arguments[10]};
     call->header.finish = usearch_js_finish_sample;
-    call->scalar = usearch_scalar_f32_k;
+    call->dtype = usearch_dtype_f32_k;
     sample.outcome = &call->header.outcome;
     sample.keys = &call->keys;
     sample.entry_ordinals = &call->entry_ordinals;
@@ -959,14 +961,14 @@ napi_value usearch_js_sequence_index_define(napi_env env) {
         {"save", NULL, usearch_js_sequence_save, NULL, NULL, NULL, napi_default_method, NULL},
         {"saveBuffer", NULL, usearch_js_sequence_save_buffer, NULL, NULL, NULL, napi_default_method, NULL},
         {"cursor", NULL, usearch_js_sequence_cursor, NULL, NULL, NULL, napi_default_method, NULL},
-        {"initRam", NULL, usearch_js_sequence_init_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"initVram", NULL, usearch_js_sequence_init_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadRam", NULL, usearch_js_sequence_load_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadVram", NULL, usearch_js_sequence_load_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadRamBuffer", NULL, usearch_js_sequence_load_ram_buffer, NULL, NULL, NULL, napi_static, NULL},
-        {"loadVramBuffer", NULL, usearch_js_sequence_load_vram_buffer, NULL, NULL, NULL, napi_static, NULL},
-        {"viewRam", NULL, usearch_js_sequence_view_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"viewNvme", NULL, usearch_js_sequence_view_nvme, NULL, NULL, NULL, napi_static, NULL},
+        {"initRAM", NULL, usearch_js_sequence_init_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"initVRAM", NULL, usearch_js_sequence_init_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadRAM", NULL, usearch_js_sequence_load_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadVRAM", NULL, usearch_js_sequence_load_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadRAMBuffer", NULL, usearch_js_sequence_load_ram_buffer, NULL, NULL, NULL, napi_static, NULL},
+        {"loadVRAMBuffer", NULL, usearch_js_sequence_load_vram_buffer, NULL, NULL, NULL, napi_static, NULL},
+        {"viewRAM", NULL, usearch_js_sequence_view_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"viewNVME", NULL, usearch_js_sequence_view_nvme, NULL, NULL, NULL, napi_static, NULL},
         {"metadataRead", NULL, usearch_js_sequence_metadata_read_path, NULL, NULL, NULL, napi_static, NULL},
         {"metadataReadBuffer", NULL, usearch_js_sequence_metadata_read_buffer, NULL, NULL, NULL, napi_static, NULL},
         {"reshard", NULL, usearch_js_sequence_reshard, NULL, NULL, NULL, napi_static, NULL},

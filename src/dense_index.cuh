@@ -25,7 +25,7 @@
 #include <forkunion/forkunion.h> // `fu_topology_new` - the executor factories' discovery
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the cursors' busy bits
 #include <forkunion/locks.hpp>   // `fu::spin_mutex` - the ticks' lock
-#include <numkong/cast.h>        // `nk_cast_best` - converting foreign scalar rows at the boundary
+#include <numkong/cast.h>        // `nk_cast_best` - converting foreign dtype rows at the boundary
 
 #include "dense_punned.cuh"                  // `punned_dense_index`, `dense_verbs` - the erased index
 #include "usearch/utilities/nvme_walks.hpp"  // `nvme_read_metadata` - an NVMe view's own header read
@@ -66,37 +66,21 @@ struct usearch_dense_index_handle_t {
         : tables(picked), index(created) {}
     usearch_dense_index_handle_t(usearch_dense_index_handle_t const&) = delete;
     usearch_dense_index_handle_t& operator=(usearch_dense_index_handle_t const&) = delete;
-    ~usearch_dense_index_handle_t() noexcept { release(); }
+    ~usearch_dense_index_handle_t() noexcept { [[maybe_unused]] util::status_t const released = release(); }
 
-    /** Destroys the index, keeping the shell that refuses later calls; the close does it once. */
-    void release() noexcept {
+    /** Destroys the index, keeping the shell that refuses later calls, and answers whether its
+     *  devices finished; the close does it once. */
+    util::status_t release() noexcept {
+        util::status_t released;
         if (index)
-            visit_tables([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(index, nullptr)); }, tables);
+            visit_tables([&](auto const* verbs) noexcept { released = verbs->destroy(std::exchange(index, nullptr)); },
+                         tables);
+        return released;
     }
 };
 
 /** Owns a handle until the call making it hands it out, for the free to adopt again. */
 using dense_index_ptr_t = util::allocated_pointer<usearch_dense_index_handle_t, st::default_allocator_t>;
-
-/** Applies @p visitor to the variant @p handle picked, as
- *  <tt>visitor(punned_dense_index<residency>)</tt>. */
-template <typename visitor_type_>
-inline static void visit_punned(usearch_dense_index_handle_t const& handle, visitor_type_&& visitor) noexcept {
-    visit_tables(
-        [&]<vendored_residency_t residency_>(dense_verbs<residency_> const* verbs) noexcept {
-            visitor(punned_dense_index<residency_> {*verbs, handle.index});
-        },
-        handle.tables);
-}
-
-/** The variant of @p other when it shares the residency table of @p punned, so both are one dtype,
- *  class and residency; null otherwise. */
-template <vendored_residency_t residency_>
-inline static void* same_punned_index(punned_dense_index<residency_> const& punned,
-                                      usearch_dense_index_handle_t const& other) noexcept {
-    dense_verbs<residency_> const* const* const verbs = std::get_if<dense_verbs<residency_> const*>(&other.tables);
-    return verbs && *verbs == &punned.verbs ? other.index : nullptr;
-}
 
 #pragma endregion Sharded Index
 
@@ -133,8 +117,8 @@ struct nvme_placement_t {
     /** The bytes a key table may take on the executor's memory domain; zero holds none. */
     std::size_t key_table_limit = 0;
 
-    /** The executor a key table fills on; @c NULL with no key table asked for. */
-    usearch_executor_t executor = nullptr;
+    /** The executor a key table fills on; null when the call names none. */
+    nvme_executor_t* executor = nullptr;
 };
 
 /** Opens every part of the checkpoint @p nvme names, served in place, keys held when asked. */
@@ -155,8 +139,8 @@ struct nvme_load_placement_t {
     /** The bytes a key table may take on the executor's memory domain; zero holds none. */
     std::size_t key_table_limit = 0;
 
-    /** The executor a key table fills on; @c NULL with no key table asked for. */
-    usearch_executor_t executor = nullptr;
+    /** The executor a key table fills on; null when the call names none. */
+    nvme_executor_t* executor = nullptr;
 };
 
 /** Opens the manifest @p nvme names as a writable index, keys held when asked. */
@@ -167,7 +151,7 @@ inline static util::status_t place_shards(punned_dense_index<residency_> const& 
 }
 
 /** Appends one VRAM shard per USearch device ordinal a VRAM init or load names, on that device's
- *  vendor ordinal. */
+ *  vendor ordinal; the caller checked every named ordinal against the listing. */
 template <vendored_residency_t residency_, typename arguments_type_>
     requires requires(arguments_type_ const& arguments) { arguments.vram; }
 inline static util::status_t place_shards(punned_dense_index<residency_> const& punned,
@@ -175,14 +159,12 @@ inline static util::status_t place_shards(punned_dense_index<residency_> const& 
     usearch_vram_options_t const& vram = arguments.vram;
     punned.verbs.bound_shards(punned.index, arguments.shard_capacity);
     std::span<util::gpu_device_t const> const devices = gpu_devices();
-    for (std::size_t shard = 0; shard != named_count(vram); ++shard) {
-        std::size_t const ordinal = named_ordinal(vram, shard);
-        if (ordinal >= devices.size()) return util::status_code_t::device_k;
+    for (std::int32_t const ordinal : std::span {vram.devices, vram.devices_count})
         if (util::status_t const placed = punned.verbs.emplace(
-                punned.index, vram_residency(devices[ordinal].vendor_ordinal), util::no_memory_domain_k);
+                punned.index, vram_residency(devices[static_cast<std::size_t>(ordinal)].vendor_ordinal),
+                util::no_memory_domain_k);
             failed(placed))
             return placed;
-    }
     return util::status_code_t::success_k;
 }
 
@@ -198,14 +180,15 @@ inline static dense_index_ptr_t make_dense_handle(usearch_dense_metadata_t const
                                                   ? static_cast<util::connectivity_t>(geometry.connectivity)
                                                   : util::connectivity_32_k;
     [[maybe_unused]] auto const caller = caller_of<typename dense_verbs<residency_>::executor_t>();
-    void* const created = verbs.create(kernel, {geometry.dimensions, connectivity}, host_allocator_of(options));
-    if (!created)
-        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
+    auto const [created, create_status] = verbs.create(kernel, {geometry.dimensions, connectivity},
+                                                       host_allocator_of(options));
+    if (failed(create_status)) return propagate_error(create_status, outcome), nullptr;
     dense_index_ptr_t handle = util::allocate_unique<usearch_dense_index_handle_t>(st::default_allocator_t {}, &verbs,
                                                                                    created);
-    if (!handle)
-        return verbs.destroy(created),
-               propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
+    if (!handle) {
+        [[maybe_unused]] util::status_t const destroyed = verbs.destroy(created);
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
+    }
     // Placement is init's job, so a bad domain fails here rather than at the first reservation.
     punned_dense_index<residency_> const punned {verbs, created};
     if (util::status_t const placed = place_shards(punned, options); failed(placed))
@@ -311,6 +294,64 @@ inline static dense_index_ptr_t make_index(usearch_dense_metadata_t const& geome
            nullptr;
 }
 
+#pragma endregion Construction
+
+/** What @c usearch_dense_cursor_t owns: the walk state of one variant, counted as a child of its
+ *  index, and the table whose entries step and free it, which outlives every index. */
+struct usearch_dense_cursor_handle_t {
+    dense_variant_tables_t tables;
+    void* walk = nullptr;
+
+    /** The handle the cursor was opened on, only ever compared with the one each pull passes. */
+    usearch_dense_index_handle_t const* opened_on = nullptr;
+
+    /** Set while a pull runs, so an overlapping one is refused rather than racing it. */
+    util::u32_t busy = 0;
+
+    /** The executor calls naming the cursor, which its free waits out. */
+    fu::lifetime_t lifetime;
+
+    usearch_dense_cursor_handle_t(dense_variant_tables_t picked, usearch_dense_index_handle_t const* index) noexcept
+        : tables(picked), opened_on(index) {}
+    usearch_dense_cursor_handle_t(usearch_dense_cursor_handle_t const&) = delete;
+    usearch_dense_cursor_handle_t& operator=(usearch_dense_cursor_handle_t const&) = delete;
+    ~usearch_dense_cursor_handle_t() noexcept {
+        if (walk) visit_tables([&](auto const* verbs) noexcept { verbs->cursor_free(walk); }, tables);
+    }
+};
+
+struct usearch_dense_refine_plan_handle_t {
+    held_plan<plan_operation_t::refine_k, usearch_dense_index_handle_t, dense_variant_tables_t> held;
+};
+
+struct usearch_dense_reshard_plan_handle_t {
+    held_plan<plan_operation_t::reshard_k, usearch_dense_index_handle_t, dense_variant_tables_t> held;
+};
+
+inline static char const* dense_metric_name(usearch_dense_metric_t metric) noexcept {
+    switch (metric) {
+    case usearch_dense_metric_inner_k: return "inner";
+    case usearch_dense_metric_angular_k: return "angular";
+    case usearch_dense_metric_euclidean_k: return "euclidean";
+    case usearch_dense_metric_hamming_k: return "hamming";
+    case usearch_dense_metric_jaccard_k: return "jaccard";
+    case usearch_dense_metric_unknown_k: return "unknown";
+    default: return "unrecognized";
+    }
+}
+
+inline static usearch_status_t dense_metric_from_name(usearch_bytes_view_t name,
+                                                      usearch_dense_metric_t* metric) noexcept {
+    std::string_view const spelled = as_text(name);
+    if (spelled == "unknown") return *metric = usearch_dense_metric_unknown_k, usearch_status_success_k;
+    for (int code = usearch_dense_metric_inner_k; code <= usearch_dense_metric_jaccard_k; ++code)
+        if (spelled == dense_metric_name(static_cast<usearch_dense_metric_t>(code)))
+            return *metric = static_cast<usearch_dense_metric_t>(code), usearch_status_success_k;
+    return usearch_status_invalid_argument_k;
+}
+
+#pragma region Lifetime
+
 /** Refuses at init, before any variant is picked or device touched, a geometry the engines would
  *  only refuse at the first growth: no dimensions, sub-byte rows ending inside a storage value, or
  *  a connectivity that is not a power of two within @c connectivity_t; zero derives the default. */
@@ -337,7 +378,7 @@ inline static dense_index_ptr_t with_variant(usearch_dense_metadata_t const& geo
     nk_dtype_t const dtype = nk_dtype_of(geometry.quantization);
     if (dense_dtypes_t::index_of(dtype) == dense_dtypes_t::size_k) {
         // Only f32, f64 & the geospatial i32 cross the boundary without ever being stored as rows,
-        // so any other scalar the table knows was left out.
+        // so any other dtype the table knows was left out.
         if (dtype == nk_dtype_unknown_k || dtype == nk_f32_k || dtype == nk_f64_k || dtype == nk_i32_k)
             return propagate_error(usearch_status_unknown_kind_k, outcome, "Unsupported quantization"), nullptr;
         return propagate_error(usearch_status_unsupported_k, outcome,
@@ -368,33 +409,361 @@ inline static dense_index_ptr_t with_variant(usearch_dense_metadata_t const& geo
            nullptr;
 }
 
-#pragma endregion Construction
-
-#pragma region Multi Verbs
-
-/** @p count rows of the C view @p rows as the engines take them, their scalar riding along. */
-inline static us::dense::rows_view_t rows_of(usearch_rows_view_t const& rows, std::size_t count) noexcept {
-    return {static_cast<util::byte_t const*>(rows.data), count, rows.columns, rows.stride, nk_dtype_of(rows.scalar)};
+inline static prepared_call_t serve_dense_init_ram(usearch_dense_init_ram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.index = nullptr;
+    if (util::past_last_enumerator(arguments.metric, usearch_dense_metric_jaccard_k))
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric"), prepared;
+    usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
+                                             arguments.connectivity};
+    if (refuses_geometry(geometry, outcome)) return prepared;
+    dense_index_ptr_t index = with_variant(geometry, arguments, outcome);
+    if (!index) return prepared;
+    *arguments.index = index.release();
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
 }
 
-/** The dtype of rows in @p scalar, @p columns wide, or unknown once @p outcome refuses a
- *  scalar NumKong lacks or sub-byte rows ending inside a byte, which neither its casts nor
- *  indexes hold. */
-inline static nk_dtype_t rows_dtype_of(usearch_scalar_t const& scalar, std::size_t columns,
+inline static prepared_call_t serve_dense_init_vram(usearch_dense_init_vram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.index = nullptr;
+    if (util::past_last_enumerator(arguments.metric, usearch_dense_metric_jaccard_k))
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric"), prepared;
+    usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
+                                             arguments.connectivity};
+    if (refuses_geometry(geometry, outcome)) return prepared;
+    dense_index_ptr_t index = with_variant(geometry, arguments, outcome);
+    if (!index) return prepared;
+    *arguments.index = index.release();
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+/** Fills every field a checkpoint holds; the type holds nothing a checkpoint cannot say. */
+inline static void adopt_metadata(util::safegraphs_metadata_t const& source,
+                                  usearch_dense_metadata_t* metadata) noexcept {
+    metadata->dimensions = regular_width(source.value_shape).value_or(0);
+    metadata->connectivity = source.connectivity;
+    metadata->quantization = usearch_dtype_of(dense::nk_dtype_of(source.value_dtype));
+    std::string_view const metric = source.metric.view();
+    metadata->metric = usearch_metric_of(nk_kernel_named(metric.data(), metric.size()));
+}
+
+/** Builds a handle from the geometry @p source holds, but for a non-zero @p connectivity, placed
+ *  where @p options name, and copies @p source into it; a failed or cancelled load frees the handle
+ *  and leaves @c *index null. */
+template <typename source_type_, typename residency_options_type_>
+inline static void load_dense_index(source_type_ source, residency_options_type_ const& options,
+                                    std::size_t connectivity, usearch_executor_t executor, usearch_progress_t progress,
+                                    usearch_dense_index_t* index, usearch_outcome_t* outcome) noexcept {
+    constexpr bool from_path_k = std::is_same_v<source_type_, std::string_view>;
+    bool const empty = [&]() noexcept {
+        if constexpr (from_path_k) return source.empty();
+        else return source.bytes.empty();
+    }();
+    if (empty)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The checkpoint must not be empty"), void();
+    auto const [checkpoint, read_status] = [&]() noexcept {
+        if constexpr (from_path_k) return util::safegraphs_read_metadata(source);
+        else return safegraphs_read_metadata(source, copy_off_device);
+    }();
+    if (failed(read_status)) return propagate_error(read_status, outcome), void();
+    usearch_dense_metadata_t geometry {};
+    adopt_metadata(checkpoint, &geometry);
+    // A narrower connectivity reaches the shards too, whose load refuses it.
+    if (connectivity) geometry.connectivity = connectivity;
+    // More parts than named devices keep a shard each, part `p` on device `p` modulo their count.
+    residency_options_type_ placed = options;
+    util::growing_buffer<int32_t> part_devices {util::global_allocator};
+    if constexpr (std::is_same_v<residency_options_type_, usearch_dense_load_vram_t> ||
+                  std::is_same_v<residency_options_type_, usearch_dense_load_vram_buffer_t>)
+        if (options.vram.devices && options.vram.devices_count && checkpoint.parts > options.vram.devices_count) {
+            if (failed(part_devices.resize(checkpoint.parts)))
+                return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the parts' devices"),
+                       void();
+            for (std::size_t part = 0; part != part_devices.size(); ++part)
+                part_devices[part] = options.vram.devices[part % options.vram.devices_count];
+            placed.vram.devices = part_devices.data();
+            placed.vram.devices_count = checkpoint.parts;
+        }
+    dense_index_ptr_t loaded = with_variant(geometry, placed, outcome);
+    if (!loaded) return;
+    bool filled = false;
+    visit_punned(*loaded, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+        typename punned_dense_index<residency_>::executor_t call_executor;
+        typename punned_dense_index<residency_>::executor_t* const typed = executor_of(punned, executor, call_executor,
+                                                                                       outcome);
+        if (!typed) return;
+        progress_ticks_t ticks {progress, 0};
+        util::status_t const status = [&]() noexcept {
+            if constexpr (std::is_same_v<source_type_, std::string_view>)
+                return punned.verbs.load(punned.index, source, *typed, ticks);
+            else return punned.verbs.load_buffer(punned.index, source, *typed, ticks);
+        }();
+        filled = succeeded(status) || propagate_error(status, outcome);
+    });
+    if (!filled) return;
+    *index = loaded.release();
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+}
+
+inline static prepared_call_t serve_dense_load_ram(usearch_dense_load_ram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    load_dense_index(as_text(arguments.path), arguments, arguments.connectivity, arguments.executor, arguments.progress,
+                     arguments.index, outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_load_vram(usearch_dense_load_vram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    load_dense_index(as_text(arguments.path), arguments, arguments.connectivity, arguments.executor, arguments.progress,
+                     arguments.index, outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_load_ram_buffer(usearch_dense_load_ram_buffer_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    load_dense_index(util::checkpoint_source_t {as_bytes(arguments.buffer)}, arguments, arguments.connectivity,
+                     arguments.executor, arguments.progress, arguments.index, outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_load_vram_buffer(usearch_dense_load_vram_buffer_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    // A VRAM `usearch_dense_save_buffer` leaves its checkpoint on the device, where it is read.
+    load_dense_index(checkpoint_source_of(as_bytes(arguments.buffer)), arguments, arguments.connectivity,
+                     arguments.executor, arguments.progress, arguments.index, outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_view_ram(usearch_dense_view_ram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.index = nullptr;
+    propagate_error(usearch_status_unsupported_k, outcome,
+                    "RAM shards copy a checkpoint in and cannot serve a mapping in place yet");
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_view_nvme(usearch_dense_view_nvme_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    usearch_nvme_options_t const& nvme = arguments.nvme;
+    nvme_executor_t* const executor = arguments.executor ? residency_executor<nvme_executor_t>(*arguments.executor)
+                                                         : nullptr;
+    if (arguments.executor && !executor)
+        return propagate_error(usearch_status_device_k, outcome,
+                               "The executor's kind must match the handle's residency"),
+               prepared;
+    if (!arguments.path.data || !arguments.path.length || (nvme.paths_count && !nvme.paths))
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The paths must name storage"), prepared;
+
+    std::size_t const paths_count = nvme.paths ? nvme.paths_count : 0;
+    util::growing_buffer<std::string_view> paths {util::global_allocator};
+    if (failed(paths.resize(paths_count)))
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the paths"), prepared;
+    for (std::size_t path = 0; path != paths_count; ++path) paths[path] = as_text(nvme.paths[path]);
+
+    // The view's own header read, so a transport ID names a checkpoint as a file path does.
+    auto const [checkpoint, read_status] = util::nvme_read_metadata<fu::standard_yield_t>(as_text(arguments.path));
+    if (failed(read_status)) return propagate_error(read_status, outcome), prepared;
+    usearch_dense_metadata_t geometry {};
+    adopt_metadata(checkpoint, &geometry);
+    nvme_placement_t const placement {as_text(arguments.path), to_span(paths), arguments.cpu_class_ceiling,
+                                      arguments.key_table_limit, executor};
+    dense_index_ptr_t index = with_variant(geometry, placement, outcome);
+    if (!index) return prepared;
+    *arguments.index = index.release();
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_load_nvme(usearch_dense_load_nvme_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    nvme_executor_t* const executor = arguments.executor ? residency_executor<nvme_executor_t>(*arguments.executor)
+                                                         : nullptr;
+    if (arguments.executor && !executor)
+        return propagate_error(usearch_status_device_k, outcome,
+                               "The executor's kind must match the handle's residency"),
+               prepared;
+    if (!arguments.path.data || !arguments.path.length)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The path must name a manifest"), prepared;
+    if (arguments.nvme.paths_count)
+        return propagate_error(usearch_status_unsupported_k, outcome,
+                               "A loaded index serves its parts where the manifest it rewrites points"),
+               prepared;
+    std::string_view const path = as_text(arguments.path);
+    auto const [checkpoint, read_status] = util::nvme_read_metadata<fu::standard_yield_t>(path);
+    if (failed(read_status)) return propagate_error(read_status, outcome), prepared;
+    usearch_dense_metadata_t geometry {};
+    adopt_metadata(checkpoint, &geometry);
+    nvme_load_placement_t const placement {path, arguments.cpu_class_ceiling, arguments.key_table_limit, executor};
+    dense_index_ptr_t index = with_variant(geometry, placement, outcome);
+    if (!index) return prepared;
+    *arguments.index = index.release();
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_reserve(usearch_dense_reserve_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    usearch_dense_index_handle_t const& handle = *arguments.index;
+    visit_tables(
+        [&](auto const* verbs) noexcept { propagate_error(verbs->reserve(handle.index, arguments.capacity), outcome); },
+        handle.tables);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_clear(usearch_dense_clear_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    usearch_dense_index_handle_t const& handle = *arguments.index;
+    visit_tables([&](auto const* verbs) noexcept { propagate_error(verbs->clear(handle.index), outcome); },
+                 handle.tables);
+    return prepared;
+}
+
+#pragma endregion Lifetime
+
+#pragma region Insertion and Search
+
+/** Applies @p visitor to the variant @p handle picked, as
+ *  <tt>visitor(punned_dense_index<residency>)</tt>. */
+template <typename visitor_type_>
+inline static void visit_punned(usearch_dense_index_handle_t const& handle, visitor_type_&& visitor) noexcept {
+    visit_tables(
+        [&]<vendored_residency_t residency_>(dense_verbs<residency_> const* verbs) noexcept {
+            visitor(punned_dense_index<residency_> {*verbs, handle.index});
+        },
+        handle.tables);
+}
+
+/** NumKong's dtype of rows in @p dtype, @p columns wide, or unknown once @p outcome refuses one
+ *  NumKong lacks or sub-byte rows ending inside a byte, which its casts and indexes cannot hold. */
+inline static nk_dtype_t rows_dtype_of(usearch_dtype_t const& dtype, std::size_t columns,
                                        usearch_outcome_t* outcome) noexcept {
-    nk_dtype_t const dtype = nk_dtype_of(scalar);
-    if (dtype == nk_dtype_unknown_k) propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown scalar kind");
-    else if (columns % nk_dimensions_per_value(dtype))
+    nk_dtype_t const rows_dtype = nk_dtype_of(dtype);
+    if (rows_dtype == nk_dtype_unknown_k) propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown dtype");
+    else if (columns % nk_dimensions_per_value(rows_dtype))
         return propagate_error(usearch_status_shape_mismatch_k, outcome, "Sub-byte rows come in whole bytes"),
                nk_dtype_unknown_k;
-    return dtype;
+    return rows_dtype;
 }
 
-/** Whether @p rows name storage of a scalar the engines cast, each row in whole bytes and at least
+/** Refuses @p count rows of @p columns values unless that is the dimensions @p index was built
+ *  with. */
+inline static bool rejects_columns(usearch_dense_index_handle_t const& index, std::size_t count, std::size_t columns,
+                                   usearch_outcome_t* outcome) noexcept {
+    std::size_t dimensions = 0;
+    std::visit([&](auto const* verbs) noexcept { dimensions = verbs->geometry(index.index).dimensions; }, index.tables);
+    return count && columns != dimensions &&
+           !propagate_error(usearch_status_shape_mismatch_k, outcome, "The rows' width differs from the index's");
+}
+
+/** @p count rows of the C view @p rows as the engines take them, their dtype riding along. */
+inline static us::dense::rows_view_t rows_of(usearch_rows_view_t const& rows, std::size_t count) noexcept {
+    return {static_cast<util::byte_t const*>(rows.data), count, rows.columns, rows.stride, nk_dtype_of(rows.dtype)};
+}
+
+inline static prepared_call_t serve_dense_insert(usearch_dense_insert_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    usearch_traversal_stats_t* const stats = arguments.stats;
+    usearch_keys_view_t const keys = arguments.keys;
+    usearch_rows_view_t const vectors = arguments.vectors;
+    std::size_t const count = arguments.count;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;
+    if (!keys.data || !vectors.data)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "Keys and vectors must not be null"),
+               prepared;
+    if (keys.stride && keys.stride < sizeof(usearch_key_t))
+        return propagate_error(usearch_status_unsupported_layout_k, outcome, "The key stride is shorter than a key"),
+               prepared;
+    if (rejects_expansion_factor(arguments.expansion_factor, outcome) ||
+        rejects_columns(*arguments.index, count, vectors.columns, outcome))
+        return prepared;
+    visit_punned(*arguments.index, [&]<vendored_residency_t residency_>(
+                                       punned_dense_index<residency_> punned) noexcept {
+        nk_dtype_t const source_dtype = rows_dtype_of(vectors.dtype, vectors.columns, outcome);
+        if (source_dtype == nk_dtype_unknown_k) return;
+        typename punned_dense_index<residency_>::executor_t call_executor;
+        typename punned_dense_index<residency_>::executor_t* const executor = executor_of(punned, arguments.executor,
+                                                                                          call_executor, outcome);
+        if (!executor) return;
+        using key_t = typename dense_verbs<residency_>::key_t;
+        static_assert(sizeof(key_t) == sizeof(usearch_key_t), "The engine reads the caller's keys in place");
+        if (vectors.stride && vectors.stride < us::dense::packed_bytes(source_dtype, vectors.columns))
+            return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row"),
+                   void();
+        nk::vector_view<key_t> const uuids {reinterpret_cast<nk::byte_t const*>(keys.data), count, keys.stride};
+        progress_ticks_t ticks {arguments.progress, count};
+        insert_config_t const config {static_cast<candidates_count_t>(arguments.expansion_factor)};
+        if (crossed(punned.verbs.insert(punned.index, uuids, rows_of(vectors, count), config, *executor, ticks), stats,
+                    outcome))
+            propagate_error(usearch_status_success_k, outcome, nullptr);
+    });
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_refine(usearch_dense_refine_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    if (!accepts_plan(arguments, outcome) || rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
+        return prepared;
+    visit_punned(*arguments.index,
+                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+                     typename punned_dense_index<residency_>::executor_t call_executor;
+                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                         punned, arguments.executor, call_executor, outcome);
+                     if (!executor) return;
+                     progress_ticks_t ticks {arguments.progress, punned.verbs.size(punned.index)};
+                     refine_config_t const config = refine_config_of(arguments.refine);
+                     auto const open_plan = [&]() noexcept {
+                         return punned.verbs.refine_plan_open(punned.index, config, *executor);
+                     };
+                     publish_refined(arguments,
+                                     drive_planned(arguments, arguments.plan, punned.verbs.refine_plan,
+                                                   arguments.index->tables, *executor, ticks, open_plan),
+                                     outcome);
+                 });
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_health(usearch_dense_health_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    visit_punned(*arguments.index,
+                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+                     typename punned_dense_index<residency_>::executor_t call_executor;
+                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                         punned, arguments.executor, call_executor, outcome);
+                     if (!executor) return;
+                     auto const [audit, status] = punned.verbs.health(punned.index, *executor);
+                     if (failed(status)) return propagate_error(status, outcome), void();
+                     *arguments.reachability = reachability_of(audit);
+                     propagate_error(usearch_status_success_k, outcome, nullptr);
+                 });
+    return prepared;
+}
+
+/** Whether @p rows name storage of a dtype the engines cast, each row in whole bytes and at least
  *  one packed row apart; false once @p outcome records why not. */
 inline static bool accepts_rows(usearch_rows_view_t const& rows, usearch_outcome_t* outcome) noexcept {
     if (!rows.data) return propagate_error(usearch_status_invalid_argument_k, outcome, "The rows must name storage");
-    nk_dtype_t const source_dtype = rows_dtype_of(rows.scalar, rows.columns, outcome);
+    nk_dtype_t const source_dtype = rows_dtype_of(rows.dtype, rows.columns, outcome);
     if (source_dtype == nk_dtype_unknown_k) return false;
     if (rows.stride && rows.stride < us::dense::packed_bytes(source_dtype, rows.columns))
         return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row");
@@ -403,7 +772,7 @@ inline static bool accepts_rows(usearch_rows_view_t const& rows, usearch_outcome
 
 /**
  *  @brief The one loop every row verb drives on a variant that serves it: hands @p rows to @p sink
- *      chunk by chunk, each variant importing its rows into its own scalar.
+ *      chunk by chunk, each variant importing its rows into its own dtype.
  *
  *  Chunks hold whole queries of @p rows_per_query rows, one per step of @p progress, or the whole
  *  call without a handler, as each engine bounds its own scratch; progress counts queries. Each
@@ -475,7 +844,7 @@ inline static bool match_dense_rows(punned_dense_index<residency_> punned, usear
 /** Submits the search @p arguments name into @p outputs, their transfer to @p published behind it,
  *  and leaves the call to the stream that runs both last, when that stream may finish it: an
  *  executor's NVIDIA or AMD index on one device, outputs in device memory there, no stats, hints,
- *  predicate or progress handler, queries in one window in a scalar the device casts, and on AMD a
+ *  predicate or progress handler, queries in one window in a dtype the device casts, and on AMD a
  *  walk. Every condition is decided before anything is submitted: false, submitting nothing, for
  *  every other call, which searches and waits, and a search once submitted never runs again. */
 template <vendored_residency_t residency_>
@@ -520,556 +889,6 @@ inline static bool hints_of_view(usearch_matches_view_t const* given, std::size_
         hints = {{reinterpret_cast<util::uuid128_t const*>(given->keys), count, given->columns},
                  {given->counts, count}};
     return true;
-}
-
-#pragma endregion Multi Verbs
-
-/** What @c usearch_dense_cursor_t owns: the walk state of one variant, counted as a child of its
- *  index, and the table whose entries step and free it, which outlives every index. */
-struct usearch_dense_cursor_handle_t {
-    dense_variant_tables_t tables;
-    void* walk = nullptr;
-
-    /** The handle the cursor was opened on, only ever compared with the one each pull passes. */
-    usearch_dense_index_handle_t const* opened_on = nullptr;
-
-    /** Set while a pull runs, so an overlapping one is refused rather than racing it. */
-    util::u32_t busy = 0;
-
-    /** The executor calls naming the cursor, which its free waits out. */
-    fu::lifetime_t lifetime;
-
-    usearch_dense_cursor_handle_t(dense_variant_tables_t picked, usearch_dense_index_handle_t const* index) noexcept
-        : tables(picked), opened_on(index) {}
-    usearch_dense_cursor_handle_t(usearch_dense_cursor_handle_t const&) = delete;
-    usearch_dense_cursor_handle_t& operator=(usearch_dense_cursor_handle_t const&) = delete;
-    ~usearch_dense_cursor_handle_t() noexcept {
-        if (walk) visit_tables([&](auto const* verbs) noexcept { verbs->cursor_free(walk); }, tables);
-    }
-};
-
-struct usearch_dense_refine_plan_handle_t {
-    held_plan<plan_operation_t::refine_k, usearch_dense_index_handle_t, dense_variant_tables_t> held;
-};
-
-struct usearch_dense_reshard_plan_handle_t {
-    held_plan<plan_operation_t::reshard_k, usearch_dense_index_handle_t, dense_variant_tables_t> held;
-};
-
-/** Fills every field a checkpoint holds; the type holds nothing a checkpoint cannot say. */
-inline static void adopt_metadata(util::safegraphs_metadata_t const& source,
-                                  usearch_dense_metadata_t* metadata) noexcept {
-    metadata->dimensions = regular_width(source.value_shape).value_or(0);
-    metadata->connectivity = source.connectivity;
-    metadata->quantization = usearch_scalar_of(dense::nk_dtype_of(source.value_dtype));
-    std::string_view const metric = source.metric.view();
-    metadata->metric = usearch_metric_of(nk_kernel_named(metric.data(), metric.size()));
-}
-
-/** Builds a handle from the geometry @p source holds, but for a non-zero @p connectivity, placed
- *  where @p options name, and copies @p source into it; a failed or cancelled load frees the handle
- *  and leaves @c *index null. */
-template <typename source_type_, typename residency_options_type_>
-inline static void load_dense_index(source_type_ source, residency_options_type_ const& options,
-                                    std::size_t connectivity, usearch_executor_t executor, usearch_progress_t progress,
-                                    usearch_dense_index_t* index, usearch_outcome_t* outcome) noexcept {
-    constexpr bool from_path_k = std::is_same_v<source_type_, std::string_view>;
-    bool const empty = [&]() noexcept {
-        if constexpr (from_path_k) return source.empty();
-        else return source.bytes.empty();
-    }();
-    if (empty)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The checkpoint must not be empty"), void();
-    auto const [checkpoint, read_status] = [&]() noexcept {
-        if constexpr (from_path_k) return util::safegraphs_read_metadata(source);
-        else return safegraphs_read_metadata(source, copy_off_device);
-    }();
-    if (failed(read_status)) return propagate_error(read_status, outcome), void();
-    usearch_dense_metadata_t geometry {};
-    adopt_metadata(checkpoint, &geometry);
-    // A narrower connectivity reaches the shards too, whose load refuses it.
-    if (connectivity) geometry.connectivity = connectivity;
-    // More parts than named devices keep a shard each, part `p` on device `p` modulo their count.
-    residency_options_type_ placed = options;
-    util::growing_buffer<int32_t> part_devices {util::global_allocator};
-    if constexpr (std::is_same_v<residency_options_type_, usearch_dense_load_vram_t> ||
-                  std::is_same_v<residency_options_type_, usearch_dense_load_vram_buffer_t>)
-        if (checkpoint.parts > named_count(options.vram)) {
-            if (failed(part_devices.resize(checkpoint.parts)))
-                return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the parts' devices"),
-                       void();
-            for (std::size_t part = 0; part != part_devices.size(); ++part)
-                part_devices[part] = static_cast<int32_t>(named_ordinal(options.vram, part));
-            placed.vram.devices = part_devices.data();
-            placed.vram.devices_count = checkpoint.parts;
-        }
-    dense_index_ptr_t loaded = with_variant(geometry, placed, outcome);
-    if (!loaded) return;
-    bool filled = false;
-    visit_punned(*loaded, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-        typename punned_dense_index<residency_>::executor_t call_executor;
-        typename punned_dense_index<residency_>::executor_t* const typed = executor_of(punned, executor, call_executor,
-                                                                                       outcome);
-        if (!typed) return;
-        progress_ticks_t ticks {progress, punned.verbs.shards_count(punned.index)};
-        util::status_t const status = [&]() noexcept {
-            if constexpr (std::is_same_v<source_type_, std::string_view>)
-                return punned.verbs.load(punned.index, source, *typed, ticks);
-            else return punned.verbs.load_buffer(punned.index, source, *typed, ticks);
-        }();
-        filled = succeeded(status) || propagate_error(status, outcome);
-    });
-    if (!filled) return;
-    *index = loaded.release();
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-}
-
-/** Whether every handle a reshard's @p arguments name is of the very variant @p punned is and is no
- *  view, and every target not among the sources is empty, waiting out the calls naming each first;
- *  false once @p outcome records why not. Every handle answers @c read_only_k before any answers
- *  @c config_mismatch_k, in the ruled order. */
-template <vendored_residency_t residency_>
-inline static bool accepts_dense_reshard(punned_dense_index<residency_> const& punned,
-                                         usearch_dense_reshard_t const& arguments,
-                                         usearch_outcome_t* outcome) noexcept {
-    auto const accepts = [&](usearch_dense_index_t handle) noexcept {
-        // Every scalar, class and residency is a variant of its own, so another shape is another
-        // table.
-        if (!same_punned_index(punned, *handle))
-            return propagate_error(usearch_status_config_mismatch_k, outcome,
-                                   "Every handle must share the first source's residency, scalar and class");
-        // Calls already naming the handle end first; the plan counts as its child from here.
-        wait_other_calls(arguments, handle);
-        return true;
-    };
-    // Each handle answers for its writes through its own table, so a view of another variant
-    // refuses as read-only before any handle answers for its kind. A loaded NVMe handle refuses
-    // insertions as unsupported yet takes a reshard's rewrite, so only a view refuses here.
-    bool read_only = false;
-    for (std::span<usearch_dense_index_t const> const listed : {std::span {arguments.sources, arguments.sources_count},
-                                                                std::span {arguments.targets, arguments.targets_count}})
-        for (usearch_dense_index_t const handle : listed)
-            visit_punned(*handle, [&]<vendored_residency_t own_>(punned_dense_index<own_> own) noexcept {
-                read_only |= own.verbs.serves_writes(own.index) == util::status_code_t::read_only_k;
-            });
-    if (read_only) return propagate_error(util::status_code_t::read_only_k, outcome);
-    for (std::size_t source = 0; source != arguments.sources_count; ++source)
-        if (!accepts(arguments.sources[source])) return false;
-    for (std::size_t target = 0; target != arguments.targets_count; ++target) {
-        usearch_dense_index_t const handle = arguments.targets[target];
-        if (!accepts(handle)) return false;
-        bool sourced = false;
-        for (std::size_t source = 0; source != arguments.sources_count; ++source)
-            sourced |= arguments.sources[source] == handle;
-        if (!sourced && punned.verbs.size(handle->index))
-            return propagate_error(usearch_status_config_mismatch_k, outcome, "A target must be a source or empty");
-    }
-    return true;
-}
-
-/** The variant a reshard's CPU class @p ceiling resolves to among @p verbs ' residency, as creating
- *  a handle with it would; @p verbs itself when it sets no ceiling. */
-template <vendored_residency_t residency_>
-inline static util::expected<dense_verbs<residency_> const*> ceiling_cpu_variant(
-    dense_verbs<residency_> const& verbs, usearch_cpu_class_t const& ceiling) noexcept {
-    if (util::stored_enum_value(ceiling) == usearch_cpu_class_unknown_k)
-        return {&verbs, util::status_code_t::success_k};
-    auto const [picked, status] = pick_cpu_ceiling(ceiling);
-    if (failed(status)) return {nullptr, status};
-    return {pick_cpu_variant<residency_>(cpu_ladder_t {}, verbs.dtype, picked), util::status_code_t::success_k};
-}
-
-/** The variant a reshard's GPU class @p ceiling resolves to on @p ladder over the devices @p vram
- *  names, as creating a handle with it would; @p verbs itself when it sets no ceiling. */
-template <vendored_residency_t residency_, gpu_class_t... classes_>
-inline static util::expected<dense_verbs<residency_> const*> ceiling_gpu_variant(
-    dense_verbs<residency_> const& verbs, gpu_ladder<classes_...> ladder, usearch_vram_options_t const* vram,
-    usearch_gpu_class_t const& ceiling) noexcept {
-    if (util::stored_enum_value(ceiling) == usearch_gpu_class_unknown_k)
-        return {&verbs, util::status_code_t::success_k};
-    auto const [placement, status] = resolve_placement(vram ? *vram : usearch_vram_options_t {}, ceiling);
-    if (failed(status)) return {nullptr, status};
-    return {pick_gpu_variant<residency_>(ladder, verbs.dtype, placement), util::status_code_t::success_k};
-}
-
-/** The variant a reshard's class ceiling resolves to, one overload per residency. */
-inline static util::expected<dense_verbs<vendored_residency_t::ram_k> const*> ceiling_variant(
-    dense_verbs<vendored_residency_t::ram_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_cpu_variant(verbs, arguments.cpu_class_ceiling);
-}
-inline static util::expected<dense_verbs<vendored_residency_t::nvme_k> const*> ceiling_variant(
-    dense_verbs<vendored_residency_t::nvme_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_cpu_variant(verbs, arguments.cpu_class_ceiling);
-}
-inline static util::expected<dense_verbs<vendored_residency_t::vram_nvidia_k> const*> ceiling_variant(
-    dense_verbs<vendored_residency_t::vram_nvidia_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_gpu_variant(verbs, nvidia_ladder_t {}, arguments.vram, arguments.gpu_class_ceiling);
-}
-inline static util::expected<dense_verbs<vendored_residency_t::vram_amd_k> const*> ceiling_variant(
-    dense_verbs<vendored_residency_t::vram_amd_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_gpu_variant(verbs, amd_ladder_t {}, arguments.vram, arguments.gpu_class_ceiling);
-}
-inline static util::expected<dense_verbs<vendored_residency_t::vram_apple_k> const*> ceiling_variant(
-    dense_verbs<vendored_residency_t::vram_apple_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_gpu_variant(verbs, apple_ladder_t {}, arguments.vram, arguments.gpu_class_ceiling);
-}
-
-/** Whether a reshard's class ceiling resolves to the variant @p verbs is: a ceiling the devices
- *  refuse answers as at creation, and one resolving to another variant answers
- *  @c config_mismatch_k; false once @p outcome records why not. */
-template <vendored_residency_t residency_>
-inline static bool places_as_handles(dense_verbs<residency_> const& verbs, usearch_dense_reshard_t const& arguments,
-                                     usearch_outcome_t* outcome) noexcept {
-    auto const [placed, status] = ceiling_variant(verbs, arguments);
-    if (failed(status)) return propagate_error(status, outcome);
-    if (placed != &verbs)
-        return propagate_error(usearch_status_config_mismatch_k, outcome,
-                               "The class ceiling resolves to another variant than the handles'");
-    return true;
-}
-
-/** The variants behind the @p count handles @p others names, read in place. */
-inline variants_view_t view_dense_variants(usearch_dense_index_t const* others, std::size_t count) noexcept {
-    return {others, others ? count : 0, [](void const* handles, std::size_t position) noexcept -> void* {
-                usearch_dense_index_t const* const typed = static_cast<usearch_dense_index_t const*>(handles);
-                return typed[position]->index;
-            }};
-}
-
-/** The tape of @p count queries, @p stride pairs of room each, carved where @p arena hands outputs
- *  out, on its device when it has one and on its host pages otherwise, its first offset zeroed
- *  there; the verbs hand every window of it the whole keys and scores with its own offsets. */
-inline static util::expected<products_tape_t> carve_products_tape(usearch_arena_handle_t& arena, std::size_t count,
-                                                                  std::size_t stride) noexcept {
-    using key_t = util::uuid128_t;
-    static_assert(sizeof(key_t) == sizeof(usearch_key_t), "Keys land in the arena as the walk writes them");
-    if (util::wraps_on_multiply(count, stride)) return {products_tape_t {}, util::status_code_t::overflow_k};
-    std::size_t const room = count * stride;
-    products_tape_t tape;
-    tape.stride = stride;
-    std::size_t const base = 0;
-    std::size_t* offsets = nullptr;
-    key_t* keys = nullptr;
-    usearch_distance_t* scores = nullptr;
-    if (arena.device_memory) {
-        offsets = carve<std::size_t>(arena.device_memory, count + 1);
-        keys = carve<key_t>(arena.device_memory, room);
-        scores = carve<usearch_distance_t>(arena.device_memory, room);
-    }
-    else {
-        offsets = carve<std::size_t>(arena.memory, count + 1);
-        keys = carve<key_t>(arena.memory, room);
-        scores = carve<usearch_distance_t>(arena.memory, room);
-    }
-    if (!offsets || (room && (!keys || !scores))) return {tape, util::status_code_t::out_of_memory_k};
-    tape.offsets = {offsets, count + 1};
-    tape.keys = {keys, room};
-    tape.scores = {scores, room};
-    if (!arena.device_memory) {
-        tape.offsets.front() = base;
-        return {tape, util::status_code_t::success_k};
-    }
-    return {tape, drained(arena, arena.device_memory.upload(offsets, &base, sizeof(base)))};
-}
-
-/** The C tape over @p tape once every query published, where @p arena hands outputs out: the pairs
- *  @p written across the queries, no keys or scores for none, once its transfers drained. */
-inline static util::expected<usearch_matches_tape_view_t> publish_products_tape(usearch_arena_handle_t& arena,
-                                                                                products_tape_t const& tape,
-                                                                                std::size_t written) noexcept {
-    auto const [offsets, offsets_status] = publish(arena, tape.offsets.data(), tape.offsets.size());
-    auto const [keys, keys_status] = publish(arena, written ? tape.keys.data() : nullptr, written);
-    auto const [scores, scores_status] = publish(arena, written ? tape.scores.data() : nullptr, written);
-    util::status_t published = first_failure({offsets_status, keys_status, scores_status});
-    if (offsets != tape.offsets.data()) published = drained(arena, published);
-    return {{reinterpret_cast<usearch_key_t const*>(keys), scores, offsets}, published};
-}
-
-#pragma region Lifetime
-
-inline static prepared_call_t serve_dense_init_ram(usearch_dense_init_ram_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.index = nullptr;
-    if (util::past_last_enumerator(arguments.metric, usearch_dense_metric_jaccard_k))
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric"), prepared;
-    usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
-                                             arguments.connectivity};
-    if (refuses_geometry(geometry, outcome)) return prepared;
-    dense_index_ptr_t index = with_variant(geometry, arguments, outcome);
-    if (!index) return prepared;
-    *arguments.index = index.release();
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_init_vram(usearch_dense_init_vram_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.index = nullptr;
-    if (util::past_last_enumerator(arguments.metric, usearch_dense_metric_jaccard_k))
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric"), prepared;
-    usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
-                                             arguments.connectivity};
-    if (refuses_geometry(geometry, outcome)) return prepared;
-    dense_index_ptr_t index = with_variant(geometry, arguments, outcome);
-    if (!index) return prepared;
-    *arguments.index = index.release();
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_view_ram(usearch_dense_view_ram_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.index = nullptr;
-    propagate_error(usearch_status_unsupported_k, outcome,
-                    "RAM shards copy a checkpoint in and cannot serve a mapping in place yet");
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_view_nvme(usearch_dense_view_nvme_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    usearch_nvme_options_t const& nvme = arguments.nvme;
-    if (arguments.executor && !std::holds_alternative<nvme_executor_t>(arguments.executor->residency))
-        return propagate_error(usearch_status_device_k, outcome,
-                               "The executor's kind must match the handle's residency"),
-               prepared;
-    if (!arguments.path.data || !arguments.path.length || (nvme.paths_count && !nvme.paths))
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The paths must name storage"), prepared;
-
-    std::size_t const paths_count = nvme.paths ? nvme.paths_count : 0;
-    util::growing_buffer<std::string_view> paths {util::global_allocator};
-    if (failed(paths.resize(paths_count)))
-        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the paths"), prepared;
-    for (std::size_t path = 0; path != paths_count; ++path) paths[path] = as_text(nvme.paths[path]);
-
-    // The view's own header read, so a transport ID names a checkpoint as a file path does.
-    auto const [checkpoint, read_status] = util::nvme_read_metadata<fu::standard_yield_t>(as_text(arguments.path));
-    if (failed(read_status)) return propagate_error(read_status, outcome), prepared;
-    usearch_dense_metadata_t geometry {};
-    adopt_metadata(checkpoint, &geometry);
-    nvme_placement_t const placement {as_text(arguments.path), to_span(paths), arguments.cpu_class_ceiling,
-                                      arguments.key_table_limit, arguments.executor};
-    dense_index_ptr_t index = with_variant(geometry, placement, outcome);
-    if (!index) return prepared;
-    *arguments.index = index.release();
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_load_nvme(usearch_dense_load_nvme_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (arguments.executor && !std::holds_alternative<nvme_executor_t>(arguments.executor->residency))
-        return propagate_error(usearch_status_device_k, outcome,
-                               "The executor's kind must match the handle's residency"),
-               prepared;
-    if (!arguments.path.data || !arguments.path.length)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The path must name a manifest"), prepared;
-    if (arguments.nvme.paths_count)
-        return propagate_error(usearch_status_unsupported_k, outcome,
-                               "A loaded index serves its parts where the manifest it rewrites points"),
-               prepared;
-    std::string_view const path = as_text(arguments.path);
-    auto const [checkpoint, read_status] = util::nvme_read_metadata<fu::standard_yield_t>(path);
-    if (failed(read_status)) return propagate_error(read_status, outcome), prepared;
-    usearch_dense_metadata_t geometry {};
-    adopt_metadata(checkpoint, &geometry);
-    nvme_load_placement_t const placement {path, arguments.cpu_class_ceiling, arguments.key_table_limit,
-                                           arguments.executor};
-    dense_index_ptr_t index = with_variant(geometry, placement, outcome);
-    if (!index) return prepared;
-    *arguments.index = index.release();
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_reserve(usearch_dense_reserve_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    usearch_dense_index_handle_t const& handle = *arguments.index;
-    visit_tables(
-        [&](auto const* verbs) noexcept { propagate_error(verbs->reserve(handle.index, arguments.capacity), outcome); },
-        handle.tables);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_clear(usearch_dense_clear_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    usearch_dense_index_handle_t const& handle = *arguments.index;
-    visit_tables([&](auto const* verbs) noexcept { propagate_error(verbs->clear(handle.index), outcome); },
-                 handle.tables);
-    return prepared;
-}
-
-#pragma endregion Lifetime
-
-#pragma region Introspection
-
-inline static char const* dense_metric_name(usearch_dense_metric_t metric) noexcept {
-    switch (metric) {
-    case usearch_dense_metric_inner_k: return "inner";
-    case usearch_dense_metric_angular_k: return "angular";
-    case usearch_dense_metric_euclidean_k: return "euclidean";
-    case usearch_dense_metric_hamming_k: return "hamming";
-    case usearch_dense_metric_jaccard_k: return "jaccard";
-    case usearch_dense_metric_unknown_k: return "unknown";
-    default: return "unrecognized";
-    }
-}
-
-inline static usearch_status_t dense_metric_from_name(usearch_bytes_view_t name,
-                                                      usearch_dense_metric_t* metric) noexcept {
-    std::string_view const spelled = as_text(name);
-    if (spelled == "unknown") return *metric = usearch_dense_metric_unknown_k, usearch_status_success_k;
-    for (int code = usearch_dense_metric_inner_k; code <= usearch_dense_metric_jaccard_k; ++code)
-        if (spelled == dense_metric_name(static_cast<usearch_dense_metric_t>(code)))
-            return *metric = static_cast<usearch_dense_metric_t>(code), usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-inline static prepared_call_t serve_dense_describe(usearch_dense_describe_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    usearch_dense_index_handle_t const& handle = *arguments.index;
-    visit_punned(handle, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-        usearch_dense_index_description_t& description = *arguments.description;
-        us::dense::geometry_t const geometry = punned.verbs.geometry(punned.index);
-        description.metadata = {usearch_metric_of(punned.verbs.kernel(punned.index)),
-                                usearch_scalar_of(punned.verbs.dtype), geometry.dimensions,
-                                static_cast<std::size_t>(geometry.connectivity)};
-        description.size = punned.verbs.size(punned.index);
-        description.capacity = punned.verbs.capacity(punned.index);
-        description.memory_usage = punned.verbs.memory_usage(punned.index);
-        description.cpu_class = static_cast<usearch_cpu_class_t>(punned.verbs.cpu_class);
-        description.gpu_class = static_cast<usearch_gpu_class_t>(punned.verbs.gpu_class);
-        description.shards_count = punned.verbs.shards_count(punned.index);
-        description.load_path = punned.verbs.load_path(punned.index);
-    });
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_count(usearch_dense_count_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    util::uuid128_t const key = uuid_of(arguments.key);
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    visit_punned(
-        *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-            typename punned_dense_index<residency_>::executor_t call_executor;
-            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                punned, arguments.executor, call_executor, outcome);
-            if (!executor) return;
-            // The single key rides the batched lookup, which an NVMe view answers with one scan of
-            // its key columns.
-            propagate_error(punned.verbs.count(punned.index, {&key, 1}, {arguments.entries, 1}, *executor), outcome);
-        });
-    return prepared;
-}
-
-#pragma endregion Introspection
-
-#pragma region Insertion and Search
-
-/** Refuses @p count rows of @p columns values unless that is the dimensions @p index was built
- *  with. */
-inline static bool rejects_columns(usearch_dense_index_handle_t const& index, std::size_t count, std::size_t columns,
-                                   usearch_outcome_t* outcome) noexcept {
-    std::size_t dimensions = 0;
-    std::visit([&](auto const* verbs) noexcept { dimensions = verbs->geometry(index.index).dimensions; }, index.tables);
-    return count && columns != dimensions &&
-           !propagate_error(usearch_status_shape_mismatch_k, outcome, "The rows' width differs from the index's");
-}
-
-inline static prepared_call_t serve_dense_insert(usearch_dense_insert_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    usearch_traversal_stats_t* const stats = arguments.stats;
-    usearch_keys_view_t const keys = arguments.keys;
-    usearch_rows_view_t const vectors = arguments.vectors;
-    std::size_t const count = arguments.count;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;
-    if (!keys.data || !vectors.data)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "Keys and vectors must not be null"),
-               prepared;
-    if (keys.stride && keys.stride < sizeof(usearch_key_t))
-        return propagate_error(usearch_status_unsupported_layout_k, outcome, "The key stride is shorter than a key"),
-               prepared;
-    if (rejects_expansion_factor(arguments.expansion_factor, outcome) ||
-        rejects_columns(*arguments.index, count, vectors.columns, outcome))
-        return prepared;
-    visit_punned(*arguments.index, [&]<vendored_residency_t residency_>(
-                                       punned_dense_index<residency_> punned) noexcept {
-        nk_dtype_t const source_dtype = rows_dtype_of(vectors.scalar, vectors.columns, outcome);
-        if (source_dtype == nk_dtype_unknown_k) return;
-        typename punned_dense_index<residency_>::executor_t call_executor;
-        typename punned_dense_index<residency_>::executor_t* const executor = executor_of(punned, arguments.executor,
-                                                                                          call_executor, outcome);
-        if (!executor) return;
-        using key_t = typename dense_verbs<residency_>::key_t;
-        static_assert(sizeof(key_t) == sizeof(usearch_key_t), "The engine reads the caller's keys in place");
-        if (vectors.stride && vectors.stride < us::dense::packed_bytes(source_dtype, vectors.columns))
-            return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row"),
-                   void();
-        nk::vector_view<key_t> const uuids {reinterpret_cast<nk::byte_t const*>(keys.data), count, keys.stride};
-        progress_ticks_t ticks {arguments.progress, count};
-        insert_config_t const config {static_cast<candidates_count_t>(arguments.expansion_factor)};
-        if (crossed(punned.verbs.insert(punned.index, uuids, rows_of(vectors, count), config, *executor, ticks), stats,
-                    outcome))
-            propagate_error(usearch_status_success_k, outcome, nullptr);
-    });
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_refine(usearch_dense_refine_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    if (!accepts_plan(arguments, outcome) || rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
-        return prepared;
-    visit_punned(*arguments.index,
-                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-                     typename punned_dense_index<residency_>::executor_t call_executor;
-                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                         punned, arguments.executor, call_executor, outcome);
-                     if (!executor) return;
-                     progress_ticks_t ticks {arguments.progress, punned.verbs.size(punned.index)};
-                     refine_config_t const config = refine_config_of(arguments.refine);
-                     auto const open_plan = [&]() noexcept {
-                         return punned.verbs.refine_plan_open(punned.index, config, *executor);
-                     };
-                     publish_refined(arguments,
-                                     drive_planned(arguments, arguments.plan, punned.verbs.refine_plan,
-                                                   arguments.index->tables, *executor, ticks, open_plan),
-                                     outcome);
-                 });
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_health(usearch_dense_health_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    visit_punned(*arguments.index,
-                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-                     typename punned_dense_index<residency_>::executor_t call_executor;
-                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                         punned, arguments.executor, call_executor, outcome);
-                     if (!executor) return;
-                     auto const [audit, status] = punned.verbs.health(punned.index, *executor);
-                     if (failed(status)) return propagate_error(status, outcome), void();
-                     *arguments.reachability = reachability_of(audit);
-                     propagate_error(usearch_status_success_k, outcome, nullptr);
-                 });
-    return prepared;
 }
 
 inline static prepared_call_t serve_dense_search(usearch_dense_search_t& arguments) noexcept {
@@ -1130,16 +949,34 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
     return prepared;
 }
 
+inline static prepared_call_t serve_dense_count(usearch_dense_count_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    util::uuid128_t const key = uuid_of(arguments.key);
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    visit_punned(
+        *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+            typename punned_dense_index<residency_>::executor_t call_executor;
+            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                punned, arguments.executor, call_executor, outcome);
+            if (!executor) return;
+            // The single key rides the batched lookup, which an NVMe view answers with one scan of
+            // its key columns.
+            propagate_error(punned.verbs.count(punned.index, {&key, 1}, {arguments.entries, 1}, *executor), outcome);
+        });
+    return prepared;
+}
+
 inline static prepared_call_t serve_dense_get(usearch_dense_get_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     util::uuid128_t const key = uuid_of(arguments.key);
-    usearch_scalar_t const& scalar = arguments.outputs_scalar;
+    usearch_dtype_t const& outputs_dtype = arguments.outputs_dtype;
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_punned(
         *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
             std::size_t const dimensions = punned.verbs.geometry(punned.index).dimensions;
-            nk_dtype_t const target_dtype = rows_dtype_of(scalar, dimensions, outcome);
+            nk_dtype_t const target_dtype = rows_dtype_of(outputs_dtype, dimensions, outcome);
             if (target_dtype == nk_dtype_unknown_k) return;
             usearch_arena_handle_t* const arena = rewind_arena(arguments.arena, arguments.executor,
                                                                punned.verbs.residency(punned.index, 0), {}, outcome);
@@ -1170,33 +1007,202 @@ inline static prepared_call_t serve_dense_get(usearch_dense_get_t& arguments) no
                                                             *executor);
                 failed(got))
                 return propagate_error(got, outcome), void();
-            *arguments.vectors = {rows, row_bytes, dimensions, scalar};
+            *arguments.vectors = {rows, row_bytes, dimensions, outputs_dtype};
             if (arguments.written) *arguments.written = util::min_of(total, entries);
             propagate_error(usearch_status_success_k, outcome, nullptr);
         });
     return prepared;
 }
 
-inline static prepared_call_t serve_dense_search_stream_init(usearch_dense_search_stream_init_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.stream = nullptr;
-    propagate_error(usearch_status_unsupported_k, outcome, "No residency streams matches yet");
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_search_stream_next(usearch_dense_search_stream_next_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (!arguments.stream)
-        return propagate_error(usearch_status_uninitialized_k, outcome, "The stream must not be NULL"), prepared;
-    propagate_error(usearch_status_unsupported_k, outcome, "No residency streams matches yet");
-    return prepared;
-}
-
 #pragma endregion Insertion and Search
 
-#pragma region Cursors and Resharding
+#pragma region Resharding and Cursors
+
+/** The variant of @p other when it shares the residency table of @p punned, so both are one dtype,
+ *  class and residency; null otherwise. */
+template <vendored_residency_t residency_>
+inline static void* same_punned_index(punned_dense_index<residency_> const& punned,
+                                      usearch_dense_index_handle_t const& other) noexcept {
+    dense_verbs<residency_> const* const* const verbs = std::get_if<dense_verbs<residency_> const*>(&other.tables);
+    return verbs && *verbs == &punned.verbs ? other.index : nullptr;
+}
+
+/** Whether every handle a reshard's @p arguments name is of the very variant @p punned is and is no
+ *  view, and every target not among the sources is empty, waiting out the calls naming each first;
+ *  false once @p outcome records why not. Every handle answers @c read_only_k before any answers
+ *  @c config_mismatch_k, in the ruled order. */
+template <vendored_residency_t residency_>
+inline static bool accepts_dense_reshard(punned_dense_index<residency_> const& punned,
+                                         usearch_dense_reshard_t const& arguments,
+                                         usearch_outcome_t* outcome) noexcept {
+    auto const accepts = [&](usearch_dense_index_t handle) noexcept {
+        // Every dtype, class and residency has a table of its own, so another shape names another.
+        if (!same_punned_index(punned, *handle))
+            return propagate_error(usearch_status_config_mismatch_k, outcome,
+                                   "Every handle must share the first source's residency, dtype and class");
+        // Calls already naming the handle end first; the plan counts as its child from here.
+        wait_other_calls(arguments, handle);
+        return true;
+    };
+    // Each handle answers for its writes through its own table, so a view of another variant
+    // refuses as read-only before any handle answers for its kind. A loaded NVMe handle refuses
+    // insertions as unsupported yet takes a reshard's rewrite, so only a view refuses here.
+    bool read_only = false;
+    for (std::span<usearch_dense_index_t const> const listed : {std::span {arguments.sources, arguments.sources_count},
+                                                                std::span {arguments.targets, arguments.targets_count}})
+        for (usearch_dense_index_t const handle : listed)
+            visit_punned(*handle, [&]<vendored_residency_t own_>(punned_dense_index<own_> own) noexcept {
+                read_only |= own.verbs.serves_writes(own.index) == util::status_code_t::read_only_k;
+            });
+    if (read_only) return propagate_error(util::status_code_t::read_only_k, outcome);
+    for (std::size_t source = 0; source != arguments.sources_count; ++source)
+        if (!accepts(arguments.sources[source])) return false;
+    for (std::size_t target = 0; target != arguments.targets_count; ++target) {
+        usearch_dense_index_t const handle = arguments.targets[target];
+        if (!accepts(handle)) return false;
+        bool sourced = false;
+        for (std::size_t source = 0; source != arguments.sources_count; ++source)
+            sourced |= arguments.sources[source] == handle;
+        if (!sourced && punned.verbs.size(handle->index))
+            return propagate_error(usearch_status_config_mismatch_k, outcome, "A target must be a source or empty");
+    }
+    return true;
+}
+
+/** The variant a reshard's CPU class @p ceiling resolves to among @p verbs ' residency, as creating
+ *  a handle with it would; @p verbs itself when it sets no ceiling. */
+template <vendored_residency_t residency_>
+inline static util::expected<dense_verbs<residency_> const*> ceiling_cpu_variant(
+    dense_verbs<residency_> const& verbs, usearch_cpu_class_t const& ceiling) noexcept {
+    if (util::stored_enum_value(ceiling) == usearch_cpu_class_unknown_k)
+        return {&verbs, util::status_code_t::success_k};
+    auto const [picked, status] = pick_cpu_ceiling(ceiling);
+    if (failed(status)) return {nullptr, status};
+    return {pick_cpu_variant<residency_>(cpu_ladder_t {}, verbs.dtype, picked), util::status_code_t::success_k};
+}
+
+/** Whether any of @p handles , all behind @p verbs , holds a shard on @p device. */
+template <vendored_residency_t residency_>
+inline static bool holds_shard_on(dense_verbs<residency_> const& verbs, std::span<usearch_dense_index_t const> handles,
+                                  util::gpu_device_t const& device) noexcept {
+    for (usearch_dense_index_t const handle : handles)
+        for (std::size_t shard = 0; shard != verbs.shards_count(handle->index); ++shard)
+            if (is_device_of<typename punned_dense_index<residency_>::executor_t>(
+                    device, verbs.residency(handle->index, shard).device))
+                return true;
+    return false;
+}
+
+/** The variant the GPU class ceiling of the reshard @p arguments resolves to on @p ladder , over
+ *  the devices holding a shard of any index it names, as creating a handle there would; the variant
+ *  of @p punned without a ceiling. */
+template <vendored_residency_t residency_, gpu_class_t... classes_>
+inline static util::expected<dense_verbs<residency_> const*> ceiling_gpu_variant(
+    punned_dense_index<residency_> const& punned, gpu_ladder<classes_...> ladder,
+    usearch_dense_reshard_t const& arguments) noexcept {
+    if (util::stored_enum_value(arguments.gpu_class_ceiling) == usearch_gpu_class_unknown_k)
+        return {&punned.verbs, util::status_code_t::success_k};
+    // A shard names its vendor's own ordinal, and a placement the listing's positions
+    std::span<util::gpu_device_t const> const listed = gpu_devices();
+    std::int32_t positions[3 * util::gpu_devices_capacity_k];
+    std::size_t positions_count = 0;
+    for (std::size_t position = 0; position != listed.size(); ++position)
+        if (holds_shard_on(punned.verbs, {arguments.sources, arguments.sources_count}, listed[position]) ||
+            holds_shard_on(punned.verbs, {arguments.targets, arguments.targets_count}, listed[position]))
+            positions[positions_count++] = static_cast<std::int32_t>(position);
+    auto const [placement, status] = resolve_placement({positions, positions_count}, arguments.gpu_class_ceiling);
+    if (failed(status)) return {nullptr, status};
+    return {pick_gpu_variant<residency_>(ladder, punned.verbs.dtype, placement), util::status_code_t::success_k};
+}
+
+/** The variant a reshard's class ceiling resolves to, one overload per residency. */
+inline static util::expected<dense_verbs<vendored_residency_t::ram_k> const*> ceiling_variant(
+    punned_dense_index<vendored_residency_t::ram_k> const& punned, usearch_dense_reshard_t const& arguments) noexcept {
+    return ceiling_cpu_variant(punned.verbs, arguments.cpu_class_ceiling);
+}
+inline static util::expected<dense_verbs<vendored_residency_t::nvme_k> const*> ceiling_variant(
+    punned_dense_index<vendored_residency_t::nvme_k> const& punned, usearch_dense_reshard_t const& arguments) noexcept {
+    return ceiling_cpu_variant(punned.verbs, arguments.cpu_class_ceiling);
+}
+inline static util::expected<dense_verbs<vendored_residency_t::vram_nvidia_k> const*> ceiling_variant(
+    punned_dense_index<vendored_residency_t::vram_nvidia_k> const& punned,
+    usearch_dense_reshard_t const& arguments) noexcept {
+    return ceiling_gpu_variant(punned, nvidia_ladder_t {}, arguments);
+}
+inline static util::expected<dense_verbs<vendored_residency_t::vram_amd_k> const*> ceiling_variant(
+    punned_dense_index<vendored_residency_t::vram_amd_k> const& punned,
+    usearch_dense_reshard_t const& arguments) noexcept {
+    return ceiling_gpu_variant(punned, amd_ladder_t {}, arguments);
+}
+inline static util::expected<dense_verbs<vendored_residency_t::vram_apple_k> const*> ceiling_variant(
+    punned_dense_index<vendored_residency_t::vram_apple_k> const& punned,
+    usearch_dense_reshard_t const& arguments) noexcept {
+    return ceiling_gpu_variant(punned, apple_ladder_t {}, arguments);
+}
+
+/** Whether a reshard's class ceiling resolves to the variant of @p punned: a ceiling its devices
+ *  refuse answers as at creation, and one resolving to another variant answers
+ *  @c config_mismatch_k; false once @p outcome records why not. */
+template <vendored_residency_t residency_>
+inline static bool places_as_handles(punned_dense_index<residency_> const& punned,
+                                     usearch_dense_reshard_t const& arguments, usearch_outcome_t* outcome) noexcept {
+    auto const [placed, status] = ceiling_variant(punned, arguments);
+    if (failed(status)) return propagate_error(status, outcome);
+    if (placed != &punned.verbs)
+        return propagate_error(usearch_status_config_mismatch_k, outcome,
+                               "The class ceiling resolves to another variant than the handles'");
+    return true;
+}
+
+/** The variants behind the @p count handles @p others names, read in place. */
+inline variants_view_t view_dense_variants(usearch_dense_index_t const* others, std::size_t count) noexcept {
+    return {others, others ? count : 0, [](void const* handles, std::size_t position) noexcept -> void* {
+                usearch_dense_index_t const* const typed = static_cast<usearch_dense_index_t const*>(handles);
+                return typed[position]->index;
+            }};
+}
+
+inline static prepared_call_t serve_dense_reshard(usearch_dense_reshard_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!accepts_plan(arguments, outcome) || !accepts_reshard_lists(arguments, outcome) ||
+        rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
+        return prepared;
+    // A live plan reads its own lists and keeps the table it was opened with.
+    usearch_dense_reshard_plan_t const live = arguments.plan ? *arguments.plan : nullptr;
+    usearch_dense_index_t const first = live ? nullptr : arguments.sources[0];
+    visit_tables(
+        [&]<vendored_residency_t residency_>(dense_verbs<residency_> const* verbs) noexcept {
+            punned_dense_index<residency_> const punned {*verbs, first ? first->index : nullptr};
+            if (first && !accepts_dense_reshard(punned, arguments, outcome)) return;
+            if (first && !places_as_handles(punned, arguments, outcome)) return;
+            typename punned_dense_index<residency_>::executor_t call_executor;
+            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                punned, arguments.executor, call_executor, outcome);
+            if (!executor) return;
+            std::size_t population = 0;
+            for (std::size_t source = 0; first && source != arguments.sources_count; ++source)
+                population += verbs->size(arguments.sources[source]->index);
+            progress_ticks_t ticks {arguments.progress, population};
+            reshard_options_t const options {arguments.ram,
+                                             arguments.vram,
+                                             arguments.nvme,
+                                             arguments.shard_capacity,
+                                             refine_config_of(arguments.refine),
+                                             arguments.seed};
+            auto const open_plan = [&]() noexcept {
+                return verbs->reshard_plan_open(view_dense_variants(arguments.sources, arguments.sources_count),
+                                                view_dense_variants(arguments.targets, arguments.targets_count),
+                                                options, *executor);
+            };
+            publish_refined(arguments,
+                            drive_planned(arguments, arguments.plan, verbs->reshard_plan,
+                                          dense_variant_tables_t {verbs}, *executor, ticks, open_plan),
+                            outcome);
+        },
+        first ? first->tables : live->held.tables);
+    return prepared;
+}
 
 inline static prepared_call_t serve_dense_cursor_init(usearch_dense_cursor_init_t& arguments) noexcept {
     prepared_call_t prepared;
@@ -1205,6 +1211,9 @@ inline static prepared_call_t serve_dense_cursor_init(usearch_dense_cursor_init_
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (arguments.starts_count && !arguments.starts)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The starts must name keys"), prepared;
+    if (arguments.executor && !host_verbs().enter(&arguments.executor->lifetime))
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
+    if (arguments.executor) prepared.entered = &arguments.executor->lifetime; // left once the outcome is final
     usearch_dense_index_handle_t& handle = *arguments.index;
     util::allocated_pointer<usearch_dense_cursor_handle_t, st::default_allocator_t> opened =
         util::allocate_unique<usearch_dense_cursor_handle_t>(st::default_allocator_t {}, handle.tables, &handle);
@@ -1284,48 +1293,6 @@ inline static prepared_call_t serve_dense_cursor_next(usearch_dense_cursor_next_
     return prepared;
 }
 
-inline static prepared_call_t serve_dense_reshard(usearch_dense_reshard_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (!accepts_plan(arguments, outcome) || !accepts_reshard_lists(arguments, outcome) ||
-        rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
-        return prepared;
-    // A live plan reads its own lists and keeps the table it was opened with.
-    usearch_dense_reshard_plan_t const live = arguments.plan ? *arguments.plan : nullptr;
-    usearch_dense_index_t const first = live ? nullptr : arguments.sources[0];
-    visit_tables(
-        [&]<vendored_residency_t residency_>(dense_verbs<residency_> const* verbs) noexcept {
-            punned_dense_index<residency_> const punned {*verbs, first ? first->index : nullptr};
-            if (first && !accepts_dense_reshard(punned, arguments, outcome)) return;
-            if (first && !places_as_handles(*verbs, arguments, outcome)) return;
-            typename punned_dense_index<residency_>::executor_t call_executor;
-            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                punned, arguments.executor, call_executor, outcome);
-            if (!executor) return;
-            std::size_t population = 0;
-            for (std::size_t source = 0; first && source != arguments.sources_count; ++source)
-                population += verbs->size(arguments.sources[source]->index);
-            progress_ticks_t ticks {arguments.progress, population};
-            reshard_options_t const options {arguments.ram,
-                                             arguments.vram,
-                                             arguments.nvme,
-                                             arguments.shard_capacity,
-                                             refine_config_of(arguments.refine),
-                                             arguments.seed};
-            auto const open_plan = [&]() noexcept {
-                return verbs->reshard_plan_open(view_dense_variants(arguments.sources, arguments.sources_count),
-                                                view_dense_variants(arguments.targets, arguments.targets_count),
-                                                options, *executor);
-            };
-            publish_refined(arguments,
-                            drive_planned(arguments, arguments.plan, verbs->reshard_plan,
-                                          dense_variant_tables_t {verbs}, *executor, ticks, open_plan),
-                            outcome);
-        },
-        first ? first->tables : live->held.tables);
-    return prepared;
-}
-
 inline static prepared_call_t serve_dense_sample(usearch_dense_sample_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
@@ -1362,9 +1329,170 @@ inline static prepared_call_t serve_dense_sample(usearch_dense_sample_t& argumen
     return prepared;
 }
 
-#pragma endregion Cursors and Resharding
+inline static prepared_call_t serve_dense_search_stream_init(usearch_dense_search_stream_init_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.stream = nullptr;
+    propagate_error(usearch_status_unsupported_k, outcome, "No residency streams matches yet");
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_search_stream_next(usearch_dense_search_stream_next_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.stream)
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The stream must not be NULL"), prepared;
+    propagate_error(usearch_status_unsupported_k, outcome, "No residency streams matches yet");
+    return prepared;
+}
+
+#pragma endregion Resharding and Cursors
+
+#pragma region Serialization and Introspection
+
+inline static prepared_call_t serve_dense_save(usearch_dense_save_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    if (!arguments.path.data || !arguments.path.length)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The path must not be empty"), prepared;
+    visit_punned(
+        *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+            typename punned_dense_index<residency_>::executor_t call_executor;
+            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                punned, arguments.executor, call_executor, outcome);
+            if (!executor) return;
+            progress_ticks_t ticks {arguments.progress, 0};
+            propagate_error(punned.verbs.save(punned.index, as_text(arguments.path), *executor, ticks), outcome);
+        });
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_save_buffer(usearch_dense_save_buffer_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    visit_punned(*arguments.index,
+                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+                     usearch_arena_handle_t* const arena = rewind_arena(
+                         arguments.arena, arguments.executor, punned.verbs.residency(punned.index, 0), {}, outcome);
+                     if (!arena) return;
+                     typename punned_dense_index<residency_>::executor_t call_executor;
+                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                         punned, arguments.executor, call_executor, outcome);
+                     if (!executor) return;
+                     progress_ticks_t ticks {arguments.progress, 0};
+                     save_into_arena(
+                         *arena, punned.verbs.storage_requirements(punned.index),
+                         [&](util::bytes_span_t checkpoint) noexcept {
+                             return punned.verbs.save_buffer(punned.index, checkpoint, *executor, ticks);
+                         },
+                         *arguments.monolith, outcome);
+                 });
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_metadata_read(usearch_dense_metadata_read_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.path.data || !arguments.path.length)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The path must not be empty"), prepared;
+    // Through the medium a view reads, since a generic char node maps nothing and reports no size.
+    auto const [source, status] = util::nvme_read_metadata<fu::standard_yield_t>(as_text(arguments.path));
+    if (failed(status)) return propagate_error(status, outcome), prepared;
+    adopt_metadata(source, arguments.metadata);
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_metadata_read_buffer(
+    usearch_dense_metadata_read_buffer_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.buffer.data || !arguments.buffer.length)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The buffer must not be empty"), prepared;
+    auto const [source, status] = util::safegraphs_read_metadata(as_bytes(arguments.buffer));
+    if (failed(status)) return propagate_error(status, outcome), prepared;
+    adopt_metadata(source, arguments.metadata);
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_dense_describe(usearch_dense_describe_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    usearch_dense_index_handle_t const& handle = *arguments.index;
+    visit_punned(handle, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+        usearch_dense_index_description_t& description = *arguments.description;
+        us::dense::geometry_t const geometry = punned.verbs.geometry(punned.index);
+        description.metadata = {usearch_metric_of(punned.verbs.kernel(punned.index)),
+                                usearch_dtype_of(punned.verbs.dtype), geometry.dimensions,
+                                static_cast<std::size_t>(geometry.connectivity)};
+        description.size = punned.verbs.size(punned.index);
+        description.capacity = punned.verbs.capacity(punned.index);
+        description.memory_usage = punned.verbs.memory_usage(punned.index);
+        description.cpu_class = static_cast<usearch_cpu_class_t>(punned.verbs.cpu_class);
+        description.gpu_class = static_cast<usearch_gpu_class_t>(punned.verbs.gpu_class);
+        description.shards_count = punned.verbs.shards_count(punned.index);
+        description.load_path = punned.verbs.load_path(punned.index);
+    });
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+#pragma endregion Serialization and Introspection
 
 #pragma region Linear Algebra
+
+/** The tape of @p count queries, @p stride pairs of room each, carved where @p arena hands outputs
+ *  out, on its device when it has one and on its host pages otherwise, its first offset zeroed
+ *  there; the verbs hand every window of it the whole keys and scores with its own offsets. */
+inline static util::expected<products_tape_t> carve_products_tape(usearch_arena_handle_t& arena, std::size_t count,
+                                                                  std::size_t stride) noexcept {
+    using key_t = util::uuid128_t;
+    static_assert(sizeof(key_t) == sizeof(usearch_key_t), "Keys land in the arena as the walk writes them");
+    if (util::wraps_on_multiply(count, stride)) return {products_tape_t {}, util::status_code_t::overflow_k};
+    std::size_t const room = count * stride;
+    products_tape_t tape;
+    tape.stride = stride;
+    std::size_t const base = 0;
+    std::size_t* offsets = nullptr;
+    key_t* keys = nullptr;
+    usearch_distance_t* scores = nullptr;
+    if (arena.device_memory) {
+        offsets = carve<std::size_t>(arena.device_memory, count + 1);
+        keys = carve<key_t>(arena.device_memory, room);
+        scores = carve<usearch_distance_t>(arena.device_memory, room);
+    }
+    else {
+        offsets = carve<std::size_t>(arena.memory, count + 1);
+        keys = carve<key_t>(arena.memory, room);
+        scores = carve<usearch_distance_t>(arena.memory, room);
+    }
+    if (!offsets || (room && (!keys || !scores))) return {tape, util::status_code_t::out_of_memory_k};
+    tape.offsets = {offsets, count + 1};
+    tape.keys = {keys, room};
+    tape.scores = {scores, room};
+    if (!arena.device_memory) {
+        tape.offsets.front() = base;
+        return {tape, util::status_code_t::success_k};
+    }
+    return {tape, drained(arena, arena.device_memory.upload(gpus_of(arena), offsets, &base, sizeof(base)))};
+}
+
+/** The C tape over @p tape once every query published, where @p arena hands outputs out: the pairs
+ *  @p written across the queries, no keys or scores for none, once its transfers drained. */
+inline static util::expected<usearch_matches_tape_view_t> publish_products_tape(usearch_arena_handle_t& arena,
+                                                                                products_tape_t const& tape,
+                                                                                std::size_t written) noexcept {
+    auto const [offsets, offsets_status] = publish(arena, tape.offsets.data(), tape.offsets.size());
+    auto const [keys, keys_status] = publish(arena, written ? tape.keys.data() : nullptr, written);
+    auto const [scores, scores_status] = publish(arena, written ? tape.scores.data() : nullptr, written);
+    util::status_t published = first_failure({offsets_status, keys_status, scores_status});
+    if (offsets != tape.offsets.data()) published = drained(arena, published);
+    return {{reinterpret_cast<usearch_key_t const*>(keys), scores, offsets}, published};
+}
 
 inline static prepared_call_t serve_dense_multiply(usearch_dense_multiply_t& arguments) noexcept {
     prepared_call_t prepared;
@@ -1473,7 +1601,7 @@ inline static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& argumen
         usearch_rows_view_t const& rows = arguments.queries;
         if (!rows.data)
             return propagate_error(usearch_status_invalid_argument_k, outcome, "The rows must name storage"), void();
-        nk_dtype_t const source_dtype = rows_dtype_of(rows.scalar, rows.columns, outcome);
+        nk_dtype_t const source_dtype = rows_dtype_of(rows.dtype, rows.columns, outcome);
         if (source_dtype == nk_dtype_unknown_k) return;
         if (rows.stride && rows.stride < us::dense::packed_bytes(source_dtype, rows.columns))
             return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row"),
@@ -1543,108 +1671,3 @@ inline static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& argumen
 }
 
 #pragma endregion Linear Algebra
-
-#pragma region Serialization
-
-inline static prepared_call_t serve_dense_load_ram(usearch_dense_load_ram_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    load_dense_index(as_text(arguments.path), arguments, arguments.connectivity, arguments.executor, arguments.progress,
-                     arguments.index, outcome);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_load_vram(usearch_dense_load_vram_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    load_dense_index(as_text(arguments.path), arguments, arguments.connectivity, arguments.executor, arguments.progress,
-                     arguments.index, outcome);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_load_ram_buffer(usearch_dense_load_ram_buffer_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    load_dense_index(util::checkpoint_source_t {as_bytes(arguments.buffer)}, arguments, arguments.connectivity,
-                     arguments.executor, arguments.progress, arguments.index, outcome);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_load_vram_buffer(usearch_dense_load_vram_buffer_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    // A VRAM `usearch_dense_save_buffer` leaves its checkpoint on the device, where it is read.
-    load_dense_index(checkpoint_source_of(as_bytes(arguments.buffer)), arguments, arguments.connectivity,
-                     arguments.executor, arguments.progress, arguments.index, outcome);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_save(usearch_dense_save_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    if (!arguments.path.data || !arguments.path.length)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The path must not be empty"), prepared;
-    visit_punned(
-        *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-            typename punned_dense_index<residency_>::executor_t call_executor;
-            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                punned, arguments.executor, call_executor, outcome);
-            if (!executor) return;
-            progress_ticks_t ticks {arguments.progress, punned.verbs.shards_count(punned.index)};
-            propagate_error(punned.verbs.save(punned.index, as_text(arguments.path), *executor, ticks), outcome);
-        });
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_save_buffer(usearch_dense_save_buffer_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    visit_punned(*arguments.index,
-                 [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
-                     usearch_arena_handle_t* const arena = rewind_arena(
-                         arguments.arena, arguments.executor, punned.verbs.residency(punned.index, 0), {}, outcome);
-                     if (!arena) return;
-                     typename punned_dense_index<residency_>::executor_t call_executor;
-                     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
-                         punned, arguments.executor, call_executor, outcome);
-                     if (!executor) return;
-                     progress_ticks_t ticks {arguments.progress, punned.verbs.shards_count(punned.index)};
-                     save_into_arena(
-                         *arena, punned.verbs.storage_requirements(punned.index),
-                         [&](util::bytes_span_t checkpoint) noexcept {
-                             return punned.verbs.save_buffer(punned.index, checkpoint, *executor, ticks);
-                         },
-                         *arguments.monolith, outcome);
-                 });
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_metadata_read(usearch_dense_metadata_read_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (!arguments.path.data || !arguments.path.length)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The path must not be empty"), prepared;
-    // Through the medium a view reads, since a generic char node maps nothing and reports no size.
-    auto const [source, status] = util::nvme_read_metadata<fu::standard_yield_t>(as_text(arguments.path));
-    if (failed(status)) return propagate_error(status, outcome), prepared;
-    adopt_metadata(source, arguments.metadata);
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_dense_metadata_read_buffer(
-    usearch_dense_metadata_read_buffer_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (!arguments.buffer.data || !arguments.buffer.length)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The buffer must not be empty"), prepared;
-    auto const [source, status] = util::safegraphs_read_metadata(as_bytes(arguments.buffer));
-    if (failed(status)) return propagate_error(status, outcome), prepared;
-    adopt_metadata(source, arguments.metadata);
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-#pragma endregion Serialization

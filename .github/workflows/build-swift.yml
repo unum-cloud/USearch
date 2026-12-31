@@ -1,6 +1,6 @@
 name: Build Swift Artifacts
 
-# The XCFramework and the artifact bundle `Package.swift` links, zipped as the release ships them. `mint-release.sh`
+# The artifact bundle `Package.swift` links, zipped as the release ships it. `mint-release.sh`
 # dispatches this with the version the release commit will hold, so the headers and the bundle hold it too.
 on:
   workflow_call:
@@ -49,10 +49,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Each build adds its slice, and `lipo` joins the architectures of one SDK. The simulators' runtimes and the 32-bit
-  # watchOS one lack the `__sme_memset` routine streaming SME code calls, so those go without NumKong's SME kernels.
-  build_swift_xcframework:
-    name: Build Swift XCFramework
+  # Each build adds its variant, under a triple without an OS version. The simulators' runtimes and the 32-bit watchOS
+  # one lack the `__sme_memset` routine streaming SME code calls, so those go without NumKong's SME kernels.
+  build_swift_apple:
+    name: Build Swift Artifact Bundle for Apple Platforms
     needs: bump_version
     if: ${{ !failure() && !cancelled() }}
     runs-on: xcode-27
@@ -73,42 +73,42 @@ jobs:
           set -euo pipefail
           no_sme="-D NUMKONG_TARGET_SME=0 -D NUMKONG_TARGET_SMEF64=0 -D NUMKONG_TARGET_SMEBI32=0"
           slice() {
-            local name=$1
+            local triple=$1
             shift
-            cmake -S . -B "build_$name" --preset swift -D USEARCH_SWIFT_DIRECTORY="$PWD/build_swift" "$@"
-            cmake --build "build_$name"
+            cmake -S . -B "build_$triple" --preset swift -D USEARCH_SWIFT_DIRECTORY="$PWD/build_swift" \
+              -D USEARCH_SWIFT_TRIPLES="$triple" "$@"
+            cmake --build "build_$triple"
           }
           for arch in arm64 x86_64; do
-            slice "macos_$arch" -D CMAKE_OSX_ARCHITECTURES=$arch
-            slice "catalyst_$arch" -D USEARCH_SWIFT_SDK=maccatalyst -D CMAKE_OSX_ARCHITECTURES=$arch \
+            slice "$arch-apple-macosx" -D CMAKE_OSX_ARCHITECTURES=$arch
+            slice "$arch-apple-ios-macabi" -D CMAKE_OSX_ARCHITECTURES=$arch \
               -D "CMAKE_C_FLAGS=-target $arch-apple-ios26.0-macabi" -D "CMAKE_CXX_FLAGS=-target $arch-apple-ios26.0-macabi"
-            slice "iossim_$arch" -D CMAKE_SYSTEM_NAME=iOS -D CMAKE_OSX_SYSROOT=iphonesimulator \
-              -D USEARCH_SWIFT_SDK=iphonesimulator -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
-            slice "tvossim_$arch" -D CMAKE_SYSTEM_NAME=tvOS -D CMAKE_OSX_SYSROOT=appletvsimulator \
-              -D USEARCH_SWIFT_SDK=appletvsimulator -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
-            slice "watchsim_$arch" -D CMAKE_SYSTEM_NAME=watchOS -D CMAKE_OSX_SYSROOT=watchsimulator \
-              -D USEARCH_SWIFT_SDK=watchsimulator -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
-            slice "xrsim_$arch" -D CMAKE_SYSTEM_NAME=visionOS -D CMAKE_OSX_SYSROOT=xrsimulator \
-              -D USEARCH_SWIFT_SDK=xrsimulator -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
+            slice "$arch-apple-ios-simulator" -D CMAKE_SYSTEM_NAME=iOS -D CMAKE_OSX_SYSROOT=iphonesimulator \
+              -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
+            slice "$arch-apple-tvos-simulator" -D CMAKE_SYSTEM_NAME=tvOS -D CMAKE_OSX_SYSROOT=appletvsimulator \
+              -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
+            slice "$arch-apple-watchos-simulator" -D CMAKE_SYSTEM_NAME=watchOS -D CMAKE_OSX_SYSROOT=watchsimulator \
+              -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
+            slice "$arch-apple-xros-simulator" -D CMAKE_SYSTEM_NAME=visionOS -D CMAKE_OSX_SYSROOT=xrsimulator \
+              -D CMAKE_OSX_ARCHITECTURES=$arch -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
           done
-          slice watchos_arm64_32 -D CMAKE_SYSTEM_NAME=watchOS -D CMAKE_OSX_SYSROOT=watchos -D USEARCH_SWIFT_SDK=watchos \
+          slice arm64_32-apple-watchos -D CMAKE_SYSTEM_NAME=watchOS -D CMAKE_OSX_SYSROOT=watchos \
             -D CMAKE_OSX_ARCHITECTURES=arm64_32 -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0 $no_sme
-          slice watchos_arm64 -D CMAKE_SYSTEM_NAME=watchOS -D CMAKE_OSX_SYSROOT=watchos -D USEARCH_SWIFT_SDK=watchos \
+          slice arm64-apple-watchos -D CMAKE_SYSTEM_NAME=watchOS -D CMAKE_OSX_SYSROOT=watchos \
             -D CMAKE_OSX_ARCHITECTURES=arm64 -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0
-          slice ios -D CMAKE_SYSTEM_NAME=iOS -D CMAKE_OSX_SYSROOT=iphoneos -D USEARCH_SWIFT_SDK=iphoneos \
+          slice arm64-apple-ios -D CMAKE_SYSTEM_NAME=iOS -D CMAKE_OSX_SYSROOT=iphoneos \
             -D CMAKE_OSX_ARCHITECTURES=arm64 -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0
-          slice tvos -D CMAKE_SYSTEM_NAME=tvOS -D CMAKE_OSX_SYSROOT=appletvos -D USEARCH_SWIFT_SDK=appletvos \
+          slice arm64-apple-tvos -D CMAKE_SYSTEM_NAME=tvOS -D CMAKE_OSX_SYSROOT=appletvos \
             -D CMAKE_OSX_ARCHITECTURES=arm64 -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0
-          slice xros -D CMAKE_SYSTEM_NAME=visionOS -D CMAKE_OSX_SYSROOT=xros -D USEARCH_SWIFT_SDK=xros \
+          slice arm64-apple-xros -D CMAKE_SYSTEM_NAME=visionOS -D CMAKE_OSX_SYSROOT=xros \
             -D CMAKE_OSX_ARCHITECTURES=arm64 -D CMAKE_OSX_DEPLOYMENT_TARGET=26.0
-          (cd build_swift && zip -qry ../USearchC.xcframework.zip USearchC.xcframework)
-      - name: Upload XCFramework
+      - name: Upload Artifact Bundle
         uses: actions/upload-artifact@v7
         with:
-          name: swift-xcframework
-          path: USearchC.xcframework.zip
+          name: swift-part-apple
+          path: build_swift/USearchC.artifactbundle
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   build_swift_linux:
     name: Build Swift Artifact Bundle for Linux ${{ matrix.arch }}
@@ -297,7 +297,7 @@ jobs:
   # Each part's variants go through the same CMake script that wrote them, into one bundle.
   merge_swift_artifact_bundle:
     name: Merge Swift Artifact Bundle
-    needs: [audit_swift_linux, build_swift_windows, build_swift_android, build_swift_wasi]
+    needs: [build_swift_apple, audit_swift_linux, build_swift_windows, build_swift_android, build_swift_wasi]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

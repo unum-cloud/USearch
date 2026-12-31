@@ -165,14 +165,14 @@ extension CallState {
     /// the zeroed one that means none.
     func pass<Value>(
         _ terrain: GeospatialTerrain?,
-        _ body: (usearch_geospatial_terrain_t) throws(USearchError) -> Value
-    ) throws(USearchError) -> Value {
+        _ body: (usearch_geospatial_terrain_t) throws(Error) -> Value
+    ) throws(Error) -> Value {
         guard let terrain else { return try body(usearch_geospatial_terrain_t()) }
-        // The record holds no scalar of its own, so only this side can see heights of another.
-        if let heights = terrain.heights, heights.scalar != .f32 {
-            throw USearchError(status: .invalidArgument, message: "terrain heights are f32")
+        // The record holds no dtype of its own, so only this side can see heights of another.
+        if let heights = terrain.heights, heights.dtype != .f32 {
+            throw Error(status: .invalidArgument, message: "terrain heights are f32")
         }
-        return try pass(terrain.path ?? "") { (path) throws(USearchError) -> Value in
+        return try pass(terrain.path ?? "") { (path) throws(Error) -> Value in
             var raw = usearch_geospatial_terrain_t()
             raw.rows = terrain.heights?.rows ?? 0
             raw.columns = terrain.heights?.columns ?? 0
@@ -190,7 +190,7 @@ extension CallState {
 
 // MARK: - Options
 
-/// The construction options of a geospatial index, as `initRam` and `initVram` freeze them.
+/// The construction options of a geospatial index, as `initRAM` and `initVRAM` freeze them.
 public struct GeospatialOptions: Sendable {
     /// The terrain lines of sight are tested over; nil means none.
     public var terrain: GeospatialTerrain?
@@ -397,18 +397,25 @@ public final class GeospatialIndex: @unchecked Sendable {
     /// Waits out the calls running on the index, then releases its memory and files at once, so
     /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
     /// closing again does nothing, and `deinit` frees the small handle left.
-    public func close() { usearch_geospatial_close(raw) }
+    /// Throws `.device`, the index closed all the same, when a GPU did not finish an earlier
+    /// change, health check or save of it.
+    public func close() throws(Error) {
+        let callState = CallState()
+        var arguments = usearch_geospatial_close_t(index: raw, outcome: callState.outcome)
+        usearch_geospatial_close(&arguments)
+        try callState.wait()
+    }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
-    public static func initRam(
+    public static func initRAM(
         _ options: GeospatialOptions = GeospatialOptions(),
         memoryDomains: [Int32] = []
-    ) throws(USearchError) -> GeospatialIndex {
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
-        try callState.pass(options.terrain) { (terrain) throws(USearchError) in
-            try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(options.terrain) { (terrain) throws(Error) in
+            try callState.pass(memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_geospatial_init_ram_t(
                     index: index,
                     outcome: callState.outcome,
@@ -426,15 +433,16 @@ public final class GeospatialIndex: @unchecked Sendable {
         return try adopted(index, callState, options.terrain)
     }
 
-    /// Initializes an empty, mutable index in device memory; an empty list takes device zero.
-    public static func initVram(
+    /// Initializes an empty, mutable index in device memory; an empty list of devices fails
+    /// `.invalidArgument`.
+    public static func initVRAM(
         _ options: GeospatialOptions = GeospatialOptions(),
-        devices: [Int32] = []
-    ) throws(USearchError) -> GeospatialIndex {
+        devices: [Int32]
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
-        try callState.pass(options.terrain) { (terrain) throws(USearchError) in
-            try callState.pass(devices) { (passedDevices) throws(USearchError) in
+        try callState.pass(options.terrain) { (terrain) throws(Error) in
+            try callState.pass(devices) { (passedDevices) throws(Error) in
                 var arguments = usearch_geospatial_init_vram_t(
                     index: index,
                     outcome: callState.outcome,
@@ -453,17 +461,17 @@ public final class GeospatialIndex: @unchecked Sendable {
 
     /// Copies a checkpoint into a new, mutable index in host memory, naming its terrain again. A
     /// cancelled or failed load creates no index.
-    public static func loadRam(
+    public static func loadRAM(
         _ path: String,
         terrain: GeospatialTerrain? = nil,
-        config: DenseLoadRamConfig = DenseLoadRamConfig()
-    ) throws(USearchError) -> GeospatialIndex {
+        config: DenseLoadRAMConfig = DenseLoadRAMConfig()
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(terrain) { (passedTerrain) throws(USearchError) in
-                try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(terrain) { (passedTerrain) throws(Error) in
+                try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                     var arguments = usearch_geospatial_load_ram_t(
                         index: index,
                         executor: config.executor?.raw,
@@ -487,17 +495,17 @@ public final class GeospatialIndex: @unchecked Sendable {
     }
 
     /// Copies a checkpoint into a new, mutable index in device memory, naming its terrain again.
-    public static func loadVram(
+    public static func loadVRAM(
         _ path: String,
         terrain: GeospatialTerrain? = nil,
-        config: DenseLoadVramConfig = DenseLoadVramConfig()
-    ) throws(USearchError) -> GeospatialIndex {
+        config: DenseLoadVRAMConfig
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(terrain) { (passedTerrain) throws(USearchError) in
-                try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(terrain) { (passedTerrain) throws(Error) in
+                try callState.pass(config.devices) { (devices) throws(Error) in
                     var arguments = usearch_geospatial_load_vram_t(
                         index: index,
                         executor: config.executor?.raw,
@@ -519,18 +527,18 @@ public final class GeospatialIndex: @unchecked Sendable {
         return try adopted(index, callState, terrain)
     }
 
-    /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRam` does a path.
-    public static func loadRamBuffer(
+    /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRAM` does a path.
+    public static func loadRAMBuffer(
         _ buffer: RawSpan,
         terrain: GeospatialTerrain? = nil,
-        config: DenseLoadRamBufferConfig = DenseLoadRamBufferConfig()
-    ) throws(USearchError) -> GeospatialIndex {
+        config: DenseLoadRAMBufferConfig = DenseLoadRAMBufferConfig()
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(terrain) { (passedTerrain) throws(USearchError) in
-                try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(terrain) { (passedTerrain) throws(Error) in
+                try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                     var arguments = usearch_geospatial_load_ram_buffer_t(
                         index: index,
                         executor: config.executor?.raw,
@@ -553,19 +561,19 @@ public final class GeospatialIndex: @unchecked Sendable {
         return try adopted(index, callState, terrain)
     }
 
-    /// Copies a checkpoint from a buffer into a new index in device memory, as `loadVram` does a
+    /// Copies a checkpoint from a buffer into a new index in device memory, as `loadVRAM` does a
     /// path.
-    public static func loadVramBuffer(
+    public static func loadVRAMBuffer(
         _ buffer: RawSpan,
         terrain: GeospatialTerrain? = nil,
-        config: DenseLoadVramBufferConfig = DenseLoadVramBufferConfig()
-    ) throws(USearchError) -> GeospatialIndex {
+        config: DenseLoadVRAMBufferConfig
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(terrain) { (passedTerrain) throws(USearchError) in
-                try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(terrain) { (passedTerrain) throws(Error) in
+                try callState.pass(config.devices) { (devices) throws(Error) in
                     var arguments = usearch_geospatial_load_vram_buffer_t(
                         index: index,
                         executor: config.executor?.raw,
@@ -588,15 +596,15 @@ public final class GeospatialIndex: @unchecked Sendable {
     }
 
     /// Serves a checkpoint in place through a memory mapping, as a read-only index.
-    public static func viewRam(
+    public static func viewRAM(
         _ path: String,
         terrain: GeospatialTerrain? = nil,
         cpuClassCeiling: CPUClass? = nil
-    ) throws(USearchError) -> GeospatialIndex {
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(terrain) { (passedTerrain) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(terrain) { (passedTerrain) throws(Error) in
                 var arguments = usearch_geospatial_view_ram_t(
                     index: index,
                     outcome: callState.outcome,
@@ -612,15 +620,15 @@ public final class GeospatialIndex: @unchecked Sendable {
 
     /// Serves a checkpoint in place from NVMe drives, read through the executor's submission rings,
     /// as a read-only index; only this residency reads a terrain `path`.
-    public static func viewNvme(
+    public static func viewNVME(
         _ path: String,
         terrain: GeospatialTerrain? = nil,
-        config: BasicViewNvmeConfig = BasicViewNvmeConfig()
-    ) throws(USearchError) -> GeospatialIndex {
+        config: BasicViewNVMEConfig = BasicViewNVMEConfig()
+    ) throws(Error) -> GeospatialIndex {
         let callState = CallState()
         let index = callState.slots(usearch_geospatial_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(terrain) { (passedTerrain) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(terrain) { (passedTerrain) throws(Error) in
                 withPaths(config.paths) { nvme in
                     var arguments = usearch_geospatial_view_nvme_t(
                         index: index,
@@ -644,10 +652,10 @@ public final class GeospatialIndex: @unchecked Sendable {
     public static func metadataRead(
         _ path: String,
         executor: Executor? = nil
-    ) throws(USearchError) -> GeospatialMetadata {
+    ) throws(Error) -> GeospatialMetadata {
         let callState = CallState()
         let metadata = callState.slots(GeospatialMetadata())
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_geospatial_metadata_read_t(
                 executor: executor?.raw,
                 outcome: callState.outcome,
@@ -665,7 +673,7 @@ public final class GeospatialIndex: @unchecked Sendable {
     public static func metadataReadBuffer(
         _ buffer: RawSpan,
         executor: Executor? = nil
-    ) throws(USearchError) -> GeospatialMetadata {
+    ) throws(Error) -> GeospatialMetadata {
         let callState = CallState()
         let metadata = callState.slots(GeospatialMetadata())
         buffer.withUnsafeBytes { bytes in
@@ -688,7 +696,7 @@ public final class GeospatialIndex: @unchecked Sendable {
         _ index: UnsafeMutablePointer<usearch_geospatial_index_t?>,
         _ callState: CallState,
         _ terrain: GeospatialTerrain?
-    ) throws(USearchError) -> GeospatialIndex {
+    ) throws(Error) -> GeospatialIndex {
         try callState.wait()
         return GeospatialIndex(raw: try created(index), terrain: terrain?.heights)
     }
@@ -706,20 +714,20 @@ public final class GeospatialIndex: @unchecked Sendable {
     private var here: GeospatialIndexOn { GeospatialIndexOn(index: self, executor: nil) }
 
     /// Reserves room for a total number of entries, the current ones included.
-    public func reserve(entries: Int) throws(USearchError) { try here.reserve(entries: entries) }
+    public func reserve(entries: Int) throws(Error) { try here.reserve(entries: entries) }
 
     /// Erases all entries, keeping the reserved capacity and the frozen metric.
-    public func clear() throws(USearchError) { try here.clear() }
+    public func clear() throws(Error) { try here.clear() }
 
     /// Reports the frozen metadata and the current counters in one call.
-    public func describe() throws(USearchError) -> GeospatialIndexDescription { try here.describe() }
+    public func describe() throws(Error) -> GeospatialIndexDescription { try here.describe() }
 
     /// The observations stored under a key; zero means the index holds none.
-    public func count(key: Key) throws(USearchError) -> Int { try here.count(key: key) }
+    public func count(key: Key) throws(Error) -> Int { try here.count(key: key) }
 
     /// Retrieves every observation stored under a key into `arena`, in insertion order and within
     /// the stored rounding; an absent key yields none.
-    public func get(key: Key, arena: Arena) throws(USearchError) -> GeospatialObservations {
+    public func get(key: Key, arena: Arena) throws(Error) -> GeospatialObservations {
         try here.get(key: key, arena: arena)
     }
 
@@ -728,20 +736,20 @@ public final class GeospatialIndex: @unchecked Sendable {
         keys: [Key],
         observations: [GeospatialObservation],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
+    ) throws(Error) {
         try here.insert(keys: keys, observations: observations, config: config)
     }
 
     /// Re-selects the neighbors of every stored entry against the finished graph, healing islands.
     @discardableResult
-    public func refine(config: GeospatialRefineConfig = GeospatialRefineConfig()) throws(USearchError)
+    public func refine(config: GeospatialRefineConfig = GeospatialRefineConfig()) throws(Error)
         -> DenseRefineReport
     {
         try here.refine(config: config)
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability { try here.health() }
+    public func health() throws(Error) -> DenseReachability { try here.health() }
 
     /// Ranks the `wanted` nearest entries of each query `relation` admits within `tolerance`,
     /// written in `arena`, scored by the chord between the positions in metres; a zero radius
@@ -753,7 +761,7 @@ public final class GeospatialIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
+    ) throws(Error) -> Matches {
         try here.search(
             queries,
             relation: relation,
@@ -772,7 +780,7 @@ public final class GeospatialIndex: @unchecked Sendable {
         tolerance: GeospatialTolerance,
         arena: Arena,
         config: GeospatialWithinConfig = GeospatialWithinConfig()
-    ) throws(USearchError) -> DenseProducts {
+    ) throws(Error) -> DenseProducts {
         try here.within(queries, relation: relation, tolerance: tolerance, arena: arena, config: config)
     }
 
@@ -784,7 +792,7 @@ public final class GeospatialIndex: @unchecked Sendable {
         sources: [GeospatialIndex],
         targets: [GeospatialIndex],
         config: GeospatialReshardConfig = GeospatialReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(Error) -> DenseRefineReport {
         try here.reshard(sources: sources, targets: targets, config: config)
     }
 
@@ -793,13 +801,13 @@ public final class GeospatialIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
+    ) throws(Error) -> DenseDraws {
         try here.sample(wanted: wanted, arena: arena, config: config)
     }
 
     /// Writes the index under a path: one monolith for a lone shard, or a manifest beside the
     /// parts.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
         try here.save(path: path, config: config)
     }
 
@@ -807,13 +815,13 @@ public final class GeospatialIndex: @unchecked Sendable {
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
+    ) throws(Error) -> Monolith {
         try here.saveBuffer(arena: arena, config: config)
     }
 
     /// Opens a snapshot walk over the current contents; with `starts`, from those keys
     /// breadth-first.
-    public func cursor(starts: [Key] = []) throws(USearchError) -> GeospatialCursor {
+    public func cursor(starts: [Key] = []) throws(Error) -> GeospatialCursor {
         try GeospatialCall(index: self, executor: nil, callState: CallState()).cursor(starts: starts)
     }
 }
@@ -829,32 +837,32 @@ public struct GeospatialIndexOn: Sendable {
 
     /// Runs one verb, blocking until it is final.
     private func run<Value>(
-        _ verb: (GeospatialCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Value {
+        _ verb: (GeospatialCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Value {
         try verb(GeospatialCall(index: index, executor: executor, callState: CallState())).wait()
     }
 
     /// Reserves room for a total number of entries.
-    public func reserve(entries: Int) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.reserve(entries) }
+    public func reserve(entries: Int) throws(Error) {
+        try run { (call) throws(Error) in try call.reserve(entries) }
     }
 
     /// Erases all entries.
-    public func clear() throws(USearchError) { try run { (call) throws(USearchError) in try call.clear() } }
+    public func clear() throws(Error) { try run { (call) throws(Error) in try call.clear() } }
 
     /// Reports the frozen metadata and the current counters.
-    public func describe() throws(USearchError) -> GeospatialIndexDescription {
-        try run { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> GeospatialIndexDescription {
+        try run { (call) throws(Error) in try call.describe() }
     }
 
     /// The observations stored under a key; zero means the index holds none.
-    public func count(key: Key) throws(USearchError) -> Int {
-        try run { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> Int {
+        try run { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every observation stored under a key into `arena`.
-    public func get(key: Key, arena: Arena) throws(USearchError) -> GeospatialObservations {
-        try run { (call) throws(USearchError) in try call.get(key, arena: arena) }
+    public func get(key: Key, arena: Arena) throws(Error) -> GeospatialObservations {
+        try run { (call) throws(Error) in try call.get(key, arena: arena) }
     }
 
     /// Inserts observations under their keys, all or nothing.
@@ -862,21 +870,21 @@ public struct GeospatialIndexOn: Sendable {
         keys: [Key],
         observations: [GeospatialObservation],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.insert(keys, observations, config: config) }
+    ) throws(Error) {
+        try run { (call) throws(Error) in try call.insert(keys, observations, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry, healing islands.
     @discardableResult
-    public func refine(config: GeospatialRefineConfig = GeospatialRefineConfig()) throws(USearchError)
+    public func refine(config: GeospatialRefineConfig = GeospatialRefineConfig()) throws(Error)
         -> DenseRefineReport
     {
-        try run { (call) throws(USearchError) in try call.refine(config: config) }
+        try run { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability {
-        try run { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> DenseReachability {
+        try run { (call) throws(Error) in try call.health() }
     }
 
     /// Ranks the `wanted` nearest entries each query admits.
@@ -887,8 +895,8 @@ public struct GeospatialIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
-        try run { (call) throws(USearchError) in
+    ) throws(Error) -> Matches {
+        try run { (call) throws(Error) in
             try call.search(
                 queries,
                 relation: relation,
@@ -907,8 +915,8 @@ public struct GeospatialIndexOn: Sendable {
         tolerance: GeospatialTolerance,
         arena: Arena,
         config: GeospatialWithinConfig = GeospatialWithinConfig()
-    ) throws(USearchError) -> DenseProducts {
-        try run { (call) throws(USearchError) in
+    ) throws(Error) -> DenseProducts {
+        try run { (call) throws(Error) in
             try call.within(queries, relation: relation, tolerance: tolerance, arena: arena, config: config)
         }
     }
@@ -920,20 +928,20 @@ public struct GeospatialIndexOn: Sendable {
         sources: [GeospatialIndex],
         targets: [GeospatialIndex],
         config: GeospatialReshardConfig = GeospatialReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.reshard(sources: sources, targets: targets, config: config) }
+    ) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.reshard(sources: sources, targets: targets, config: config) }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
     @discardableResult
-    public func finish(_ plan: GeospatialRefinePlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: GeospatialRefinePlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
     @discardableResult
-    public func finish(_ plan: GeospatialReshardPlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: GeospatialReshardPlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys into `arena`.
@@ -941,21 +949,21 @@ public struct GeospatialIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
-        try run { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> DenseDraws {
+        try run { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
+        try run { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena`.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
-        try run { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Monolith {
+        try run { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 
 }
@@ -970,8 +978,8 @@ public struct GeospatialIndexDeferredOn: Sendable {
 
     /// Submits one verb, whose call state its `Deferred` keeps until final.
     private func submit<Value>(
-        _ verb: (GeospatialCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Deferred<Value> {
+        _ verb: (GeospatialCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Deferred<Value> {
         Deferred(
             try verb(
                 GeospatialCall(index: index, executor: executor, callState: CallState(usearch_completion_deferred_k))
@@ -980,28 +988,28 @@ public struct GeospatialIndexDeferredOn: Sendable {
     }
 
     /// Reserves room for a total number of entries.
-    public func reserve(entries: Int) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.reserve(entries) }
+    public func reserve(entries: Int) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.reserve(entries) }
     }
 
     /// Erases all entries.
-    public func clear() throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.clear() }
+    public func clear() throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.clear() }
     }
 
     /// Reports the frozen metadata and the current counters.
-    public func describe() throws(USearchError) -> Deferred<GeospatialIndexDescription> {
-        try submit { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> Deferred<GeospatialIndexDescription> {
+        try submit { (call) throws(Error) in try call.describe() }
     }
 
     /// The observations stored under a key; zero means the index holds none.
-    public func count(key: Key) throws(USearchError) -> Deferred<Int> {
-        try submit { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> Deferred<Int> {
+        try submit { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every observation stored under a key into `arena`.
-    public func get(key: Key, arena: Arena) throws(USearchError) -> Deferred<GeospatialObservations> {
-        try submit { (call) throws(USearchError) in try call.get(key, arena: arena) }
+    public func get(key: Key, arena: Arena) throws(Error) -> Deferred<GeospatialObservations> {
+        try submit { (call) throws(Error) in try call.get(key, arena: arena) }
     }
 
     /// Inserts observations under their keys, all or nothing.
@@ -1009,20 +1017,20 @@ public struct GeospatialIndexDeferredOn: Sendable {
         keys: [Key],
         observations: [GeospatialObservation],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.insert(keys, observations, config: config) }
+    ) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.insert(keys, observations, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry, healing islands.
     public func refine(
         config: GeospatialRefineConfig = GeospatialRefineConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.refine(config: config) }
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> Deferred<DenseReachability> {
-        try submit { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> Deferred<DenseReachability> {
+        try submit { (call) throws(Error) in try call.health() }
     }
 
     /// Ranks the `wanted` nearest entries each query admits.
@@ -1033,8 +1041,8 @@ public struct GeospatialIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Deferred<Matches> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<Matches> {
+        try submit { (call) throws(Error) in
             try call.search(
                 queries,
                 relation: relation,
@@ -1053,8 +1061,8 @@ public struct GeospatialIndexDeferredOn: Sendable {
         tolerance: GeospatialTolerance,
         arena: Arena,
         config: GeospatialWithinConfig = GeospatialWithinConfig()
-    ) throws(USearchError) -> Deferred<DenseProducts> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<DenseProducts> {
+        try submit { (call) throws(Error) in
             try call.within(queries, relation: relation, tolerance: tolerance, arena: arena, config: config)
         }
     }
@@ -1065,20 +1073,20 @@ public struct GeospatialIndexDeferredOn: Sendable {
         sources: [GeospatialIndex],
         targets: [GeospatialIndex],
         config: GeospatialReshardConfig = GeospatialReshardConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in
             try call.reshard(sources: sources, targets: targets, config: config)
         }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
-    public func finish(_ plan: GeospatialRefinePlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: GeospatialRefinePlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
-    public func finish(_ plan: GeospatialReshardPlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: GeospatialReshardPlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys into `arena`.
@@ -1086,21 +1094,21 @@ public struct GeospatialIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> Deferred<DenseDraws> {
-        try submit { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> Deferred<DenseDraws> {
+        try submit { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena`.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Deferred<Monolith> {
-        try submit { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Deferred<Monolith> {
+        try submit { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 }
 
@@ -1119,7 +1127,7 @@ struct GeospatialCall {
     /// Whether the call blocks or returns once submitted.
     private var completion: usearch_completion_t { callState.completion }
 
-    func reserve(_ entries: Int) throws(USearchError) -> Submission<Void> {
+    func reserve(_ entries: Int) throws(Error) -> Submission<Void> {
         var arguments = usearch_geospatial_reserve_t(
             index: index.raw,
             executor: executor?.raw,
@@ -1131,7 +1139,7 @@ struct GeospatialCall {
         return try callState.submitted()
     }
 
-    func clear() throws(USearchError) -> Submission<Void> {
+    func clear() throws(Error) -> Submission<Void> {
         var arguments = usearch_geospatial_clear_t(
             index: index.raw,
             executor: executor?.raw,
@@ -1142,7 +1150,7 @@ struct GeospatialCall {
         return try callState.submitted()
     }
 
-    func describe() throws(USearchError) -> Submission<GeospatialIndexDescription> {
+    func describe() throws(Error) -> Submission<GeospatialIndexDescription> {
         let description = callState.slots(GeospatialIndexDescription())
         var arguments = usearch_geospatial_describe_t(
             index: index.raw,
@@ -1155,7 +1163,7 @@ struct GeospatialCall {
         return try callState.submitted(description)
     }
 
-    func count(_ key: Key) throws(USearchError) -> Submission<Int> {
+    func count(_ key: Key) throws(Error) -> Submission<Int> {
         let stats = callState.slots(usearch_geospatial_key_stats_t())
         var arguments = usearch_geospatial_count_t(
             index: index.raw,
@@ -1169,7 +1177,7 @@ struct GeospatialCall {
         return try callState.submitted(stats.pointer(to: \.entries)!)
     }
 
-    func get(_ key: Key, arena: Arena) throws(USearchError) -> Submission<GeospatialObservations> {
+    func get(_ key: Key, arena: Arena) throws(Error) -> Submission<GeospatialObservations> {
         try arena.serves(executor)
         let entries = callState.slots(GeospatialObservations(arena: ArenaWrite(arena), endIndex: 0))
         var arguments = usearch_geospatial_get_t(
@@ -1190,15 +1198,15 @@ struct GeospatialCall {
         _ keys: [Key],
         _ observations: [GeospatialObservation],
         config: DenseInsertConfig
-    ) throws(USearchError) -> Submission<Void> {
+    ) throws(Error) -> Submission<Void> {
         // The key run holds no count of its own, so only this side can see it disagree.
         guard keys.count == observations.count else {
-            throw USearchError(status: .shapeMismatch, message: "the key count does not match the observation count")
+            throw Error(status: .shapeMismatch, message: "the key count does not match the observation count")
         }
         callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(keys) { (keys) throws(USearchError) in
-            try callState.pass(observations) { (passedObservations) throws(USearchError) in
+        try callState.pass(keys) { (keys) throws(Error) in
+            try callState.pass(observations) { (passedObservations) throws(Error) in
                 var arguments = usearch_geospatial_insert_t(
                     index: index.raw,
                     executor: executor?.raw,
@@ -1217,7 +1225,7 @@ struct GeospatialCall {
         return try callState.submitted()
     }
 
-    func refine(config: GeospatialRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
+    func refine(config: GeospatialRefineConfig) throws(Error) -> Submission<DenseRefineReport> {
         callState.stats = config.stats
         callState.plan = config.plan
         try CallState.requireFinal(config.plan?.opener)
@@ -1243,7 +1251,7 @@ struct GeospatialCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: GeospatialRefinePlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: GeospatialRefinePlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1259,7 +1267,7 @@ struct GeospatialCall {
         return try callState.submitted(report)
     }
 
-    func health() throws(USearchError) -> Submission<DenseReachability> {
+    func health() throws(Error) -> Submission<DenseReachability> {
         let reachability = callState.slots(DenseReachability())
         var arguments = usearch_geospatial_health_t(
             index: index.raw,
@@ -1279,11 +1287,11 @@ struct GeospatialCall {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig
-    ) throws(USearchError) -> Submission<Matches> {
+    ) throws(Error) -> Submission<Matches> {
         callState.stats = config.stats
         try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.count))
-        try callState.pass(queries) { (passedQueries) throws(USearchError) in
+        try callState.pass(queries) { (passedQueries) throws(Error) in
             var arguments = usearch_geospatial_search_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1313,11 +1321,11 @@ struct GeospatialCall {
         tolerance: GeospatialTolerance,
         arena: Arena,
         config: GeospatialWithinConfig
-    ) throws(USearchError) -> Submission<DenseProducts> {
+    ) throws(Error) -> Submission<DenseProducts> {
         callState.stats = config.stats
         try arena.serves(executor)
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: queries.count))
-        try callState.pass(queries) { (passedQueries) throws(USearchError) in
+        try callState.pass(queries) { (passedQueries) throws(Error) in
             var arguments = usearch_geospatial_within_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1344,7 +1352,7 @@ struct GeospatialCall {
         sources: [GeospatialIndex],
         targets: [GeospatialIndex],
         config: GeospatialReshardConfig
-    ) throws(USearchError) -> Submission<DenseRefineReport> {
+    ) throws(Error) -> Submission<DenseRefineReport> {
         callState.sources = sources
         callState.targets = targets
         callState.stats = config.stats
@@ -1377,7 +1385,7 @@ struct GeospatialCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: GeospatialReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: GeospatialReshardPlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1392,19 +1400,19 @@ struct GeospatialCall {
         return try callState.submitted(report)
     }
 
-    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(USearchError) -> Submission<DenseDraws> {
+    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(Error) -> Submission<DenseDraws> {
         // The call reads one count for both, so only this side can see the keys and places
         // disagree.
         guard config.shownCoordinates.count == 3 * config.shown.count else {
-            throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
+            throw Error(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
         callState.stats = config.stats
         try arena.serves(executor)
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(config.shown) { (shown) throws(USearchError) in
-            try callState.pass(config.focus) { (focus) throws(USearchError) in
-                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(USearchError) in
+        try callState.pass(config.shown) { (shown) throws(Error) in
+            try callState.pass(config.focus) { (focus) throws(Error) in
+                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(Error) in
                     var arguments = usearch_geospatial_sample_t(
                         index: index.raw,
                         executor: executor?.raw,
@@ -1434,9 +1442,9 @@ struct GeospatialCall {
         return try callState.submitted(draws)
     }
 
-    func save(_ path: String, config: DenseSaveConfig) throws(USearchError) -> Submission<Void> {
+    func save(_ path: String, config: DenseSaveConfig) throws(Error) -> Submission<Void> {
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_geospatial_save_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1450,7 +1458,7 @@ struct GeospatialCall {
         return try callState.submitted()
     }
 
-    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(USearchError) -> Submission<Monolith> {
+    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(Error) -> Submission<Monolith> {
         try arena.serves(executor)
         let monolith = callState.slots(Monolith(arena: ArenaWrite(arena)))
         var arguments = usearch_geospatial_save_buffer_t(
@@ -1466,16 +1474,16 @@ struct GeospatialCall {
         return try callState.submitted(monolith)
     }
 
-    func cursor(starts: [Key]) throws(USearchError) -> GeospatialCursor {
+    func cursor(starts: [Key]) throws(Error) -> GeospatialCursor {
         let cursor = callState.slots(usearch_geospatial_cursor_t?.none)
-        try callState.pass(starts) { (run) throws(USearchError) in
+        try callState.pass(starts) { (run) throws(Error) in
             var arguments = usearch_geospatial_cursor_init_t(
+                cursor: cursor,
+                outcome: callState.outcome,
                 index: index.raw,
                 executor: nil,
-                outcome: callState.outcome,
                 starts_count: starts.count,
-                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self),
-                cursor: cursor
+                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self)
             )
             usearch_geospatial_cursor_init(&arguments)
         }
@@ -1501,12 +1509,12 @@ public final class GeospatialCursor {
     deinit { usearch_geospatial_cursor_free(raw) }
 
     /// Copies up to `wanted` next keys into `arena`; an empty batch means the walk is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try pull(wanted, false, arena, nil).keys
     }
 
     /// Copies up to `wanted` next keys into `arena`, each with the keys it links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try pull(wanted, true, arena, nil)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
@@ -1521,17 +1529,17 @@ public final class GeospatialCursor {
         _ linked: Bool,
         _ arena: Arena,
         _ executor: Executor?
-    ) throws(USearchError) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
+    ) throws(Error) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
         let callState = CallState()
         try arena.serves(executor)
         let keys = callState.slots(DenseKeys(arena: ArenaWrite(arena), endIndex: 0))
         let links = callState.slots(usearch_keys_tape_view_t())
         var arguments = usearch_geospatial_cursor_next_t(
+            cursor: raw,
+            outcome: callState.outcome,
             index: index.raw,
             executor: executor?.raw,
-            outcome: callState.outcome,
             completion: callState.completion,
-            cursor: raw,
             keys: keys.pointer(to: \.keys)!,
             links: linked ? links : nil,
             written: keys.pointer(to: \.endIndex)!,
@@ -1553,12 +1561,12 @@ public struct GeospatialCursorOn {
 
     /// Copies up to `wanted` next keys into `arena` on the executor; an empty batch means the walk
     /// is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try cursor.pull(wanted, false, arena, executor).keys
     }
 
     /// Copies up to `wanted` next keys into `arena` on the executor, with the keys each links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try cursor.pull(wanted, true, arena, executor)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }

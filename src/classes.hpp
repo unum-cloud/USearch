@@ -668,16 +668,6 @@ constexpr gpu_class_t parent_class_of(gpu_class_t gpu_class) noexcept {
     }
 }
 
-/** Whether @p gpu_class sits on the lineage of @p ceiling, the ceiling or one of its ancestors,
- *  every class when no ceiling is set. */
-constexpr bool gpu_class_under_ceiling(gpu_class_t gpu_class, usearch_gpu_class_t ceiling) noexcept {
-    if (ceiling == usearch_gpu_class_unknown_k) return true;
-    for (gpu_class_t rung = static_cast<gpu_class_t>(ceiling); rung != gpu_class_t::unknown_k;
-         rung = parent_class_of(rung))
-        if (rung == gpu_class) return true;
-    return false;
-}
-
 /** NVIDIA classes newest first, Rubin's unit to come. */
 using nvidia_ladder_t =
     gpu_ladder<gpu_class_t::nvidia_rubin_k, gpu_class_t::nvidia_blackwellrtx_k, gpu_class_t::nvidia_blackwell_k,
@@ -699,6 +689,16 @@ using basic_gpu_ladder = nvidia_ladder_t;
 template <typename multiversioned_ladder_type_>
 using basic_gpu_ladder = multiversioned_ladder_type_;
 #endif
+
+/** Whether @p gpu_class sits on the lineage of @p ceiling, the ceiling or one of its ancestors,
+ *  every class when no ceiling is set. */
+constexpr bool gpu_class_under_ceiling(gpu_class_t gpu_class, usearch_gpu_class_t ceiling) noexcept {
+    if (ceiling == usearch_gpu_class_unknown_k) return true;
+    for (gpu_class_t rung = static_cast<gpu_class_t>(ceiling); rung != gpu_class_t::unknown_k;
+         rung = parent_class_of(rung))
+        if (rung == gpu_class) return true;
+    return false;
+}
 
 /** The newest class of @p ladder at or under @p ceiling among @p loaded, or @c unknown_k. */
 template <gpu_class_t... classes_>
@@ -739,15 +739,15 @@ struct gpu_placement_t {
 };
 
 /**
- *  @brief Resolves the devices @p vram names, device zero when it names none, against the listing
- *      @p table, whose classes @p loaded holds as the loader answered at listing.
+ *  @brief Resolves the devices @p vram names against the listing @p table, whose classes @p loaded
+ *      holds as the loader answered at listing.
  *
  *  An index spans one vendor, since its shards merge through peer copies, and runs the best class
  *  all its devices load, never above @p gpu_class_ceiling, as a CPU executor runs the class its
  *  cores all share.
  *
  *  @par Statuses:
- *  - @c invalid_argument_k The ceiling is a value no class takes.
+ *  - @c invalid_argument_k The ceiling is a value no class takes, or @p vram names no device.
  *  - @c device_k A position is past the listing.
  *  - @c config_mismatch_k The devices span vendors.
  *  - @c unsupported_k The devices share no class this build holds at or under the ceiling.
@@ -756,15 +756,14 @@ inline util::expected<gpu_placement_t> resolve_placement(std::span<util::gpu_dev
                                                          std::span<gpu_class_mask_t const> loaded,
                                                          usearch_vram_options_t const& vram,
                                                          usearch_gpu_class_t const& gpu_class_ceiling) noexcept {
-    static constexpr std::int32_t device_zero_k[] {0};
     if (util::stored_enum_value(gpu_class_ceiling) != usearch_gpu_class_unknown_k &&
         !listed(gpu_classes_k, gpu_class_ceiling))
         return {{}, {util::status_code_t::invalid_argument_k, "No GPU class has that value"}};
+    if (!vram.devices || !vram.devices_count)
+        return {{}, {util::status_code_t::invalid_argument_k, "Name the GPUs to place the index on"}};
     gpu_placement_t placement;
     placement.table = table, placement.loaded = ~gpu_class_mask_t {0};
-    placement.positions = vram.devices && vram.devices_count
-                              ? std::span<std::int32_t const> {vram.devices, vram.devices_count}
-                              : std::span<std::int32_t const> {device_zero_k};
+    placement.positions = {vram.devices, vram.devices_count};
     for (std::int32_t const ordinal : placement.positions) {
         std::size_t const position = static_cast<std::size_t>(ordinal);
         if (ordinal < 0 || position >= table.size())

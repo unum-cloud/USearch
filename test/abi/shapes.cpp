@@ -47,16 +47,13 @@ struct shapes_sizes_t {
  *  whose distances iterates a plan, so a refinement takes minutes at the derived degree. */
 static constexpr shapes_sizes_t shapes_sizes_k {512, 128, 24, 16, 0}, transport_sizes_k {64, 16, 8, 6, 8};
 
-/** The breadth every walk takes. */
-static constexpr std::size_t shapes_expansion_k = 128;
-
 /** Points end to end and the offsets around them, as the C interface takes a tape of shapes. */
 struct shapes_tape_t {
     std::vector<f32_t> coordinates;
     std::vector<std::size_t> offsets {0};
 
     usearch_tape_view_t view() const noexcept {
-        return tape_of(coordinates.data(), offsets.data(), usearch_scalar_f32_k);
+        return tape_of(coordinates.data(), offsets.data(), usearch_dtype_f32_k);
     }
 };
 
@@ -82,8 +79,8 @@ static shapes_tape_t generate_shapes(std::size_t count, shapes_sizes_t const& si
 }
 
 /** The unit roundoff of the coordinates a shapes index stores as @p quantization. */
-static double unit_roundoff_of(usearch_scalar_t quantization) noexcept {
-    return quantization == usearch_scalar_f32_k ? 0x1p-24 : 0x1p-11;
+static double unit_roundoff_of(usearch_dtype_t quantization) noexcept {
+    return quantization == usearch_dtype_f32_k ? 0x1p-24 : 0x1p-11;
 }
 
 /**
@@ -107,6 +104,9 @@ static double shapes_score_band(shapes_tape_t const& tape, double unit_roundoff)
     return std::sqrt(3.0) * pose_rounding_band(widest, unit_roundoff) + 2 * unit_roundoff * diagonal;
 }
 
+/** The breadth every walk takes. */
+static constexpr std::size_t shapes_expansion_k = 128;
+
 /** The coordinates the first @p count keys of @p index read back as in f32 into @p poses, end to
  *  end, each key's cloud starting at its entry of @p offsets, which ends with the total. */
 static void poses_of(handle<shapes_verbs_t>& index, std::size_t count, std::vector<std::size_t>& offsets,
@@ -121,7 +121,7 @@ static void poses_of(handle<shapes_verbs_t>& index, std::size_t count, std::vect
         get.index = index.get(), get.executor = index.executor(), get.outcome = &outcome;
         get.key = key_of_offset(index.session->seed, offset);
         get.shapes = &shapes, get.written = &written, get.arena = index.arena();
-        get.outputs_scalar = usearch_scalar_f32_k;
+        get.outputs_dtype = usearch_dtype_f32_k;
         usearch_shapes_get(&get);
         expect_success(outcome);
         expect_true(written == 1);
@@ -201,6 +201,7 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
     expect_refined(index, queries, recall_samples_k, shapes_expansion_k, usearch_status_success_k);
     expect_health(index, sizes.shapes);
     expect_cursor(index, sizes.shapes);
+    expect_closing_executor(index);
     expect_sample(index, sizes.shapes);
     expect_buffer_round_trip(index, queries, recall_samples_k, shapes_expansion_k, 0.8, usearch_status_unsupported_k);
     scratch_directory_t const scratch;
@@ -235,7 +236,7 @@ static case_result_t test_shapes_metrics_left_out() {
           usearch_shapes_metric_rna_superposition_k}) {
         if (kept_in(compiled, metric)) continue;
         left_out = true;
-        usearch_shapes_metadata_t const geometry {metric, usearch_scalar_f16_k, 0, 0};
+        usearch_shapes_metadata_t const geometry {metric, usearch_dtype_f16_k, 0, 0};
         shapes_verbs_t::index_t index = nullptr;
         usearch_outcome_t outcome {};
         shapes_verbs_t::init_ram(&index, geometry, {}, usearch_cpu_class_unknown_k, 0, &outcome);
@@ -262,7 +263,7 @@ static case_result_t test_shapes_dtypes_left_out() {
         return case_result_t::skipped("built without a shapes metric in USEARCH_SHAPES_METRICS");
     std::uint64_t const compiled = usearch_shapes_dtypes_compiled();
     bool left_out = false;
-    for (usearch_scalar_t const quantization : {usearch_scalar_f16_k, usearch_scalar_f32_k}) {
+    for (usearch_dtype_t const quantization : {usearch_dtype_f16_k, usearch_dtype_f32_k}) {
         if (kept_in(compiled, quantization)) continue;
         left_out = true;
         usearch_shapes_metadata_t const geometry {metric, quantization, 0, 0};
@@ -284,7 +285,7 @@ static case_result_t test_shapes_dtypes_left_out() {
 static void test_shapes_device_scan(sweep_cell_t const& cell, u64_t seed) {
     session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
     if (!expect_true(bool(session))) return;
-    usearch_shapes_metadata_t geometry {usearch_shapes_metric_chamfer_k, usearch_scalar_f16_k, 0, 0};
+    usearch_shapes_metadata_t geometry {usearch_shapes_metric_chamfer_k, usearch_dtype_f16_k, 0, 0};
     geometry.connectivity = shapes_sizes_k.connectivity;
     handle<shapes_verbs_t> index = open_index<shapes_verbs_t>(session, geometry, cell.shards);
     if (!expect_true(bool(index))) return;
@@ -322,12 +323,12 @@ void run_shapes_abi_cases() {
     run_test_case("test_metric_names<shapes_verbs_t>", test_metric_names<shapes_verbs_t>);
     run_test_case("test_shapes_metrics_left_out", test_shapes_metrics_left_out);
     run_test_case("test_shapes_dtypes_left_out", test_shapes_dtypes_left_out);
-    for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
+    for (sweep_cell_t const& cell : diagonal_sweep(usearch_dtype_unknown_k)) {
         // The best class sweeps every metric, and a class set as the ceiling the first.
         std::size_t const metrics_count = cell.cpu_class == usearch_cpu_class_unknown_k ? metrics_k.size() : 1;
         for (std::size_t metric = 0; metric != metrics_count; ++metric) {
             std::string const name = fmt::format("shapes {} {}", name_of(cell), metric_names_k[metric]);
-            usearch_shapes_metadata_t const geometry {metrics_k[metric], usearch_scalar_f16_k, 0, 0};
+            usearch_shapes_metadata_t const geometry {metrics_k[metric], usearch_dtype_f16_k, 0, 0};
             run_test_case(fmt::format("test_shapes_metric({}, {}, {}, {})", constant_of(cell.residency),
                                       constant_of(cell.cpu_class), cell.shards, metric_constants_k[metric])
                               .c_str(),
@@ -340,7 +341,7 @@ void run_shapes_abi_cases() {
             run_test_case(scan_label.c_str(), skip_left_out, "built without chamfer in USEARCH_SHAPES_METRICS");
             continue;
         }
-        if (!kept_in(usearch_shapes_dtypes_compiled(), usearch_scalar_f16_k)) {
+        if (!kept_in(usearch_shapes_dtypes_compiled(), usearch_dtype_f16_k)) {
             run_test_case(scan_label.c_str(), skip_left_out, "built without f16 in USEARCH_SHAPES_DTYPES");
             continue;
         }

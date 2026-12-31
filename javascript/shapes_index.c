@@ -22,7 +22,7 @@
 static napi_value usearch_js_shapes_metadata_object(napi_env env, usearch_shapes_metadata_t const* metadata) {
     static char const* const names[] = {"metric", "quantization", "points", "connectivity"};
     napi_value const values[] = {usearch_js_static_string(env, usearch_shapes_metric_name(metadata->metric)),
-                                 usearch_js_static_string(env, usearch_scalar_name(metadata->quantization)),
+                                 usearch_js_static_string(env, usearch_dtype_name(metadata->quantization)),
                                  usearch_js_number(env, metadata->points),
                                  usearch_js_number(env, metadata->connectivity)};
     return usearch_js_object(env, usearch_js_table_size_(names), names, values);
@@ -101,14 +101,14 @@ static napi_value usearch_js_shapes_adopt(napi_env env, usearch_outcome_t const*
     return instance;
 }
 
-/** <tt>initRam(metric, quantization, points, connectivity, valuesPerKey, memoryDomains,
- *  cpuClassCeiling, shardCapacity)</tt> and <tt>initVram(..., devices, gpuClassCeiling,
+/** <tt>initRAM(metric, quantization, points, connectivity, valuesPerKey, memoryDomains,
+ *  cpuClassCeiling, shardCapacity)</tt> and <tt>initVRAM(..., devices, gpuClassCeiling,
  *  shardCapacity)</tt> → an empty, mutable index. */
 static napi_value usearch_js_shapes_init(napi_env env, napi_callback_info info, usearch_residency_t residency) {
     napi_value arguments[8];
     size_t points = 0, connectivity = 0, values_per_key = 0, shard_capacity = 0;
     usearch_shapes_metric_t metric = usearch_shapes_metric_unknown_k;
-    usearch_scalar_t quantization = usearch_scalar_unknown_k;
+    usearch_dtype_t quantization = usearch_dtype_unknown_k;
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
     usearch_gpu_class_t gpu_class_ceiling = usearch_gpu_class_unknown_k;
     int32_t* ordinals = NULL;
@@ -118,7 +118,7 @@ static napi_value usearch_js_shapes_init(napi_env env, napi_callback_info info, 
         !(vram ? usearch_js_gpu_class_from_value(env, arguments[6], &gpu_class_ceiling)
                : usearch_js_cpu_class_from_value(env, arguments[6], &cpu_class_ceiling)) ||
         !usearch_js_shapes_metric_from_value(env, arguments[0], "metric", &metric) ||
-        !usearch_js_scalar_from_value(env, arguments[1], "quantization", &quantization) ||
+        !usearch_js_dtype_from_value(env, arguments[1], "quantization", &quantization) ||
         !usearch_js_size_from_value(env, arguments[2], "points", &points) ||
         !usearch_js_size_from_value(env, arguments[3], "connectivity", &connectivity) ||
         !usearch_js_size_from_value(env, arguments[4], "valuesPerKey", &values_per_key) ||
@@ -167,8 +167,8 @@ static napi_value usearch_js_shapes_init_vram(napi_env env, napi_callback_info i
     return usearch_js_shapes_init(env, info, usearch_residency_vram_k);
 }
 
-/** <tt>loadRam(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
- *  connectivity)</tt>, <tt>loadVram(path, executor, devices, valuesPerKey, gpuClassCeiling, ...)</tt>,
+/** <tt>loadRAM(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
+ *  connectivity)</tt>, <tt>loadVRAM(path, executor, devices, valuesPerKey, gpuClassCeiling, ...)</tt>,
  *  and their @c Buffer twins taking any @c TypedArray → a new, mutable index. */
 static napi_value usearch_js_shapes_load(napi_env env, napi_callback_info info, usearch_residency_t residency,
                                          usearch_js_source_t source) {
@@ -274,7 +274,7 @@ static napi_value usearch_js_shapes_load_vram_buffer(napi_env env, napi_callback
     return usearch_js_shapes_load(env, info, usearch_residency_vram_k, usearch_js_source_buffer_k);
 }
 
-/** <tt>viewRam(path, cpuClassCeiling)</tt> → a read-only index serving the checkpoint through a memory
+/** <tt>viewRAM(path, cpuClassCeiling)</tt> → a read-only index serving the checkpoint through a memory
  *  mapping. */
 static napi_value usearch_js_shapes_view_ram(napi_env env, napi_callback_info info) {
     napi_value arguments[2];
@@ -294,7 +294,7 @@ static napi_value usearch_js_shapes_view_ram(napi_env env, napi_callback_info in
     return usearch_js_shapes_adopt(env, &outcome, handle);
 }
 
-/** <tt>viewNvme(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a read-only index
+/** <tt>viewNVME(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a read-only index
  *  served from NVMe drives. */
 static napi_value usearch_js_shapes_view_nvme(napi_env env, napi_callback_info info) {
     napi_value arguments[5];
@@ -369,7 +369,9 @@ static napi_value usearch_js_shapes_close(napi_env env, napi_callback_info info)
         usearch_js_throw(env, usearch_status_internal_k, "The CompiledShapesIndex is not attached");
         return NULL;
     }
-    usearch_shapes_close(index->handle);
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    usearch_shapes_close(&(usearch_shapes_close_t) {.index = index->handle, .outcome = &outcome});
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
     return usearch_js_undefined(env);
 }
 
@@ -475,7 +477,7 @@ static napi_value usearch_js_shapes_count(napi_env env, napi_callback_info info)
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>insert(executor, completion, keys, data, offsets, scalar, expansion, stats)</tt>. */
+/** <tt>insert(executor, completion, keys, data, offsets, dtype, expansion, stats)</tt>. */
 static napi_value usearch_js_shapes_insert(napi_env env, napi_callback_info info) {
     napi_value arguments[8], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 8, arguments, &self);
@@ -576,7 +578,7 @@ static napi_value usearch_js_shapes_refine_plan_finish(napi_env env, napi_callba
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>search(executor, completion, data, offsets, scalar, arena, wanted, expansion, traversal,
+/** <tt>search(executor, completion, data, offsets, dtype, arena, wanted, expansion, traversal,
  *  stats)</tt> → @c {keys, scores, counts, columns}, viewed inside @p arena. */
 static napi_value usearch_js_shapes_search(napi_env env, napi_callback_info info) {
     napi_value arguments[10], self = NULL, deferred = NULL;
@@ -610,8 +612,8 @@ static napi_value usearch_js_shapes_search(napi_env env, napi_callback_info info
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>get(executor, completion, key, scalar, arena)</tt> → @c {data, offsets, entries}, every shape under
- *  the key as a tape of interleaved coordinates in @p scalar, viewed inside @p arena. */
+/** <tt>get(executor, completion, key, dtype, arena)</tt> → @c {data, offsets, entries}, every shape under
+ *  the key as a tape of interleaved coordinates in @p dtype, viewed inside @p arena. */
 static napi_value usearch_js_shapes_get(napi_env env, napi_callback_info info) {
     napi_value arguments[5], self = NULL, deferred = NULL;
     usearch_js_index_t* const index = usearch_js_index_self(env, info, 5, arguments, &self);
@@ -621,7 +623,7 @@ static napi_value usearch_js_shapes_get(napi_env env, napi_callback_info info) {
         index ? usearch_js_index_open(env, arguments, &local, &get.executor, &get.completion) : NULL;
     if (!call) return NULL;
     if (!usearch_js_key_from_value(env, arguments[2], "key", &get.key) ||
-        !usearch_js_scalar_from_value(env, arguments[3], "scalar", &get.outputs_scalar) ||
+        !usearch_js_dtype_from_value(env, arguments[3], "dtype", &get.outputs_dtype) ||
         !usearch_js_arena_from_value(env, arguments[4], get.executor, &get.arena)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
@@ -630,7 +632,7 @@ static napi_value usearch_js_shapes_get(napi_env env, napi_callback_info info) {
     call->header.finish = usearch_js_finish_tape;
     // Three coordinates per point.
     call->count = 3;
-    call->scalar = get.outputs_scalar;
+    call->dtype = get.outputs_dtype;
     get.outcome = &call->header.outcome;
     get.shapes = &call->tape;
     get.written = &call->written;
@@ -639,7 +641,7 @@ static napi_value usearch_js_shapes_get(napi_env env, napi_callback_info info) {
     return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>sample(executor, completion, arena, wanted, shown, data, rows, columns, stride, scalar, focus,
+/** <tt>sample(executor, completion, arena, wanted, shown, data, rows, columns, stride, dtype, focus,
  *  seed, expansion)</tt> → @c {keys, entryOrdinals, parents, coordinates, draws} inside @p arena. */
 static napi_value usearch_js_shapes_sample(napi_env env, napi_callback_info info) {
     napi_value arguments[13], self = NULL, deferred = NULL;
@@ -650,7 +652,7 @@ static napi_value usearch_js_shapes_sample(napi_env env, napi_callback_info info
         index ? usearch_js_index_open(env, arguments, &local, &sample.executor, &sample.completion) : NULL;
     if (!call) return NULL;
     size_t seed = 0, placed = 0;
-    sample.shown_coordinates = (usearch_rows_view_t) {NULL, 3 * sizeof(float), 3, usearch_scalar_f32_k};
+    sample.shown_coordinates = (usearch_rows_view_t) {NULL, 3 * sizeof(float), 3, usearch_dtype_f32_k};
     if (!usearch_js_size_from_value(env, arguments[3], "wanted", &sample.wanted) ||
         !usearch_js_optional_keys(env, arguments[4], "shown", &call->header, 0, &sample.shown, &sample.shown_count) ||
         (!usearch_js_value_absent(env, arguments[5]) &&
@@ -675,7 +677,7 @@ static napi_value usearch_js_shapes_sample(napi_env env, napi_callback_info info
                                       .keys = arguments[4],
                                       .focus = arguments[10]};
     call->header.finish = usearch_js_finish_sample;
-    call->scalar = usearch_scalar_f32_k;
+    call->dtype = usearch_dtype_f32_k;
     sample.outcome = &call->header.outcome;
     sample.keys = &call->keys;
     sample.entry_ordinals = &call->entry_ordinals;
@@ -920,14 +922,14 @@ napi_value usearch_js_shapes_index_define(napi_env env) {
         {"save", NULL, usearch_js_shapes_save, NULL, NULL, NULL, napi_default_method, NULL},
         {"saveBuffer", NULL, usearch_js_shapes_save_buffer, NULL, NULL, NULL, napi_default_method, NULL},
         {"cursor", NULL, usearch_js_shapes_cursor, NULL, NULL, NULL, napi_default_method, NULL},
-        {"initRam", NULL, usearch_js_shapes_init_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"initVram", NULL, usearch_js_shapes_init_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadRam", NULL, usearch_js_shapes_load_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadVram", NULL, usearch_js_shapes_load_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"loadRamBuffer", NULL, usearch_js_shapes_load_ram_buffer, NULL, NULL, NULL, napi_static, NULL},
-        {"loadVramBuffer", NULL, usearch_js_shapes_load_vram_buffer, NULL, NULL, NULL, napi_static, NULL},
-        {"viewRam", NULL, usearch_js_shapes_view_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"viewNvme", NULL, usearch_js_shapes_view_nvme, NULL, NULL, NULL, napi_static, NULL},
+        {"initRAM", NULL, usearch_js_shapes_init_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"initVRAM", NULL, usearch_js_shapes_init_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadRAM", NULL, usearch_js_shapes_load_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadVRAM", NULL, usearch_js_shapes_load_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"loadRAMBuffer", NULL, usearch_js_shapes_load_ram_buffer, NULL, NULL, NULL, napi_static, NULL},
+        {"loadVRAMBuffer", NULL, usearch_js_shapes_load_vram_buffer, NULL, NULL, NULL, napi_static, NULL},
+        {"viewRAM", NULL, usearch_js_shapes_view_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"viewNVME", NULL, usearch_js_shapes_view_nvme, NULL, NULL, NULL, napi_static, NULL},
         {"metadataRead", NULL, usearch_js_shapes_metadata_read_path, NULL, NULL, NULL, napi_static, NULL},
         {"metadataReadBuffer", NULL, usearch_js_shapes_metadata_read_buffer, NULL, NULL, NULL, napi_static, NULL},
         {"reshard", NULL, usearch_js_shapes_reshard, NULL, NULL, NULL, napi_static, NULL},

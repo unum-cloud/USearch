@@ -31,6 +31,8 @@ import (
 #cgo nocallback usearch_shapes_cursor_init
 #cgo noescape usearch_shapes_view_nvme
 #cgo nocallback usearch_shapes_view_nvme
+#cgo noescape usearch_shapes_close
+#cgo nocallback usearch_shapes_close
 #cgo noescape usearch_shapes_reserve
 #cgo nocallback usearch_shapes_reserve
 #cgo noescape usearch_shapes_clear
@@ -119,13 +121,13 @@ func ShapesMetricFromName(name string) (ShapesMetric, error) {
 	return ShapesMetric(metric), nil
 }
 
-// ShapesOptions holds the construction options of a shapes index, the fields ShapesInitRam and
-// ShapesInitVram share.
+// ShapesOptions holds the construction options of a shapes index, the fields ShapesInitRAM and
+// ShapesInitVRAM share.
 type ShapesOptions struct {
 	// Metric is how two shapes compare.
 	Metric ShapesMetric
-	// Quantization is the scalar type points are stored in: ScalarF16 or ScalarF32.
-	Quantization Scalar
+	// Quantization is the dtype points are stored in: DTypeF16 or DTypeF32.
+	Quantization DType
 	// Points fixes the points of every shape; zero admits any count per entry.
 	Points uint
 	// Connectivity bounds the connections per node in the graph; zero derives.
@@ -146,15 +148,15 @@ type ShapesOptions struct {
 
 // DefaultShapesOptions is a Chamfer index over f32 points, with every optional field derived.
 func DefaultShapesOptions() ShapesOptions {
-	return ShapesOptions{Metric: ShapesMetricChamfer, Quantization: ScalarF32}
+	return ShapesOptions{Metric: ShapesMetricChamfer, Quantization: DTypeF32}
 }
 
 // ShapesMetadata is the metric and geometry a checkpoint froze.
 type ShapesMetadata struct {
 	// Metric is the distance kind the checkpoint scores with.
 	Metric ShapesMetric
-	// Quantization is the scalar type its points are stored in.
-	Quantization Scalar
+	// Quantization is the dtype its points are stored in.
+	Quantization DType
 	// Points is the points every shape holds, zero when they vary.
 	Points uint
 	// Connectivity is the connections per node the graph was built with.
@@ -201,8 +203,8 @@ type ShapesKeyStats struct {
 
 // region: Configs
 
-// ShapesLoadRamConfig carries the optional settings of ShapesLoadRam.
-type ShapesLoadRamConfig struct {
+// ShapesLoadRAMConfig carries the optional settings of ShapesLoadRAM.
+type ShapesLoadRAMConfig struct {
 	// Executor is the one the read fans out over; nil reads on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place the parts on, part p loading whole into shard p
@@ -227,13 +229,10 @@ type ShapesLoadRamConfig struct {
 	ProgressSteps uint
 }
 
-// ShapesLoadVramConfig carries the optional settings of ShapesLoadVram.
-type ShapesLoadVramConfig struct {
+// ShapesLoadVRAMConfig carries the optional settings of ShapesLoadVRAM.
+type ShapesLoadVRAMConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
-	// their count; empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -241,7 +240,7 @@ type ShapesLoadVramConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
@@ -251,8 +250,8 @@ type ShapesLoadVramConfig struct {
 	ProgressSteps uint
 }
 
-// ShapesLoadRamBufferConfig carries the optional settings of ShapesLoadRamBuffer.
-type ShapesLoadRamBufferConfig struct {
+// ShapesLoadRAMBufferConfig carries the optional settings of ShapesLoadRAMBuffer.
+type ShapesLoadRAMBufferConfig struct {
 	// Executor is the one the copy fans out over; nil copies on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place shards on, the monolith loading whole into the
@@ -264,23 +263,20 @@ type ShapesLoadRamBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// ShapesLoadVramBufferConfig carries the optional settings of ShapesLoadVramBuffer.
-type ShapesLoadVramBufferConfig struct {
+// ShapesLoadVRAMBufferConfig carries the optional settings of ShapesLoadVRAMBuffer.
+type ShapesLoadVRAMBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
-	// empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -288,11 +284,11 @@ type ShapesLoadVramBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
@@ -356,15 +352,15 @@ type ShapesSaveConfig struct {
 
 // ShapesSaveBufferConfig carries the optional settings of SaveBuffer.
 type ShapesSaveBufferConfig struct {
-	// Progress reports the bytes written and stops wherever it says to; a stopped save leaves no
+	// Progress reports the shards written and stops wherever it says to; a stopped save leaves no
 	// monolith.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// ShapesViewNvmeConfig holds the optional settings of ShapesViewNvme.
-type ShapesViewNvmeConfig struct {
+// ShapesViewNVMEConfig holds the optional settings of ShapesViewNVME.
+type ShapesViewNVMEConfig struct {
 	// Executor is the NVMe executor whose rings read the checkpoint's headers; nil reads on the
 	// calling goroutine.
 	Executor *Executor
@@ -479,27 +475,31 @@ func shapesIndexOf(handle C.usearch_shapes_index_t, err error) (*ShapesIndex, er
 
 // Close waits out the calls running on the index, then releases its memory and files at once, so
 // every later call on it and on its cursors, plans and streams fails with StatusUninitialized. It
-// never fails and closing again does nothing; the small handle left is freed by the finalizer
-// once the index and every cursor and plan made from it are unreachable.
+// fails with StatusDevice, the index closed all the same, when a GPU did not finish an earlier
+// change, health check or save of the index. Closing again does nothing; the small handle left is
+// freed by the finalizer once the index and every cursor and plan made from it are unreachable.
 func (index *ShapesIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
 	defer runtime.KeepAlive(index)
-	C.usearch_shapes_close(index.handle)
-	return nil
+	var call callWithResult[struct{}]
+	arguments := open[C.usearch_shapes_close_t](&call)
+	*arguments = C.usearch_shapes_close_t{index: index.handle, outcome: call.outcome()}
+	C.usearch_shapes_close(arguments)
+	return call.settle()
 }
 
-// ShapesInitRam creates an empty, mutable index in host memory, one shard per NUMA node
+// ShapesInitRAM creates an empty, mutable index in host memory, one shard per NUMA node
 // memoryDomains names; empty derives every node the process may use.
-func ShapesInitRam(options ShapesOptions, memoryDomains []int32) (*ShapesIndex, error) {
+func ShapesInitRAM(options ShapesOptions, memoryDomains []int32) (*ShapesIndex, error) {
 	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_init_ram_t](&call)
 	*arguments = C.usearch_shapes_init_ram_t{
 		index:             call.result,
 		outcome:           call.outcome(),
 		metric:            C.usearch_shapes_metric_t(options.Metric),
-		quantization:      C.usearch_scalar_t(options.Quantization),
+		quantization:      C.usearch_dtype_t(options.Quantization),
 		points:            C.size_t(options.Points),
 		connectivity:      C.size_t(options.Connectivity),
 		values_per_key:    C.size_t(options.ValuesPerKey),
@@ -511,16 +511,17 @@ func ShapesInitRam(options ShapesOptions, memoryDomains []int32) (*ShapesIndex, 
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesInitVram creates an empty, mutable index in device memory, sharded across the GPUs
-// devices names and never replicated; empty takes device zero.
-func ShapesInitVram(options ShapesOptions, devices []int32) (*ShapesIndex, error) {
+// ShapesInitVRAM creates an empty, mutable index in device memory, sharded across the GPUs devices
+// names by their positions in what GPUDevices fills and never replicated; naming none fails with
+// StatusInvalidArgument.
+func ShapesInitVRAM(options ShapesOptions, devices []int32) (*ShapesIndex, error) {
 	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_init_vram_t](&call)
 	*arguments = C.usearch_shapes_init_vram_t{
 		index:             call.result,
 		outcome:           call.outcome(),
 		metric:            C.usearch_shapes_metric_t(options.Metric),
-		quantization:      C.usearch_scalar_t(options.Quantization),
+		quantization:      C.usearch_dtype_t(options.Quantization),
 		points:            C.size_t(options.Points),
 		connectivity:      C.size_t(options.Connectivity),
 		values_per_key:    C.size_t(options.ValuesPerKey),
@@ -532,9 +533,9 @@ func ShapesInitVram(options ShapesOptions, devices []int32) (*ShapesIndex, error
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesLoadRam copies a checkpoint into a new, mutable index in host memory. The path names a
+// ShapesLoadRAM copies a checkpoint into a new, mutable index in host memory. The path names a
 // manifest of a sharded checkpoint or a single .safegraphs monolith.
-func ShapesLoadRam(path string, config *ShapesLoadRamConfig) (*ShapesIndex, error) {
+func ShapesLoadRAM(path string, config *ShapesLoadRAMConfig) (*ShapesIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_shapes_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -558,9 +559,9 @@ func ShapesLoadRam(path string, config *ShapesLoadRamConfig) (*ShapesIndex, erro
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesLoadVram copies a checkpoint into a new, mutable index in device memory, with the
-// placement rules of ShapesLoadRam.
-func ShapesLoadVram(path string, config *ShapesLoadVramConfig) (*ShapesIndex, error) {
+// ShapesLoadVRAM copies a checkpoint into a new, mutable index in device memory, part p loading
+// whole onto device p modulo the count of devices; naming none fails with StatusInvalidArgument.
+func ShapesLoadVRAM(path string, devices []int32, config *ShapesLoadVRAMConfig) (*ShapesIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_shapes_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -573,7 +574,7 @@ func ShapesLoadVram(path string, config *ShapesLoadVramConfig) (*ShapesIndex, er
 		executor:          executor,
 		outcome:           call.outcome(),
 		path:              call.text(path),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -584,9 +585,9 @@ func ShapesLoadVram(path string, config *ShapesLoadVramConfig) (*ShapesIndex, er
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesLoadRamBuffer copies a monolith from a buffer into a new, mutable index in host memory, as
-// ShapesLoadRam does a path.
-func ShapesLoadRamBuffer(buffer []byte, config *ShapesLoadRamBufferConfig) (*ShapesIndex, error) {
+// ShapesLoadRAMBuffer copies a monolith from a buffer into a new, mutable index in host memory, as
+// ShapesLoadRAM does a path.
+func ShapesLoadRAMBuffer(buffer []byte, config *ShapesLoadRAMBufferConfig) (*ShapesIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_shapes_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -610,8 +611,9 @@ func ShapesLoadRamBuffer(buffer []byte, config *ShapesLoadRamBufferConfig) (*Sha
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesLoadVramBuffer copies a monolith from a buffer into a new, mutable index in device memory.
-func ShapesLoadVramBuffer(buffer []byte, config *ShapesLoadVramBufferConfig) (*ShapesIndex, error) {
+// ShapesLoadVRAMBuffer copies a monolith from a buffer into a new, mutable index in device memory,
+// whole onto the first of devices; naming none fails with StatusInvalidArgument.
+func ShapesLoadVRAMBuffer(buffer []byte, devices []int32, config *ShapesLoadVRAMBufferConfig) (*ShapesIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_shapes_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -624,7 +626,7 @@ func ShapesLoadVramBuffer(buffer []byte, config *ShapesLoadVramBufferConfig) (*S
 		executor:          executor,
 		outcome:           call.outcome(),
 		buffer:            call.bytes(buffer),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -635,9 +637,9 @@ func ShapesLoadVramBuffer(buffer []byte, config *ShapesLoadVramBufferConfig) (*S
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesViewRam serves a checkpoint in place through a memory mapping, as a read-only index whose
+// ShapesViewRAM serves a checkpoint in place through a memory mapping, as a read-only index whose
 // mutating verbs report StatusReadOnly; the files must stay unmodified while it lives.
-func ShapesViewRam(path string) (*ShapesIndex, error) {
+func ShapesViewRAM(path string) (*ShapesIndex, error) {
 	var call callWithResult[C.usearch_shapes_index_t]
 	arguments := open[C.usearch_shapes_view_ram_t](&call)
 	*arguments = C.usearch_shapes_view_ram_t{
@@ -649,9 +651,9 @@ func ShapesViewRam(path string) (*ShapesIndex, error) {
 	return shapesIndexOf(block(&call, nil))
 }
 
-// ShapesViewNvme serves a checkpoint in place from NVMe drives, read through the executor's
+// ShapesViewNVME serves a checkpoint in place from NVMe drives, read through the executor's
 // submission rings, as a read-only index.
-func ShapesViewNvme(path string, config *ShapesViewNvmeConfig) (*ShapesIndex, error) {
+func ShapesViewNVME(path string, config *ShapesViewNVMEConfig) (*ShapesIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_shapes_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -808,32 +810,32 @@ func (on ShapesIndexOn) Contains(key Key) (bool, error) {
 }
 
 // Get exports every shape stored under a key into arena, one tape entry per entry sharing the
-// key, in insertion order and pose, converted to the outputsScalar kind and read back with
+// key, in insertion order and pose, converted to the outputsDType kind and read back with
 // TapeEntry.
 //
 // The call rewinds arena, and the tape stays readable until it serves another call.
-func (on ShapesIndexOn) Get(key Key, outputsScalar Scalar, arena *Arena) (TapeView, error) {
-	var call callWithResult[TapeView]
-	return block(&call, on.get(&call, C.usearch_completion_blocking_k, key, outputsScalar, arena))
+func (on ShapesIndexOn) Get(key Key, outputsDType DType, arena *Arena) (Tape, error) {
+	var call callWithResult[Tape]
+	return block(&call, on.get(&call, C.usearch_completion_blocking_k, key, outputsDType, arena))
 }
 
 // Get submits ShapesIndexOn.Get.
-func (on ShapesIndexDeferredOn) Get(key Key, outputsScalar Scalar, arena *Arena) (*Deferred[TapeView], error) {
-	deferred := new(Deferred[TapeView])
-	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsScalar, arena))
+func (on ShapesIndexDeferredOn) Get(key Key, outputsDType DType, arena *Arena) (*Deferred[Tape], error) {
+	deferred := new(Deferred[Tape])
+	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsDType, arena))
 }
 
 // Insert adds a tape of shapes under their keys - the native batch operation, where a single
-// shape is a one-entry tape. The points' scalar type is independent of the stored quantization,
+// shape is a one-entry tape. The points' dtype is independent of the stored quantization,
 // and a batch is all-or-nothing and becomes visible at once.
-func (on ShapesIndexOn) Insert(keys []Key, shapes Tape, config *ShapesInsertConfig) error {
+func (on ShapesIndexOn) Insert(keys []Key, shapes TapeView, config *ShapesInsertConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.insert(&call, C.usearch_completion_blocking_k, keys, shapes, config))
 	return err
 }
 
 // Insert submits ShapesIndexOn.Insert.
-func (on ShapesIndexDeferredOn) Insert(keys []Key, shapes Tape, config *ShapesInsertConfig) (*Deferred[struct{}],
+func (on ShapesIndexDeferredOn) Insert(keys []Key, shapes TapeView, config *ShapesInsertConfig) (*Deferred[struct{}],
 	error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, shapes, config))
@@ -866,14 +868,14 @@ func (on ShapesIndexDeferredOn) Health() (*Deferred[Reachability], error) {
 
 // Search resolves a tape of queries into up to wanted nearest matches apiece, written into arena,
 // and filtered when the config holds a predicate. Never writes to the graph.
-func (on ShapesIndexOn) Search(queries Tape, wanted uint, arena *Arena, config *ShapesSearchConfig) (MatchesView,
+func (on ShapesIndexOn) Search(queries TapeView, wanted uint, arena *Arena, config *ShapesSearchConfig) (MatchesView,
 	error) {
 	var call callWithResult[MatchesView]
 	return block(&call, on.search(&call, C.usearch_completion_blocking_k, queries, wanted, arena, config))
 }
 
 // Search submits ShapesIndexOn.Search.
-func (on ShapesIndexDeferredOn) Search(queries Tape, wanted uint, arena *Arena,
+func (on ShapesIndexDeferredOn) Search(queries TapeView, wanted uint, arena *Arena,
 	config *ShapesSearchConfig) (*Deferred[MatchesView], error) {
 	deferred := new(Deferred[MatchesView])
 	return submitted(deferred, on.search(&deferred.call, C.usearch_completion_deferred_k, queries, wanted, arena,
@@ -1037,8 +1039,8 @@ func (receiver shapesReceiver) count(call *callWithResult[ShapesKeyStats], compl
 	return nil
 }
 
-func (receiver shapesReceiver) get(call *callWithResult[TapeView], completion C.usearch_completion_t, key Key,
-	outputsScalar Scalar, arena *Arena) error {
+func (receiver shapesReceiver) get(call *callWithResult[Tape], completion C.usearch_completion_t, key Key,
+	outputsDType DType, arena *Arena) error {
 	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
@@ -1047,21 +1049,21 @@ func (receiver shapesReceiver) get(call *callWithResult[TapeView], completion C.
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.width = 3
 	*arguments = C.usearch_shapes_get_t{
-		index:          index,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		key:            key.toRaw(),
-		shapes:         &call.result.raw,
-		written:        (*C.size_t)(unsafe.Pointer(&call.result.written)),
-		arena:          outputs,
-		outputs_scalar: C.usearch_scalar_t(outputsScalar),
+		index:         index,
+		executor:      executor,
+		outcome:       call.outcome(),
+		completion:    completion,
+		key:           key.toRaw(),
+		shapes:        &call.result.raw,
+		written:       (*C.size_t)(unsafe.Pointer(&call.result.written)),
+		arena:         outputs,
+		outputs_dtype: C.usearch_dtype_t(outputsDType),
 	}
 	C.usearch_shapes_get(arguments)
 	return nil
 }
 
-func (receiver shapesReceiver) insert(call *callWithResult[struct{}], completion C.usearch_completion_t, keys []Key, shapes Tape,
+func (receiver shapesReceiver) insert(call *callWithResult[struct{}], completion C.usearch_completion_t, keys []Key, shapes TapeView,
 	config *ShapesInsertConfig) error {
 	options := configOf(config)
 	index, executor, err := receiver.lower(&call.kept)
@@ -1161,7 +1163,7 @@ func (receiver shapesReceiver) health(call *callWithResult[Reachability], comple
 	return nil
 }
 
-func (receiver shapesReceiver) search(call *callWithResult[MatchesView], completion C.usearch_completion_t, queries Tape,
+func (receiver shapesReceiver) search(call *callWithResult[MatchesView], completion C.usearch_completion_t, queries TapeView,
 	wanted uint, arena *Arena, config *ShapesSearchConfig) error {
 	options := configOf(config)
 	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)

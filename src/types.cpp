@@ -14,29 +14,18 @@
  *  that handle froze - and each modality answers that one for itself.
  */
 
-#include <array>       // `std::array` - a capability list rendered once
 #include <string_view> // `std::string_view` - a name compared without a terminator
 
 #include <numkong/numkong.h> // `nk_capability_t`, `nk_capabilities_name` - what a CPU offers
 
-#include "usearch/types.h" // `usearch_status_name`, `usearch_scalar_name` - the names defined here
+#include "usearch/types.h" // `usearch_status_name`, `usearch_dtype_name` - the names defined here
 
-#include "lib.hpp" // `cpu_ladder_t`, `numkong_capabilities_of`, `pick_cpu_ceiling`, `cpu_rung_fits` - CPU classes
+#include "lib.hpp" // `cpu_ladder_t`, `compiled_capabilities`, `newest_capabilities`, `pick_cpu_ceiling` - CPU classes
 
 /* CMake reads the name off VERSION, so a candidate's suffix reaches it; the macros keep numbers. */
 #if !defined(USEARCH_VERSION_NAME)
 #error "USEARCH_VERSION_NAME comes from VERSION through the build"
 #endif
-
-/** The comma-separated names NumKong gives @p mask, terminated. */
-using capabilities_name_t = std::array<char, NUMKONG_CAPABILITIES_NAME_CAPACITY>;
-
-/** Spells @p mask as NumKong names its capabilities. */
-static capabilities_name_t render_capabilities(nk_capability_t mask) noexcept {
-    capabilities_name_t rendered {};
-    nk_capabilities_name(mask, rendered.data(), rendered.size());
-    return rendered;
-}
 
 /** @brief Whether @p name spells @p spelling exactly, with no terminator assumed on either side. */
 static bool named(usearch_bytes_view_t name, char const* spelling) noexcept {
@@ -44,41 +33,6 @@ static bool named(usearch_bytes_view_t name, char const* spelling) noexcept {
 }
 
 extern "C" {
-
-USEARCH_EXPORT void usearch_version(int* major, int* minor, int* patch) {
-    *major = USEARCH_VERSION_MAJOR, *minor = USEARCH_VERSION_MINOR, *patch = USEARCH_VERSION_PATCH;
-}
-
-USEARCH_EXPORT char const* usearch_version_name(void) { return USEARCH_VERSION_NAME; }
-
-USEARCH_EXPORT char const* usearch_capabilities_compiled(void) {
-    static capabilities_name_t const rendered = render_capabilities(
-        []<cpu_class_t... classes_>(cpu_ladder<classes_...>) noexcept {
-            return ((cpu_class_compiled(classes_) ? numkong_capabilities_of(classes_) : nk_capability_t {0}) | ...);
-        }(cpu_ladder_t {}));
-    return rendered.data();
-}
-
-USEARCH_EXPORT uint64_t usearch_dense_dtypes_compiled(void) { return dense_dtypes_compiled_k; }
-USEARCH_EXPORT uint64_t usearch_shapes_metrics_compiled(void) { return shapes_metrics_compiled_k; }
-USEARCH_EXPORT uint64_t usearch_shapes_dtypes_compiled(void) { return shapes_dtypes_compiled_k; }
-USEARCH_EXPORT uint64_t usearch_sequence_metrics_compiled(void) { return sequence_metrics_compiled_k; }
-USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void) { return geospatial_relations_compiled_k; }
-
-USEARCH_EXPORT char const* usearch_capabilities_available(void) {
-    static capabilities_name_t const rendered = []<cpu_class_t... classes_>(cpu_ladder<classes_...>) noexcept {
-        auto const [ceiling, status] = pick_cpu_ceiling(usearch_cpu_class_unknown_k);
-        nk_capability_t mask = 0;
-        bool found = false;
-        auto rung = [&]<cpu_class_t class_>() noexcept {
-            if (!found && cpu_class_compiled(class_) && cpu_rung_fits(class_, ceiling))
-                mask = numkong_capabilities_of(class_), found = true;
-        };
-        if (succeeded(status)) (rung.template operator()<classes_>(), ...);
-        return render_capabilities(mask);
-    }(cpu_ladder_t {});
-    return rendered.data();
-}
 
 USEARCH_EXPORT char const* usearch_status_name(usearch_status_t status) {
     switch (status) {
@@ -111,161 +65,39 @@ USEARCH_EXPORT usearch_status_t usearch_status_from_name(usearch_bytes_view_t na
     return usearch_status_invalid_argument_k;
 }
 
-USEARCH_EXPORT char const* usearch_scalar_name(usearch_scalar_t scalar_kind) {
-    switch (scalar_kind) {
-    case usearch_scalar_f64_k: return "f64";
-    case usearch_scalar_f32_k: return "f32";
-    case usearch_scalar_bf16_k: return "bf16";
-    case usearch_scalar_f16_k: return "f16";
-    case usearch_scalar_e5m2_k: return "e5m2";
-    case usearch_scalar_e4m3_k: return "e4m3";
-    case usearch_scalar_e3m2_k: return "e3m2";
-    case usearch_scalar_e2m3_k: return "e2m3";
-    case usearch_scalar_i8_k: return "i8";
-    case usearch_scalar_i4x2_k: return "i4x2";
-    case usearch_scalar_i32_k: return "i32";
-    case usearch_scalar_u8_k: return "u8";
-    case usearch_scalar_u4x2_k: return "u4x2";
-    case usearch_scalar_u1x8_k: return "u1x8";
-    case usearch_scalar_nvfp4_k: return "nvfp4";
-    case usearch_scalar_unknown_k: return "unknown";
+USEARCH_EXPORT char const* usearch_dtype_name(usearch_dtype_t dtype) {
+    switch (dtype) {
+    case usearch_dtype_f64_k: return "f64";
+    case usearch_dtype_f32_k: return "f32";
+    case usearch_dtype_bf16_k: return "bf16";
+    case usearch_dtype_f16_k: return "f16";
+    case usearch_dtype_e5m2_k: return "e5m2";
+    case usearch_dtype_e4m3_k: return "e4m3";
+    case usearch_dtype_e3m2_k: return "e3m2";
+    case usearch_dtype_e2m3_k: return "e2m3";
+    case usearch_dtype_i8_k: return "i8";
+    case usearch_dtype_i4x2_k: return "i4x2";
+    case usearch_dtype_i32_k: return "i32";
+    case usearch_dtype_u8_k: return "u8";
+    case usearch_dtype_u4x2_k: return "u4x2";
+    case usearch_dtype_u1x8_k: return "u1x8";
+    case usearch_dtype_nvfp4_k: return "nvfp4";
+    case usearch_dtype_unknown_k: return "unknown";
     default: return "unrecognized";
     }
 }
 
-USEARCH_EXPORT usearch_status_t usearch_scalar_from_name(usearch_bytes_view_t name, usearch_scalar_t* scalar) {
-    if (named(name, "unknown")) return *scalar = usearch_scalar_unknown_k, usearch_status_success_k;
+USEARCH_EXPORT usearch_status_t usearch_dtype_from_name(usearch_bytes_view_t name, usearch_dtype_t* dtype) {
+    if (named(name, "unknown")) return *dtype = usearch_dtype_unknown_k, usearch_status_success_k;
     // The enumerators jump over the gaps their families leave, and every gap spells "unrecognized",
-    // so a counted walk would read that spelling back as a code naming no scalar.
-    usearch_scalar_t const kinds[] = {
-        usearch_scalar_f64_k,  usearch_scalar_f32_k,  usearch_scalar_bf16_k,  usearch_scalar_f16_k,
-        usearch_scalar_e5m2_k, usearch_scalar_e4m3_k, usearch_scalar_e3m2_k,  usearch_scalar_e2m3_k,
-        usearch_scalar_i8_k,   usearch_scalar_i4x2_k, usearch_scalar_i32_k,   usearch_scalar_u8_k,
-        usearch_scalar_u4x2_k, usearch_scalar_u1x8_k, usearch_scalar_nvfp4_k,
+    // so a counted walk would read that spelling back as a code naming no dtype.
+    usearch_dtype_t const kinds[] = {
+        usearch_dtype_f64_k,  usearch_dtype_f32_k,  usearch_dtype_bf16_k, usearch_dtype_f16_k,  usearch_dtype_e5m2_k,
+        usearch_dtype_e4m3_k, usearch_dtype_e3m2_k, usearch_dtype_e2m3_k, usearch_dtype_i8_k,   usearch_dtype_i4x2_k,
+        usearch_dtype_i32_k,  usearch_dtype_u8_k,   usearch_dtype_u4x2_k, usearch_dtype_u1x8_k, usearch_dtype_nvfp4_k,
     };
-    for (usearch_scalar_t const scalar_kind : kinds)
-        if (named(name, usearch_scalar_name(scalar_kind))) return *scalar = scalar_kind, usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-USEARCH_EXPORT char const* usearch_residency_name(usearch_residency_t residency) {
-    switch (residency) {
-    case usearch_residency_ram_k: return "ram";
-    case usearch_residency_vram_k: return "vram";
-    case usearch_residency_nvme_k: return "nvme";
-    case usearch_residency_unknown_k: return "unknown";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT char const* usearch_traversal_name(usearch_traversal_t traversal) {
-    switch (traversal) {
-    case usearch_traversal_walk_k: return "walk";
-    case usearch_traversal_scan_k: return "scan";
-    case usearch_traversal_unknown_k: return "unknown";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT usearch_status_t usearch_traversal_from_name(usearch_bytes_view_t name, usearch_traversal_t* traversal) {
-    if (named(name, "unknown")) return *traversal = usearch_traversal_unknown_k, usearch_status_success_k;
-    if (named(name, "walk")) return *traversal = usearch_traversal_walk_k, usearch_status_success_k;
-    if (named(name, "scan")) return *traversal = usearch_traversal_scan_k, usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-USEARCH_EXPORT char const* usearch_load_path_name(usearch_load_path_t load_path) {
-    switch (load_path) {
-    case usearch_load_path_none_k: return "none";
-    case usearch_load_path_host_copy_k: return "host-copy";
-    case usearch_load_path_cufile_k: return "cufile";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT char const* usearch_mood_name(usearch_mood_t mood) {
-    switch (mood) {
-    case usearch_mood_parked_k: return "parked";
-    case usearch_mood_spinning_k: return "spinning";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT usearch_status_t usearch_mood_from_name(usearch_bytes_view_t name, usearch_mood_t* mood) {
-    if (named(name, "parked")) return *mood = usearch_mood_parked_k, usearch_status_success_k;
-    if (named(name, "spinning")) return *mood = usearch_mood_spinning_k, usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-USEARCH_EXPORT char const* usearch_predicate_cost_name(usearch_predicate_cost_t cost) {
-    switch (cost) {
-    case usearch_predicate_cost_cheap_k: return "cheap";
-    case usearch_predicate_cost_expensive_k: return "expensive";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT usearch_status_t usearch_predicate_cost_from_name(usearch_bytes_view_t name,
-                                                                 usearch_predicate_cost_t* cost) {
-    if (named(name, "cheap")) return *cost = usearch_predicate_cost_cheap_k, usearch_status_success_k;
-    if (named(name, "expensive")) return *cost = usearch_predicate_cost_expensive_k, usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-USEARCH_EXPORT char const* usearch_refine_verdict_name(usearch_refine_verdict_t verdict) {
-    switch (verdict) {
-    case usearch_refine_none_k: return "none";
-    case usearch_refine_improved_k: return "improved";
-    case usearch_refine_converged_k: return "converged";
-    case usearch_refine_stalled_k: return "stalled";
-    case usearch_refine_stopped_k: return "stopped";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT usearch_status_t usearch_refine_verdict_from_name(usearch_bytes_view_t name,
-                                                                 usearch_refine_verdict_t* verdict) {
-    if (named(name, "none")) return *verdict = usearch_refine_none_k, usearch_status_success_k;
-    if (named(name, "improved")) return *verdict = usearch_refine_improved_k, usearch_status_success_k;
-    if (named(name, "converged")) return *verdict = usearch_refine_converged_k, usearch_status_success_k;
-    if (named(name, "stalled")) return *verdict = usearch_refine_stalled_k, usearch_status_success_k;
-    if (named(name, "stopped")) return *verdict = usearch_refine_stopped_k, usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-USEARCH_EXPORT char const* usearch_phase_name(usearch_phase_t phase) {
-    switch (phase) {
-    case usearch_phase_none_k: return "none";
-    case usearch_phase_copy_k: return "copy";
-    case usearch_phase_build_k: return "build";
-    case usearch_phase_partition_k: return "partition";
-    case usearch_phase_scatter_k: return "scatter";
-    case usearch_phase_health_k: return "health";
-    case usearch_phase_heal_k: return "heal";
-    case usearch_phase_hubs_k: return "hubs";
-    case usearch_phase_gather_k: return "gather";
-    case usearch_phase_restitch_k: return "restitch";
-    case usearch_phase_reach_k: return "reach";
-    case usearch_phase_write_k: return "write";
-    case usearch_phase_done_k: return "done";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT usearch_status_t usearch_phase_from_name(usearch_bytes_view_t name, usearch_phase_t* phase) {
-    if (named(name, "none")) return *phase = usearch_phase_none_k, usearch_status_success_k;
-    if (named(name, "copy")) return *phase = usearch_phase_copy_k, usearch_status_success_k;
-    if (named(name, "build")) return *phase = usearch_phase_build_k, usearch_status_success_k;
-    if (named(name, "partition")) return *phase = usearch_phase_partition_k, usearch_status_success_k;
-    if (named(name, "scatter")) return *phase = usearch_phase_scatter_k, usearch_status_success_k;
-    if (named(name, "health")) return *phase = usearch_phase_health_k, usearch_status_success_k;
-    if (named(name, "heal")) return *phase = usearch_phase_heal_k, usearch_status_success_k;
-    if (named(name, "hubs")) return *phase = usearch_phase_hubs_k, usearch_status_success_k;
-    if (named(name, "gather")) return *phase = usearch_phase_gather_k, usearch_status_success_k;
-    if (named(name, "restitch")) return *phase = usearch_phase_restitch_k, usearch_status_success_k;
-    if (named(name, "reach")) return *phase = usearch_phase_reach_k, usearch_status_success_k;
-    if (named(name, "write")) return *phase = usearch_phase_write_k, usearch_status_success_k;
-    if (named(name, "done")) return *phase = usearch_phase_done_k, usearch_status_success_k;
+    for (usearch_dtype_t const kind : kinds)
+        if (named(name, usearch_dtype_name(kind))) return *dtype = kind, usearch_status_success_k;
     return usearch_status_invalid_argument_k;
 }
 
@@ -361,6 +193,149 @@ USEARCH_EXPORT usearch_status_t usearch_nvme_class_from_name(usearch_bytes_view_
         if (named(name, usearch_nvme_class_name(listed_class)))
             return *nvme_class = listed_class, usearch_status_success_k;
     return usearch_status_invalid_argument_k;
+}
+
+USEARCH_EXPORT char const* usearch_residency_name(usearch_residency_t residency) {
+    switch (residency) {
+    case usearch_residency_ram_k: return "ram";
+    case usearch_residency_vram_k: return "vram";
+    case usearch_residency_nvme_k: return "nvme";
+    case usearch_residency_unknown_k: return "unknown";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT char const* usearch_traversal_name(usearch_traversal_t traversal) {
+    switch (traversal) {
+    case usearch_traversal_walk_k: return "walk";
+    case usearch_traversal_scan_k: return "scan";
+    case usearch_traversal_unknown_k: return "unknown";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT usearch_status_t usearch_traversal_from_name(usearch_bytes_view_t name, usearch_traversal_t* traversal) {
+    if (named(name, "unknown")) return *traversal = usearch_traversal_unknown_k, usearch_status_success_k;
+    if (named(name, "walk")) return *traversal = usearch_traversal_walk_k, usearch_status_success_k;
+    if (named(name, "scan")) return *traversal = usearch_traversal_scan_k, usearch_status_success_k;
+    return usearch_status_invalid_argument_k;
+}
+
+USEARCH_EXPORT char const* usearch_phase_name(usearch_phase_t phase) {
+    switch (phase) {
+    case usearch_phase_none_k: return "none";
+    case usearch_phase_copy_k: return "copy";
+    case usearch_phase_build_k: return "build";
+    case usearch_phase_partition_k: return "partition";
+    case usearch_phase_scatter_k: return "scatter";
+    case usearch_phase_health_k: return "health";
+    case usearch_phase_heal_k: return "heal";
+    case usearch_phase_hubs_k: return "hubs";
+    case usearch_phase_gather_k: return "gather";
+    case usearch_phase_restitch_k: return "restitch";
+    case usearch_phase_reach_k: return "reach";
+    case usearch_phase_write_k: return "write";
+    case usearch_phase_done_k: return "done";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT usearch_status_t usearch_phase_from_name(usearch_bytes_view_t name, usearch_phase_t* phase) {
+    if (named(name, "none")) return *phase = usearch_phase_none_k, usearch_status_success_k;
+    if (named(name, "copy")) return *phase = usearch_phase_copy_k, usearch_status_success_k;
+    if (named(name, "build")) return *phase = usearch_phase_build_k, usearch_status_success_k;
+    if (named(name, "partition")) return *phase = usearch_phase_partition_k, usearch_status_success_k;
+    if (named(name, "scatter")) return *phase = usearch_phase_scatter_k, usearch_status_success_k;
+    if (named(name, "health")) return *phase = usearch_phase_health_k, usearch_status_success_k;
+    if (named(name, "heal")) return *phase = usearch_phase_heal_k, usearch_status_success_k;
+    if (named(name, "hubs")) return *phase = usearch_phase_hubs_k, usearch_status_success_k;
+    if (named(name, "gather")) return *phase = usearch_phase_gather_k, usearch_status_success_k;
+    if (named(name, "restitch")) return *phase = usearch_phase_restitch_k, usearch_status_success_k;
+    if (named(name, "reach")) return *phase = usearch_phase_reach_k, usearch_status_success_k;
+    if (named(name, "write")) return *phase = usearch_phase_write_k, usearch_status_success_k;
+    if (named(name, "done")) return *phase = usearch_phase_done_k, usearch_status_success_k;
+    return usearch_status_invalid_argument_k;
+}
+
+USEARCH_EXPORT char const* usearch_refine_verdict_name(usearch_refine_verdict_t verdict) {
+    switch (verdict) {
+    case usearch_refine_verdict_none_k: return "none";
+    case usearch_refine_verdict_improved_k: return "improved";
+    case usearch_refine_verdict_converged_k: return "converged";
+    case usearch_refine_verdict_stalled_k: return "stalled";
+    case usearch_refine_verdict_stopped_k: return "stopped";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT usearch_status_t usearch_refine_verdict_from_name(usearch_bytes_view_t name,
+                                                                 usearch_refine_verdict_t* verdict) {
+    if (named(name, "none")) return *verdict = usearch_refine_verdict_none_k, usearch_status_success_k;
+    if (named(name, "improved")) return *verdict = usearch_refine_verdict_improved_k, usearch_status_success_k;
+    if (named(name, "converged")) return *verdict = usearch_refine_verdict_converged_k, usearch_status_success_k;
+    if (named(name, "stalled")) return *verdict = usearch_refine_verdict_stalled_k, usearch_status_success_k;
+    if (named(name, "stopped")) return *verdict = usearch_refine_verdict_stopped_k, usearch_status_success_k;
+    return usearch_status_invalid_argument_k;
+}
+
+USEARCH_EXPORT char const* usearch_load_path_name(usearch_load_path_t load_path) {
+    switch (load_path) {
+    case usearch_load_path_none_k: return "none";
+    case usearch_load_path_host_copy_k: return "host-copy";
+    case usearch_load_path_cufile_k: return "cufile";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT char const* usearch_predicate_cost_name(usearch_predicate_cost_t cost) {
+    switch (cost) {
+    case usearch_predicate_cost_cheap_k: return "cheap";
+    case usearch_predicate_cost_expensive_k: return "expensive";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT usearch_status_t usearch_predicate_cost_from_name(usearch_bytes_view_t name,
+                                                                 usearch_predicate_cost_t* cost) {
+    if (named(name, "cheap")) return *cost = usearch_predicate_cost_cheap_k, usearch_status_success_k;
+    if (named(name, "expensive")) return *cost = usearch_predicate_cost_expensive_k, usearch_status_success_k;
+    return usearch_status_invalid_argument_k;
+}
+
+USEARCH_EXPORT char const* usearch_mood_name(usearch_mood_t mood) {
+    switch (mood) {
+    case usearch_mood_parked_k: return "parked";
+    case usearch_mood_spinning_k: return "spinning";
+    default: return "unrecognized";
+    }
+}
+
+USEARCH_EXPORT usearch_status_t usearch_mood_from_name(usearch_bytes_view_t name, usearch_mood_t* mood) {
+    if (named(name, "parked")) return *mood = usearch_mood_parked_k, usearch_status_success_k;
+    if (named(name, "spinning")) return *mood = usearch_mood_spinning_k, usearch_status_success_k;
+    return usearch_status_invalid_argument_k;
+}
+
+USEARCH_EXPORT void usearch_version(int* major, int* minor, int* patch) {
+    *major = USEARCH_VERSION_MAJOR, *minor = USEARCH_VERSION_MINOR, *patch = USEARCH_VERSION_PATCH;
+}
+
+USEARCH_EXPORT char const* usearch_version_name(void) { return USEARCH_VERSION_NAME; }
+
+USEARCH_EXPORT size_t usearch_capabilities_compiled(char* names, size_t capacity) {
+    return nk_capabilities_name(compiled_capabilities(cpu_ladder_t {}), names, capacity);
+}
+
+USEARCH_EXPORT uint64_t usearch_dense_dtypes_compiled(void) { return dense_dtypes_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_shapes_metrics_compiled(void) { return shapes_metrics_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_shapes_dtypes_compiled(void) { return shapes_dtypes_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_sequence_metrics_compiled(void) { return sequence_metrics_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void) { return geospatial_relations_compiled_k; }
+
+USEARCH_EXPORT size_t usearch_capabilities_available(char* names, size_t capacity) {
+    auto const [ceiling, status] = pick_cpu_ceiling(usearch_cpu_class_unknown_k);
+    nk_capability_t const reached = succeeded(status) ? newest_capabilities(cpu_ladder_t {}, ceiling) : 0;
+    return nk_capabilities_name(reached, names, capacity);
 }
 
 } // extern "C"

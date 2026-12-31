@@ -392,7 +392,7 @@ enum class [[nodiscard]] status_code_t : int {
     /** Input: a stride or packing no traversal can walk. */
     unsupported_layout_k = usearch_status_unsupported_layout_k,
 
-    /** Input: a scalar, metric, or residency tag this build does not know. */
+    /** Input: a dtype, metric, or residency tag this build does not know. */
     unknown_kind_k = usearch_status_unknown_kind_k,
 
     /** State: a mutating verb on a structure that opens its checkpoint in place. */
@@ -552,7 +552,7 @@ constexpr char const* status_to_string(status_t status) noexcept {
     case status_code_t::out_of_memory_k: return "an allocation failed";
     case status_code_t::shape_mismatch_k: return "shapes, entry counts, or output capacity disagree";
     case status_code_t::unsupported_layout_k: return "a stride or packing no traversal can walk";
-    case status_code_t::unknown_kind_k: return "a scalar, metric, or residency tag this build does not know";
+    case status_code_t::unknown_kind_k: return "a dtype, metric, or residency tag this build does not know";
     case status_code_t::read_only_k: return "a mutating verb on a structure opened in place";
     case status_code_t::io_k: return "a file could not be opened, read, written, or parsed";
     case status_code_t::device_k: return "an accelerator runtime call failed";
@@ -856,7 +856,7 @@ constexpr dtype_t dtype_named(std::string_view name) noexcept {
     return dtype_t::unknown_k;
 }
 
-/** Bits one element of @p dtype occupies - eight for a byte-wide scalar, four or one for
+/** Bits one element of @p dtype occupies - eight for a byte-wide one, four or one for
  *  the packed families, zero for the variable-length, block-scaled and unknown ones. */
 constexpr std::size_t dtype_bits(dtype_t dtype) noexcept {
     switch (dtype) {
@@ -902,7 +902,7 @@ struct dtype_group_t {
     std::size_t bytes = 0;
 };
 
-/** The group of @p dtype: one element of a byte-wide scalar, a byte of a packed family, a block
+/** The group of @p dtype: one element of a byte-wide one, a byte of a packed family, a block
  *  of 16 codes and its scale for @c nvfp4; zeros for the variable-length and unknown ones. */
 constexpr dtype_group_t dtype_group(dtype_t dtype) noexcept {
     switch (dtype) {

@@ -101,6 +101,9 @@ enum {
     usearch_py_arguments_words_k = 48,
 };
 
+/** Element count of a statically-sized table, which every naming table asks for. */
+#define usearch_py_table_size_(table) (sizeof(table) / sizeof((table)[0]))
+
 /** @p value divided by @p divisor, rounded up - the packing arithmetic sub-byte kinds need. */
 static inline size_t usearch_py_divide_round_up_(size_t value, size_t divisor) {
     return value / divisor + (value % divisor != 0);
@@ -113,9 +116,6 @@ static inline void* usearch_py_advance_bytes_(void* address, size_t bytes) { ret
 static inline void const* usearch_py_advance_bytes_const_(void const* address, size_t bytes) {
     return (usearch_byte_t const*)address + bytes;
 }
-
-/** Element count of a statically-sized table, which every naming table asks for. */
-#define usearch_py_table_size_(table) (sizeof(table) / sizeof((table)[0]))
 
 /** One argument a verb takes and the slot its value lands in; a slot the caller skipped stays NULL. */
 typedef struct usearch_py_argument_t {
@@ -286,7 +286,7 @@ typedef struct Arena {
      *  closed, which the library then refuses first. */
     _Atomic(Executor*) vram_executor;
 
-    /** Dropped DLPack exports still open, whose consumers' streams the arena's stream must follow
+    /** Dropped DLPack exports still held, whose consumers' streams the arena's stream must follow
      *  before its next call rewinds the memory, each closed once followed. */
     _Atomic(struct arena_buffer_dlpack_t*) unfollowed;
 } Arena;
@@ -307,7 +307,7 @@ typedef struct usearch_py_enum_t {
     PyObject* type;
 } usearch_py_enum_t;
 
-extern usearch_py_enum_t usearch_py_status, usearch_py_mood, usearch_py_dense_metric, usearch_py_scalar,
+extern usearch_py_enum_t usearch_py_status, usearch_py_mood, usearch_py_dense_metric, usearch_py_dtype,
     usearch_py_residency, usearch_py_traversal, usearch_py_cpu_class, usearch_py_gpu_class, usearch_py_nvme_class;
 extern usearch_py_enum_t usearch_py_sequence_metric, usearch_py_shapes_metric, usearch_py_geospatial_relation,
     usearch_py_refine_verdict, usearch_py_phase, usearch_py_predicate_cost, usearch_py_gpu_vendor;
@@ -561,14 +561,14 @@ PyObject* usearch_py_match_to_object(usearch_key_t key, usearch_distance_t dista
 PyObject* usearch_py_struct_sequence_steal(PyTypeObject* type, PyObject** fields, Py_ssize_t count);
 
 /**
- *  @brief The scalar kind @p name spells, accepting the canonical names alongside NumPy
+ *  @brief The dtype @p name spells, accepting the canonical names alongside NumPy
  *      typestrings, dtype names and PEP 3118 format characters.
- *  @return The kind, or @c usearch_scalar_unknown_k when unrecognized.
+ *  @return The kind, or @c usearch_dtype_unknown_k when unrecognized.
  */
-usearch_scalar_t usearch_py_scalar_from_spelling(char const* name, Py_ssize_t length);
+usearch_dtype_t usearch_py_dtype_from_spelling(char const* name, Py_ssize_t length);
 
 /** Bytes one row of @p columns scalars of @p kind occupies, sub-byte packing included. */
-size_t usearch_py_scalar_row_bytes(usearch_scalar_t kind, size_t columns);
+size_t usearch_py_dtype_row_bytes(usearch_dtype_t kind, size_t columns);
 
 /**
  *  @brief The @c memoryview format character for @p kind, or NULL when packing forbids one.
@@ -576,13 +576,13 @@ size_t usearch_py_scalar_row_bytes(usearch_scalar_t kind, size_t columns);
  *  Sub-byte kinds hold a format in the naming table but pack several dimensions per byte, so
  *  a view cast to it would report the wrong extent; those leave as raw bytes instead.
  */
-char const* usearch_py_scalar_buffer_format(usearch_scalar_t kind);
+char const* usearch_py_dtype_buffer_format(usearch_dtype_t kind);
 
 /**
- *  @brief Reads a @c Scalar member, or NULL or @c None to mean "not stated".
+ *  @brief Reads a @c DType member, or NULL or @c None to mean "not stated".
  *  @return 0 on success, -1 with an exception set otherwise.
  */
-int usearch_py_scalar_from_object(PyObject* object, char const* field, usearch_scalar_t* kind);
+int usearch_py_dtype_from_object(PyObject* object, char const* field, usearch_dtype_t* kind);
 
 /**
  *  @brief Views a contiguous-rowed matrix through DLPack, versioned then legacy, an Arrow column,
@@ -595,14 +595,14 @@ int usearch_py_scalar_from_object(PyObject* object, char const* field, usearch_s
  *
  *  @param[in] object The tensor-like input.
  *  @param[in] executor The call's executor, which follows a producer still writing, or NULL.
- *  @param[in] scalar_hint Names the scalar kind; unknown infers it from the buffer, and a named one
+ *  @param[in] dtype_hint Names the dtype; unknown infers it from the buffer, and a named one
  *      must be as wide as the buffer's own items.
  *  @param[out] view The viewed matrix, whose @c columns counts logical dimensions rather than
  *      the storage units a sub-byte kind packs them into.
  *  @param[out] backing Storage the view points into; release it with @c usearch_py_buffer_release.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
-int usearch_py_matrix_from_object(PyObject* object, usearch_executor_t executor, usearch_scalar_t scalar_hint,
+int usearch_py_matrix_from_object(PyObject* object, usearch_executor_t executor, usearch_dtype_t dtype_hint,
                                   usearch_matrix_view_t* view, usearch_py_buffer_backing_t* backing);
 
 /**
@@ -652,6 +652,10 @@ int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t
 /** Reads as @ref usearch_py_ordinals_from_object does the GPUs of a @c devices option, each a
  *  position in @c gpu_devices , a name such as "cuda:0" or a listed device, as that position. */
 int usearch_py_devices_from_object(PyObject* object, int32_t** positions, size_t* count);
+
+/** Reads as @ref usearch_py_devices_from_object does the @c devices that @p verb requires, refusing
+ *  a call which left them out. */
+int usearch_py_required_devices_from_object(char const* verb, PyObject* object, int32_t** positions, size_t* count);
 
 /**
  *  @brief Reads a sequence of filesystem or transport identifiers a residency arm views.
@@ -773,19 +777,19 @@ void* usearch_py_call_arena(usearch_py_receiver_t const* receiver, usearch_py_ca
                             PyTypeObject* type);
 
 /**
- *  @brief Opens one export of the arena @p view reads, a result of any type leading with its arena
+ *  @brief Holds the outputs of the arena @p view reads, a result of any type leading with its arena
  *      and generation, and checks that generation is current, so no call rewinds the memory until
- *      @c usearch_py_view_export_close.
+ *      @c usearch_py_view_release.
  *  @return 0, or -1 with a @c ValueError set once a later call took the arena.
  */
-int usearch_py_view_export_open(PyObject* view);
+int usearch_py_view_hold(PyObject* view);
 
-/** Opens an export as @c usearch_py_view_export_open does for host code to read @p view under,
+/** Holds the outputs as @c usearch_py_view_hold does for host code to read @p view under,
  *  refusing memory it may not as @c usearch_py_refuse_host_read does; 0, or -1 raising. */
-int usearch_py_view_host_open(PyObject* view);
+int usearch_py_view_hold_for_host(PyObject* view);
 
-/** Closes one export either opened on the arena @p view reads. */
-void usearch_py_view_export_close(PyObject* view);
+/** Releases one hold either took on the arena @p view reads. */
+void usearch_py_view_release(PyObject* view);
 
 /** Opens the result of @p type, a report the library writes into, as the answer of @p call; NULL
  *  with an exception set. */
@@ -801,7 +805,7 @@ typedef struct ArenaBuffer {
     /** The arena's generation the output was made under; any other reads as stale. */
     uint64_t generation;
 
-    /** The rows a call writes into a @c DenseVectors, which hold its scalar and columns; zeroed
+    /** The rows a call writes into a @c DenseVectors, which hold its dtype and columns; zeroed
      *  for every other output. */
     usearch_rows_view_t rows;
 
@@ -881,6 +885,10 @@ PyObject* usearch_py_matches_new(PyObject* arena, uint64_t generation, usearch_m
  *  @c maxsim wrote into @p arena, and the pairs it @p required; NULL with an exception set. */
 PyObject* usearch_py_products_new(PyObject* arena, uint64_t generation, usearch_matches_tape_view_t const* products,
                                   size_t queries, size_t pairs, size_t required);
+
+/** The list @p read writes, as a new @c str, in a buffer grown until it fits; NULL with an
+ *  exception set. */
+PyObject* usearch_py_names_to_object(size_t (*read)(char*, size_t));
 
 extern char const doc_device_from_name[];
 extern char const doc_getattr[];

@@ -66,10 +66,8 @@ struct vram_shard_fanout {
 
     /** A fan-out of @p shards over @p executor, claimed and sized by @ref begin. */
     vram_shard_fanout(shards_t const& shards, executor_t& executor) noexcept
-        : shards_(shards), executor_(executor),
-          traversals_(arena_allocator<traversal_context_t*, forkunion_allocator_t> {executor.host_arena}),
-          visible_(arena_allocator<node_id_t, forkunion_allocator_t> {executor.host_arena}),
-          frame_(arena_allocator<shard_match_t, forkunion_allocator_t> {executor.host_arena}) {}
+        : shards_(shards), executor_(executor), traversals_(host_allocator_of<traversal_context_t*>(executor)),
+          visible_(host_allocator_of<node_id_t>(executor)), frame_(host_allocator_of<shard_match_t>(executor)) {}
 
 #pragma region Pairing
 
@@ -142,7 +140,7 @@ struct vram_shard_fanout {
         auto [claim, claim_status] = executor_.claim();
         if (failed(claim_status)) return claim_status;
         claim_ = std::move(claim);
-        executor_.host_arena.clear();
+        if (executor_.size()) executor_.stream(0).memory.host_arena.clear();
         while (true) {
             if (status_t const paired = pair_executor_traversals_(usage...); failed(paired)) return paired;
             std::size_t const shards = traversals_.size(), staged_bytes = widest * (2 * wanted + 1) * sizeof(u64_t);
@@ -255,13 +253,27 @@ struct vram_shard_fanout {
     typename executor_t::claim_t hand_over_claim() noexcept { return std::move(claim_); }
 
     /**
-     *  @brief Queues on shard @p shard 's stream a wait for everything the first shard's stream
-     *      queued so far, so a copy into the first shard's staging follows the staging's growth.
+     *  @brief Queues on shard @p shard 's stream a wait for everything the first shard's stream was
+     *      given so far, the caller's own work on an adopted one included, so a copy into memory
+     *      that stream writes lands behind it.
      *
      *  @par Statuses:
      *  - @c device_k A device could not be bound, or the driver refused the wait.
      */
     status_t follow_first(std::size_t shard) noexcept { return stream_of_(shard).follow(stream_of_(0)); }
+
+    /**
+     *  @brief Queues a copy of @p bytes of shard @p shard 's outputs at @p from into memory of
+     *      another GPU at @p to, on the shard's own stream.
+     *
+     *  @par Statuses:
+     *  - @c device_k The driver refused the copy, as it may where no path joins the two GPUs.
+     */
+    status_t copy_across(std::size_t shard, void* to, void const* from, std::size_t bytes) noexcept {
+        if (failed(vendor_t::copy(shards_[shard].index->api(), to, from, bytes, stream_of_(shard).handle)))
+            return {status_code_t::device_k, "The driver refused to copy between two GPUs"};
+        return {};
+    }
 
     /** Shard @p shard 's context, whose counters a caller reads once
      *  @ref await_submitted returned. */
@@ -386,16 +398,10 @@ struct vram_shard_fanout {
         return polled == status_code_t::deferred_k ? traversals_[shard]->wait() : polled;
     }
 
-    /** Gives up what a failed device may still write, which the next window or call would reuse:
-     *  the staging on one stream, whose order covers the rest, or every paired stream's scratch,
-     *  as each shard writes the first one's. The contexts stay readable, as nothing frees them. */
+    /** Gives up the scratch of every paired stream, which a failed device may still write and the
+     *  next window or call would reuse, as each shard writes the first one's. */
     void abandon_written_() noexcept {
-        bool one_stream = true;
-        for (std::size_t shard = 1; shard < traversals_.size(); ++shard)
-            one_stream = one_stream && &stream_of_(shard) == &lead();
-        for (std::size_t shard = 0; shard != traversals_.size(); ++shard)
-            if (one_stream) traversals_[shard]->results.entries_.abandon();
-            else stream_of_(shard).memory.abandon_run();
+        for (std::size_t shard = 0; shard != traversals_.size(); ++shard) stream_of_(shard).memory.abandon();
     }
 
     /** The widest shard's traversal bytes for @p usage, which every shard's context is sized for;

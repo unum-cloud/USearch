@@ -8,7 +8,6 @@
 import {
   Completion,
   CompiledPhaseProgress,
-  CompiledPlan,
   CompiledShapesDescription,
   CompiledShapesIndex,
   CompiledShapesKeyStats,
@@ -26,8 +25,9 @@ import {
   KeysLike,
   Matches,
   Monolith,
+  Plan,
   RowsView,
-  Scalar,
+  DType,
   Status,
   Tape,
   Vector,
@@ -35,7 +35,7 @@ import {
   fail,
   normalizeKey,
   normalizeKeys,
-  scalarCodes,
+  dtypeCodes,
   tapeCrossing,
 } from "./types";
 import {
@@ -73,15 +73,15 @@ export enum ShapesMetric {
   /** Ordered C-alpha backbones superposed by proper rotations, scored like TM-score. */
   ProteinSuperposition = "protein-superposition",
   /** Ordered RNA C3' traces, as the protein kind at US-align's RNA scale. */
-  RnaSuperposition = "rna-superposition",
+  RNASuperposition = "rna-superposition",
 }
 
 /** The geometry every shapes index freezes at initialization, whatever its residency. */
 export interface ShapesOptions {
   /** How clouds are scored; defaults to `chamfer`. */
   metric?: ShapesMetric;
-  /** The scalar kind points are stored in, `f16` or `f32`; defaults to `f32`. */
-  quantization?: Scalar;
+  /** The dtype points are stored in, `f16` or `f32`; defaults to `f32`. */
+  quantization?: DType;
   /** Points every shape holds; absent admits any count. */
   points?: number;
   /** Neighbors per node; absent derives it. */
@@ -96,24 +96,32 @@ export interface ShapesOptions {
   shardCapacity?: number;
 }
 
-/** Optional settings of a load from a path or a buffer. */
-export interface ShapesLoadConfig {
+/** Where a checkpoint loaded into host memory lands, read from a path or a buffer. */
+export interface ShapesLoadRAMConfig {
   /** The workers the read fans out over; absent reads on the calling thread. */
   executor?: Executor;
-  /** NUMA node IDs for a RAM load, or GPU positions for a VRAM one; absent derives them. */
-  placement?: number[];
+  /** NUMA node IDs to place the parts on; absent spreads them over every node. */
+  memoryDomains?: number[];
   /** Entries one key may hold; absent is unbounded. */
   valuesPerKey?: number;
-  /** The newest CPU or GPU class dispatch may pick, by canonical name; absent means no ceiling. */
-  classCeiling?: string;
+  /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
+  cpuClassCeiling?: string;
   /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's; absent keeps the checkpoint's. */
   connectivity?: number;
 }
 
+/** Where a checkpoint loaded into device memory lands, read from a path or a buffer. */
+export interface ShapesLoadVRAMConfig extends Omit<ShapesLoadRAMConfig, "memoryDomains" | "cpuClassCeiling"> {
+  /** GPU positions to place the parts on; an empty list throws `invalid-argument`. */
+  devices: number[];
+  /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
+  gpuClassCeiling?: string;
+}
+
 /** Optional settings of a view from NVMe drives. */
-export interface ShapesViewNvmeConfig {
+export interface ShapesViewNVMEConfig {
   /** The NVMe executor whose rings read the checkpoint. */
   executor?: Executor;
   /** The drives to serve the parts from; absent serves each where its manifest points. */
@@ -129,8 +137,8 @@ export interface ShapesViewNvmeConfig {
 export interface ShapesMetadata {
   /** How the checkpoint scores clouds. */
   metric: ShapesMetric;
-  /** The scalar kind points are stored in. */
-  quantization: Scalar;
+  /** The dtype points are stored in. */
+  quantization: DType;
   /** Points every shape holds, or zero for any count. */
   points: number;
   /** Neighbors per node the graph was built with. */
@@ -149,38 +157,12 @@ export type ShapesKeyStats = CompiledShapesKeyStats;
 export type ShapesPhaseProgress = CompiledPhaseProgress;
 
 /** One refine continued across calls; a receiver's `refinePlanFinish` closes it. Until then, or
- *  until a dropped plan is collected, the index admits no insertion and no save. */
-export class ShapesRefinePlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its round ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): ShapesPhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  until `close` or the collector frees it, the index admits no insertion and no save. */
+export class ShapesRefinePlan extends Plan {}
 
 /** One reshard continued across calls; a receiver's `reshardPlanFinish` closes it. Until then,
- *  or until a dropped plan is collected, every index it names admits no insertion and no save. */
-export class ShapesReshardPlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): ShapesPhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  or until `close` or the collector frees it, no index it names admits an insertion or a save. */
+export class ShapesReshardPlan extends Plan {}
 
 /** Optional per-call settings of a refinement round. */
 export type ShapesRefineConfig = Omit<DenseRefineConfig, "plan"> & {
@@ -204,7 +186,7 @@ function shapesOf(shapes: ShapesLike): Tape {
 function metadataOf(read: CompiledShapesMetadata): ShapesMetadata {
   return {
     metric: read.metric as ShapesMetric,
-    quantization: read.quantization as Scalar,
+    quantization: read.quantization as DType,
     points: read.points,
     connectivity: read.connectivity,
   };
@@ -212,8 +194,8 @@ function metadataOf(read: CompiledShapesMetadata): ShapesMetadata {
 
 /** Optional settings of a retrieval. */
 export interface ShapesGetConfig {
-  /** The scalar kind to export points as, converted from storage; defaults to `f32`. */
-  scalar?: Scalar;
+  /** The dtype to export points as, converted from storage; defaults to `f32`. */
+  dtype?: DType;
 }
 
 function shapesReserve(
@@ -334,10 +316,10 @@ function shapesGet(
   config: ShapesGetConfig,
 ): DenseCall<Tape> {
   const normalized = normalizeKey(key);
-  const scalar = config.scalar ?? Scalar.F32;
+  const dtype = config.dtype ?? DType.F32;
   return denseCall(
-    (completion: Completion) => index.get(executor, completion, normalized, scalarCodes[scalar], arena),
-    (outputs: CompiledTape) => new Tape(outputs.data as Vector, outputs.offsets, scalar, 3),
+    (completion: Completion) => index.get(executor, completion, normalized, dtypeCodes[dtype], arena),
+    (outputs: CompiledTape) => new Tape(outputs.data as Vector, outputs.offsets, dtype, 3),
   );
 }
 
@@ -745,8 +727,10 @@ export class ShapesIndex implements Disposable {
   }
 
   /** Waits out the calls running on the index, then releases its memory and files at once, so every
-   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
-   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`;
+   *  closing again does nothing, and the collector frees the small handle left. Throws
+   *  `Status.Device`, the index closed all the same, if a GPU did not finish an earlier change,
+   *  health check or save of it. */
   close(): void {
     this.compiled.close();
   }
@@ -765,12 +749,12 @@ export class ShapesIndex implements Disposable {
    *  @param options - The geometry.
    *  @param memoryDomains - NUMA node IDs to shard over; absent spreads over every node.
    */
-  static initRam(options: ShapesOptions = {}, memoryDomains?: number[]): ShapesIndex {
+  static initRAM(options: ShapesOptions = {}, memoryDomains?: number[]): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.initRam(
+      compiled.CompiledShapesIndex.initRAM(
         options.metric ?? ShapesMetric.Chamfer,
-        scalarCodes[options.quantization ?? Scalar.F32],
+        dtypeCodes[options.quantization ?? DType.F32],
         options.points,
         options.connectivity,
         options.valuesPerKey,
@@ -784,14 +768,14 @@ export class ShapesIndex implements Disposable {
   /**
    *  Creates an empty, mutable index in device memory, one shard per named GPU.
    *  @param options - The geometry.
-   *  @param devices - GPU positions to shard over; absent takes device zero.
+   *  @param devices - GPU positions to shard over; an empty list throws `invalid-argument`.
    */
-  static initVram(options: ShapesOptions = {}, devices?: number[]): ShapesIndex {
+  static initVRAM(options: ShapesOptions, devices: number[]): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.initVram(
+      compiled.CompiledShapesIndex.initVRAM(
         options.metric ?? ShapesMetric.Chamfer,
-        scalarCodes[options.quantization ?? Scalar.F32],
+        dtypeCodes[options.quantization ?? DType.F32],
         options.points,
         options.connectivity,
         options.valuesPerKey,
@@ -803,15 +787,15 @@ export class ShapesIndex implements Disposable {
   }
 
   /** Copies a checkpoint into a new, mutable index in host memory. */
-  static loadRam(path: string, config: ShapesLoadConfig = {}): ShapesIndex {
+  static loadRAM(path: string, config: ShapesLoadRAMConfig = {}): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.loadRam(
+      compiled.CompiledShapesIndex.loadRAM(
         path,
         config.executor,
-        config.placement,
+        config.memoryDomains,
         config.valuesPerKey,
-        config.classCeiling,
+        config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -819,15 +803,15 @@ export class ShapesIndex implements Disposable {
   }
 
   /** Copies a checkpoint into a new, mutable index in device memory. */
-  static loadVram(path: string, config: ShapesLoadConfig = {}): ShapesIndex {
+  static loadVRAM(path: string, config: ShapesLoadVRAMConfig): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.loadVram(
+      compiled.CompiledShapesIndex.loadVRAM(
         path,
         config.executor,
-        config.placement,
+        config.devices,
         config.valuesPerKey,
-        config.classCeiling,
+        config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -835,15 +819,15 @@ export class ShapesIndex implements Disposable {
   }
 
   /** Copies a monolith held in memory into a new, mutable index in host memory. */
-  static loadRamBuffer(buffer: Uint8Array | Monolith, config: ShapesLoadConfig = {}): ShapesIndex {
+  static loadRAMBuffer(buffer: Uint8Array | Monolith, config: ShapesLoadRAMConfig = {}): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.loadRamBuffer(
+      compiled.CompiledShapesIndex.loadRAMBuffer(
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
-        config.placement,
+        config.memoryDomains,
         config.valuesPerKey,
-        config.classCeiling,
+        config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -851,15 +835,15 @@ export class ShapesIndex implements Disposable {
   }
 
   /** Copies a monolith held in memory into a new, mutable index in device memory. */
-  static loadVramBuffer(buffer: Uint8Array | Monolith, config: ShapesLoadConfig = {}): ShapesIndex {
+  static loadVRAMBuffer(buffer: Uint8Array | Monolith, config: ShapesLoadVRAMConfig): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.loadVramBuffer(
+      compiled.CompiledShapesIndex.loadVRAMBuffer(
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
-        config.placement,
+        config.devices,
         config.valuesPerKey,
-        config.classCeiling,
+        config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -867,15 +851,15 @@ export class ShapesIndex implements Disposable {
   }
 
   /** Serves a checkpoint in place through a memory mapping, as a read-only index. */
-  static viewRam(path: string, config: { cpuClassCeiling?: string } = {}): ShapesIndex {
-    return new ShapesIndex(indexSeal, compiled.CompiledShapesIndex.viewRam(path, config.cpuClassCeiling));
+  static viewRAM(path: string, config: { cpuClassCeiling?: string } = {}): ShapesIndex {
+    return new ShapesIndex(indexSeal, compiled.CompiledShapesIndex.viewRAM(path, config.cpuClassCeiling));
   }
 
   /** Serves a checkpoint in place from NVMe drives, as a read-only index. */
-  static viewNvme(path: string, config: ShapesViewNvmeConfig = {}): ShapesIndex {
+  static viewNVME(path: string, config: ShapesViewNVMEConfig = {}): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.viewNvme(
+      compiled.CompiledShapesIndex.viewNVME(
         path,
         config.executor,
         config.paths,

@@ -42,7 +42,7 @@ func TestGeospatialSearchFindsTheInsertedEntry(t *testing.T) {
 	}
 	observations := []GeospatialObservation{GeospatialAt(48.8566, 2.3522), GeospatialAt(48.8656, 2.3522),
 		GeospatialAt(52.52, 13.405)}
-	index, err := GeospatialInitRam(GeospatialOptions{}, nil)
+	index, err := GeospatialInitRAM(GeospatialOptions{}, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -91,7 +91,7 @@ func buildGeospatial(t *testing.T, executor *Executor, count, first uint, seed i
 	if GeospatialRelationsCompiled() == 0 {
 		t.Skip("built without any relation in USEARCH_GEOSPATIAL_RELATIONS")
 	}
-	index, err := GeospatialInitRam(GeospatialOptions{}, nil)
+	index, err := GeospatialInitRAM(GeospatialOptions{}, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -118,10 +118,10 @@ func sizeGeospatial(t *testing.T, index *GeospatialIndex) uint {
 	return description.Size
 }
 
-func TestGeospatialInitRamStartsEmpty(t *testing.T) {
+func TestGeospatialInitRAMStartsEmpty(t *testing.T) {
 	t.Parallel()
 	if GeospatialRelationsCompiled() == 0 {
-		if _, err := GeospatialInitRam(GeospatialOptions{}, nil); !errors.Is(err, StatusUnsupported) {
+		if _, err := GeospatialInitRAM(GeospatialOptions{}, nil); !errors.Is(err, StatusUnsupported) {
 			t.Errorf("an index without relations initializes with %v", err)
 		}
 		return
@@ -134,9 +134,9 @@ func TestGeospatialInitRamStartsEmpty(t *testing.T) {
 	}
 }
 
-func TestGeospatialInitVramSurfacesTheLibraryStatus(t *testing.T) {
+func TestGeospatialInitVRAMSurfacesTheLibraryStatus(t *testing.T) {
 	t.Parallel()
-	index, err := GeospatialInitVram(GeospatialOptions{}, nil)
+	index, err := GeospatialInitVRAM(GeospatialOptions{}, []int32{0})
 	if err != nil {
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Status == StatusSuccess || refusal.Status == StatusDeferred {
@@ -214,9 +214,9 @@ func TestGeospatialSavesAndLoads(t *testing.T) {
 		t.Errorf("the monolith's metadata must read: %v", err)
 	}
 	loaded := []func() (*GeospatialIndex, error){
-		func() (*GeospatialIndex, error) { return GeospatialLoadRam(path, nil) },
-		func() (*GeospatialIndex, error) { return GeospatialLoadRamBuffer(buffer, nil) },
-		func() (*GeospatialIndex, error) { return GeospatialViewRam(path) },
+		func() (*GeospatialIndex, error) { return GeospatialLoadRAM(path, nil) },
+		func() (*GeospatialIndex, error) { return GeospatialLoadRAMBuffer(buffer, nil) },
+		func() (*GeospatialIndex, error) { return GeospatialViewRAM(path) },
 	}
 	for position, load := range loaded {
 		copied, err := load()

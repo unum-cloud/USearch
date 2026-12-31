@@ -27,8 +27,9 @@
 #include <type_traits> // `std::conditional_t` - a builder's frontier by its rung
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the views name the metric
-#include <numkong/types.h>        // `nk_dtype_t` - and the vendor detection the cast below tests
+#include <numkong/types.h>        // `nk_dtype_t` - and the vendor detection the two below test
 #include <numkong/cast/simt.cuh>  // `nk_cast_unit_simt_` - a gathered row's cast
+#include <numkong/each/simt.cuh>  // `nk_each_inverse_rms_f32_simt_` & kin - the unit-RMS import's scales
 
 #include "usearch/utilities/types.hpp"      // `u32_t`, `min_of` - the words & bounds a kernel counts by
 #include "usearch/dense/types.hpp"          // `node_id_t`, `a_final_ranks_sink` - what the walks rank & where
@@ -230,7 +231,7 @@ __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t con
         bool const spread = largest_bits != 0 && largest_bits < vram_f32_infinity_bits_k;
         auto const code = [&](nk_size_t column) noexcept -> nk_i32_t {
             f32_t const scaled = spread ? x[column] / largest * top_k : 0.0f;
-            return nk_cast_f32_rint_simt_(scaled, bottom_k, top_k);
+            return nk_cast_rint_f32_simt_(scaled, bottom_k, top_k);
         };
         if constexpr (packed_k) {
             for (nk_size_t pair = threadIdx.x; pair * 2 < arguments.columns; pair += blockDim.x) {
@@ -242,6 +243,58 @@ __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t con
         else {
             for (nk_size_t column = threadIdx.x; column < arguments.columns; column += blockDim.x)
                 y[column] = nk_u8_t(code(column));
+        }
+    }
+}
+
+/** The sum across the block of the squares of the f32 @p row, each value first times @p power.
+ *  Every thread of the block must call it. */
+template <a_vram_warp warp_type_>
+__device__ __forceinline__ f32_t vram_block_sumsq(f32_t const* row, std::size_t columns, f32_t power) noexcept {
+    __shared__ f32_t partials[1024 / warp_type_::width_k];
+    u32_t const warps = blockDim.x / warp_type_::width_k;
+    f32_t sum = 0.0f;
+    for (std::size_t column = threadIdx.x; column < columns; column += blockDim.x) {
+        f32_t const scaled = row[column] * power;
+        sum += scaled * scaled;
+    }
+    for (u32_t mask = warp_type_::width_k / 2; mask; mask >>= 1) sum += warp_type_::shuffle_xor(sum, mask);
+    if (threadIdx.x % warp_type_::width_k == 0) partials[threadIdx.x / warp_type_::width_k] = sum;
+    __syncthreads();
+    sum = partials[0];
+    for (u32_t warp = 1; warp < warps; ++warp) sum += partials[warp];
+    __syncthreads();
+    return sum;
+}
+
+/** The floating dtypes an angular VRAM index narrows into through @c vram_rms_cast. */
+template <nk_dtype_t dtype_>
+concept a_unit_rms_dtype = dtype_ == nk_f16_k || dtype_ == nk_e4m3_k || dtype_ == nk_e5m2_k || dtype_ == nk_e2m3_k ||
+                           dtype_ == nk_e3m2_k;
+
+/** Narrows one launch's f32 rows into the floating @p dtype_ at unit RMS, one block per row, with
+ *  the scales and converters of NumKong's device RMS-casts, whole kernels that no other kernel can
+ *  call. Its sums may round otherwise, so a value on an edge may land one code away. */
+template <a_vram_warp warp_type_, nk_dtype_t dtype_>
+    requires a_unit_rms_dtype<dtype_>
+__device__ __forceinline__ void vram_rms_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
+    using raw_t = typename nk::type_for<dtype_>::type::raw_t;
+    for (nk_size_t row = blockIdx.x; row < arguments.vectors; row += gridDim.x) {
+        f32_t const* const x = advance_bytes<f32_t>(arguments.x, row * arguments.x_stride);
+        raw_t* const y = advance_bytes<raw_t>(arguments.y, row * arguments.y_stride);
+        f32_t sum = vram_block_sumsq<warp_type_>(x, arguments.columns, 1.0f);
+        f32_t const power = nk_each_rms_scale_f32_simt_(sum, arguments.epsilon);
+        if (power != 1.0f) sum = vram_block_sumsq<warp_type_>(x, arguments.columns, power);
+        f32_t scale, factor;
+        nk_each_inverse_rms_f32_simt_(sum, arguments.columns, arguments.epsilon * power * power, &scale, &factor);
+        scale *= power;
+        for (nk_size_t column = threadIdx.x; column < arguments.columns; column += blockDim.x) {
+            f32_t const normalized = x[column] * scale * factor;
+            if constexpr (dtype_ == nk_f16_k) nk_f32_to_f16_simt_(&normalized, y + column);
+            else if constexpr (dtype_ == nk_e4m3_k) nk_f32_to_e4m3_simt_(&normalized, y + column);
+            else if constexpr (dtype_ == nk_e5m2_k) nk_f32_to_e5m2_simt_(&normalized, y + column);
+            else if constexpr (dtype_ == nk_e2m3_k) nk_f32_to_e2m3_simt_(&normalized, y + column);
+            else nk_f32_to_e3m2_simt_(&normalized, y + column);
         }
     }
 }
@@ -288,7 +341,7 @@ struct vram_row_geometry_t {
     u32_t code_fragments_per_row;
 
     /** Bytes from a row's start to its block scales, which @ref vram_steps reads beside each code
-     *  fragment; the whole packed row for a scalar without them. */
+     *  fragment; the whole packed row for a dtype without them. */
     u32_t scales_offset;
 
     /** Lanes cooperating on one row while scoring: the smallest power of two covering
@@ -2244,7 +2297,7 @@ __device__ __forceinline__ void vram_merge_ranges(vram_search_view<kit_> const& 
 
 /**
  *  @brief Copies the row of every entry @p gather lists into its output row, one warp per entry,
- *      converting one scalar into another as NumKong's casts do on the SIMT cores: one lane per
+ *      converting one dtype into another as NumKong's casts do on the SIMT cores: one lane per
  *      unit of a plain pair's cast, or per chunk of a block-scaled pair's.
  *
  *  Every row shares the one plan or chunked template, which the host built over addresses aligned

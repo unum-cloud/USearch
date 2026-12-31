@@ -35,6 +35,18 @@
 
 namespace unum::usearch {
 
+/** Owns one cursor, opened by @c sequence_index_t::cursor_init. */
+using sequence_cursor_t = walk<usearch_sequence_cursor_t, usearch_sequence_cursor_free>;
+
+/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
+using sequence_refine_plan_t = plan<usearch_sequence_refine_plan_t, usearch_sequence_refine_plan_free>;
+
+/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
+using sequence_reshard_plan_t = plan<usearch_sequence_reshard_plan_t, usearch_sequence_reshard_plan_free>;
+
+/** The byte tapes @c get wrote into its arena, one entry per sequence stored under the key. */
+using sequence_entries_t = tape<std::uint8_t>;
+
 /** The canonical spelling of a sequence metric, as @c usearch_sequence_metric_name answers it. */
 inline char const* sequence_metric_name(usearch_sequence_metric_t metric) noexcept {
     return usearch_sequence_metric_name(metric);
@@ -45,23 +57,11 @@ inline expected<usearch_sequence_metric_t> sequence_metric_from_name(usearch_byt
     return metric_read_(usearch_sequence_metric_from_name, name);
 }
 
-/** Owns one cursor, opened by @c sequence_index_t::cursor_init. */
-using sequence_cursor_t = walk<usearch_sequence_cursor_t, usearch_sequence_cursor_free>;
-
-/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
-using sequence_refine_plan_t = plan<usearch_sequence_refine_plan_t, usearch_sequence_refine_plan_free>;
-
-/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
-using sequence_reshard_plan_t = plan<usearch_sequence_reshard_plan_t, usearch_sequence_reshard_plan_free>;
-
 /** The knobs of @c refine and the plan it opens or continues. */
 using sequence_refine_config_t = refine_config<sequence_refine_plan_t>;
 
 /** The knobs of @c reshard and the plan it opens or continues. */
 using sequence_reshard_config_t = reshard_config<sequence_reshard_plan_t>;
-
-/** The byte tapes @c get wrote into its arena, one entry per sequence stored under the key. */
-using sequence_entries_t = tape_entries<std::uint8_t>;
 
 /** The knobs of @c search. */
 struct sequence_search_config_t {
@@ -363,11 +363,11 @@ class sequence_index {
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
-                usearch_sequence_cursor_next_t arguments {receiver_.handle(),
-                                                          receiver_.executor(),
+                usearch_sequence_cursor_next_t arguments {cursor.handle(),
                                                           outcome,
+                                                          receiver_.handle(),
+                                                          receiver_.executor(),
                                                           completion_k,
-                                                          cursor.handle(),
                                                           &written->value.keys,
                                                           links ? &written->value.links : nullptr,
                                                           &written->value.written,
@@ -470,7 +470,7 @@ class sequence_index {
     expected<sequence_cursor_t> cursor_init(std::span<usearch_key_t const> starts = {}) const noexcept
         requires a_handle_owner<receiver_type_>
     {
-        usearch_sequence_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
+        usearch_sequence_cursor_init_t arguments {nullptr, nullptr, handle(), nullptr, starts.size(), starts.data()};
         auto opened = opened_<sequence_cursor_t>(usearch_sequence_cursor_init, arguments,
                                                  &usearch_sequence_cursor_init_t::cursor);
         opened.value.open_(handle());

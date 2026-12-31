@@ -34,18 +34,6 @@
 
 namespace unum::usearch::test::abi {
 
-/** Sequences a cell builds, the sequences a second source holds, and the nucleotides per template;
- *  the queries held out past them number @c recall_samples_k. */
-struct sequence_sizes_t {
-    std::size_t sequences = 0, packed_sequences = 0, length = 0;
-};
-
-/** The sizes of the bit-parallel metrics' cells, the smaller ones of alignment with costs, whose
- *  every distance fills a whole alignment matrix, and the smallest of an NVMe alignment on the
- *  serial class, whose seeding walks sketch every sequence they fetch with the serial kit. */
-static constexpr sequence_sizes_t sequence_sizes_k {1024, 256, 100}, aligned_sizes_k {256, 64, 32},
-    serial_nvme_aligned_sizes_k {64, 16, 32};
-
 /** The breadth every walk takes. */
 static constexpr std::size_t sequence_expansion_k = 128;
 
@@ -85,7 +73,7 @@ struct sequence_tape_t {
     std::string elements;
     std::vector<std::size_t> offsets {0};
 
-    usearch_tape_view_t view() const noexcept { return tape_of(elements.data(), offsets.data(), usearch_scalar_u8_k); }
+    usearch_tape_view_t view() const noexcept { return tape_of(elements.data(), offsets.data(), usearch_dtype_u8_k); }
 };
 
 static sequence_tape_t generate_sequences(std::vector<std::string> const& strings) {
@@ -133,6 +121,18 @@ static void test_sequence_metric_spellings() {
     }
 }
 
+/** Sequences a cell builds, the sequences a second source holds, and the nucleotides per template;
+ *  the queries held out past them number @c recall_samples_k. */
+struct sequence_sizes_t {
+    std::size_t sequences = 0, packed_sequences = 0, length = 0;
+};
+
+/** The sizes of the bit-parallel metrics' cells, the smaller ones of alignment with costs, whose
+ *  every distance fills a whole alignment matrix, and the smallest of an NVMe alignment on the
+ *  serial class, whose seeding walks sketch every sequence they fetch with the serial kit. */
+static constexpr sequence_sizes_t sequence_sizes_k {1024, 256, 100}, aligned_sizes_k {256, 64, 32},
+    serial_nvme_aligned_sizes_k {64, 16, 32};
+
 /** One metric of one cell, as the file's docblock describes. */
 static void test_sequence_metric(sweep_cell_t const& cell, sequence_geometry_t geometry, u64_t seed) {
     // A view holds a key table, so its key verbs probe it rather than refuse.
@@ -161,6 +161,7 @@ static void test_sequence_metric(sweep_cell_t const& cell, sequence_geometry_t g
     expect_refined(index, queries, recall_samples_k, sequence_expansion_k, usearch_status_success_k);
     expect_health(index, sizes.sequences);
     expect_cursor(index, sizes.sequences);
+    expect_closing_executor(index);
     expect_sample(index, sizes.sequences);
     expect_buffer_round_trip(index, queries, recall_samples_k, sequence_expansion_k, 0.8, usearch_status_unsupported_k);
     scratch_directory_t const scratch;
@@ -378,7 +379,7 @@ void run_sequence_abi_cases() {
     run_test_case("test_sequence_metric_spellings", test_sequence_metric_spellings);
     run_test_case("test_sequence_costs_refused", test_sequence_costs_refused);
     run_test_case("test_sequence_metrics_left_out", test_sequence_metrics_left_out);
-    for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
+    for (sweep_cell_t const& cell : diagonal_sweep(usearch_dtype_unknown_k)) {
         // The best class sweeps every metric, and a class set as the ceiling the first.
         std::size_t const metrics_count = cell.cpu_class == usearch_cpu_class_unknown_k ? metrics_k.size() : 1;
         for (std::size_t metric = 0; metric != metrics_count; ++metric) {

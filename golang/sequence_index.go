@@ -31,6 +31,8 @@ import (
 #cgo nocallback usearch_sequence_cursor_init
 #cgo noescape usearch_sequence_view_nvme
 #cgo nocallback usearch_sequence_view_nvme
+#cgo noescape usearch_sequence_close
+#cgo nocallback usearch_sequence_close
 #cgo noescape usearch_sequence_reserve
 #cgo nocallback usearch_sequence_reserve
 #cgo noescape usearch_sequence_clear
@@ -132,8 +134,8 @@ type SequenceCosts struct {
 	Gap int8
 }
 
-// SequenceOptions holds the construction options of a sequence index, the fields SequenceInitRam
-// and SequenceInitVram share.
+// SequenceOptions holds the construction options of a sequence index, the fields SequenceInitRAM
+// and SequenceInitVRAM share.
 type SequenceOptions struct {
 	// Metric is what the sequences are and the score ranking them.
 	Metric SequenceMetric
@@ -214,8 +216,8 @@ type SequenceKeyStats struct {
 
 // region: Configs
 
-// SequenceLoadRamConfig carries the optional settings of SequenceLoadRam.
-type SequenceLoadRamConfig struct {
+// SequenceLoadRAMConfig carries the optional settings of SequenceLoadRAM.
+type SequenceLoadRAMConfig struct {
 	// Executor is the one the read fans out over; nil reads on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place the parts on, part p loading whole into shard p
@@ -243,13 +245,10 @@ type SequenceLoadRamConfig struct {
 	ProgressSteps uint
 }
 
-// SequenceLoadVramConfig carries the optional settings of SequenceLoadVram.
-type SequenceLoadVramConfig struct {
+// SequenceLoadVRAMConfig carries the optional settings of SequenceLoadVRAM.
+type SequenceLoadVRAMConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
-	// their count; empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -257,10 +256,10 @@ type SequenceLoadVramConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRAMConfig takes it.
 	Connectivity uint
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
-	// SequenceLoadRamConfig takes them.
+	// SequenceLoadRAMConfig takes them.
 	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
@@ -270,8 +269,8 @@ type SequenceLoadVramConfig struct {
 	ProgressSteps uint
 }
 
-// SequenceLoadRamBufferConfig carries the optional settings of SequenceLoadRamBuffer.
-type SequenceLoadRamBufferConfig struct {
+// SequenceLoadRAMBufferConfig carries the optional settings of SequenceLoadRAMBuffer.
+type SequenceLoadRAMBufferConfig struct {
 	// Executor is the one the copy fans out over; nil copies on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place shards on, the monolith loading whole into the
@@ -283,26 +282,23 @@ type SequenceLoadRamBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRAMConfig takes it.
 	Connectivity uint
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
-	// SequenceLoadRamConfig takes them.
+	// SequenceLoadRAMConfig takes them.
 	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// SequenceLoadVramBufferConfig carries the optional settings of SequenceLoadVramBuffer.
-type SequenceLoadVramBufferConfig struct {
+// SequenceLoadVRAMBufferConfig carries the optional settings of SequenceLoadVRAMBuffer.
+type SequenceLoadVRAMBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
-	// empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -310,14 +306,14 @@ type SequenceLoadVramBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRAMConfig takes it.
 	Connectivity uint
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
-	// SequenceLoadRamConfig takes them.
+	// SequenceLoadRAMConfig takes them.
 	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
@@ -381,15 +377,15 @@ type SequenceSaveConfig struct {
 
 // SequenceSaveBufferConfig carries the optional settings of SaveBuffer.
 type SequenceSaveBufferConfig struct {
-	// Progress reports the bytes written and stops wherever it says to; a stopped save leaves no
+	// Progress reports the shards written and stops wherever it says to; a stopped save leaves no
 	// monolith.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// SequenceViewNvmeConfig holds the optional settings of SequenceViewNvme.
-type SequenceViewNvmeConfig struct {
+// SequenceViewNVMEConfig holds the optional settings of SequenceViewNVME.
+type SequenceViewNVMEConfig struct {
 	// Executor is the NVMe executor whose rings read the checkpoint's headers; nil reads on the
 	// calling goroutine.
 	Executor *Executor
@@ -529,20 +525,24 @@ func sequenceIndexOf(handle C.usearch_sequence_index_t, err error) (*SequenceInd
 
 // Close waits out the calls running on the index, then releases its memory and files at once, so
 // every later call on it and on its cursors, plans and streams fails with StatusUninitialized. It
-// never fails and closing again does nothing; the small handle left is freed by the finalizer
-// once the index and every cursor and plan made from it are unreachable.
+// fails with StatusDevice, the index closed all the same, when a GPU did not finish an earlier
+// change, health check or save of the index. Closing again does nothing; the small handle left is
+// freed by the finalizer once the index and every cursor and plan made from it are unreachable.
 func (index *SequenceIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
 	defer runtime.KeepAlive(index)
-	C.usearch_sequence_close(index.handle)
-	return nil
+	var call callWithResult[struct{}]
+	arguments := open[C.usearch_sequence_close_t](&call)
+	*arguments = C.usearch_sequence_close_t{index: index.handle, outcome: call.outcome()}
+	C.usearch_sequence_close(arguments)
+	return call.settle()
 }
 
-// SequenceInitRam creates an empty, mutable index in host memory, one shard per NUMA node
+// SequenceInitRAM creates an empty, mutable index in host memory, one shard per NUMA node
 // memoryDomains names; empty derives every node the process may use.
-func SequenceInitRam(options SequenceOptions, memoryDomains []int32) (*SequenceIndex, error) {
+func SequenceInitRAM(options SequenceOptions, memoryDomains []int32) (*SequenceIndex, error) {
 	if err := options.Costs.check(); err != nil {
 		return nil, err
 	}
@@ -564,9 +564,10 @@ func SequenceInitRam(options SequenceOptions, memoryDomains []int32) (*SequenceI
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceInitVram creates an empty, mutable index in device memory, sharded across the GPUs
-// devices names and never replicated; empty takes device zero.
-func SequenceInitVram(options SequenceOptions, devices []int32) (*SequenceIndex, error) {
+// SequenceInitVRAM creates an empty, mutable index in device memory, sharded across the GPUs
+// devices names by their positions in what GPUDevices fills and never replicated; naming none fails
+// with StatusInvalidArgument.
+func SequenceInitVRAM(options SequenceOptions, devices []int32) (*SequenceIndex, error) {
 	if err := options.Costs.check(); err != nil {
 		return nil, err
 	}
@@ -588,9 +589,9 @@ func SequenceInitVram(options SequenceOptions, devices []int32) (*SequenceIndex,
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceLoadRam copies a checkpoint into a new, mutable index in host memory. The path names a
+// SequenceLoadRAM copies a checkpoint into a new, mutable index in host memory. The path names a
 // manifest of a sharded checkpoint or a single .safegraphs monolith, which records the costs.
-func SequenceLoadRam(path string, config *SequenceLoadRamConfig) (*SequenceIndex, error) {
+func SequenceLoadRAM(path string, config *SequenceLoadRAMConfig) (*SequenceIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_sequence_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -615,9 +616,9 @@ func SequenceLoadRam(path string, config *SequenceLoadRamConfig) (*SequenceIndex
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceLoadVram copies a checkpoint into a new, mutable index in device memory, with the
-// placement rules of SequenceLoadRam.
-func SequenceLoadVram(path string, config *SequenceLoadVramConfig) (*SequenceIndex, error) {
+// SequenceLoadVRAM copies a checkpoint into a new, mutable index in device memory, part p loading
+// whole onto device p modulo the count of devices; naming none fails with StatusInvalidArgument.
+func SequenceLoadVRAM(path string, devices []int32, config *SequenceLoadVRAMConfig) (*SequenceIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_sequence_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -630,7 +631,7 @@ func SequenceLoadVram(path string, config *SequenceLoadVramConfig) (*SequenceInd
 		executor:          executor,
 		outcome:           call.outcome(),
 		path:              call.text(path),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -642,9 +643,9 @@ func SequenceLoadVram(path string, config *SequenceLoadVramConfig) (*SequenceInd
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceLoadRamBuffer copies a monolith from a buffer into a new, mutable index in host memory,
-// as SequenceLoadRam does a path.
-func SequenceLoadRamBuffer(buffer []byte, config *SequenceLoadRamBufferConfig) (*SequenceIndex, error) {
+// SequenceLoadRAMBuffer copies a monolith from a buffer into a new, mutable index in host memory,
+// as SequenceLoadRAM does a path.
+func SequenceLoadRAMBuffer(buffer []byte, config *SequenceLoadRAMBufferConfig) (*SequenceIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_sequence_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -669,9 +670,9 @@ func SequenceLoadRamBuffer(buffer []byte, config *SequenceLoadRamBufferConfig) (
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceLoadVramBuffer copies a monolith from a buffer into a new, mutable index in device
-// memory.
-func SequenceLoadVramBuffer(buffer []byte, config *SequenceLoadVramBufferConfig) (*SequenceIndex, error) {
+// SequenceLoadVRAMBuffer copies a monolith from a buffer into a new, mutable index in device
+// memory, whole onto the first of devices; naming none fails with StatusInvalidArgument.
+func SequenceLoadVRAMBuffer(buffer []byte, devices []int32, config *SequenceLoadVRAMBufferConfig) (*SequenceIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_sequence_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -684,7 +685,7 @@ func SequenceLoadVramBuffer(buffer []byte, config *SequenceLoadVramBufferConfig)
 		executor:          executor,
 		outcome:           call.outcome(),
 		buffer:            call.bytes(buffer),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -696,9 +697,9 @@ func SequenceLoadVramBuffer(buffer []byte, config *SequenceLoadVramBufferConfig)
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceViewRam serves a checkpoint in place through a memory mapping, as a read-only index
+// SequenceViewRAM serves a checkpoint in place through a memory mapping, as a read-only index
 // whose mutating verbs report StatusReadOnly; the files must stay unmodified while it lives.
-func SequenceViewRam(path string) (*SequenceIndex, error) {
+func SequenceViewRAM(path string) (*SequenceIndex, error) {
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_view_ram_t](&call)
 	*arguments = C.usearch_sequence_view_ram_t{
@@ -710,9 +711,9 @@ func SequenceViewRam(path string) (*SequenceIndex, error) {
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceViewNvme serves a checkpoint in place from NVMe drives, read through the executor's
+// SequenceViewNVME serves a checkpoint in place from NVMe drives, read through the executor's
 // submission rings, as a read-only index.
-func SequenceViewNvme(path string, config *SequenceViewNvmeConfig) (*SequenceIndex, error) {
+func SequenceViewNVME(path string, config *SequenceViewNVMEConfig) (*SequenceIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_sequence_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -873,27 +874,27 @@ func (on SequenceIndexOn) Contains(key Key) (bool, error) {
 // key, in insertion order, read back with TapeEntry[byte].
 //
 // The call rewinds arena, and the tape stays readable until it serves another call.
-func (on SequenceIndexOn) Get(key Key, arena *Arena) (TapeView, error) {
-	var call callWithResult[TapeView]
+func (on SequenceIndexOn) Get(key Key, arena *Arena) (Tape, error) {
+	var call callWithResult[Tape]
 	return block(&call, on.get(&call, C.usearch_completion_blocking_k, key, arena))
 }
 
 // Get submits SequenceIndexOn.Get.
-func (on SequenceIndexDeferredOn) Get(key Key, arena *Arena) (*Deferred[TapeView], error) {
-	deferred := new(Deferred[TapeView])
+func (on SequenceIndexDeferredOn) Get(key Key, arena *Arena) (*Deferred[Tape], error) {
+	deferred := new(Deferred[Tape])
 	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, arena))
 }
 
 // Insert adds a tape of sequences under their keys - the native batch operation, where a single
 // sequence is a one-entry tape. A batch is all-or-nothing and becomes visible at once.
-func (on SequenceIndexOn) Insert(keys []Key, sequences Tape, config *SequenceInsertConfig) error {
+func (on SequenceIndexOn) Insert(keys []Key, sequences TapeView, config *SequenceInsertConfig) error {
 	var call callWithResult[struct{}]
 	_, err := block(&call, on.insert(&call, C.usearch_completion_blocking_k, keys, sequences, config))
 	return err
 }
 
 // Insert submits SequenceIndexOn.Insert.
-func (on SequenceIndexDeferredOn) Insert(keys []Key, sequences Tape, config *SequenceInsertConfig) (*Deferred[struct{}],
+func (on SequenceIndexDeferredOn) Insert(keys []Key, sequences TapeView, config *SequenceInsertConfig) (*Deferred[struct{}],
 	error) {
 	deferred := new(Deferred[struct{}])
 	return submitted(deferred, on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, sequences, config))
@@ -926,14 +927,14 @@ func (on SequenceIndexDeferredOn) Health() (*Deferred[Reachability], error) {
 
 // Search resolves a tape of queries into up to wanted nearest matches apiece, written into arena,
 // and filtered when the config holds a predicate. Never writes to the graph.
-func (on SequenceIndexOn) Search(queries Tape, wanted uint, arena *Arena, config *SequenceSearchConfig) (MatchesView,
+func (on SequenceIndexOn) Search(queries TapeView, wanted uint, arena *Arena, config *SequenceSearchConfig) (MatchesView,
 	error) {
 	var call callWithResult[MatchesView]
 	return block(&call, on.search(&call, C.usearch_completion_blocking_k, queries, wanted, arena, config))
 }
 
 // Search submits SequenceIndexOn.Search.
-func (on SequenceIndexDeferredOn) Search(queries Tape, wanted uint, arena *Arena,
+func (on SequenceIndexDeferredOn) Search(queries TapeView, wanted uint, arena *Arena,
 	config *SequenceSearchConfig) (*Deferred[MatchesView], error) {
 	deferred := new(Deferred[MatchesView])
 	return submitted(deferred, on.search(&deferred.call, C.usearch_completion_deferred_k, queries, wanted, arena,
@@ -1099,7 +1100,7 @@ func (receiver sequenceReceiver) count(call *callWithResult[SequenceKeyStats], c
 	return nil
 }
 
-func (receiver sequenceReceiver) get(call *callWithResult[TapeView], completion C.usearch_completion_t, key Key,
+func (receiver sequenceReceiver) get(call *callWithResult[Tape], completion C.usearch_completion_t, key Key,
 	arena *Arena) error {
 	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
@@ -1123,7 +1124,7 @@ func (receiver sequenceReceiver) get(call *callWithResult[TapeView], completion 
 }
 
 func (receiver sequenceReceiver) insert(call *callWithResult[struct{}], completion C.usearch_completion_t, keys []Key,
-	sequences Tape, config *SequenceInsertConfig) error {
+	sequences TapeView, config *SequenceInsertConfig) error {
 	options := configOf(config)
 	index, executor, err := receiver.lower(&call.kept)
 	if err != nil {
@@ -1222,7 +1223,7 @@ func (receiver sequenceReceiver) health(call *callWithResult[Reachability], comp
 	return nil
 }
 
-func (receiver sequenceReceiver) search(call *callWithResult[MatchesView], completion C.usearch_completion_t, queries Tape,
+func (receiver sequenceReceiver) search(call *callWithResult[MatchesView], completion C.usearch_completion_t, queries TapeView,
 	wanted uint, arena *Arena, config *SequenceSearchConfig) error {
 	options := configOf(config)
 	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)

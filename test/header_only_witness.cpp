@@ -90,6 +90,7 @@ struct header_only_codec_t {
 };
 
 using narrow_index_t = basic::ram_index<std::array<char, 8>, util::u64_t, util::u32_t, util::u64_t>;
+
 using wide_index_t = basic::ram_index<std::array<char, 8>, util::uuid128_t, util::u64_t, util::u64_t>;
 
 static_assert(basic::a_value<std::array<char, 8>>, "A fixed byte array is a value a header-only index stores");

@@ -180,7 +180,7 @@ pub const GeospatialTerrain = extern struct {
     path: BytesView = .{ .data = null, .length = 0 },
 };
 
-/// The terrain and graph an empty index freezes - what `GeospatialIndex.initRam` and `initVram`
+/// The terrain and graph an empty index freezes - what `GeospatialIndex.initRAM` and `initVRAM`
 /// read beside their placement. Binding-only.
 pub const GeospatialOptions = struct {
     /// The elevation sight lines clear; the default holds none, which refuses `.visible`.
@@ -272,8 +272,8 @@ pub const GeospatialReshardPlan = extern struct {
     }
 };
 
-/// Optional settings of `GeospatialIndex.loadRam`.
-pub const GeospatialLoadRamConfig = struct {
+/// Optional settings of `GeospatialIndex.loadRAM`.
+pub const GeospatialLoadRAMConfig = struct {
     /// The executor the read fans out over; null reads on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
@@ -294,12 +294,10 @@ pub const GeospatialLoadRamConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `GeospatialIndex.loadVram`.
-pub const GeospatialLoadVramConfig = struct {
+/// Optional settings of `GeospatialIndex.loadVRAM`.
+pub const GeospatialLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place the parts on; empty takes device zero.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
@@ -316,8 +314,8 @@ pub const GeospatialLoadVramConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `GeospatialIndex.loadRamBuffer`.
-pub const GeospatialLoadRamBufferConfig = struct {
+/// Optional settings of `GeospatialIndex.loadRAMBuffer`.
+pub const GeospatialLoadRAMBufferConfig = struct {
     /// The executor the copy fans out over; null copies on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
@@ -330,7 +328,7 @@ pub const GeospatialLoadRamBufferConfig = struct {
     connectivity: usize = 0,
     /// The elevation sight lines clear, which no checkpoint holds; the default holds none.
     terrain: GeospatialTerrain = .{},
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -338,12 +336,10 @@ pub const GeospatialLoadRamBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `GeospatialIndex.loadVramBuffer`.
-pub const GeospatialLoadVramBufferConfig = struct {
+/// Optional settings of `GeospatialIndex.loadVRAMBuffer`.
+pub const GeospatialLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place shards on; the monolith lands whole on the first.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
@@ -352,7 +348,7 @@ pub const GeospatialLoadVramBufferConfig = struct {
     connectivity: usize = 0,
     /// The elevation sight lines clear, which no checkpoint holds; the default holds none.
     terrain: GeospatialTerrain = .{},
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -360,8 +356,8 @@ pub const GeospatialLoadVramBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `GeospatialIndex.viewNvme`.
-pub const GeospatialViewNvmeConfig = struct {
+/// Optional settings of `GeospatialIndex.viewNVME`.
+pub const GeospatialViewNVMEConfig = struct {
     /// The NVMe executor whose rings read the checkpoint's headers; null reads synchronously.
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
@@ -723,20 +719,20 @@ const usearch_geospatial_reshard_plan_finish_t = extern struct {
 };
 
 const usearch_geospatial_cursor_init_t = extern struct {
+    cursor: *?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque = null,
-    outcome: *Outcome,
     starts_count: usize,
     starts: ?[*]const Key,
-    cursor: *?*anyopaque,
 };
 
 const usearch_geospatial_cursor_next_t = extern struct {
+    cursor: ?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque,
-    outcome: *Outcome,
     completion: Completion,
-    cursor: ?*anyopaque,
     keys: *usearch_keys_view_t,
     links: ?*usearch_keys_tape_view_t,
     written: *usize,
@@ -852,7 +848,7 @@ extern fn usearch_geospatial_describe(arguments: *usearch_geospatial_describe_t)
 /// ```zig
 /// const usearch = @import("usearch");
 ///
-/// var index = try usearch.GeospatialIndex.initRam(.{}, &.{});
+/// var index = try usearch.GeospatialIndex.initRAM(.{}, &.{});
 /// defer index.deinit();
 ///
 /// const keys = [_]usearch.Key{ .fromInteger(1), .fromInteger(2) };
@@ -901,7 +897,7 @@ pub const GeospatialIndex = extern struct {
 
     /// Creates an empty, mutable index in host memory, one shard per memory domain; empty derives
     /// every node the process may allocate on. Calls `usearch_geospatial_init_ram`.
-    pub fn initRam(options: GeospatialOptions, memory_domains: []const i32) Error!GeospatialIndex {
+    pub fn initRAM(options: GeospatialOptions, memory_domains: []const i32) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_init_ram_t = .{
@@ -917,9 +913,10 @@ pub const GeospatialIndex = extern struct {
         return adopt(handle, outcome, null);
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device and never a replica;
-    /// empty takes device zero. Calls `usearch_geospatial_init_vram`.
-    pub fn initVram(options: GeospatialOptions, devices: []const i32) Error!GeospatialIndex {
+    /// Creates an empty, mutable index in device memory, one shard per device and never a replica,
+    /// on the GPUs at `devices`, their positions in what `gpuDevices` lists; naming none answers
+    /// `Error.InvalidArgument`. Calls `usearch_geospatial_init_vram`.
+    pub fn initVRAM(options: GeospatialOptions, devices: []const i32) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_init_vram_t = .{
@@ -940,7 +937,7 @@ pub const GeospatialIndex = extern struct {
     /// Point `path` at the `.safegraphs.json` manifest, never at one of the parts it enumerates.
     /// The graph comes from the checkpoint's own headers, and the terrain from the config.
     /// Calls `usearch_geospatial_load_ram`.
-    pub fn loadRam(path: []const u8, config: GeospatialLoadRamConfig) Error!GeospatialIndex {
+    pub fn loadRAM(path: []const u8, config: GeospatialLoadRAMConfig) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_load_ram_t = .{
@@ -960,9 +957,10 @@ pub const GeospatialIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-    /// `loadRam`. Calls `usearch_geospatial_load_vram`.
-    pub fn loadVram(path: []const u8, config: GeospatialLoadVramConfig) Error!GeospatialIndex {
+    /// Copies a checkpoint into a new, mutable index in device memory, part `p` loading whole onto
+    /// device `p` modulo the count of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_geospatial_load_vram`.
+    pub fn loadVRAM(path: []const u8, devices: []const i32, config: GeospatialLoadVRAMConfig) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_load_vram_t = .{
@@ -971,7 +969,7 @@ pub const GeospatialIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .path = .of(path),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
@@ -982,9 +980,9 @@ pub const GeospatialIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRam` does a
+    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRAM` does a
     /// path. Calls `usearch_geospatial_load_ram_buffer`.
-    pub fn loadRamBuffer(buffer: []const u8, config: GeospatialLoadRamBufferConfig) Error!GeospatialIndex {
+    pub fn loadRAMBuffer(buffer: []const u8, config: GeospatialLoadRAMBufferConfig) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_load_ram_buffer_t = .{
@@ -1004,9 +1002,10 @@ pub const GeospatialIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a host or device buffer into a new index in device memory.
-    /// Calls `usearch_geospatial_load_vram_buffer`.
-    pub fn loadVramBuffer(buffer: []const u8, config: GeospatialLoadVramBufferConfig) Error!GeospatialIndex {
+    /// Copies a monolith from a host or device buffer into a new index in device memory, whole onto
+    /// the first of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_geospatial_load_vram_buffer`.
+    pub fn loadVRAMBuffer(buffer: []const u8, devices: []const i32, config: GeospatialLoadVRAMBufferConfig) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_load_vram_buffer_t = .{
@@ -1015,7 +1014,7 @@ pub const GeospatialIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .buffer = .of(buffer),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
@@ -1029,7 +1028,7 @@ pub const GeospatialIndex = extern struct {
     /// Serves a checkpoint in place through a memory mapping, as a read-only index whose mutating
     /// verbs report `Error.ReadOnly`; the terrain is named again, as no checkpoint holds it.
     /// Calls `usearch_geospatial_view_ram`.
-    pub fn viewRam(path: []const u8, terrain: GeospatialTerrain) Error!GeospatialIndex {
+    pub fn viewRAM(path: []const u8, terrain: GeospatialTerrain) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_view_ram_t = .{ .index = &handle, .outcome = &outcome, .path = .of(path), .terrain = terrain };
@@ -1039,7 +1038,7 @@ pub const GeospatialIndex = extern struct {
 
     /// Serves a checkpoint in place from NVMe drives, read-only and sized past RAM.
     /// Calls `usearch_geospatial_view_nvme`.
-    pub fn viewNvme(path: []const u8, config: GeospatialViewNvmeConfig) Error!GeospatialIndex {
+    pub fn viewNVME(path: []const u8, config: GeospatialViewNVMEConfig) Error!GeospatialIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_geospatial_view_nvme_t = .{
@@ -1529,7 +1528,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .completion = completion,
                 .shown_count = config.shown.len,
                 .shown = .of(config.shown),
-                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .scalar = .f32 },
+                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .dtype = .f32 },
                 .focus_count = config.focus.len,
                 .focus = .of(config.focus),
                 .keys = &held.result.keys_view,
@@ -1618,8 +1617,8 @@ pub const GeospatialObservations = struct {
 
     /// The observations, within the rounding the index stores them at.
     pub fn observations(self: GeospatialObservations) Error![]const GeospatialObservation {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(GeospatialObservation, self.view, 0, self.written);
     }
 };
@@ -1637,8 +1636,8 @@ pub const GeospatialMatches = struct {
 
     /// The matches of one query in chord metres, in no promised order, `position` below `queries`.
     pub fn query(self: GeospatialMatches, position: usize) Error!QueryMatches {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         const tape = try self.offsets();
         const begin = tape[position];
         const length = tape[position + 1] - begin;
@@ -1647,22 +1646,22 @@ pub const GeospatialMatches = struct {
 
     /// The `queries + 1` offsets.
     pub fn offsets(self: GeospatialMatches) Error![]const usize {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(usize, self.view.offsets, 0, self.queries + 1);
     }
 
     /// Every match's key, end to end.
     pub fn keys(self: GeospatialMatches) Error![]const Key {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(Key, self.view.keys, 0, self.written);
     }
 
     /// Every match's chord metres, positionally paired with `keys`.
     pub fn scores(self: GeospatialMatches) Error![]const Distance {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         return outputSlice(Distance, self.view.scores, 0, self.written);
     }
 };
@@ -1747,11 +1746,11 @@ fn compiled(relation: GeospatialRelation) bool {
 }
 
 test "observations cross as the library's own structs, and a search finds each at zero metres" {
-    if (types.geospatialRelationsCompiled() == 0) return std.testing.expectError(Error.Unsupported, GeospatialIndex.initRam(.{}, &.{}));
+    if (types.geospatialRelationsCompiled() == 0) return std.testing.expectError(Error.Unsupported, GeospatialIndex.initRAM(.{}, &.{}));
     if (!compiled(.near)) return error.SkipZigTest;
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
-    var index = try GeospatialIndex.initRam(.{}, &.{});
+    var index = try GeospatialIndex.initRAM(.{}, &.{});
     defer index.deinit();
     try index.on(executor).reserve(3);
 
@@ -1791,7 +1790,7 @@ test "observations cross as the library's own structs, and a search finds each a
 
     const monolith = try (try index.on(executor).saveBuffer(&arena, .{})).bytes();
     try std.testing.expectEqual(description.metadata, try GeospatialIndex.metadataReadBuffer(monolith, .{ .executor = executor }));
-    var copy = try GeospatialIndex.loadRamBuffer(monolith, .{ .executor = executor });
+    var copy = try GeospatialIndex.loadRAMBuffer(monolith, .{ .executor = executor });
     defer copy.deinit();
     try std.testing.expectEqual(@as(usize, 3), (try copy.describe()).size);
 
@@ -1799,10 +1798,10 @@ test "observations cross as the library's own structs, and a search finds each a
     try index.on(executor).save(checkpoint, .{});
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, checkpoint) catch {};
     try std.testing.expectEqual(description.metadata, try GeospatialIndex.metadataRead(checkpoint, .{}));
-    var loaded = try GeospatialIndex.loadRam(checkpoint, .{ .executor = executor });
+    var loaded = try GeospatialIndex.loadRAM(checkpoint, .{ .executor = executor });
     defer loaded.deinit();
     try std.testing.expectEqual(@as(usize, 1), (try loaded.count(keys[0])).entries);
-    if (GeospatialIndex.viewRam(checkpoint, .{})) |opened| {
+    if (GeospatialIndex.viewRAM(checkpoint, .{})) |opened| {
         var mapped = opened;
         defer mapped.deinit();
         try std.testing.expectError(Error.ReadOnly, mapped.clear());
@@ -1816,7 +1815,7 @@ test "observations cross as the library's own structs, and a search finds each a
 
 test "within reports every entry inside the radius, and refuses a zero one" {
     if (!compiled(.near)) return error.SkipZigTest;
-    var index = try GeospatialIndex.initRam(.{}, &.{});
+    var index = try GeospatialIndex.initRAM(.{}, &.{});
     defer index.deinit();
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2), .fromInteger(3) };
     const places = [_]GeospatialObservation{ .at(48.8566, 2.3522), .at(48.8656, 2.3522), .at(52.52, 13.405) };
@@ -1835,7 +1834,7 @@ test "within reports every entry inside the radius, and refuses a zero one" {
     try std.testing.expectError(Error.InvalidArgument, index.within(places[0..1], 0, &arena, .{}));
 
     // A deferred call is the same verb, final once waited on.
-    var executor = try Executor.forRam(.{});
+    var executor = try Executor.forRAM(.{});
     defer executor.deinit();
     var other: Arena = try .init(executor, .ram);
     defer other.deinit();
@@ -1847,7 +1846,7 @@ test "within reports every entry inside the radius, and refuses a zero one" {
 
 test "a geospatial refine keeps a stopped round in a plan, and a reshard refuses what it cannot move" {
     if (types.geospatialRelationsCompiled() == 0) return error.SkipZigTest;
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
     var places: [6]GeospatialObservation = undefined;
     var keys: [6]Key = undefined;
@@ -1856,7 +1855,7 @@ test "a geospatial refine keeps a stopped round in a plan, and a reshard refuses
         place.* = .at(10 + step * 7, -120 + step * 41);
         key.* = .fromInteger(position);
     }
-    var first = try GeospatialIndex.initRam(.{}, &.{});
+    var first = try GeospatialIndex.initRAM(.{}, &.{});
     defer first.deinit();
     try first.on(executor).insert(&keys, &places, .{});
 
@@ -1879,7 +1878,7 @@ test "a geospatial refine keeps a stopped round in a plan, and a reshard refuses
     try std.testing.expectEqual(@as(usize, 6), (try first.on(executor).refinePlanFinish(plan)).reachability.audited);
     try std.testing.expectError(Error.InvalidArgument, first.on(executor).refinePlanFinish(plan));
 
-    var second = try GeospatialIndex.initRam(.{}, &.{});
+    var second = try GeospatialIndex.initRAM(.{}, &.{});
     defer second.deinit();
     try second.on(executor).insert(keys[0..1], places[0..1], .{});
     try std.testing.expectError(Error.InvalidArgument, first.on(executor).reshard(&.{}, &.{first}, .{}));
@@ -1888,7 +1887,7 @@ test "a geospatial refine keeps a stopped round in a plan, and a reshard refuses
     try std.testing.expectError(Error.Unsupported, first.on(executor).reshard(&.{first}, &.{first}, .{}));
     try std.testing.expectEqual([2]usize{ 6, 1 }, [2]usize{ (try first.describe()).size, (try second.describe()).size });
 
-    var targets = [_]GeospatialIndex{ try GeospatialIndex.initRam(.{}, &.{}), try GeospatialIndex.initRam(.{}, &.{}) };
+    var targets = [_]GeospatialIndex{ try GeospatialIndex.initRAM(.{}, &.{}), try GeospatialIndex.initRAM(.{}, &.{}) };
     defer for (&targets) |*target| target.deinit();
     var cutting: GeospatialReshardPlan = .{};
     defer cutting.deinit();

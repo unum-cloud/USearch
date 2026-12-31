@@ -23,8 +23,9 @@ struct usearch_sequence_index_handle_t {
     usearch_sequence_index_handle_t(basic_variant_tables<traits_t> picked, void* created) noexcept
         : basic(picked, created) {}
 
-    /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
-    void release() noexcept { basic.release(); }
+    /** Destroys the variant, keeping the shell that refuses later calls, and answers whether its
+     *  devices finished; the close does it once. */
+    util::status_t release() noexcept { return basic.release(); }
 };
 
 struct usearch_sequence_cursor_handle_t {

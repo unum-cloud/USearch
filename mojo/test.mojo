@@ -31,7 +31,7 @@ from usearch import (
     SequenceRefinePlan,
     SequenceReshardConfig,
     SequenceReshardPlan,
-    Tape,
+    TapeBuilder,
     sequence_metadata_read_buffer,
     sequence_reshard,
     sequence_reshard_plan_finish_deferred,
@@ -94,6 +94,8 @@ from usearch import (
 from usearch.types import NULL_ADDRESS
 
 
+comptime library_missing_k = "the shared library is not on the loader path"
+
 # region Shared Testing
 def _skipped(reason: String):
     """Announces a skipped test, so a run shows what it left out rather than passing in silence."""
@@ -118,19 +120,61 @@ def _stream_key(seed: UInt64, name: String, index: UInt64 = 0) -> UInt64:
 # endregion Shared Testing
 
 
-comptime library_missing_k = "the shared library is not on the loader path"
+# region Vocabulary
 
 
-def _run_seed() raises -> UInt64:
-    """`USEARCH_SEED`, 42 when unset or empty, so a draw reproduces under the seed every suite reports."""
-    var text = getenv("USEARCH_SEED")
-    return 42 if text == "" else UInt64(atol(text))
+def _library_is_present() raises -> Bool:
+    """Whether the shared library is on the loader path; any other failure to load it raises rather than skips."""
+    try:
+        _ = Library()
+        return True
+    except error:
+        if error.status != Status.LIBRARY_MISSING:
+            raise error
+        return False
 
 
-# region Pure Logic
+def test_names_round_trip_through_the_library_and_refuse_strangers() raises:
+    """Every enum spells and parses through the C name tables, which own the vocabulary."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    assert_equal(library.status_name(Status.READ_ONLY), "read-only", "a status")
+    assert_equal(library.status_name(Status.DEFERRED), "deferred", "the one non-final status")
+    assert_equal(library.status_name(Status(99)), "unrecognized", "a code no status holds")
+    assert_true(library.status_from_name("config-mismatch") == Status.CONFIG_MISMATCH, "and back")
+    var refusal = Status.SUCCESS
+    try:
+        _ = library.status_from_name(StringSpan[ImmUntrackedOrigin]())
+    except error:
+        refusal = error.status
+    assert_true(refusal == Status.INVALID_ARGUMENT, "an empty status name is refused")
+    assert_equal(library.dtype_name(ScalarKind.BF16), "bf16", "a dtype")
+    assert_true(library.dtype_from_name("u1x8") == ScalarKind.U1X8, "and back")
+    assert_true(library.dtype_from_name("i32") == ScalarKind.I32, "the geospatial coordinates")
+    assert_equal(library.mood_name(Mood.SPINNING), "spinning", "a mood")
+    assert_true(library.mood_from_name("parked") == Mood.PARKED, "and back")
+    assert_equal(library.residency_name(Residency.VRAM), "vram", "a residency")
+    assert_equal(library.traversal_name(Traversal.SCAN), "scan", "a traversal")
+    assert_true(library.traversal_from_name("walk") == Traversal.WALK, "and back")
+    assert_equal(library.dense_metric_name(DenseMetric.JACCARD), "jaccard", "a metric")
+    assert_true(library.dense_metric_from_name("euclidean") == DenseMetric.EUCLIDEAN, "and back")
+    assert_equal(library.phase_name(Phase.RESTITCH), "restitch", "a phase")
+    assert_true(library.phase_from_name("gather") == Phase.GATHER, "and back")
+    assert_equal(library.refine_verdict_name(RefineVerdict.STALLED), "stalled", "a verdict")
+    assert_true(library.refine_verdict_from_name("converged") == RefineVerdict.CONVERGED, "and back")
+    assert_equal(library.cpu_class_name(CPUClass.AMD_GENOA), "amd-genoa", "a CPU class")
+    assert_true(library.cpu_class_from_name("aws-g5") == CPUClass.AWS_G5, "and back")
+    assert_equal(library.gpu_class_name(GPUClass.NVIDIA_RUBIN), "nvidia-rubin", "a GPU class")
+    assert_true(library.gpu_class_from_name("amd-cdna4") == GPUClass.AMD_CDNA4, "and back")
+    assert_equal(library.gpu_vendor_name(GPUVendor.APPLE), "apple", "a GPU vendor")
+    assert_equal(library.nvme_class_name(NVMEClass.LINUX_AIO), "linux-aio", "an NVMe I/O engine")
+    assert_true(library.capabilities_compiled().startswith("serial"), "the capabilities of the build")
+    assert_true(library.capabilities_available().startswith("serial"), "the capabilities of the machine")
 
 
-def test_scalar_widths_round_sub_byte_rows_up() raises:
+def test_dtype_widths_round_sub_byte_rows_up() raises:
     """A packed row is measured in whole bytes, however few bits a dimension takes."""
     assert_equal(
         ScalarKind.F32.bytes_for_columns(96),
@@ -152,7 +196,7 @@ def test_scalar_widths_round_sub_byte_rows_up() raises:
     assert_equal(ScalarKind.U4X2.bytes_for_columns(3), 2, "an odd nibble count rounds up")
 
 
-def test_scalar_kinds_follow_their_element_types() raises:
+def test_dtypes_follow_their_element_types() raises:
     """A Mojo element type names the kind it stores one-to-one, and reads only rows it can hold whole."""
     assert_true(ScalarKind.of[DType.float32]() == ScalarKind.F32, "float32 stores f32")
     assert_true(ScalarKind.of[DType.bfloat16]() == ScalarKind.BF16, "bfloat16 stores bf16")
@@ -200,7 +244,7 @@ def test_keys_render_as_dashed_uuids() raises:
 
 def test_text_tape_counts_bytes_across_empty_entries() raises:
     """Empty entries repeat their offset and a null byte belongs to the text."""
-    var tape = Tape[DType.uint8]()
+    var tape = TapeBuilder[DType.uint8]()
     tape.append("café")
     tape.append("")
     tape.append("a\0b")
@@ -225,7 +269,218 @@ def test_rows_derive_contiguous_strides() raises:
     assert_equal(Int(view.rows), 2, "six scalars of width three are two rows")
     assert_equal(Int(view.columns), 3, "the width is held verbatim")
     assert_equal(Int(view.stride), 12, "the stride is the natural row width, since zero repeats a row")
-    assert_true(view.scalar == ScalarKind.F32, "the kind follows the element type")
+    assert_true(view.dtype == ScalarKind.F32, "the kind follows the element type")
+
+
+def _stop_at_first_report(completed: Int, total: Int, reports: Pointer[Int, MutAnyOrigin]) -> Continuation:
+    """Counts its reports and stops the call at the first one."""
+    reports[] += 1
+    return Continuation.CANCEL
+
+
+def _basis(library: Library) raises -> DenseIndex:
+    """Builds the two-entry inner-product index over the identity basis most verbs below score against.
+
+    Args:
+        library: The loaded engine, kept so the shared object stays mapped.
+
+    Returns:
+        An index holding `[1, 0]` under key zero and `[0, 1]` under key one.
+    """
+    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER, values_per_key=2))
+    index.reserve(2)
+    var rows = [Float32(1), 0, Float32(0), 1]
+    var keys = [Key(integer=0), Key(integer=1)]
+    index.insert(keys, RowsView.of(rows, 2))
+    return index^
+
+
+def test_progress_cancels_a_search() raises:
+    """A handler answering `CANCEL` at its first report stops the search, which raises `CANCELLED`."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var index = _basis(library)
+    var queries = List[Float32]()
+    for _ in range(16):
+        queries.append(0)
+        queries.append(1)
+    var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
+    reports[unsafe_offset=0] = 0
+    var arena = Arena(library)
+    var status = Status.SUCCESS
+    try:
+        _ = index.search(
+            RowsView.of(queries, 2),
+            1,
+            arena,
+            DenseSearchConfig(progress=ProgressArguments.of[_stop_at_first_report](reports)),
+        )
+    except error:
+        status = error.status
+    assert_true(status == Status.CANCELLED, "the search stops when its handler cancels")
+    assert_equal(reports[unsafe_offset=0], 1, "and the handler hears no report after cancelling")
+
+
+def _has_parity(key: Key, parity: Pointer[UInt64, ImmAnyOrigin]) -> Bool:
+    """Whether the key's integer identity has the given parity."""
+    return key.as_integer().value() % 2 == parity[]
+
+
+def _admit_parity(
+    keys: Span[Key, ImmUntrackedOrigin],
+    admissions: Span[Admission, MutUntrackedOrigin],
+    parity: Pointer[UInt64, ImmAnyOrigin],
+):
+    """Admits the keys whose integer identity has the given parity."""
+    for position in range(len(keys)):
+        admissions[position] = Admission.ADMIT if _has_parity(keys[position], parity) else Admission.REJECT
+
+
+def test_predicate_filters_keys() raises:
+    """A per-key and a batch Mojo predicate admitting odd keys each leave only those among every query's matches."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var index = DenseIndex.init_ram(library, DenseOptions(2))
+    index.reserve(4)
+    var rows = [Float32(1), 0, Float32(0), 1, Float32(1), 1, Float32(2), 1]
+    var keys = [Key(integer=0), Key(integer=1), Key(integer=2), Key(integer=3)]
+    index.insert(keys, RowsView.of(rows, 2))
+    var parity = stack_allocation[1, UInt64]().unsafe_origin_cast[MutAnyOrigin]()
+    parity[unsafe_offset=0] = 1
+    var arena = Arena(library)
+    var predicates = [PredicateArguments.each[_has_parity](parity), PredicateArguments.batch[_admit_parity](parity)]
+    assert_true(predicates[0].cost == PredicateCost.CHEAP, "a per-key predicate is cheap")
+    assert_true(predicates[1].cost == PredicateCost.EXPENSIVE, "and a batch one expensive unless told otherwise")
+    for predicate in predicates:
+        var matches = index.search(
+            RowsView.of(rows, 2), 4, arena, DenseSearchConfig(traversal=Traversal.SCAN, predicate=predicate)
+        )
+        for query in range(4):
+            var found = matches.query_keys(query)
+            assert_equal(len(found), 2, "both odd keys and neither even one")
+            for position in range(len(found)):
+                assert_equal(found[position].as_integer().value() % 2, UInt64(1), "only odd keys are reported")
+
+
+struct _Watched(Movable):
+    """A handler's state that notes in the caller's slot once Mojo frees it."""
+
+    var key: UInt64
+    var freed: Pointer[Int, MutUntrackedOrigin]
+
+    def __init__(out self, key: UInt64, freed: Pointer[Int, MutUntrackedOrigin]):
+        self.key = key
+        self.freed = freed
+
+    def __deinit__(deinit self):
+        self.freed[] += 1
+
+
+def _differs_while_alive(key: Key, denied: Pointer[_Watched, ImmAnyOrigin]) -> Bool:
+    """Whether the key is not the denied one; a freed state admits nothing."""
+    return denied[].freed[] == 0 and key.as_integer().value() != denied[].key
+
+
+def _cancel_once_freed(completed: Int, total: Int, watched: Pointer[_Watched, MutAnyOrigin]) -> Continuation:
+    """Lets the call run while its state is alive."""
+    return Continuation.CONTINUE if watched[].freed[] == 0 else Continuation.CANCEL
+
+
+def test_handlers_keep_their_state_alive() raises:
+    """A predicate's and a progress handler's local states live until the search that reads them is final."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var index = _basis(library)
+    var queries = [Float32(1), 1]
+    var arena = Arena(executor, Residency.RAM)
+    var freed = stack_allocation[2, Int]()
+    freed[unsafe_offset=0] = 0
+    freed[unsafe_offset=1] = 0
+    var denied = _Watched(1, Pointer(to=freed[unsafe_offset=0]))
+    var predicate = PredicateArguments.each[_differs_while_alive](Pointer(to=denied))
+    var found = index.search(RowsView.of(queries, 2), 2, arena, DenseSearchConfig(predicate=predicate))
+    assert_equal(len(found.query_keys(0)), 1, "a live state leaves out its one key")
+
+    var denied_later = _Watched(0, Pointer(to=freed[unsafe_offset=1]))
+    var watched = _Watched(0, Pointer(to=freed[unsafe_offset=1]))
+    var searched = index.deferred(executor).search(
+        RowsView.of(queries, 2),
+        2,
+        arena,
+        DenseSearchConfig(
+            predicate=PredicateArguments.each[_differs_while_alive](Pointer(to=denied_later)),
+            progress=ProgressArguments.of[_cancel_once_freed](Pointer(to=watched)),
+        ),
+    )
+    assert_equal(len(searched.wait().query_keys(0)), 1, "and so do both states of a deferred search")
+
+
+def test_gpu_devices_answer_to_their_names() raises:
+    """The listing fills no more entries than it is given, and a vendor's name reads as a position in it."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var devices = List[GPUDevice]()
+    for _ in range(4):
+        devices.append(GPUDevice())
+    var count = library.gpu_devices(devices)
+    for position in range(min(count, len(devices))):
+        assert_true(devices[position].memory_bytes > 0 and devices[position].name().byte_length() > 0)
+        if devices[position].vendor == GPUVendor.NVIDIA:
+            var name = String("cuda:", devices[position].vendor_ordinal)
+            assert_equal(Int(library.device_from_name(name)), position)
+    var refusals = List[Status]()
+    for name in ["cuda", "cuda:4096"]:
+        try:
+            _ = library.device_from_name(name)
+        except error:
+            refusals.append(error.status)
+    assert_true(refusals == [Status.INVALID_ARGUMENT, Status.DEVICE])
+
+
+def test_caller_thread_executor_drives_every_verb() raises:
+    """The executor that owns nothing runs a verb inline instead of being refused."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var inline = Executor(library)
+    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.EUCLIDEAN))
+    var on = index.on(inline)
+    on.reserve(2)
+    var rows = [Float32(0), 0, Float32(5), 5]
+    var keys = [Key(integer=1), Key(integer=2)]
+    on.insert(keys, RowsView.of(rows, 2))
+    assert_equal(on.count(Key(integer=2)), 1, "the inline lookup sees the entry")
+
+    var query = [Float32(4), 4]
+    var arena = Arena(inline, Residency.RAM)
+    var matches = on.search(RowsView.of(query, 2), 1, arena)
+    assert_true(matches.key(0, 0) == Key(integer=2), "the inline walk still finds the nearest entry")
+    inline.drain(Mood.SPINNING)
+
+
+def test_nvme_executors_open_the_named_engine() raises:
+    """An NVMe executor opens the engine it names, and carries its ceiling across."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    _ = Executor.for_nvme(library, threads=1, nvme_class=NVMEClass.POSIX)
+    var status = Status.SUCCESS
+    try:
+        _ = Executor.for_nvme(library, cpu_class_ceiling=CPUClass(11))
+    except error:
+        status = error.status
+    assert_true(status == Status.INVALID_ARGUMENT, "a ceiling no class takes is refused")
 
 
 def test_shapes_the_lengths_cannot_support_are_refused() raises:
@@ -262,37 +517,9 @@ def test_telemetry_starts_at_an_untaken_walk() raises:
     assert_equal(Int(stats.computed_distances), 0, "nothing computed")
 
 
-# endregion Pure Logic
+# endregion Vocabulary
 
 # region Engine
-
-
-def _library_is_present() raises -> Bool:
-    """Whether the shared library is on the loader path; any other failure to load it raises rather than skips."""
-    try:
-        _ = Library()
-        return True
-    except error:
-        if error.status != Status.LIBRARY_MISSING:
-            raise error
-        return False
-
-
-def _basis(library: Library) raises -> DenseIndex:
-    """Builds the two-entry inner-product index over the identity basis most verbs below score against.
-
-    Args:
-        library: The loaded engine, kept so the shared object stays mapped.
-
-    Returns:
-        An index holding `[1, 0]` under key zero and `[0, 1]` under key one.
-    """
-    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER, values_per_key=2))
-    index.reserve(2)
-    var rows = [Float32(1), 0, Float32(0), 1]
-    var keys = [Key(integer=0), Key(integer=1)]
-    index.insert(keys, RowsView.of(rows, 2))
-    return index^
 
 
 def test_engine_round_trips_when_present() raises:
@@ -355,36 +582,42 @@ def test_width_mismatch_is_refused_by_the_engine() raises:
     assert_true(status == Status.SHAPE_MISMATCH, "a three-wide query cannot search a two-wide index")
 
 
-def test_names_round_trip_through_the_library_and_refuse_strangers() raises:
-    """Every enum spells and parses through the C name tables, which own the vocabulary."""
+def test_negative_counts_are_refused() raises:
+    """A negative count raises before C can read it as a huge one, whether nested, blocking or deferred."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
     var library = Library()
-    assert_equal(library.status_name(Status.READ_ONLY), "read-only", "a status")
-    assert_equal(library.status_name(Status.DEFERRED), "deferred", "the one non-final status")
-    assert_equal(library.status_name(Status(99)), "unrecognized", "a code no status holds")
-    assert_true(library.status_from_name("config-mismatch") == Status.CONFIG_MISMATCH, "and back")
-    var refusal = Status.SUCCESS
+    var refusals = List[String]()
     try:
-        _ = library.status_from_name(StringSpan[ImmUntrackedOrigin]())
+        _ = Executor.for_ram(library, threads=1, scratch_limit=-1)
     except error:
-        refusal = error.status
-    assert_true(refusal == Status.INVALID_ARGUMENT, "an empty status name is refused")
-    assert_equal(library.scalar_name(ScalarKind.BF16), "bf16", "a scalar")
-    assert_true(library.scalar_from_name("u1x8") == ScalarKind.U1X8, "and back")
-    assert_true(library.scalar_from_name("i32") == ScalarKind.I32, "the geospatial coordinates")
-    assert_equal(library.mood_name(Mood.SPINNING), "spinning", "a mood")
-    assert_true(library.mood_from_name("parked") == Mood.PARKED, "and back")
-    assert_equal(library.residency_name(Residency.VRAM), "vram", "a residency")
-    assert_equal(library.traversal_name(Traversal.SCAN), "scan", "a traversal")
-    assert_true(library.traversal_from_name("walk") == Traversal.WALK, "and back")
-    assert_equal(library.dense_metric_name(DenseMetric.JACCARD), "jaccard", "a metric")
-    assert_true(library.dense_metric_from_name("euclidean") == DenseMetric.EUCLIDEAN, "and back")
-    assert_equal(library.phase_name(Phase.RESTITCH), "restitch", "a phase")
-    assert_true(library.phase_from_name("gather") == Phase.GATHER, "and back")
-    assert_equal(library.refine_verdict_name(RefineVerdict.STALLED), "stalled", "a verdict")
-    assert_true(library.refine_verdict_from_name("converged") == RefineVerdict.CONVERGED, "and back")
+        refusals.append(String(error))
+    var index = _basis(library)
+    try:
+        _ = index.refine(DenseRefineConfig(memory_limit=-1))
+    except error:
+        refusals.append(String(error))
+    var executor = Executor.for_ram(library, threads=1)
+    var reserved = index.deferred(executor).reserve(-1)
+    try:
+        reserved.wait()
+    except error:
+        refusals.append(String(error))
+    var reason = "]: Counts and limits must not be negative"
+    assert_equal(
+        refusals,
+        [
+            "USearch: invalid-argument [usearch_executor_for_ram" + reason,
+            "USearch: invalid-argument [usearch_dense_refine" + reason,
+            "USearch: invalid-argument [usearch_dense_reserve" + reason,
+        ],
+    )
+
+
+def _compiled(mask: UInt64, code: c_int) -> Bool:
+    """Whether a mask of compiled members holds the one of `code`."""
+    return (mask >> UInt64(code)) & 1 != 0
 
 
 def test_get_exports_nvfp4_blocks() raises:
@@ -579,7 +812,7 @@ def test_gpu_arenas_live_where_their_residency_says() raises:
     var devices = List[GPUDevice]()
     devices.append(GPUDevice())
     _ = library.gpu_devices(devices)
-    var empty = DenseIndex.init_vram(library, DenseOptions(2))
+    var empty = DenseIndex.init_vram(library, DenseOptions(2), VRAMOptions.on([Int32(0)]))
     assert_true(gpu.residency() == Residency.VRAM, "a GPU executor computes in VRAM")
     var device = Arena(gpu, Residency.VRAM)
     var query = [Float32(1), 0]
@@ -600,30 +833,6 @@ def test_gpu_arenas_live_where_their_residency_says() raises:
     except error:
         refusal = error.status
     assert_true(refusal == Status.DEVICE, "a GPU executor's arena serves its calls alone")
-
-
-def test_gpu_devices_answer_to_their_names() raises:
-    """The listing fills no more entries than it is given, and a vendor's name reads as a position in it."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var devices = List[GPUDevice]()
-    for _ in range(4):
-        devices.append(GPUDevice())
-    var count = library.gpu_devices(devices)
-    for position in range(min(count, len(devices))):
-        assert_true(devices[position].memory_bytes > 0 and devices[position].name().byte_length() > 0)
-        if devices[position].vendor == GPUVendor.NVIDIA:
-            var name = String("cuda:", devices[position].vendor_ordinal)
-            assert_equal(Int(library.device_from_name(name)), position)
-    var refusals = List[Status]()
-    for name in ["cuda", "cuda:4096"]:
-        try:
-            _ = library.device_from_name(name)
-        except error:
-            refusals.append(error.status)
-    assert_true(refusals == [Status.INVALID_ARGUMENT, Status.DEVICE])
 
 
 def test_arena_survives_a_failed_call() raises:
@@ -648,28 +857,6 @@ def test_arena_survives_a_failed_call() raises:
 
     var reused = index.get[DType.float32](Key(integer=1), arena)
     assert_equal(reused[0][1], Float32(1), "which the next call rewinds and refills")
-
-
-def test_caller_thread_executor_drives_every_verb() raises:
-    """The executor that owns nothing runs a verb inline instead of being refused."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var inline = Executor(library)
-    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.EUCLIDEAN))
-    var on = index.on(inline)
-    on.reserve(2)
-    var rows = [Float32(0), 0, Float32(5), 5]
-    var keys = [Key(integer=1), Key(integer=2)]
-    on.insert(keys, RowsView.of(rows, 2))
-    assert_equal(on.count(Key(integer=2)), 1, "the inline lookup sees the entry")
-
-    var query = [Float32(4), 4]
-    var arena = Arena(inline, Residency.RAM)
-    var matches = on.search(RowsView.of(query, 2), 1, arena)
-    assert_true(matches.key(0, 0) == Key(integer=2), "the inline walk still finds the nearest entry")
-    inline.drain(Mood.SPINNING)
 
 
 def test_buffers_round_trip_through_the_arena() raises:
@@ -835,6 +1022,12 @@ def test_reshard_gathers_its_sources() raises:
     assert_equal(Int(finished.wait().reachability.audited), 3, "the whole plan reports the gathered target")
 
 
+def _run_seed() raises -> UInt64:
+    """`USEARCH_SEED`, 42 when unset or empty, so a draw reproduces under the seed every suite reports."""
+    var text = getenv("USEARCH_SEED")
+    return 42 if text == "" else UInt64(atol(text))
+
+
 def test_reshard_cuts_and_sample_draws() raises:
     """A cut empties the source into its targets, and a sample draws held keys, each placed in 3D."""
     if not _library_is_present():
@@ -928,21 +1121,6 @@ def test_nvme_views_resolve_keys_through_their_key_table() raises:
     rmdir(directory)
 
 
-def test_nvme_executors_open_the_named_engine() raises:
-    """An NVMe executor opens the engine it names, and carries its ceiling across."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    _ = Executor.for_nvme(library, threads=1, nvme_class=NVMEClass.POSIX)
-    var status = Status.SUCCESS
-    try:
-        _ = Executor.for_nvme(library, cpu_class_ceiling=CPUClass(11))
-    except error:
-        status = error.status
-    assert_true(status == Status.INVALID_ARGUMENT, "a ceiling no class takes is refused")
-
-
 def test_reshards_in_place_and_loads_only_manifests() raises:
     """A recut keeps every entry, and a lone monolith has no manifest a loaded handle could replace."""
     if not _library_is_present():
@@ -985,139 +1163,6 @@ def test_scans_find_every_query_itself() raises:
     assert_equal(len(matches), 3, "every row is a query")
     for query in range(3):
         assert_true(matches.key(query, 0) == keys[query], "each query finds itself first")
-
-
-def _stop_at_first_report(completed: Int, total: Int, reports: Pointer[Int, MutAnyOrigin]) -> Continuation:
-    """Counts its reports and stops the call at the first one."""
-    reports[] += 1
-    return Continuation.CANCEL
-
-
-def test_progress_cancels_a_search() raises:
-    """A handler answering `CANCEL` at its first report stops the search, which raises `CANCELLED`."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var index = _basis(library)
-    var queries = List[Float32]()
-    for _ in range(16):
-        queries.append(0)
-        queries.append(1)
-    var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
-    reports[unsafe_offset=0] = 0
-    var arena = Arena(library)
-    var status = Status.SUCCESS
-    try:
-        _ = index.search(
-            RowsView.of(queries, 2),
-            1,
-            arena,
-            DenseSearchConfig(progress=ProgressArguments.of[_stop_at_first_report](reports)),
-        )
-    except error:
-        status = error.status
-    assert_true(status == Status.CANCELLED, "the search stops when its handler cancels")
-    assert_equal(reports[unsafe_offset=0], 1, "and the handler hears no report after cancelling")
-
-
-def _has_parity(key: Key, parity: Pointer[UInt64, ImmAnyOrigin]) -> Bool:
-    """Whether the key's integer identity has the given parity."""
-    return key.as_integer().value() % 2 == parity[]
-
-
-def _admit_parity(
-    keys: Span[Key, ImmUntrackedOrigin],
-    admissions: Span[Admission, MutUntrackedOrigin],
-    parity: Pointer[UInt64, ImmAnyOrigin],
-):
-    """Admits the keys whose integer identity has the given parity."""
-    for position in range(len(keys)):
-        admissions[position] = Admission.ADMIT if _has_parity(keys[position], parity) else Admission.REJECT
-
-
-def test_predicate_filters_keys() raises:
-    """A per-key and a batch Mojo predicate admitting odd keys each leave only those among every query's matches."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var index = DenseIndex.init_ram(library, DenseOptions(2))
-    index.reserve(4)
-    var rows = [Float32(1), 0, Float32(0), 1, Float32(1), 1, Float32(2), 1]
-    var keys = [Key(integer=0), Key(integer=1), Key(integer=2), Key(integer=3)]
-    index.insert(keys, RowsView.of(rows, 2))
-    var parity = stack_allocation[1, UInt64]().unsafe_origin_cast[MutAnyOrigin]()
-    parity[unsafe_offset=0] = 1
-    var arena = Arena(library)
-    var predicates = [PredicateArguments.each[_has_parity](parity), PredicateArguments.batch[_admit_parity](parity)]
-    assert_true(predicates[0].cost == PredicateCost.CHEAP, "a per-key predicate is cheap")
-    assert_true(predicates[1].cost == PredicateCost.EXPENSIVE, "and a batch one expensive unless told otherwise")
-    for predicate in predicates:
-        var matches = index.search(
-            RowsView.of(rows, 2), 4, arena, DenseSearchConfig(traversal=Traversal.SCAN, predicate=predicate)
-        )
-        for query in range(4):
-            var found = matches.query_keys(query)
-            assert_equal(len(found), 2, "both odd keys and neither even one")
-            for position in range(len(found)):
-                assert_equal(found[position].as_integer().value() % 2, UInt64(1), "only odd keys are reported")
-
-
-struct _Watched(Movable):
-    """A handler's state that notes in the caller's slot once Mojo frees it."""
-
-    var key: UInt64
-    var freed: Pointer[Int, MutUntrackedOrigin]
-
-    def __init__(out self, key: UInt64, freed: Pointer[Int, MutUntrackedOrigin]):
-        self.key = key
-        self.freed = freed
-
-    def __deinit__(deinit self):
-        self.freed[] += 1
-
-
-def _differs_while_alive(key: Key, denied: Pointer[_Watched, ImmAnyOrigin]) -> Bool:
-    """Whether the key is not the denied one; a freed state admits nothing."""
-    return denied[].freed[] == 0 and key.as_integer().value() != denied[].key
-
-
-def _cancel_once_freed(completed: Int, total: Int, watched: Pointer[_Watched, MutAnyOrigin]) -> Continuation:
-    """Lets the call run while its state is alive."""
-    return Continuation.CONTINUE if watched[].freed[] == 0 else Continuation.CANCEL
-
-
-def test_handlers_keep_their_state_alive() raises:
-    """A predicate's and a progress handler's local states live until the search that reads them is final."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var executor = Executor.for_ram(library, threads=2)
-    var index = _basis(library)
-    var queries = [Float32(1), 1]
-    var arena = Arena(executor, Residency.RAM)
-    var freed = stack_allocation[2, Int]()
-    freed[unsafe_offset=0] = 0
-    freed[unsafe_offset=1] = 0
-    var denied = _Watched(1, Pointer(to=freed[unsafe_offset=0]))
-    var predicate = PredicateArguments.each[_differs_while_alive](Pointer(to=denied))
-    var found = index.search(RowsView.of(queries, 2), 2, arena, DenseSearchConfig(predicate=predicate))
-    assert_equal(len(found.query_keys(0)), 1, "a live state leaves out its one key")
-
-    var denied_later = _Watched(0, Pointer(to=freed[unsafe_offset=1]))
-    var watched = _Watched(0, Pointer(to=freed[unsafe_offset=1]))
-    var searched = index.deferred(executor).search(
-        RowsView.of(queries, 2),
-        2,
-        arena,
-        DenseSearchConfig(
-            predicate=PredicateArguments.each[_differs_while_alive](Pointer(to=denied_later)),
-            progress=ProgressArguments.of[_cancel_once_freed](Pointer(to=watched)),
-        ),
-    )
-    assert_equal(len(searched.wait().query_keys(0)), 1, "and so do both states of a deferred search")
 
 
 # endregion Engine
@@ -1402,9 +1447,9 @@ def test_late_interaction_scores_over_documents() raises:
 # region Sequences
 
 
-def _words(count: Int, stream: Int) raises -> Tape[DType.uint8]:
+def _words(count: Int, stream: Int) raises -> TapeBuilder[DType.uint8]:
     """`count` lowercase words of 8 to 16 letters, from the linear congruential stream `stream` keys."""
-    var tape = Tape[DType.uint8]()
+    var tape = TapeBuilder[DType.uint8]()
     var state = _stream_key(_run_seed(), "words", UInt64(stream))
     for _ in range(count):
         state = state * 6364136223846793005 + 1442695040888963407
@@ -1414,11 +1459,6 @@ def _words(count: Int, stream: Int) raises -> Tape[DType.uint8]:
             letters.append(UInt8(97 + Int((state >> 33) % 26)))
         tape.append(Span(letters))
     return tape^
-
-
-def _compiled(mask: UInt64, code: c_int) -> Bool:
-    """Whether a mask of compiled members holds the one of `code`."""
-    return (mask >> UInt64(code)) & 1 != 0
 
 
 def _lacks(library: Library, metric: SequenceMetric) -> Bool:
@@ -1434,14 +1474,6 @@ def _lacks(library: Library, metric: ShapesMetric) -> Bool:
     if _compiled(library.shapes_metrics_compiled(), metric.code):
         return False
     _skipped(String("built without ", library.shapes_metric_name(metric), " in USEARCH_SHAPES_METRICS"))
-    return True
-
-
-def _lacks_near(library: Library) -> Bool:
-    """Announces and answers whether the loaded build left the near relation out."""
-    if _compiled(library.geospatial_relations_compiled(), GeospatialRelation.NEAR.code):
-        return False
-    _skipped("built without near in USEARCH_GEOSPATIAL_RELATIONS")
     return True
 
 
@@ -1462,6 +1494,17 @@ def _sequences(
         var tape = _words(count, stream)
         index.on(executor).insert(_keys(first, count), tape.view())
     return index^
+
+
+def _nucleotide_similarities(same: Int8, near: Int8) -> List[Int8]:
+    """Similarities over `ACGT` alone: each base scores `same` against itself, `A` and `G` score `near`
+    against each other, and every other pair scores zero."""
+    var similarities = List[Int8](length=256 * 256, fill=0)
+    for base in [65, 67, 71, 84]:
+        similarities[base * 256 + base] = same
+    similarities[65 * 256 + 71] = near
+    similarities[71 * 256 + 65] = near
+    return similarities^
 
 
 def test_sequence_index_starts_empty_and_keeps_its_metric() raises:
@@ -1503,17 +1546,6 @@ def test_sequence_index_starts_empty_and_keeps_its_metric() raises:
     assert_true(status == Status.SHAPE_MISMATCH, "a short table, which crosses with no count, is the binding's")
 
 
-def _nucleotide_similarities(same: Int8, near: Int8) -> List[Int8]:
-    """Similarities over `ACGT` alone: each base scores `same` against itself, `A` and `G` score `near`
-    against each other, and every other pair scores zero."""
-    var similarities = List[Int8](length=256 * 256, fill=0)
-    for base in [65, 67, 71, 84]:
-        similarities[base * 256 + base] = same
-    similarities[65 * 256 + 71] = near
-    similarities[71 * 256 + 65] = near
-    return similarities^
-
-
 def test_sequence_overlap_finds_a_reverse_complement() raises:
     """A query that is the reverse complement of a read finds that read first, at distance zero."""
     if not _library_is_present():
@@ -1523,12 +1555,12 @@ def test_sequence_overlap_finds_a_reverse_complement() raises:
     if _lacks(library, SequenceMetric.DNA_OVERLAP):
         return
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.DNA_OVERLAP))
-    var reads = Tape[DType.uint8]()
+    var reads = TapeBuilder[DType.uint8]()
     reads.append("ACGTTGCAAGGCTTAACCGGTTACGATCGA")
     reads.append("GGCTTAACCGGTTACGATCGATTTGCAGCA")
     reads.append("TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT")
     index.insert(_keys(1, 3), reads.view())
-    var query = Tape[DType.uint8]()
+    var query = TapeBuilder[DType.uint8]()
     query.append("TGCTGCAAATCGATCGTAACCGGTTAAGCC")
     var arena = Arena(library)
     var matches = index.search(query.view(), 2, arena)
@@ -1547,11 +1579,11 @@ def test_sequence_alignment_weighs_costs() raises:
     var similarities = _nucleotide_similarities(4, 3)
     var costs = SequenceCosts(Span(similarities), 4)
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.PROTEIN_ALIGNMENT, costs))
-    var entries = Tape[DType.uint8]()
+    var entries = TapeBuilder[DType.uint8]()
     entries.append("GCGTTGCAACGT")
     entries.append("CCGTTGCAACGT")
     index.insert(_keys(1, 2), entries.view())
-    var query = Tape[DType.uint8]()
+    var query = TapeBuilder[DType.uint8]()
     query.append("ACGTTGCAACGT")
     var arena = Arena(library)
     var matches = index.search(query.view(), 2, arena)
@@ -1568,11 +1600,11 @@ def test_sequence_containment_finds_the_holding_text() raises:
     if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
         return
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))
-    var texts = Tape[DType.uint8]()
+    var texts = TapeBuilder[DType.uint8]()
     texts.append("the quick brown fox jumps over the lazy dog")
     texts.append("a journey of a thousand miles begins with a single step")
     index.insert(_keys(1, 2), texts.view())
-    var query = Tape[DType.uint8]()
+    var query = TapeBuilder[DType.uint8]()
     query.append("BROWN FOX jumps")
     var arena = Arena(library)
     var matches = index.search(query.view(), 2, arena)
@@ -1588,14 +1620,14 @@ def test_sequence_search_get_and_count() raises:
     if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
         return
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))
-    var words = Tape[DType.uint8]()
+    var words = TapeBuilder[DType.uint8]()
     words.append("kitten")
     words.append("sitting")
     words.append("mitten")
     index.insert(_keys(1, 3), words.view())
     assert_equal(Int(index.describe().size), 3, "three words stored")
 
-    var query = Tape[DType.uint8]()
+    var query = TapeBuilder[DType.uint8]()
     query.append("sitting")
     var arena = Arena(library)
     var matches = index.search(query.view(), 1, arena)
@@ -1768,9 +1800,9 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
 # region Shapes
 
 
-def _clouds(count: Int, stream: Int) raises -> Tape[DType.float32, 3]:
+def _clouds(count: Int, stream: Int) raises -> TapeBuilder[DType.float32, 3]:
     """`count` point clouds of 4 to 12 points in the unit cube, from the linear congruential stream `stream` keys."""
-    var tape = Tape[DType.float32, 3]()
+    var tape = TapeBuilder[DType.float32, 3]()
     var state = _stream_key(_run_seed(), "clouds", UInt64(stream))
     for _ in range(count):
         state = state * 6364136223846793005 + 1442695040888963407
@@ -1830,7 +1862,7 @@ def test_shapes_search_get_and_count() raises:
     if _lacks(library, ShapesMetric.CHAMFER):
         return
     var executor = Executor.for_ram(library, threads=2)
-    var clouds = Tape[DType.float32, 3]()
+    var clouds = TapeBuilder[DType.float32, 3]()
     for points in [5, 9, 13]:
         var scalars = List[Float32]()
         for scalar in range(3 * points):
@@ -1994,12 +2026,26 @@ def test_geospatial_index_starts_empty_and_refuses_what_it_lacks() raises:
     except error:
         status = error.status
     assert_true(status == Status.CONFIG_MISMATCH, "a terrain whose rows step north mismatches")
+    var refusal = String()
+    try:
+        _ = GeospatialTerrain.of(2, 3, 48.86, 2.35, 0.01, 0.01, Span(heights))
+    except error:
+        refusal = String(error)
+    assert_equal(refusal, "USearch: shape-mismatch [GeospatialTerrain.of]", "a terrain missing heights is refused")
     var hilly = GeospatialIndex.init_ram(
         library, GeospatialOptions(GeospatialTerrain.of(2, 2, 48.86, 2.35, 0.01, 0.01, Span(heights)))
     )
     hilly.insert(_keys(1, 1), stops)
     if _compiled(library.geospatial_relations_compiled(), GeospatialRelation.VISIBLE.code):
         _ = hilly.search(stops, 1, arena, GeospatialSearchConfig(relation=GeospatialRelation.VISIBLE))
+
+
+def _lacks_near(library: Library) -> Bool:
+    """Announces and answers whether the loaded build left the near relation out."""
+    if _compiled(library.geospatial_relations_compiled(), GeospatialRelation.NEAR.code):
+        return False
+    _skipped("built without near in USEARCH_GEOSPATIAL_RELATIONS")
+    return True
 
 
 def test_geospatial_search_within_get_and_count() raises:
@@ -2105,6 +2151,11 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
     assert_equal(Int(parts[0].describe().size + parts[1].describe().size), 17, "every refusal moves nothing")
 
 
+# endregion Geospatial
+
+# region Quickstart
+
+
 def test_readme_quickstart() raises:
     """The sequence, shape and geospatial examples of `mojo/README.md` run line for line."""
     if not _library_is_present():
@@ -2118,22 +2169,22 @@ def test_readme_quickstart() raises:
     var arena = Arena(library)
 
     var sequences = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))
-    var words = Tape[DType.uint8]()
+    var words = TapeBuilder[DType.uint8]()
     for word in ["The quick brown fox", "A lazy dog", "Pack my box"]:
         words.append(word)
     sequences.insert([Key(integer=1), Key(integer=2), Key(integer=3)], words.view())
-    var query = Tape[DType.uint8]()
+    var query = TapeBuilder[DType.uint8]()
     query.append("BROWN FOX")
     var matches = sequences.search(query.view(), 1, arena)
     assert_true(matches.key(0, 0) == Key(integer=1), "the holding text")
     assert_true(matches.distance(0, 0) < 1.0 / 32768, "holds every query window, whatever the case")
 
     var shapes = ShapesIndex.init_ram(library)
-    var clouds = Tape[DType.float32, 3]()
+    var clouds = TapeBuilder[DType.float32, 3]()
     clouds.append([Float32(0), 0, 0, 1.1, 0, 0])
     clouds.append([Float32(0), 0, 0, 1.5, 0, 0, 0, 1.5, 0])
     shapes.insert([Key(integer=1), Key(integer=2)], clouds.view())
-    var probe = Tape[DType.float32, 3]()
+    var probe = TapeBuilder[DType.float32, 3]()
     probe.append([Float32(0), 0, 0, 1, 0, 0])
     assert_true(shapes.search(probe.view(), 1, arena).key(0, 0) == Key(integer=1), "the nearer pair")
 
@@ -2149,33 +2200,38 @@ def test_readme_quickstart() raises:
     assert_equal(len(nearby.query_keys(0)), 2, "both Paris stops within two kilometres")
 
 
-# endregion Geospatial
+# endregion Quickstart
 
 
 def main() raises:
     var suite = TestSuite()
-    suite.test[test_scalar_widths_round_sub_byte_rows_up]()
-    suite.test[test_scalar_kinds_follow_their_element_types]()
+    suite.test[test_names_round_trip_through_the_library_and_refuse_strangers]()
+    suite.test[test_dtype_widths_round_sub_byte_rows_up]()
+    suite.test[test_dtypes_follow_their_element_types]()
     suite.test[test_keys_hold_integer_identities]()
     suite.test[test_keys_render_as_dashed_uuids]()
     suite.test[test_text_tape_counts_bytes_across_empty_entries]()
     suite.test[test_empty_placements_derive_defaults]()
     suite.test[test_rows_derive_contiguous_strides]()
+    suite.test[test_progress_cancels_a_search]()
+    suite.test[test_predicate_filters_keys]()
+    suite.test[test_handlers_keep_their_state_alive]()
+    suite.test[test_gpu_devices_answer_to_their_names]()
+    suite.test[test_caller_thread_executor_drives_every_verb]()
+    suite.test[test_nvme_executors_open_the_named_engine]()
     suite.test[test_shapes_the_lengths_cannot_support_are_refused]()
     suite.test[test_telemetry_starts_at_an_untaken_walk]()
     suite.test[test_engine_round_trips_when_present]()
     suite.test[test_width_mismatch_is_refused_by_the_engine]()
-    suite.test[test_names_round_trip_through_the_library_and_refuse_strangers]()
-    suite.test[test_get_exports_every_entry_under_a_key]()
+    suite.test[test_negative_counts_are_refused]()
     suite.test[test_get_exports_nvfp4_blocks]()
+    suite.test[test_get_exports_every_entry_under_a_key]()
     suite.test[test_arena_is_reused_and_results_outlive_the_call]()
     suite.test[test_results_read_in_loops_keep_their_memory]()
-    suite.test[test_gpu_devices_answer_to_their_names]()
     suite.test[test_a_receiver_keeps_a_replaced_executor]()
     suite.test[test_a_replaced_index_outlives_what_was_made_from_it]()
     suite.test[test_gpu_arenas_live_where_their_residency_says]()
     suite.test[test_arena_survives_a_failed_call]()
-    suite.test[test_caller_thread_executor_drives_every_verb]()
     suite.test[test_buffers_round_trip_through_the_arena]()
     suite.test[test_search_stream_pulls_in_distance_order]()
     suite.test[test_cursor_walks_every_row_once]()
@@ -2185,13 +2241,10 @@ def main() raises:
     suite.test[test_reshard_cuts_and_sample_draws]()
     suite.test[test_mutating_a_view_is_refused_as_read_only]()
     suite.test[test_nvme_views_resolve_keys_through_their_key_table]()
-    suite.test[test_nvme_executors_open_the_named_engine]()
     suite.test[test_reshards_in_place_and_loads_only_manifests]()
     suite.test[test_scans_find_every_query_itself]()
-    suite.test[test_progress_cancels_a_search]()
-    suite.test[test_predicate_filters_keys]()
-    suite.test[test_handlers_keep_their_state_alive]()
     suite.test[test_deferred_calls_wait_until_final]()
+    suite.test[test_a_later_call_ends_earlier_results]()
     suite.test[test_deferred_failures_repeat]()
     suite.test[test_deferred_refusals_finish_at_submission]()
     suite.test[test_deferred_results_view_the_callers_arena]()
@@ -2201,10 +2254,10 @@ def main() raises:
     suite.test[test_multiplication_reports_every_scored_pair]()
     suite.test[test_late_interaction_scores_over_documents]()
     suite.test[test_sequence_index_starts_empty_and_keeps_its_metric]()
-    suite.test[test_sequence_search_get_and_count]()
     suite.test[test_sequence_overlap_finds_a_reverse_complement]()
     suite.test[test_sequence_alignment_weighs_costs]()
     suite.test[test_sequence_containment_finds_the_holding_text]()
+    suite.test[test_sequence_search_get_and_count]()
     suite.test[test_sequence_saves_and_loads_a_buffer]()
     suite.test[test_sequence_refine_plan_resumes_and_finishes]()
     suite.test[test_sequence_reshard_gathers_cuts_and_refuses]()
@@ -2212,7 +2265,6 @@ def main() raises:
     suite.test[test_shapes_search_get_and_count]()
     suite.test[test_shapes_checkpoints_refine_and_reshard]()
     suite.test[test_geospatial_index_starts_empty_and_refuses_what_it_lacks]()
-    suite.test[test_a_later_call_ends_earlier_results]()
     suite.test[test_geospatial_search_within_get_and_count]()
     suite.test[test_geospatial_checkpoints_refine_and_reshard]()
     suite.test[test_readme_quickstart]()

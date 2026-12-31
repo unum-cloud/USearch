@@ -188,6 +188,29 @@ struct shard_columns {
     }
 };
 
+/** Counts the shards of one checkpoint for its caller: hears every region of shard @c shard , one
+ *  per thread, and reports the shard with the last of them, before a save writes its header, so a
+ *  cancelled one never reads as complete. */
+template <typename progress_type_>
+class shard_progress {
+  public:
+    template <typename executor_type_>
+    shard_progress(progress_type_& progress, executor_type_ const& executor, std::size_t shard,
+                   std::size_t shards) noexcept
+        : progress_(progress), regions_left_(max_of<std::size_t>(executor.size(), 1)), shard_(shard), shards_(shards) {}
+
+    continuation_t operator()(std::size_t) noexcept {
+        if (fu::standard_atomic_ref<std::size_t>(regions_left_).fetch_sub(1, std::memory_order_relaxed) != 1)
+            return continuation_t::continue_k;
+        return progress_(shard_ + 1, shards_);
+    }
+
+  private:
+    progress_type_& progress_;
+    std::size_t regions_left_;
+    std::size_t shard_, shards_;
+};
+
 /**
  *  @brief Writes the live shards of @p shards under @p path: a lone live shard's monolith at the
  *      path itself, or one monolith per live shard beside the manifest @p path names, the manifest
@@ -221,7 +244,8 @@ status_t save_shards(shards_type_& shards, residency_type_ residency, std::strin
     if (shards.sealed()) return status_code_t::contended_k;
     if (count == 1) {
         view_t view {shards, residency, retired};
-        return safegraphs_write_index(path, view, codec, executor, config, metric, progress);
+        return safegraphs_write_index(path, view, codec, executor, config, metric,
+                                      shard_progress {progress, executor, 0, count});
     }
     if (USEARCH_OS_WASI_) return status_code_t::unsupported_k;
 
@@ -240,7 +264,7 @@ status_t save_shards(shards_type_& shards, residency_type_ residency, std::strin
         auto [mapping, map_status] = mapped_file_t::write(file_path, bytes);
         if (failed(map_status)) return map_status;
         if (status_t const saved = safegraphs_write_index(mapping.span(), view, codec, executor, config, metric,
-                                                          progress);
+                                                          shard_progress {progress, executor, part, count});
             failed(saved))
             return saved;
         // The header is read before the flush, which releases the mapping.
@@ -345,7 +369,8 @@ status_t save_shards(shards_type_& shards, residency_type_ residency, bytes_span
     for (std::size_t part = 0; part != count; ++part) {
         view_t view {shards, residency, retired + part};
         if (status_t const saved = safegraphs_write_index(buffer.subspan(offsets[part], parts[part].bytes), view, codec,
-                                                          executor, config, metric, progress);
+                                                          executor, config, metric,
+                                                          shard_progress {progress, executor, part, count});
             failed(saved))
             return saved;
     }
@@ -366,7 +391,7 @@ status_t load_parts_(shards_type_& shards, residency_type_& residency, std::span
         if (status_t const opened = residency.open_shard_for_part(shards, part); failed(opened)) return opened;
         view_t view {shards, residency, retired + part};
         if (status_t const loaded = safegraphs_read_index(parts[part].monolith, view, codec, executor, config,
-                                                          progress);
+                                                          shard_progress {progress, executor, part, parts.size()});
             failed(loaded))
             return loaded;
     }

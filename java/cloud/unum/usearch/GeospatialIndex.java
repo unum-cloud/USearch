@@ -10,7 +10,6 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
-import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
 import java.lang.ref.Reference;
 import java.util.function.Consumer;
@@ -41,14 +40,15 @@ import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.GPUClass;
 import cloud.unum.usearch.Types.Handle;
 import cloud.unum.usearch.Types.Key;
+import cloud.unum.usearch.Types.LoadPath;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.PhaseProgress;
 import cloud.unum.usearch.Types.PredicateCost;
 import cloud.unum.usearch.Types.Progress;
 import cloud.unum.usearch.Types.Status;
+import cloud.unum.usearch.Types.StatusException;
 import cloud.unum.usearch.Types.Traversal;
-import cloud.unum.usearch.Types.USearchException;
 import cloud.unum.usearch.Types.Verb;
 
 /**
@@ -64,9 +64,9 @@ import cloud.unum.usearch.Types.Verb;
  * must not throw; an exception escaping one terminates the process.
  *
  * <pre>{@code
- * try (Executor pool = Executor.forRam(new int[0], null, 0);
+ * try (Executor pool = Executor.forRAM(new int[0], null, 0);
  *         Arena arena = new Arena(pool, Residency.RAM);
- *         GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0])) {
+ *         GeospatialIndex index = GeospatialIndex.initRAM(new GeospatialOptions(), new int[0])) {
  *     Observation[] stops = {Observation.at(51.5308, -0.1238), Observation.at(51.5033, -0.1196)};
  *     index.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, stops);
  *     DenseProducts nearby = index.on(pool).within(stops, GeospatialRelation.NEAR, new Tolerance(500, 0), arena);
@@ -216,7 +216,7 @@ public final class GeospatialIndex implements AutoCloseable {
          * A packed row-major grid of heights in metres, copied once into native memory the terrain
          * keeps; cell {@code [0,0]} is centred at the north-west corner given.
          *
-         * @throws USearchException SHAPE_MISMATCH unless the heights hold {@code rows * columns} cells.
+         * @throws StatusException SHAPE_MISMATCH unless the heights hold {@code rows * columns} cells.
          */
         public static GeospatialTerrain ofHeights(
                 long rows,
@@ -227,7 +227,7 @@ public final class GeospatialIndex implements AutoCloseable {
                 double columnStepDegrees,
                 float[] heights) {
             if (Types.Extents.product(rows, columns, "the grid") != heights.length) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the grid holds rows times columns heights");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the grid holds rows times columns heights");
             }
             MemorySegment copy = java.lang.foreign.Arena.ofAuto()
                     .allocate((long) heights.length * Float.BYTES, Float.BYTES)
@@ -248,7 +248,7 @@ public final class GeospatialIndex implements AutoCloseable {
          * A grid of heights read in place from native memory, {@code heightsStrideBytes} apart, zero
          * meaning packed; the segment must stay open while any index given the terrain lives.
          *
-         * @throws USearchException SHAPE_MISMATCH when the grid overruns the segment.
+         * @throws StatusException SHAPE_MISMATCH when the grid overruns the segment.
          */
         public static GeospatialTerrain ofHeights(
                 long rows,
@@ -265,10 +265,10 @@ public final class GeospatialIndex implements AutoCloseable {
             if (rows != 0
                     && Types.Extents.product(rows - 1, pitch, "the grid") + columns * Float.BYTES
                             > heights.byteSize()) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the grid overruns the heights");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the grid overruns the heights");
             }
             if (!heights.isNative()) {
-                throw new USearchException(Status.INVALID_ARGUMENT, "viewed heights live in native memory");
+                throw new StatusException(Status.INVALID_ARGUMENT, "viewed heights live in native memory");
             }
             return new GeospatialTerrain(
                     rows,
@@ -388,18 +388,20 @@ public final class GeospatialIndex implements AutoCloseable {
      * @param size the stored entries.
      * @param capacity the entries hosted without growing again.
      * @param memoryUsage the bytes the handle holds, payload storage included.
-     * @param cpuClass the CPU class dispatch picked, as {@code usearch_cpu_class_name} spells it.
-     * @param gpuClass the GPU class dispatch picked; "unknown" for a host index.
+     * @param cpuClass the CPU class dispatch picked on this machine; null on VRAM.
+     * @param gpuClass the GPU class dispatch picked on the index's devices; null for a host index.
      * @param shardsCount the live shards.
+     * @param loadPath how the last load from a path read the parts onto the devices.
      */
     public record GeospatialIndexDescription(
             GeospatialMetadata metadata,
             long size,
             long capacity,
             long memoryUsage,
-            String cpuClass,
-            String gpuClass,
-            long shardsCount) {
+            @Nullable CPUClass cpuClass,
+            @Nullable GPUClass gpuClass,
+            long shardsCount,
+            LoadPath loadPath) {
 
         static GeospatialIndexDescription lift(MemorySegment description) {
             return new GeospatialIndexDescription(
@@ -407,9 +409,10 @@ public final class GeospatialIndex implements AutoCloseable {
                     (long) DESCRIPTION_SIZE.get(description, 0L),
                     (long) DESCRIPTION_CAPACITY.get(description, 0L),
                     (long) DESCRIPTION_MEMORY_USAGE.get(description, 0L),
-                    Library.text(CPU_CLASS_NAME, (int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
-                    Library.text(GPU_CLASS_NAME, (int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
-                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L));
+                    CPUClass.of((int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
+                    GPUClass.of((int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
+                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L),
+                    LoadPath.of((int) DESCRIPTION_LOAD_PATH.get(description, 0L)));
         }
     }
 
@@ -949,7 +952,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * index on demand. Calls {@code usearch_geospatial_reserve}.
      *
      * @param entries the desired total number of entries, including the current size.
-     * @throws USearchException READ_ONLY on a view.
+     * @throws StatusException READ_ONLY on a view.
      */
     public void reserve(long entries) {
         block(reserving(entries));
@@ -983,7 +986,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * rounding, through {@code arena}. Calls {@code usearch_geospatial_get}.
      *
      * @return the observations copied out, none when the key holds nothing.
-     * @throws USearchException CONTENDED when the arena serves another call, or a later one took it
+     * @throws StatusException CONTENDED when the arena serves another call, or a later one took it
      *     before a deferred get was joined.
      */
     public Observation[] get(Key key, Arena arena) {
@@ -993,7 +996,7 @@ public final class GeospatialIndex implements AutoCloseable {
     /**
      * Inserts observations under their keys, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #insert(Key[], Observation[], DenseInsertConfig)} names.
+     * @throws StatusException the statuses {@link #insert(Key[], Observation[], DenseInsertConfig)} names.
      */
     public void insert(Key[] keys, Observation[] observations) {
         block(inserting(keys, observations, new DenseInsertConfig()));
@@ -1003,7 +1006,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Inserts observations under their keys - all-or-nothing per call. Calls
      * {@code usearch_geospatial_insert}.
      *
-     * @throws USearchException SHAPE_MISMATCH when the key count and the observations disagree,
+     * @throws StatusException SHAPE_MISMATCH when the key count and the observations disagree,
      *     READ_ONLY on a view, and OVERFLOW when a key already holds {@code valuesPerKey} entries.
      */
     public void insert(Key[] keys, Observation[] observations, DenseInsertConfig config) {
@@ -1013,7 +1016,7 @@ public final class GeospatialIndex implements AutoCloseable {
     /**
      * Runs one round over every stored entry, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #refine(GeospatialRefineConfig)} names.
+     * @throws StatusException the statuses {@link #refine(GeospatialRefineConfig)} names.
      */
     public RefineReport refine() {
         return block(BasicCalls.refining(FAMILY, new GeospatialRefineConfig().rounds(), this));
@@ -1023,7 +1026,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Re-selects the neighbors of every stored entry against the finished graph, as
      * {@link DenseIndex#refine(DenseIndex.DenseRefineConfig)} does. Calls {@code usearch_geospatial_refine}.
      *
-     * @throws USearchException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
+     * @throws StatusException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
      */
     public RefineReport refine(GeospatialRefineConfig config) {
         return block(BasicCalls.refining(FAMILY, config.rounds(), this));
@@ -1033,7 +1036,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Closes the round a cancel left in hand and reopens the index; a refused call leaves the plan
      * live for another try. Calls {@code usearch_geospatial_refine_plan_finish}.
      *
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one.
      */
     public RefineReport refinePlanFinish(GeospatialRefinePlan plan) {
@@ -1049,7 +1052,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Ranks up to {@code wanted} nearest entries per query that {@code relation} admits, with every
      * other knob derived.
      *
-     * @throws USearchException the statuses
+     * @throws StatusException the statuses
      *     {@link #search(Observation[], GeospatialRelation, Tolerance, DenseSearchConfig, Arena)} names.
      */
     public Matches search(
@@ -1062,7 +1065,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * a zero radius ranking by distance alone; every score is the chord between the two positions in
      * metres. Calls {@code usearch_geospatial_search}.
      *
-     * @throws USearchException UNSUPPORTED on {@link GeospatialRelation#VISIBLE} over a handle without
+     * @throws StatusException UNSUPPORTED on {@link GeospatialRelation#VISIBLE} over a handle without
      *     terrain, and CONTENDED when the arena serves another call.
      */
     public Matches search(
@@ -1077,7 +1080,7 @@ public final class GeospatialIndex implements AutoCloseable {
     /**
      * Reports every entry {@code relation} admits inside {@code tolerance}, with every knob derived.
      *
-     * @throws USearchException the statuses
+     * @throws StatusException the statuses
      *     {@link #within(Observation[], GeospatialRelation, Tolerance, GeospatialWithinConfig, Arena)} names.
      */
     public DenseProducts within(Observation[] queries, GeospatialRelation relation, Tolerance tolerance, Arena arena) {
@@ -1089,7 +1092,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * out to be, as one run per query in {@code arena}, scored by the chord in metres. Calls
      * {@code usearch_geospatial_within}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a radius that is not positive, and CONTENDED when
+     * @throws StatusException INVALID_ARGUMENT on a radius that is not positive, and CONTENDED when
      *     the arena serves another call.
      */
     public DenseProducts within(
@@ -1105,7 +1108,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Moves the entries of {@code sources} into {@code targets}, then runs a round on every target that
      * took entries, as {@link DenseIndex#reshard} does. Calls {@code usearch_geospatial_reshard}.
      *
-     * @throws USearchException INVALID_ARGUMENT on no sources or targets or an index named twice,
+     * @throws StatusException INVALID_ARGUMENT on no sources or targets or an index named twice,
      *     CONFIG_MISMATCH on another kind or a target neither a source nor empty, and UNSUPPORTED on
      *     one index as its own only source and target.
      */
@@ -1117,7 +1120,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Closes the rounds a cancel stopped and reopens every index the plan names; a refused call leaves
      * the plan live for another try. Calls {@code usearch_geospatial_reshard_plan_finish}.
      *
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one.
      */
     public RefineReport reshardPlanFinish(GeospatialReshardPlan plan) {
@@ -1136,7 +1139,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * Writes the index under a path: one monolith for a lone shard, or a manifest beside one part per
      * shard. Calls {@code usearch_geospatial_save}.
      *
-     * @throws USearchException IO when the destination cannot be written.
+     * @throws StatusException IO when the destination cannot be written.
      */
     public void save(String path) {
         block(DenseCalls.saving(FAMILY.save(), path, null));
@@ -1159,9 +1162,9 @@ public final class GeospatialIndex implements AutoCloseable {
      * Creates an empty, mutable index in host memory. Calls {@code usearch_geospatial_init_ram}.
      *
      * @param memoryDomains NUMA node ids to place shards on; an empty list derives every node.
-     * @throws USearchException UNSUPPORTED on a terrain path, which no residency reads yet.
+     * @throws StatusException UNSUPPORTED on a terrain path, which no residency reads yet.
      */
-    public static GeospatialIndex initRam(GeospatialOptions options, int[] memoryDomains) {
+    public static GeospatialIndex initRAM(GeospatialOptions options, int[] memoryDomains) {
         return create(INIT_RAM, null, options.terrain, call -> {
             options.fill(call);
             call.ram(call.arguments, INIT_RAM.at("ram"), memoryDomains);
@@ -1175,9 +1178,10 @@ public final class GeospatialIndex implements AutoCloseable {
     /**
      * Creates an empty, mutable index in device memory. Calls {@code usearch_geospatial_init_vram}.
      *
-     * @throws USearchException DEVICE when no device answers or the build has no GPU kernels.
+     * @throws StatusException INVALID_ARGUMENT for an empty list of devices, and DEVICE when no device
+     *     answers or the build has no GPU kernels.
      */
-    public static GeospatialIndex initVram(GeospatialOptions options, int[] devices) {
+    public static GeospatialIndex initVRAM(GeospatialOptions options, int[] devices) {
         return create(INIT_VRAM, null, options.terrain, call -> {
             options.fill(call);
             call.vram(call.arguments, INIT_VRAM.at("vram"), devices);
@@ -1193,9 +1197,9 @@ public final class GeospatialIndex implements AutoCloseable {
      *
      * @param shardCapacity the entries one shard may hold before another opens; zero holds 2^32 - 2.
      * @param connectivity the neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
-     * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
+     * @throws StatusException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
      */
-    public static GeospatialIndex loadRam(
+    public static GeospatialIndex loadRAM(
             String path,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -1213,7 +1217,7 @@ public final class GeospatialIndex implements AutoCloseable {
     }
 
     /** Copies a monolith from a buffer into a new index in host memory. Calls {@code usearch_geospatial_load_ram_buffer}. */
-    public static GeospatialIndex loadRamBuffer(
+    public static GeospatialIndex loadRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -1231,7 +1235,7 @@ public final class GeospatialIndex implements AutoCloseable {
     }
 
     /** Copies a checkpoint into a new index in device memory. Calls {@code usearch_geospatial_load_vram}. */
-    public static GeospatialIndex loadVram(
+    public static GeospatialIndex loadVRAM(
             String path,
             @Nullable Executor executor,
             int[] devices,
@@ -1249,7 +1253,7 @@ public final class GeospatialIndex implements AutoCloseable {
     }
 
     /** Copies a monolith from a buffer into a new index in device memory. Calls {@code usearch_geospatial_load_vram_buffer}. */
-    public static GeospatialIndex loadVramBuffer(
+    public static GeospatialIndex loadVRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] devices,
@@ -1270,9 +1274,9 @@ public final class GeospatialIndex implements AutoCloseable {
      * Serves a checkpoint in place through a memory mapping, as a read-only index. Calls
      * {@code usearch_geospatial_view_ram}.
      *
-     * @throws USearchException UNSUPPORTED where the engine maps no geospatial checkpoint.
+     * @throws StatusException UNSUPPORTED where the engine maps no geospatial checkpoint.
      */
-    public static GeospatialIndex viewRam(String path, @Nullable GeospatialTerrain terrain) {
+    public static GeospatialIndex viewRAM(String path, @Nullable GeospatialTerrain terrain) {
         return create(VIEW_RAM, null, terrain, call -> {
             call.path(VIEW_RAM.at("path"), path);
             GeospatialTerrain.fill(call, VIEW_RAM.at("terrain"), terrain);
@@ -1288,7 +1292,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * @param keyTableLimit bytes of a key table held on the executor's memory domain, which counts,
      *     reads, samples and a cursor's start keys need; zero holds none.
      */
-    public static GeospatialIndex viewNvme(
+    public static GeospatialIndex viewNVME(
             String path,
             @Nullable Executor executor,
             String[] paths,
@@ -1329,13 +1333,15 @@ public final class GeospatialIndex implements AutoCloseable {
     /**
      * Waits out the calls running on the index, then releases its memory and files at once, so
      * every later call on it and on its cursors, plans and streams fails with
-     * {@code UNINITIALIZED}. It never throws and closing again does nothing; the cleaner frees the
-     * small handle left once the index and every cursor made from it are unreachable. Calls
-     * {@code usearch_geospatial_close}.
+     * {@code UNINITIALIZED}. Closing again does nothing; the cleaner frees the small handle left once
+     * the index and every cursor made from it are unreachable. Calls {@code usearch_geospatial_close}.
+     *
+     * @throws StatusException DEVICE, the index closed all the same, when a GPU did not finish an
+     *     earlier change, health check or save of it.
      */
     @Override
     public void close() {
-        Library.release(FAMILY.close(), handle.address());
+        Library.settle(FAMILY.close(), handle.address());
         Reference.reachabilityFence(this);
     }
 
@@ -1385,7 +1391,7 @@ public final class GeospatialIndex implements AutoCloseable {
     private static Request<Void> inserting(Key[] keys, Observation[] observations, DenseInsertConfig config) {
         // The call has one count, so only this side sees the keys and the tape disagree.
         if (keys.length != observations.length) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the key count does not match the observations");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the key count does not match the observations");
         }
         return new Request<>(INSERT, call -> {
             call.size(INSERT_COUNT, keys.length);
@@ -1551,6 +1557,7 @@ public final class GeospatialIndex implements AutoCloseable {
     private static final VarHandle DESCRIPTION_CPU_CLASS = Library.field(DESCRIPTION, "cpu_class");
     private static final VarHandle DESCRIPTION_GPU_CLASS = Library.field(DESCRIPTION, "gpu_class");
     private static final VarHandle DESCRIPTION_SHARDS_COUNT = Library.field(DESCRIPTION, "shards_count");
+    private static final VarHandle DESCRIPTION_LOAD_PATH = Library.field(DESCRIPTION, "load_path");
 
     /**
      * The fields {@code usearch_geospatial_init_ram_t} and its VRAM twin share, at equal offsets.
@@ -1732,7 +1739,4 @@ public final class GeospatialIndex implements AutoCloseable {
     private static final VarHandle GET_OBSERVATIONS = GET.field("observations");
     private static final VarHandle GET_WRITTEN = GET.field("written");
     private static final VarHandle GET_ARENA = GET.field("arena");
-
-    private static final MethodHandle CPU_CLASS_NAME = Library.namer("usearch_cpu_class_name");
-    private static final MethodHandle GPU_CLASS_NAME = Library.namer("usearch_gpu_class_name");
 }

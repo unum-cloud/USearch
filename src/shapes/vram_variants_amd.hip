@@ -36,7 +36,7 @@ util::bytes_view_t shapes_amd_code_object<gpu_class_, dtype_, family_>::bytes() 
     util::byte_t const* const* const bounds = shapes_bundles<gpu_class_>();
     std::size_t const widths = std::popcount(shapes_dtypes_compiled_k);
     std::size_t const bundle = widths * shapes_family_rank(family_) +
-                               (dtype_ == nk_f32_k && shapes_dtype_compiled(usearch_scalar_f16_k));
+                               (dtype_ == nk_f32_k && shapes_dtype_compiled(usearch_dtype_f16_k));
     return {bounds[2 * bundle], bounds[2 * bundle + 1]};
 }
 

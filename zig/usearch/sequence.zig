@@ -31,7 +31,7 @@ const Predicate = types.Predicate;
 const PhaseProgress = types.PhaseProgress;
 const ProgressCallback = types.ProgressCallback;
 const Status = types.Status;
-const TapeEntries = basic.TapeEntries;
+const Tape = basic.Tape;
 const TapeView = basic.TapeView;
 const Traversal = types.Traversal;
 const refuseInto = types.refuseInto;
@@ -111,7 +111,7 @@ pub const SequenceCosts = extern struct {
     gap: i8,
 };
 
-/// The kind and graph an empty index freezes - what `SequenceIndex.initRam` and `initVram` read
+/// The kind and graph an empty index freezes - what `SequenceIndex.initRAM` and `initVRAM` read
 /// beside their placement. Binding-only.
 pub const SequenceOptions = struct {
     /// What the sequences are and the score ranking them.
@@ -217,8 +217,8 @@ pub const SequenceReshardPlan = extern struct {
     }
 };
 
-/// Optional settings of `SequenceIndex.loadRam`.
-pub const SequenceLoadRamConfig = struct {
+/// Optional settings of `SequenceIndex.loadRAM`.
+pub const SequenceLoadRAMConfig = struct {
     /// The executor the read fans out over; null reads on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
@@ -240,12 +240,10 @@ pub const SequenceLoadRamConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `SequenceIndex.loadVram`.
-pub const SequenceLoadVramConfig = struct {
+/// Optional settings of `SequenceIndex.loadVRAM`.
+pub const SequenceLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place the parts on; empty takes device zero.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
@@ -263,8 +261,8 @@ pub const SequenceLoadVramConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `SequenceIndex.loadRamBuffer`.
-pub const SequenceLoadRamBufferConfig = struct {
+/// Optional settings of `SequenceIndex.loadRAMBuffer`.
+pub const SequenceLoadRAMBufferConfig = struct {
     /// The executor the copy fans out over; null copies on the calling thread.
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
@@ -278,7 +276,7 @@ pub const SequenceLoadRamBufferConfig = struct {
     /// Bytes of the sketch written afresh in front of each sequence, a multiple of four; zero keeps
     /// the checkpoint's.
     sketch_bytes: usize = 0,
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -286,12 +284,10 @@ pub const SequenceLoadRamBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `SequenceIndex.loadVramBuffer`.
-pub const SequenceLoadVramBufferConfig = struct {
+/// Optional settings of `SequenceIndex.loadVRAMBuffer`.
+pub const SequenceLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place shards on; the monolith lands whole on the first.
-    devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
@@ -301,7 +297,7 @@ pub const SequenceLoadVramBufferConfig = struct {
     /// Bytes of the sketch written afresh in front of each sequence, a multiple of four; zero keeps
     /// the checkpoint's.
     sketch_bytes: usize = 0,
-    /// Called with bytes placed; a stopped load creates no index.
+    /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -309,8 +305,8 @@ pub const SequenceLoadVramBufferConfig = struct {
     diagnostics: ?*Outcome = null,
 };
 
-/// Optional settings of `SequenceIndex.viewNvme`.
-pub const SequenceViewNvmeConfig = struct {
+/// Optional settings of `SequenceIndex.viewNVME`.
+pub const SequenceViewNVMEConfig = struct {
     /// The NVMe executor whose rings read the checkpoint's headers; null reads synchronously.
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
@@ -628,20 +624,20 @@ const usearch_sequence_reshard_plan_finish_t = extern struct {
 };
 
 const usearch_sequence_cursor_init_t = extern struct {
+    cursor: *?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque = null,
-    outcome: *Outcome,
     starts_count: usize,
     starts: ?[*]const Key,
-    cursor: *?*anyopaque,
 };
 
 const usearch_sequence_cursor_next_t = extern struct {
+    cursor: ?*anyopaque,
+    outcome: *Outcome,
     index: ?*anyopaque,
     executor: ?*anyopaque,
-    outcome: *Outcome,
     completion: Completion,
-    cursor: ?*anyopaque,
     keys: *usearch_keys_view_t,
     links: ?*usearch_keys_tape_view_t,
     written: *usize,
@@ -756,7 +752,7 @@ extern fn usearch_sequence_describe(arguments: *usearch_sequence_describe_t) voi
 /// ```zig
 /// const usearch = @import("usearch");
 ///
-/// var index = try usearch.SequenceIndex.initRam(.{ .metric = .utf8_containment }, &.{});
+/// var index = try usearch.SequenceIndex.initRAM(.{ .metric = .utf8_containment }, &.{});
 /// defer index.deinit();
 ///
 /// const keys = [_]usearch.Key{ .fromInteger(1), .fromInteger(2) };
@@ -807,7 +803,7 @@ pub const SequenceIndex = extern struct {
 
     /// Creates an empty, mutable index in host memory, one shard per memory domain; empty derives
     /// every node the process may allocate on. Calls `usearch_sequence_init_ram`.
-    pub fn initRam(options: SequenceOptions, memory_domains: []const i32) Error!SequenceIndex {
+    pub fn initRAM(options: SequenceOptions, memory_domains: []const i32) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_init_ram_t = .{
@@ -825,9 +821,10 @@ pub const SequenceIndex = extern struct {
         return adopt(handle, outcome, null);
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device and never a replica;
-    /// empty takes device zero. Calls `usearch_sequence_init_vram`.
-    pub fn initVram(options: SequenceOptions, devices: []const i32) Error!SequenceIndex {
+    /// Creates an empty, mutable index in device memory, one shard per device and never a replica,
+    /// on the GPUs at `devices`, their positions in what `gpuDevices` lists; naming none answers
+    /// `Error.InvalidArgument`. Calls `usearch_sequence_init_vram`.
+    pub fn initVRAM(options: SequenceOptions, devices: []const i32) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_init_vram_t = .{
@@ -849,7 +846,7 @@ pub const SequenceIndex = extern struct {
     ///
     /// Point `path` at the `.safegraphs.json` manifest, never at one of the parts it enumerates.
     /// The kind comes from the checkpoint's own headers. Calls `usearch_sequence_load_ram`.
-    pub fn loadRam(path: []const u8, config: SequenceLoadRamConfig) Error!SequenceIndex {
+    pub fn loadRAM(path: []const u8, config: SequenceLoadRAMConfig) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_load_ram_t = .{
@@ -869,9 +866,10 @@ pub const SequenceIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-    /// `loadRam`. Calls `usearch_sequence_load_vram`.
-    pub fn loadVram(path: []const u8, config: SequenceLoadVramConfig) Error!SequenceIndex {
+    /// Copies a checkpoint into a new, mutable index in device memory, part `p` loading whole onto
+    /// device `p` modulo the count of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_sequence_load_vram`.
+    pub fn loadVRAM(path: []const u8, devices: []const i32, config: SequenceLoadVRAMConfig) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_load_vram_t = .{
@@ -880,7 +878,7 @@ pub const SequenceIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .path = .of(path),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .sketch_bytes = config.sketch_bytes,
@@ -891,9 +889,9 @@ pub const SequenceIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRam` does a
+    /// Copies a monolith from a memory buffer into a new index in host memory, as `loadRAM` does a
     /// path. Calls `usearch_sequence_load_ram_buffer`.
-    pub fn loadRamBuffer(buffer: []const u8, config: SequenceLoadRamBufferConfig) Error!SequenceIndex {
+    pub fn loadRAMBuffer(buffer: []const u8, config: SequenceLoadRAMBufferConfig) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_load_ram_buffer_t = .{
@@ -913,9 +911,10 @@ pub const SequenceIndex = extern struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Copies a monolith from a host or device buffer into a new index in device memory.
-    /// Calls `usearch_sequence_load_vram_buffer`.
-    pub fn loadVramBuffer(buffer: []const u8, config: SequenceLoadVramBufferConfig) Error!SequenceIndex {
+    /// Copies a monolith from a host or device buffer into a new index in device memory, whole onto
+    /// the first of `devices`; naming none answers `Error.InvalidArgument`. Calls
+    /// `usearch_sequence_load_vram_buffer`.
+    pub fn loadVRAMBuffer(buffer: []const u8, devices: []const i32, config: SequenceLoadVRAMBufferConfig) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_load_vram_buffer_t = .{
@@ -924,7 +923,7 @@ pub const SequenceIndex = extern struct {
             .outcome = &outcome,
             .completion = .blocking,
             .buffer = .of(buffer),
-            .vram = .of(config.devices),
+            .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .sketch_bytes = config.sketch_bytes,
@@ -937,7 +936,7 @@ pub const SequenceIndex = extern struct {
 
     /// Serves a checkpoint in place through a memory mapping, as a read-only index whose mutating
     /// verbs report `Error.ReadOnly`. Calls `usearch_sequence_view_ram`.
-    pub fn viewRam(path: []const u8) Error!SequenceIndex {
+    pub fn viewRAM(path: []const u8) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_view_ram_t = .{ .index = &handle, .outcome = &outcome, .path = .of(path) };
@@ -947,7 +946,7 @@ pub const SequenceIndex = extern struct {
 
     /// Serves a checkpoint in place from NVMe drives, read-only and sized past RAM.
     /// Calls `usearch_sequence_view_nvme`.
-    pub fn viewNvme(path: []const u8, config: SequenceViewNvmeConfig) Error!SequenceIndex {
+    pub fn viewNVME(path: []const u8, config: SequenceViewNVMEConfig) Error!SequenceIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
         var arguments: usearch_sequence_view_nvme_t = .{
@@ -1044,7 +1043,7 @@ pub const SequenceIndex = extern struct {
 
     /// Every sequence stored under `key`, one tape entry per value in insertion order, written in
     /// `arena`; an absent key yields no entries. Calls `usearch_sequence_get`.
-    pub fn get(self: SequenceIndex, key: Key, arena: *Arena) Error!TapeEntries(u8) {
+    pub fn get(self: SequenceIndex, key: Key, arena: *Arena) Error!Tape(u8) {
         return self.here().get(key, arena);
     }
 
@@ -1240,9 +1239,9 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         }
 
         /// See `SequenceIndex.get`. Calls `usearch_sequence_get`.
-        pub fn get(self: Self, key: Key, arena: *Arena) Answer(TapeEntries(u8)) {
+        pub fn get(self: Self, key: Key, arena: *Arena) Answer(Tape(u8)) {
             if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
-            var local: Deferred(TapeEntries(u8)) = undefined;
+            var local: Deferred(Tape(u8)) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
             var arguments: usearch_sequence_get_t = .{
@@ -1407,7 +1406,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .completion = completion,
                 .shown_count = config.shown.len,
                 .shown = .of(config.shown),
-                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .scalar = .f32 },
+                .shown_coordinates = .{ .data = config.shown_coordinates.ptr, .stride = @sizeOf([3]f32), .columns = 3, .dtype = .f32 },
                 .focus_count = config.focus.len,
                 .focus = .of(config.focus),
                 .keys = &held.result.keys_view,
@@ -1537,7 +1536,7 @@ test "a tape reads its entries from the offsets, and refuses offsets past the el
     const tape = try TapeView.of(u8, u32, "kittensitting", &offsets);
     try std.testing.expectEqual(@as(usize, 2), tape.entries);
     try std.testing.expectEqual(basic.TapeLayout.u32, tape.layout);
-    try std.testing.expectEqual(types.Scalar.u8, tape.scalar);
+    try std.testing.expectEqual(types.DType.u8, tape.dtype);
     try std.testing.expectError(Error.ShapeMismatch, TapeView.of(u8, u32, "kitten", &offsets));
     try std.testing.expectError(Error.ShapeMismatch, TapeView.of(u8, u64, "kitten", &.{}));
 }
@@ -1548,11 +1547,11 @@ test { // analyze every declaration, the methods on each handle included
     std.testing.refAllDecls(SequenceIndex.On);
     inline for (.{
         void,              usize,   SequenceIndexDescription, SequenceKeyStats, DenseReachability,
-        DenseRefineReport, Matches, TapeEntries(u8),          DenseCursorBatch, DenseDraws,
+        DenseRefineReport, Matches, Tape(u8),                 DenseCursorBatch, DenseDraws,
         Monolith,
     }) |Result| std.testing.refAllDecls(Deferred(Result));
     std.testing.refAllDecls(SequenceCursor);
-    std.testing.refAllDecls(TapeEntries(u8));
+    std.testing.refAllDecls(Tape(u8));
 }
 
 /// Whether the linked library was built with `metric` in `USEARCH_SEQUENCE_METRICS`.
@@ -1561,10 +1560,10 @@ fn compiled(metric: SequenceMetric) bool {
 }
 
 test "sequences cross as one tape, and each search finds its own entry first" {
-    if (!compiled(.utf8_containment)) return std.testing.expectError(Error.Unsupported, SequenceIndex.initRam(.{}, &.{}));
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    if (!compiled(.utf8_containment)) return std.testing.expectError(Error.Unsupported, SequenceIndex.initRAM(.{}, &.{}));
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
-    var index = try SequenceIndex.initRam(.{}, &.{});
+    var index = try SequenceIndex.initRAM(.{}, &.{});
     defer index.deinit();
     try index.on(executor).reserve(3, 0);
     const description = try index.describe();
@@ -1616,7 +1615,7 @@ test "sequences cross as one tape, and each search finds its own entry first" {
     const monolith = try (try index.on(executor).saveBuffer(&arena, .{})).bytes();
     const frozen = (try index.describe()).metadata;
     try std.testing.expectEqual(frozen, try SequenceIndex.metadataReadBuffer(monolith, .{ .executor = executor }));
-    var copy = try SequenceIndex.loadRamBuffer(monolith, .{ .executor = executor });
+    var copy = try SequenceIndex.loadRAMBuffer(monolith, .{ .executor = executor });
     defer copy.deinit();
     try std.testing.expectEqual(@as(usize, 3), (try copy.describe()).size);
     try std.testing.expectEqualStrings("mitten", try (try copy.get(keys[2], &arena)).entry(0));
@@ -1626,10 +1625,10 @@ test "sequences cross as one tape, and each search finds its own entry first" {
     try index.on(executor).save(checkpoint, .{});
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, checkpoint) catch {};
     try std.testing.expectEqual(frozen, try SequenceIndex.metadataRead(checkpoint, .{}));
-    var loaded = try SequenceIndex.loadRam(checkpoint, .{ .executor = executor });
+    var loaded = try SequenceIndex.loadRAM(checkpoint, .{ .executor = executor });
     defer loaded.deinit();
     try std.testing.expectEqual(@as(usize, 1), (try loaded.count(keys[0])).entries);
-    if (SequenceIndex.viewRam(checkpoint)) |opened| {
+    if (SequenceIndex.viewRAM(checkpoint)) |opened| {
         var mapped = opened;
         defer mapped.deinit();
         try std.testing.expectError(Error.ReadOnly, mapped.insert(keys[0..1], try .of(u8, u64, "kitten", offsets[0..2]), .{}));
@@ -1644,7 +1643,7 @@ test "sequences cross as one tape, and each search finds its own entry first" {
 
 test "an overlap finds a read from its reverse complement at distance zero" {
     if (!compiled(.dna_overlap)) return error.SkipZigTest;
-    var index = try SequenceIndex.initRam(.{ .metric = .dna_overlap }, &.{});
+    var index = try SequenceIndex.initRAM(.{ .metric = .dna_overlap }, &.{});
     defer index.deinit();
 
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2), .fromInteger(3) };
@@ -1667,7 +1666,7 @@ test "an alignment under costs ranks a near substitution above a far one" {
     similarities['A']['G'] = 3;
     similarities['G']['A'] = 3;
     const costs: SequenceCosts = .{ .similarities = &similarities, .gap = 4 };
-    var index = try SequenceIndex.initRam(.{ .metric = .protein_alignment, .costs = &costs }, &.{});
+    var index = try SequenceIndex.initRAM(.{ .metric = .protein_alignment, .costs = &costs }, &.{});
     defer index.deinit();
 
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2) };
@@ -1684,7 +1683,7 @@ test "an alignment under costs ranks a near substitution above a far one" {
 
 test "a containment over text finds the entry holding the query, and takes no costs" {
     if (!compiled(.utf8_containment)) return error.SkipZigTest;
-    var index = try SequenceIndex.initRam(.{ .metric = .utf8_containment }, &.{});
+    var index = try SequenceIndex.initRAM(.{ .metric = .utf8_containment }, &.{});
     defer index.deinit();
 
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2) };
@@ -1700,18 +1699,18 @@ test "a containment over text finds the entry holding the query, and takes no co
     try std.testing.expectEqual(keys[0], hits.keys[0]);
 
     const costs: SequenceCosts = .{ .similarities = &std.mem.zeroes([256][256]i8), .gap = 1 };
-    try std.testing.expectError(Error.ConfigMismatch, SequenceIndex.initRam(.{ .metric = .utf8_containment, .costs = &costs }, &.{}));
+    try std.testing.expectError(Error.ConfigMismatch, SequenceIndex.initRAM(.{ .metric = .utf8_containment, .costs = &costs }, &.{}));
 }
 
 test "a sequence refine keeps a stopped round in a plan, and a reshard refuses what it cannot move" {
     if (!compiled(.utf8_containment)) return error.SkipZigTest;
-    var executor = try Executor.forRam(.{ .threads = 2 });
+    var executor = try Executor.forRAM(.{ .threads = 2 });
     defer executor.deinit();
     const words = "kittensittingmittenbittenfittingknitting";
     const offsets = [_]u64{ 0, 6, 13, 19, 25, 32, 40 };
     var keys: [6]Key = undefined;
     for (&keys, 0..) |*key, position| key.* = .fromInteger(position);
-    var first = try SequenceIndex.initRam(.{}, &.{});
+    var first = try SequenceIndex.initRAM(.{}, &.{});
     defer first.deinit();
     try first.on(executor).insert(&keys, try .of(u8, u64, words, &offsets), .{});
 
@@ -1736,7 +1735,7 @@ test "a sequence refine keeps a stopped round in a plan, and a reshard refuses w
 
     // Malformed lists are invalid, foreign entries in a target mismatch, and a lone handle has no
     // shards to recut; none of them moves an entry.
-    var second = try SequenceIndex.initRam(.{}, &.{});
+    var second = try SequenceIndex.initRAM(.{}, &.{});
     defer second.deinit();
     try second.on(executor).insert(keys[0..1], try .of(u8, u64, words, offsets[0..2]), .{});
     try std.testing.expectError(Error.InvalidArgument, first.on(executor).reshard(&.{}, &.{first}, .{}));
@@ -1747,7 +1746,7 @@ test "a sequence refine keeps a stopped round in a plan, and a reshard refuses w
 
     // One source into several targets cuts it between them, leaving the source empty but live,
     // and a deferred receiver closes the plan a stop left.
-    var targets = [_]SequenceIndex{ try SequenceIndex.initRam(.{}, &.{}), try SequenceIndex.initRam(.{}, &.{}) };
+    var targets = [_]SequenceIndex{ try SequenceIndex.initRAM(.{}, &.{}), try SequenceIndex.initRAM(.{}, &.{}) };
     defer for (&targets) |*target| target.deinit();
     var cutting: SequenceReshardPlan = .{};
     defer cutting.deinit();

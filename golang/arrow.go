@@ -6,10 +6,7 @@
 
 package usearch
 
-import (
-	"runtime"
-	"unsafe"
-)
+import "unsafe"
 
 /*
 #cgo noescape usearch_keys_view_from_arrow
@@ -84,55 +81,54 @@ func RowsViewFromArrow(schema *ArrowSchema, array *ArrowArray) (RowsView, error)
 	if err := arrowed(C.usearch_rows_view_from_arrow((*C.struct_ArrowSchema)(schema), (*C.struct_ArrowArray)(array), &rows, &count)); err != nil {
 		return RowsView{}, err
 	}
-	return RowsView{pointer: rows.data, rows: uint(count), dimensions: uint(rows.columns), stride: uint(rows.stride), scalar: Scalar(rows.scalar)}, nil
+	return RowsView{pointer: rows.data, rows: uint(count), dimensions: uint(rows.columns), stride: uint(rows.stride), dtype: DType(rows.dtype)}, nil
 }
 
-// TapeViewFromArrow views a column of sequences or shapes in place as a Tape: binary, utf8 or a
+// TapeViewFromArrow views a column of sequences or shapes in place as a TapeView: binary, utf8 or a
 // list of 3-element lists with 32-bit offsets, and their large variants with 64-bit ones.
-func TapeViewFromArrow(schema *ArrowSchema, array *ArrowArray) (Tape, error) {
+func TapeViewFromArrow(schema *ArrowSchema, array *ArrowArray) (TapeView, error) {
 	var tape C.usearch_tape_view_t
 	var count C.size_t
 	if err := arrowed(C.usearch_tape_view_from_arrow((*C.struct_ArrowSchema)(schema), (*C.struct_ArrowArray)(array), &tape, &count)); err != nil {
-		return Tape{}, err
+		return TapeView{}, err
 	}
-	return Tape{
+	return TapeView{
 		pointer: tape.data,
 		offsets: *(*unsafe.Pointer)(unsafe.Pointer(&tape.offsets)),
 		entries: uint(count),
 		layout:  tape.layout,
-		scalar:  Scalar(tape.scalar),
+		dtype:   DType(tape.dtype),
 	}, nil
 }
 
-// KeysViewToArrow exports keys a call wrote into arena as one fixed_size_binary(16) column tagged
-// arrow.uuid, in place, valid until the arena's next call or close; release both outputs once read.
-func KeysViewToArrow(keys []Key, arena *Arena, schema *ArrowSchema, array *ArrowDeviceArray) error {
-	defer runtime.KeepAlive(arena)
-	outputs, err := arena.lower()
-	if err != nil {
+// KeysViewToArrow exports the keys a call wrote into its arena as one fixed_size_binary(16) column
+// tagged arrow.uuid, in place; until array is released, the arena's next call and Close fail with
+// StatusContended, so release both outputs once read.
+func KeysViewToArrow(keys KeysView, schema *ArrowSchema, array *ArrowDeviceArray) error {
+	if err := keys.arena.hold(); err != nil {
 		return err
 	}
-	view := C.usearch_keys_view_t{data: (*C.usearch_key_t)(unsafe.Pointer(unsafe.SliceData(keys))), stride: C.size_t(unsafe.Sizeof(Key{}))}
-	return arrowed(C.usearch_keys_view_to_arrow(view, C.size_t(len(keys)), outputs, (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
+	defer keys.arena.release()
+	return arrowed(C.usearch_keys_view_to_arrow(keys.raw, C.size_t(keys.count), keys.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
 // RowsViewToArrow exports the packed rows a call wrote into arena as one fixed_size_list column of
-// their scalar, or a fixed_size_binary one for U1x8Scalar, in place.
+// their dtype, or a fixed_size_binary one for U1x8Scalar, in place.
 func RowsViewToArrow(vectors DenseVectors, schema *ArrowSchema, array *ArrowDeviceArray) error {
 	if err := vectors.arena.hold(); err != nil {
 		return err
 	}
-	defer vectors.arena.close()
+	defer vectors.arena.release()
 	return arrowed(C.usearch_rows_view_to_arrow(vectors.raw, C.size_t(vectors.rows), vectors.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
 // TapeViewToArrow exports the entries a call wrote into arena as one column in place: binary or
 // large binary for a sequence's bytes, and a list or large list of 3-element lists for points.
-func TapeViewToArrow(tape TapeView, schema *ArrowSchema, array *ArrowDeviceArray) error {
+func TapeViewToArrow(tape Tape, schema *ArrowSchema, array *ArrowDeviceArray) error {
 	if err := tape.arena.hold(); err != nil {
 		return err
 	}
-	defer tape.arena.close()
+	defer tape.arena.release()
 	return arrowed(C.usearch_tape_view_to_arrow(tape.raw, C.size_t(tape.written), tape.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
@@ -142,7 +138,7 @@ func KeysTapeViewToArrow(batch DenseBatch, schema *ArrowSchema, array *ArrowDevi
 	if err := batch.arena.hold(); err != nil {
 		return err
 	}
-	defer batch.arena.close()
+	defer batch.arena.release()
 	return arrowed(C.usearch_keys_tape_view_to_arrow(batch.links, C.size_t(batch.written), batch.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }
 
@@ -152,6 +148,6 @@ func MatchesTapeViewToArrow(matches MatchesTape, schema *ArrowSchema, array *Arr
 	if err := matches.arena.hold(); err != nil {
 		return err
 	}
-	defer matches.arena.close()
+	defer matches.arena.release()
 	return arrowed(C.usearch_matches_tape_view_to_arrow(matches.raw, C.size_t(matches.queries), matches.arena.outputs(), (*C.struct_ArrowSchema)(schema), (*C.struct_ArrowDeviceArray)(array)))
 }

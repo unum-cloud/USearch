@@ -58,8 +58,6 @@ namespace stub {
 
 #pragma region Storage
 
-constexpr std::size_t coordinates_k = 3;
-
 using shapes_payload_t = std::vector<double>;
 using shapes_entry_t = entry<shapes_payload_t>;
 
@@ -71,8 +69,8 @@ struct shapes_index_options_t {
     /** What entries are compared by. */
     usearch_shapes_metric_t metric;
 
-    /** The scalar kind points were frozen at, which metadata reports back. */
-    usearch_scalar_t quantization;
+    /** The dtype points were frozen at, which metadata reports back. */
+    usearch_dtype_t quantization;
 
     /** The frozen point count, or zero for any count. */
     std::size_t points;
@@ -87,65 +85,6 @@ struct shapes_index_options_t {
 using shapes_index_t = handle<shapes_payload_t, shapes_index_options_t>;
 
 using shapes_cursor_t = graph_cursor<shapes_index_t>;
-
-/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
- *  kind, quantization, point count and connectivity. */
-static bool same_kind(shapes_index_options_t const& index, shapes_index_options_t const& other) {
-    return index.metric == other.metric && index.quantization == other.quantization && index.points == other.points &&
-           index.connectivity == other.connectivity;
-}
-
-/** Whether this stand-in scores the kind, or rejects it rather than approximating it. */
-static bool reject_metric(shapes_index_t const& index, usearch_outcome_t* outcome) {
-    bool const scored = index.options.metric == usearch_shapes_metric_chamfer_k ||
-                        index.options.metric == usearch_shapes_metric_hausdorff_k;
-    return reject_if(!scored, usearch_status_unknown_kind_k, "The stand-in implements chamfer and hausdorff only",
-                     outcome);
-}
-
-/** The point count of a stored entry, which its payload's extent fixes. */
-static std::size_t points_of(shapes_entry_t const& entry) { return entry.payload.size() / coordinates_k; }
-
-#pragma endregion Storage
-
-#pragma region Scoring
-
-static double point_distance(std::span<double const> first, std::span<double const> second) {
-    double squared = 0;
-    for (std::size_t axis = 0; axis != coordinates_k; ++axis) {
-        double const delta = first[axis] - second[axis];
-        squared += delta * delta;
-    }
-    return std::sqrt(squared);
-}
-
-/** Every point of @p from finds its nearest partner in @p onto; the two kinds differ only
- *  in how those distances are aggregated, so both come off this one sweep. */
-static void nearest_partners(std::span<double const> from, std::span<double const> onto, double& summed,
-                             double& worst) {
-    summed = 0, worst = 0;
-    std::size_t const from_points = from.size() / coordinates_k, onto_points = onto.size() / coordinates_k;
-    if (!onto_points) return;
-    for (std::size_t point = 0; point != from_points; ++point) {
-        double nearest = std::numeric_limits<double>::infinity();
-        for (std::size_t partner = 0; partner != onto_points; ++partner)
-            nearest = util::min_of(nearest, point_distance(from.subspan(point * coordinates_k, coordinates_k),
-                                                           onto.subspan(partner * coordinates_k, coordinates_k)));
-        summed += nearest;
-        worst = util::max_of(worst, nearest);
-    }
-    if (from_points) summed /= static_cast<double>(from_points);
-}
-
-/** Scores one pair under the frozen kind. @c usearch_shapes_init_ram refuses a kind this
- *  build does not implement, so only the two best-partner kinds reach here. */
-static double distance(shapes_index_t const& index, std::span<double const> query, std::span<double const> stored) {
-    double forward_mean = 0, forward_worst = 0, reverse_mean = 0, reverse_worst = 0;
-    nearest_partners(query, stored, forward_mean, forward_worst);
-    nearest_partners(stored, query, reverse_mean, reverse_worst);
-    if (index.options.metric == usearch_shapes_metric_chamfer_k) return (forward_mean + reverse_mean) / 2;
-    return util::max_of(forward_worst, reverse_worst);
-}
 
 /** Whether the kind is one the engine spells at all. */
 static bool known_metric(usearch_shapes_metric_t metric) {
@@ -163,78 +102,16 @@ static bool reject_shapes_metric(usearch_shapes_metric_t metric, usearch_outcome
 
 /** Refuses with @c unsupported_k any width but f16 and f32, and one @c USEARCH_SHAPES_DTYPES
  *  leaves out. */
-static bool reject_shapes_dtype(usearch_scalar_t quantization, usearch_outcome_t* outcome) {
+static bool reject_shapes_dtype(usearch_dtype_t quantization, usearch_outcome_t* outcome) {
     return reject_if(!member_compiled(usearch_shapes_dtypes_compiled(), quantization), usearch_status_unsupported_k,
                      "This build's USEARCH_SHAPES_DTYPES leaves the width out", outcome);
 }
 
-/** Widens entry @p entry of a tape into doubles, sized by its own point count. */
-static void read_shape(usearch_tape_view_t tape, std::size_t entry, std::vector<double>& values) {
-    std::size_t const first_point = offset_at(tape, entry), point_count = offset_at(tape, entry + 1) - first_point;
-    values.resize(point_count * coordinates_k);
-    std::size_t const point_bytes = row_extent(tape.scalar, coordinates_k);
-    for (std::size_t point = 0; point != point_count; ++point)
-        read_row(row_at<std::byte>(tape.data, first_point + point, point_bytes, point_bytes), tape.scalar,
-                 std::span<double>(values).subspan(point * coordinates_k, coordinates_k));
-}
+#pragma endregion Storage
 
-/** The output twin of @c read_shape: writes the entries at @p entries into @p arena as one tape of
- *  @p scalar_kind points, writing @p tape only once every point is read, and answers false once
- *  @p outcome records why not. */
-static bool copy_entries(shapes_index_t const& index, std::span<std::size_t const> entries,
-                         usearch_scalar_t scalar_kind, usearch_arena_handle_t& arena, usearch_tape_view_t& tape,
-                         usearch_outcome_t* outcome) {
-    std::size_t const point_bytes = row_extent(scalar_kind, coordinates_k);
-    std::size_t total_points = 0;
-    for (std::size_t entry : entries) total_points += points_of(index.entries[entry]);
-    std::size_t* const offsets = carve<std::size_t>(arena, entries.size() + 1, outcome);
-    std::byte* const written = offsets ? carve<std::byte>(arena, total_points * point_bytes, outcome) : nullptr;
-    if (!written) return false;
-    offsets[0] = 0;
-    for (std::size_t found = 0; found != entries.size(); ++found) {
-        shapes_entry_t const& entry = index.entries[entries[found]];
-        std::size_t const points = points_of(entry);
-        for (std::size_t point = 0; point != points; ++point)
-            write_row(row_at<std::byte>(written, offsets[found] + point, point_bytes, point_bytes), scalar_kind,
-                      std::span<double const>(entry.payload).subspan(point * coordinates_k, coordinates_k));
-        offsets[found + 1] = offsets[found] + points;
-    }
-    write_output_tape(written, offsets, scalar_kind, tape);
-    return true;
-}
+#pragma region Checkpoints
 
-/**
- *  @brief The body of a search, filtered when @p predicate is set.
- *  @return Queries answered, short of @p count exactly when the handler cancelled.
- */
-static std::size_t search_tape(shapes_index_t& index, usearch_tape_view_t queries, std::size_t count,
-                               matches_outputs_t const& outputs, std::size_t expansion_factor,
-                               usearch_traversal_stats_t* stats, usearch_predicate_t predicate,
-                               usearch_progress_t progress) {
-    std::size_t const entries = index.entries.size();
-    if (stats && expansion_factor) stats->computed_distances += expansion_factor * count;
-
-    std::vector<double> query_shape;
-    std::vector<match_t> ranked;
-    for (std::size_t query = 0; query != count; ++query) {
-        read_shape(queries, query, query_shape);
-        rank<shapes_payload_t>(
-            std::span<shapes_entry_t const>(index.entries).first(entries), predicate,
-            [&](shapes_payload_t const& payload) { return distance(index, query_shape, payload); }, ranked);
-        outputs.write(query, ranked);
-        if (stats) {
-            stats->visited_members += entries;
-            stats->computed_distances += ranked.size();
-            stats->restarts += 1;
-        }
-        if (!keep_going(progress, query + 1, count)) return query;
-    }
-    return count;
-}
-
-#pragma endregion Scoring
-
-#pragma region Serialization
+constexpr std::size_t coordinates_k = 3;
 
 /** What @c load needs before it can read an entry. The blob is this file's own memory
  *  image rather than a format: no magic, no version, and nothing else reads it back. */
@@ -255,48 +132,12 @@ struct shapes_checkpoint_prefix_t {
     /** What entries are compared by. */
     usearch_shapes_metric_t metric;
 
-    /** The scalar kind the points were frozen at, which metadata reports back. */
-    usearch_scalar_t quantization;
+    /** The dtype the points were frozen at, which metadata reports back. */
+    usearch_dtype_t quantization;
 };
 
 /** The per-entry overhead of the blob: the key, then the point count that follows it. */
 constexpr std::size_t record_overhead_k = sizeof(usearch_key_t) + sizeof(util::u64_t);
-
-static std::size_t payload_extent(shapes_index_t const& index, std::size_t entries) {
-    std::size_t extent = 0;
-    for (std::size_t entry = 0; entry != entries; ++entry)
-        extent += record_overhead_k + index.entries[entry].payload.size() * sizeof(double);
-    return extent;
-}
-
-static std::optional<std::size_t> serialized_bytes(shapes_index_t const& index, std::size_t entries) {
-    return blob_bytes(sizeof(shapes_checkpoint_prefix_t), payload_extent(index, entries), 1);
-}
-
-static void write_into(shapes_index_t const& index, std::size_t entries, util::bytes_span_t target) {
-    shapes_checkpoint_prefix_t prefix {};
-    prefix.points = index.options.points;
-    prefix.connectivity = index.options.connectivity;
-    prefix.entries = entries;
-    prefix.payload_bytes = payload_extent(index, entries);
-    prefix.metric = index.options.metric;
-    prefix.quantization = index.options.quantization;
-    write_pod(target, prefix);
-
-    util::bytes_span_t cursor = target.subspan(sizeof(prefix));
-    for (std::size_t position = 0; position != entries; ++position) {
-        shapes_entry_t const& entry = index.entries[position];
-        std::size_t const point_count = points_of(entry);
-        std::size_t const payload_bytes = entry.payload.size() * sizeof(double);
-        write_pod(cursor, entry.key);
-        cursor = cursor.subspan(sizeof(usearch_key_t));
-        write_pod(cursor, point_count);
-        cursor = cursor.subspan(sizeof(point_count));
-        [[maybe_unused]] util::status_t const copied = util::copy_bytes(
-            cursor.first(payload_bytes), util::bytes_of(entry.payload.data(), entry.payload.size()));
-        cursor = cursor.subspan(payload_bytes);
-    }
-}
 
 /** Reads the prefix and checks the blob is long enough for what it claims. */
 static bool parse_prefix(shapes_checkpoint_prefix_t& prefix, util::bytes_view_t blob, usearch_outcome_t* outcome) {
@@ -305,21 +146,6 @@ static bool parse_prefix(shapes_checkpoint_prefix_t& prefix, util::bytes_view_t 
         return false;
     prefix = read_pod<shapes_checkpoint_prefix_t>(blob);
     return fits_blob(blob, sizeof(shapes_checkpoint_prefix_t), prefix.payload_bytes, 1, outcome);
-}
-
-/** Refuses the kind the checkpoint in @p blob froze, once its prefix parses, as a load would. */
-static bool reject_checkpoint_metric(util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    shapes_checkpoint_prefix_t prefix {};
-    return !parse_prefix(prefix, blob, outcome) || reject_shapes_metric(prefix.metric, outcome) ||
-           reject_shapes_dtype(prefix.quantization, outcome);
-}
-
-/** Writes what a checkpoint froze into @p metadata, answering whether the engine spells its
- *  kind. */
-static bool describe(usearch_shapes_metadata_t& metadata, shapes_checkpoint_prefix_t const& prefix) {
-    if (!known_metric(prefix.metric)) return false;
-    metadata = {prefix.metric, prefix.quantization, prefix.points, prefix.connectivity};
-    return true;
 }
 
 /** Adopts a checkpoint's configuration, answering whether its metric is one we implement. The
@@ -379,6 +205,185 @@ static bool read_from(shapes_index_t& index, util::bytes_view_t blob, usearch_ou
     return true;
 }
 
+/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
+template <typename index_type_>
+static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    index_type_* const index = new (std::nothrow) index_type_();
+    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
+    if (read_from(*index, blob, outcome)) return index;
+    delete index;
+    return nullptr;
+}
+
+/** Refuses the kind the checkpoint in @p blob froze, once its prefix parses, as a load would. */
+static bool reject_checkpoint_metric(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    shapes_checkpoint_prefix_t prefix {};
+    return !parse_prefix(prefix, blob, outcome) || reject_shapes_metric(prefix.metric, outcome) ||
+           reject_shapes_dtype(prefix.quantization, outcome);
+}
+
+#pragma endregion Checkpoints
+
+#pragma region Scoring
+
+/** Widens entry @p entry of a tape into doubles, sized by its own point count. */
+static void read_shape(usearch_tape_view_t tape, std::size_t entry, std::vector<double>& values) {
+    std::size_t const first_point = offset_at(tape, entry), point_count = offset_at(tape, entry + 1) - first_point;
+    values.resize(point_count * coordinates_k);
+    std::size_t const point_bytes = row_extent(tape.dtype, coordinates_k);
+    for (std::size_t point = 0; point != point_count; ++point)
+        read_row(row_at<std::byte>(tape.data, first_point + point, point_bytes, point_bytes), tape.dtype,
+                 std::span<double>(values).subspan(point * coordinates_k, coordinates_k));
+}
+
+/** Whether this stand-in scores the kind, or rejects it rather than approximating it. */
+static bool reject_metric(shapes_index_t const& index, usearch_outcome_t* outcome) {
+    bool const scored = index.options.metric == usearch_shapes_metric_chamfer_k ||
+                        index.options.metric == usearch_shapes_metric_hausdorff_k;
+    return reject_if(!scored, usearch_status_unknown_kind_k, "The stand-in implements chamfer and hausdorff only",
+                     outcome);
+}
+
+static double point_distance(std::span<double const> first, std::span<double const> second) {
+    double squared = 0;
+    for (std::size_t axis = 0; axis != coordinates_k; ++axis) {
+        double const delta = first[axis] - second[axis];
+        squared += delta * delta;
+    }
+    return std::sqrt(squared);
+}
+
+/** Every point of @p from finds its nearest partner in @p onto; the two kinds differ only
+ *  in how those distances are aggregated, so both come off this one sweep. */
+static void nearest_partners(std::span<double const> from, std::span<double const> onto, double& summed,
+                             double& worst) {
+    summed = 0, worst = 0;
+    std::size_t const from_points = from.size() / coordinates_k, onto_points = onto.size() / coordinates_k;
+    if (!onto_points) return;
+    for (std::size_t point = 0; point != from_points; ++point) {
+        double nearest = std::numeric_limits<double>::infinity();
+        for (std::size_t partner = 0; partner != onto_points; ++partner)
+            nearest = util::min_of(nearest, point_distance(from.subspan(point * coordinates_k, coordinates_k),
+                                                           onto.subspan(partner * coordinates_k, coordinates_k)));
+        summed += nearest;
+        worst = util::max_of(worst, nearest);
+    }
+    if (from_points) summed /= static_cast<double>(from_points);
+}
+
+/** Scores one pair under the frozen kind. @c usearch_shapes_init_ram refuses a kind this
+ *  build does not implement, so only the two best-partner kinds reach here. */
+static double distance(shapes_index_t const& index, std::span<double const> query, std::span<double const> stored) {
+    double forward_mean = 0, forward_worst = 0, reverse_mean = 0, reverse_worst = 0;
+    nearest_partners(query, stored, forward_mean, forward_worst);
+    nearest_partners(stored, query, reverse_mean, reverse_worst);
+    if (index.options.metric == usearch_shapes_metric_chamfer_k) return (forward_mean + reverse_mean) / 2;
+    return util::max_of(forward_worst, reverse_worst);
+}
+
+/**
+ *  @brief The body of a search, filtered when @p predicate is set.
+ *  @return Queries answered, short of @p count exactly when the handler cancelled.
+ */
+static std::size_t search_tape(shapes_index_t& index, usearch_tape_view_t queries, std::size_t count,
+                               matches_outputs_t const& outputs, std::size_t expansion_factor,
+                               usearch_traversal_stats_t* stats, usearch_predicate_t predicate,
+                               usearch_progress_t progress) {
+    std::size_t const entries = index.entries.size();
+    if (stats && expansion_factor) stats->computed_distances += expansion_factor * count;
+
+    std::vector<double> query_shape;
+    std::vector<match_t> ranked;
+    for (std::size_t query = 0; query != count; ++query) {
+        read_shape(queries, query, query_shape);
+        rank<shapes_payload_t>(
+            std::span<shapes_entry_t const>(index.entries).first(entries), predicate,
+            [&](shapes_payload_t const& payload) { return distance(index, query_shape, payload); }, ranked);
+        outputs.write(query, ranked);
+        if (stats) {
+            stats->visited_members += entries;
+            stats->computed_distances += ranked.size();
+            stats->restarts += 1;
+        }
+        if (!keep_going(progress, query + 1, count)) return query;
+    }
+    return count;
+}
+
+#pragma endregion Scoring
+
+/** The point count of a stored entry, which its payload's extent fixes. */
+static std::size_t points_of(shapes_entry_t const& entry) { return entry.payload.size() / coordinates_k; }
+
+/** The output twin of @c read_shape: writes the entries at @p entries into @p arena as one tape of
+ *  @p dtype points, writing @p tape only once every point is read, and answers false once
+ *  @p outcome records why not. */
+static bool copy_entries(shapes_index_t const& index, std::span<std::size_t const> entries, usearch_dtype_t dtype,
+                         usearch_arena_handle_t& arena, usearch_tape_view_t& tape, usearch_outcome_t* outcome) {
+    std::size_t const point_bytes = row_extent(dtype, coordinates_k);
+    std::size_t total_points = 0;
+    for (std::size_t entry : entries) total_points += points_of(index.entries[entry]);
+    std::size_t* const offsets = carve<std::size_t>(arena, entries.size() + 1, outcome);
+    std::byte* const written = offsets ? carve<std::byte>(arena, total_points * point_bytes, outcome) : nullptr;
+    if (!written) return false;
+    offsets[0] = 0;
+    for (std::size_t found = 0; found != entries.size(); ++found) {
+        shapes_entry_t const& entry = index.entries[entries[found]];
+        std::size_t const points = points_of(entry);
+        for (std::size_t point = 0; point != points; ++point)
+            write_row(row_at<std::byte>(written, offsets[found] + point, point_bytes, point_bytes), dtype,
+                      std::span<double const>(entry.payload).subspan(point * coordinates_k, coordinates_k));
+        offsets[found + 1] = offsets[found] + points;
+    }
+    write_output_tape(written, offsets, dtype, tape);
+    return true;
+}
+
+/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
+ *  kind, quantization, point count and connectivity. */
+static bool same_kind(shapes_index_options_t const& index, shapes_index_options_t const& other) {
+    return index.metric == other.metric && index.quantization == other.quantization && index.points == other.points &&
+           index.connectivity == other.connectivity;
+}
+
+#pragma region Serialization
+
+static std::size_t payload_extent(shapes_index_t const& index, std::size_t entries) {
+    std::size_t extent = 0;
+    for (std::size_t entry = 0; entry != entries; ++entry)
+        extent += record_overhead_k + index.entries[entry].payload.size() * sizeof(double);
+    return extent;
+}
+
+static std::optional<std::size_t> serialized_bytes(shapes_index_t const& index, std::size_t entries) {
+    return blob_bytes(sizeof(shapes_checkpoint_prefix_t), payload_extent(index, entries), 1);
+}
+
+static void write_into(shapes_index_t const& index, std::size_t entries, util::bytes_span_t target) {
+    shapes_checkpoint_prefix_t prefix {};
+    prefix.points = index.options.points;
+    prefix.connectivity = index.options.connectivity;
+    prefix.entries = entries;
+    prefix.payload_bytes = payload_extent(index, entries);
+    prefix.metric = index.options.metric;
+    prefix.quantization = index.options.quantization;
+    write_pod(target, prefix);
+
+    util::bytes_span_t cursor = target.subspan(sizeof(prefix));
+    for (std::size_t position = 0; position != entries; ++position) {
+        shapes_entry_t const& entry = index.entries[position];
+        std::size_t const point_count = points_of(entry);
+        std::size_t const payload_bytes = entry.payload.size() * sizeof(double);
+        write_pod(cursor, entry.key);
+        cursor = cursor.subspan(sizeof(usearch_key_t));
+        write_pod(cursor, point_count);
+        cursor = cursor.subspan(sizeof(point_count));
+        [[maybe_unused]] util::status_t const copied = util::copy_bytes(
+            cursor.first(payload_bytes), util::bytes_of(entry.payload.data(), entry.payload.size()));
+        cursor = cursor.subspan(payload_bytes);
+    }
+}
+
 /** Writes @p shard's whole image into @p blob; false once @p outcome records why not. */
 static bool serialize_shard(shapes_index_t const& shard, std::vector<std::byte>& blob, usearch_outcome_t* outcome) {
     std::size_t const entries = shard.entries.size();
@@ -390,14 +395,12 @@ static bool serialize_shard(shapes_index_t const& shard, std::vector<std::byte>&
     return true;
 }
 
-/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
-template <typename index_type_>
-static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    index_type_* const index = new (std::nothrow) index_type_();
-    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
-    if (read_from(*index, blob, outcome)) return index;
-    delete index;
-    return nullptr;
+/** Writes what a checkpoint froze into @p metadata, answering whether the engine spells its
+ *  kind. */
+static bool describe(usearch_shapes_metadata_t& metadata, shapes_checkpoint_prefix_t const& prefix) {
+    if (!known_metric(prefix.metric)) return false;
+    metadata = {prefix.metric, prefix.quantization, prefix.points, prefix.connectivity};
+    return true;
 }
 
 #pragma endregion Serialization
@@ -461,7 +464,8 @@ void usearch_shapes_init_vram(usearch_shapes_init_vram_t* arguments) {
         return;
     if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
         return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -477,7 +481,7 @@ void usearch_shapes_load_ram(usearch_shapes_load_ram_t* arguments) {
         outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    if (!keep_going(arguments->progress, 1, 1)) {
+    if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     }
@@ -494,7 +498,8 @@ void usearch_shapes_load_vram(usearch_shapes_load_vram_t* arguments) {
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
     if (reject_checkpoint_metric(blob, outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -502,7 +507,8 @@ void usearch_shapes_load_vram_buffer(usearch_shapes_load_vram_buffer_t* argument
     if (through_executor<usearch_shapes_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     if (reject_checkpoint_metric(as_readable_bytes(arguments->buffer), outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -541,7 +547,10 @@ void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* arguments) {
     *arguments->index = index;
 }
 
-void usearch_shapes_close(usearch_shapes_index_t handle) { close_index(handle); }
+void usearch_shapes_close(usearch_shapes_close_t* arguments) {
+    close_index(arguments->index);
+    propagate_error(usearch_status_success_k, arguments->outcome, nullptr);
+}
 
 void usearch_shapes_free(usearch_shapes_index_t handle) { free_index(handle); }
 
@@ -567,29 +576,6 @@ void usearch_shapes_clear(usearch_shapes_clear_t* arguments) {
     index.reset();
 }
 
-void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
-    if (through_executor<usearch_shapes_describe>(arguments)) return;
-    deferred_outcome_t outcome(arguments->outcome);
-    if (reject_index(arguments->index, outcome)) return;
-    usearch_shapes_index_handle_t& index = *arguments->index;
-    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
-    std::shared_lock readers(index.mutex);
-    std::size_t total_points = 0;
-    for (shapes_entry_t const& entry : index.entries) total_points += points_of(entry);
-    shapes_index_options_t const& options = index.options;
-    *arguments->description = {
-        {options.metric, options.quantization, options.points, options.connectivity},
-        index.entries.size(),
-        index.entries.capacity(),
-        total_points,
-        payload_extent(index, index.entries.size()),
-        usearch_cpu_class_serial_k,
-        usearch_gpu_class_unknown_k,
-        index.shards(),
-        usearch_load_path_none_k,
-    };
-}
-
 void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
     if (through_executor<usearch_shapes_insert>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
@@ -599,7 +585,7 @@ void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
     std::size_t const count = arguments->count;
     usearch_tape_view_t const& shapes = arguments->shapes;
     if (reject_read_only(index, outcome)) return;
-    if (reject_scalar(shapes.scalar, outcome)) return;
+    if (reject_dtype(shapes.dtype, outcome)) return;
     if (reject_keys(arguments->keys, outcome)) return;
     if (reject_tape(shapes, count, outcome)) return;
     if (index.options.points)
@@ -663,7 +649,7 @@ void usearch_shapes_search(usearch_shapes_search_t* arguments) {
     usearch_shapes_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     usearch_tape_view_t const& queries = arguments->queries;
-    if (reject_scalar(queries.scalar, outcome)) return;
+    if (reject_dtype(queries.dtype, outcome)) return;
     if (reject_metric(index, outcome)) return;
     if (reject_tape(queries, count, outcome)) return;
     if (reject_traversal(arguments->traversal, outcome)) return;
@@ -702,13 +688,13 @@ void usearch_shapes_get(usearch_shapes_get_t* arguments) {
     if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     if (reject_keyless(index, outcome)) return;
-    if (reject_scalar(arguments->outputs_scalar, outcome)) return;
+    if (reject_dtype(arguments->outputs_dtype, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
     if (!arena) return;
     std::shared_lock readers(index.mutex);
     std::vector<std::size_t> const entries = nodes_of(index, arguments->key);
     if (entries.empty()) return;
-    if (!copy_entries(index, entries, arguments->outputs_scalar, *arena, *arguments->shapes, outcome)) return;
+    if (!copy_entries(index, entries, arguments->outputs_dtype, *arena, *arguments->shapes, outcome)) return;
     if (arguments->written) *arguments->written = entries.size();
 }
 
@@ -739,7 +725,7 @@ void usearch_shapes_reshard_plan_free(usearch_shapes_reshard_plan_t plan) { free
 void usearch_shapes_cursor_init(usearch_shapes_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
-    if (reject_index(arguments->index, outcome)) return;
+    if (reject_index(arguments->index, outcome) || reject_closed(arguments->executor, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -823,6 +809,29 @@ void usearch_shapes_metadata_read(usearch_shapes_metadata_read_t* arguments) {
 
 void usearch_shapes_metadata_read_buffer(usearch_shapes_metadata_read_buffer_t* arguments) {
     metadata_read_buffer<usearch_shapes_metadata_read_buffer>(arguments, parse_prefix, describe);
+}
+
+void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
+    if (through_executor<usearch_shapes_describe>(arguments)) return;
+    deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
+    usearch_shapes_index_handle_t& index = *arguments->index;
+    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
+    std::shared_lock readers(index.mutex);
+    std::size_t total_points = 0;
+    for (shapes_entry_t const& entry : index.entries) total_points += points_of(entry);
+    shapes_index_options_t const& options = index.options;
+    *arguments->description = {
+        {options.metric, options.quantization, options.points, options.connectivity},
+        index.entries.size(),
+        index.entries.capacity(),
+        total_points,
+        payload_extent(index, index.entries.size()),
+        usearch_cpu_class_serial_k,
+        usearch_gpu_class_unknown_k,
+        index.shards(),
+        usearch_load_path_none_k,
+    };
 }
 
 } // extern "C"

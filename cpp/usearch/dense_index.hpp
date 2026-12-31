@@ -8,7 +8,7 @@
  *  An index answers its verbs through a receiver, whose type picks how they complete: the index
  *  itself blocks on the calling thread and @c on blocks on an executor, both answering a
  *  @c status_t or an @c expected, while @c deferred submits to an executor and answers a
- *  @c deferred call its one owner polls, waits on or awaits. Each verb names the scalar of the
+ *  @c deferred call its one owner polls, waits on or awaits. Each verb names the dtype of the
  *  matrix it passes, as in @c search<float>, and takes its handlers as @c noexcept callables it
  *  calls only during the call. Each verb answers the statuses its C function lists in
  *  @c usearch/dense_index.h.
@@ -17,7 +17,7 @@
  *  namespace us = unum::usearch;
  *  auto [executor, executor_status] = us::executor_t::for_ram();
  *  auto [index, index_status] = us::dense_index_t::init_ram({
- *      .metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_bf16_k,
+ *      .metric = usearch_dense_metric_angular_k, .quantization = usearch_dtype_bf16_k,
  *      .dimensions = 256});
  *  auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
  *  auto [matches, status] = index.on(executor).search<float>({query, 1, 256}, 10, arena);
@@ -37,6 +37,18 @@
 #include "usearch/types.hpp"     // `deferrable`, `answered_`, `owner`, `plan`, `executor_t`, `arena_t` - shared types
 
 namespace unum::usearch {
+
+/** Owns one cursor, opened by @c dense_index_t::cursor_init. */
+using dense_cursor_t = walk<usearch_dense_cursor_t, usearch_dense_cursor_free>;
+
+/** Owns one search stream, opened by @c dense_index_t::search_stream_init. */
+using dense_search_stream_t = walk<usearch_dense_search_stream_t, usearch_dense_search_stream_free>;
+
+/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
+using dense_refine_plan_t = plan<usearch_dense_refine_plan_t, usearch_dense_refine_plan_free>;
+
+/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
+using dense_reshard_plan_t = plan<usearch_dense_reshard_plan_t, usearch_dense_reshard_plan_free>;
 
 /** The canonical spelling of a metric kind, as @c usearch_dense_metric_name answers it. */
 inline char const* dense_metric_name(usearch_dense_metric_t metric) noexcept {
@@ -82,18 +94,6 @@ struct dense_products_t {
 };
 
 #pragma endregion Outputs
-
-/** Owns one cursor, opened by @c dense_index_t::cursor_init. */
-using dense_cursor_t = walk<usearch_dense_cursor_t, usearch_dense_cursor_free>;
-
-/** Owns one search stream, opened by @c dense_index_t::search_stream_init. */
-using dense_search_stream_t = walk<usearch_dense_search_stream_t, usearch_dense_search_stream_free>;
-
-/** A refine in flight, opened and continued by @c refine, closed by @c refine_plan_finish. */
-using dense_refine_plan_t = plan<usearch_dense_refine_plan_t, usearch_dense_refine_plan_free>;
-
-/** A reshard in flight, opened and continued by @c reshard, closed by @c reshard_plan_finish. */
-using dense_reshard_plan_t = plan<usearch_dense_reshard_plan_t, usearch_dense_reshard_plan_free>;
 
 #pragma region Configs
 
@@ -425,15 +425,9 @@ class dense_index {
             return answered_<deferrable<dense_vectors<element_type_>>>(accepted);
         return answered_<deferrable<dense_vectors<element_type_>>>(
             [&](usearch_outcome_t* outcome, outputs<dense_vectors<element_type_>>* written) noexcept {
-                usearch_dense_get_t arguments {receiver_.handle(),
-                                               receiver_.executor(),
-                                               outcome,
-                                               completion_k,
-                                               key,
-                                               &written->value.view,
-                                               &written->value.written,
-                                               arena.handle(),
-                                               scalar_of<element_type_>};
+                usearch_dense_get_t arguments {
+                    receiver_.handle(),   receiver_.executor(),    outcome,        completion_k,           key,
+                    &written->value.view, &written->value.written, arena.handle(), dtype_of<element_type_>};
                 usearch_dense_get(&arguments);
             });
     }
@@ -568,11 +562,11 @@ class dense_index {
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
-                usearch_dense_cursor_next_t arguments {receiver_.handle(),
-                                                       receiver_.executor(),
+                usearch_dense_cursor_next_t arguments {cursor.handle(),
                                                        outcome,
+                                                       receiver_.handle(),
+                                                       receiver_.executor(),
                                                        completion_k,
-                                                       cursor.handle(),
                                                        &written->value.keys,
                                                        links ? &written->value.links : nullptr,
                                                        &written->value.written,
@@ -592,9 +586,9 @@ class dense_index {
             return answered_<deferrable<usearch_matches_view_t>>(accepted);
         return answered_<deferrable<usearch_matches_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_matches_view_t>* written) noexcept {
-                usearch_dense_search_stream_next_t arguments {
-                    receiver_.handle(), receiver_.executor(), outcome,        completion_k,
-                    stream.handle(),    &written->value,      arena.handle(), wanted};
+                usearch_dense_search_stream_next_t arguments {stream.handle(),      outcome,      receiver_.handle(),
+                                                              receiver_.executor(), completion_k, &written->value,
+                                                              arena.handle(),       wanted};
                 usearch_dense_search_stream_next(&arguments);
             });
     }
@@ -699,7 +693,7 @@ class dense_index {
     expected<dense_cursor_t> cursor_init(std::span<usearch_key_t const> starts = {}) const noexcept
         requires a_handle_owner<receiver_type_>
     {
-        usearch_dense_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
+        usearch_dense_cursor_init_t arguments {nullptr, nullptr, handle(), nullptr, starts.size(), starts.data()};
         auto opened = opened_<dense_cursor_t>(usearch_dense_cursor_init, arguments,
                                               &usearch_dense_cursor_init_t::cursor);
         opened.value.open_(handle());
@@ -712,7 +706,7 @@ class dense_index {
                                                        std::size_t expansion_factor = 0) const noexcept
         requires a_handle_owner<receiver_type_>
     {
-        usearch_dense_search_stream_init_t arguments {nullptr, handle(), nullptr, query.view(), expansion_factor};
+        usearch_dense_search_stream_init_t arguments {nullptr, nullptr, handle(), query.view(), expansion_factor};
         auto opened = opened_<dense_search_stream_t>(usearch_dense_search_stream_init, arguments,
                                                      &usearch_dense_search_stream_init_t::stream);
         opened.value.open_(handle());

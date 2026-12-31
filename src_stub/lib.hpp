@@ -2,7 +2,7 @@
  *  @file src_stub/lib.hpp
  *  @author Ash Vardanian
  *  @date September 5, 2026
- *  @brief Machinery every modality's stand-in shares - outcomes, arenas, scalars, files, and the
+ *  @brief Machinery every modality's stand-in shares - outcomes, arenas, dtypes, files, and the
  *      append-only store that keeps the headers' thread-safety promises.
  *
  *  Nothing here is part of the C ABI: each @c <modality>.cpp owns its verbs and includes this
@@ -43,6 +43,7 @@
 #include <span>             // `std::span` - runs of values a caller lends
 #include <string>           // `std::string` - owned names
 #include <string_view>      // `std::string_view` - a byte run read as text
+#include <thread>           // `std::this_thread::get_id` - whose callback closes an executor
 #include <type_traits>      // `std::is_pointer_v`, `std::remove_pointer_t` - which kind a template takes
 #include <unordered_map>    // `std::unordered_map`, `std::unordered_multimap` - the oracle's maps
 #include <unordered_set>    // `std::unordered_set` - a sample region's visits
@@ -82,7 +83,7 @@ struct usearch_arena_handle_t {
     /** Host pages, as every stand-in executor computes there. */
     arrow_device_t arrow_device;
 
-    /** The executor the arena was made with, which counts it until its free. */
+    /** The executor the arena was made with, whose shell outlives it. */
     usearch_executor_t executor = nullptr;
 
     /** The outcome of the call holding the arena, from its claim or deferred submission until just
@@ -90,12 +91,12 @@ struct usearch_arena_handle_t {
      *  on several threads may name it. */
     usearch_outcome_t const* holder = nullptr;
 
-    /** Exports of the arena's outputs a consumer still holds; while any is open, no call rewinds
-     *  the arena. Touched through @c serial_atomic_ref. */
-    util::u32_t exports = 0;
+    /** Holds consumers have on the arena's outputs; while any stands, no call rewinds the arena.
+     *  Touched through @c serial_atomic_ref. */
+    util::u32_t holds = 0;
 
-    /** Calls that took the arena and found no export open, each advancing it once before writing.
-     *  Touched through @c serial_atomic_ref . */
+    /** Calls that took the arena and found its outputs unheld, each advancing it once before it
+     *  writes. Touched through @c serial_atomic_ref . */
     util::u64_t generation = 0;
 
     /** One once its close ran, refusing every later call naming it; touched through
@@ -153,13 +154,6 @@ inline util::bytes_view_t as_readable_bytes(usearch_bytes_view_t bytes) {
     return {reinterpret_cast<util::byte_t const*>(bytes.data), bytes.length};
 }
 
-/** Marks @p outcome deferred - every verb's first act, so a waiter never reads a stale status. */
-inline void propagate_deferred(usearch_outcome_t* outcome) {
-    if (outcome)
-        serial_atomic_ref<usearch_status_t>(outcome->status)
-            .store(usearch_status_deferred_k, std::memory_order_relaxed);
-}
-
 /** The one final write to @p outcome: the message, then the status with release ordering, which
  *  waiters watch by address, so nothing notifies. The message is null exactly on success. */
 inline void propagate_error(usearch_status_t status, usearch_outcome_t* outcome, char const* message) {
@@ -175,6 +169,13 @@ inline void release_arena(usearch_arena_t arena, usearch_outcome_t const* call) 
         serial_atomic_ref<usearch_outcome_t const*>(arena->holder)
             // A plain exchange would drop the hold of the call that refused this one.
             .compare_exchange_strong(call, nullptr, std::memory_order_release, std::memory_order_relaxed);
+}
+
+/** Marks @p outcome deferred - every verb's first act, so a waiter never reads a stale status. */
+inline void propagate_deferred(usearch_outcome_t* outcome) {
+    if (outcome)
+        serial_atomic_ref<usearch_status_t>(outcome->status)
+            .store(usearch_status_deferred_k, std::memory_order_relaxed);
 }
 
 /**
@@ -228,6 +229,12 @@ inline bool reject_ceiling(usearch_gpu_class_t ceiling, usearch_outcome_t* outco
     return reject_if(
         ceiling != usearch_gpu_class_unknown_k && std::string_view(usearch_gpu_class_name(ceiling)) == "unrecognized",
         usearch_status_invalid_argument_k, "The GPU class ceiling is a value no class takes", outcome);
+}
+
+/** Refuses a placement in VRAM naming no device, as the engine does before it looks for any. */
+inline bool reject_unnamed_devices(usearch_vram_options_t const& vram, usearch_outcome_t* outcome) {
+    return reject_if(!vram.devices || !vram.devices_count, usearch_status_invalid_argument_k,
+                     "Name the GPUs to place the index on", outcome);
 }
 
 /** Refuses a traversal other than a walk, a scan, or nothing, which derives the walk; this stand-in
@@ -292,19 +299,19 @@ inline usearch_key_t key_at(usearch_keys_view_t keys, std::size_t offset) {
 
 /** Offset @p entry of a tape, in the width it arrives in. */
 inline std::size_t offset_at(usearch_tape_view_t const& tape, std::size_t entry) {
-    return tape.layout == usearch_tape_u64_k ? static_cast<std::size_t>(tape.offsets.u64[entry])
-                                             : tape.offsets.u32[entry];
+    return tape.layout == usearch_tape_layout_u64_k ? static_cast<std::size_t>(tape.offsets.u64[entry])
+                                                    : tape.offsets.u32[entry];
 }
 
 /** Where a tape's offsets start, which the arena a call rewinds must not hold. */
 inline void const* offsets_address(usearch_tape_view_t const& tape) {
-    return tape.layout == usearch_tape_u64_k ? static_cast<void const*>(tape.offsets.u64) : tape.offsets.u32;
+    return tape.layout == usearch_tape_layout_u64_k ? static_cast<void const*>(tape.offsets.u64) : tape.offsets.u32;
 }
 
 /** Refuses a tape of an unknown width, without its storage or offsets, or whose offsets ever
  *  decrease. */
 inline bool reject_tape(usearch_tape_view_t tape, std::size_t count, usearch_outcome_t* outcome) {
-    if (reject_if(tape.layout != usearch_tape_u32_k && tape.layout != usearch_tape_u64_k,
+    if (reject_if(tape.layout != usearch_tape_layout_u32_k && tape.layout != usearch_tape_layout_u64_k,
                   usearch_status_unsupported_layout_k, "Unknown width of a tape's offsets", outcome))
         return true;
     if (reject_if(!offsets_address(tape) || (!tape.data && count), usearch_status_invalid_argument_k,
@@ -337,7 +344,8 @@ inline bool reject_cancelled(std::size_t completed, std::size_t total, usearch_o
 
 #pragma region Executors and Arenas
 
-/** The copied arguments of any verb that takes an executor; whatever they point to stays the caller's until final. */
+/** The copied arguments of any verb that takes an executor; whatever they point to stays the
+ *  caller's until final. */
 using call_arguments_t = std::variant< //
 
     /* Loading */
@@ -404,6 +412,13 @@ struct executor_t {
     util::u32_t closed = 0;
 };
 
+/** Refuses a closed @p executor ; a call without one runs on the calling thread. */
+inline bool reject_closed(executor_t const* executor, usearch_outcome_t* outcome) {
+    return reject_if(
+        executor && serial_atomic_ref<util::u32_t const> {executor->closed}.load(std::memory_order_seq_cst),
+        usearch_status_uninitialized_k, "The executor is closed", outcome);
+}
+
 /** A call running on its caller's thread, holding its executor if it named one. */
 struct call_t {
 
@@ -417,6 +432,9 @@ struct call_t {
     /** The call's outcome, its executor, and every index, cursor, plan, stream and arena it
      *  reads or writes: the addresses a wait or a free looks for before it returns. */
     std::vector<void const*> handles;
+
+    /** The caller's thread, whose callbacks may not close the executor the call holds. */
+    std::thread::id thread = std::this_thread::get_id();
 };
 
 /** Runs @p call on the calling thread, listed so a free of a handle it uses waits, or refuses it
@@ -438,6 +456,22 @@ template <typename arguments_>
 concept a_call_listing_indexes = requires(arguments_ const& arguments) { *arguments.sources, *arguments.targets; };
 template <typename arguments_>
 concept a_call_finishing_a_plan = requires(arguments_ const& arguments) { arguments.plan->opened_with; };
+
+/** Holds @p arena for the call whose outcome is @p call, answering whether that call holds it now:
+ *  it was free, or already that call's. A null arena holds nothing, left for the verb to refuse. */
+inline bool hold_arena(usearch_arena_t arena, usearch_outcome_t const* call) {
+    if (!arena) return true;
+    usearch_outcome_t const* holder = nullptr;
+    // A plain exchange would replace the holder of a call still running.
+    return serial_atomic_ref<usearch_outcome_t const*>(arena->holder)
+               .compare_exchange_strong(holder, call, std::memory_order_seq_cst, std::memory_order_acquire) ||
+           holder == call;
+}
+
+/** Whether a consumer still holds the outputs of @p arena ; a null arena has none. */
+inline bool outputs_held(usearch_arena_t arena) {
+    return arena && serial_atomic_ref<util::u32_t>(arena->holds).load(std::memory_order_seq_cst) != 0;
+}
 
 /** Collects @c call_t::handles from a verb's @p arguments. An output slot - a pointer to a handle
  *  the call creates - holds nothing yet, so it is skipped. */
@@ -463,21 +497,6 @@ std::vector<void const*> handles_used_by(arguments_ const& arguments) {
                 handles.insert(handles.end(), arguments.targets, arguments.targets + arguments.targets_count);
         }
     return handles;
-}
-
-/** Holds @p arena for the call whose outcome is @p call, answering whether that call holds it now:
- *  it was free, or already that call's. A null arena holds nothing, left for the verb to refuse. */
-inline bool hold_arena(usearch_arena_t arena, usearch_outcome_t const* call) {
-    if (!arena) return true;
-    usearch_outcome_t const* holder = nullptr;
-    return serial_atomic_ref<usearch_outcome_t const*>(arena->holder)
-               .compare_exchange_strong(holder, call, std::memory_order_seq_cst, std::memory_order_acquire) ||
-           holder == call;
-}
-
-/** Whether a consumer still holds an export of @p arena 's outputs; a null arena has none. */
-inline bool exported(usearch_arena_t arena) {
-    return arena && serial_atomic_ref<util::u32_t>(arena->exports).load(std::memory_order_seq_cst) != 0;
 }
 
 /** Clears the outputs of @p arguments, then refuses a completion no enumerator holds, as the
@@ -530,7 +549,7 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
                                closed ? "The arena is null or closed" : "The arena serves another call"),
                nullptr;
     if (reject_if(closed, usearch_status_uninitialized_k, "The arena is null or closed", outcome) ||
-        reject_if(exported(arena), usearch_status_contended_k, "An export of the arena's outputs is open", outcome))
+        reject_if(outputs_held(arena), usearch_status_contended_k, "The arena's outputs are held", outcome))
         return release_arena(arena, call), nullptr;
     for (void const* input : inputs)
         if (reject_if(input && arena->memory.contains(input), usearch_status_invalid_argument_k,
@@ -551,35 +570,35 @@ value_type_* carve(usearch_arena_handle_t& arena, std::size_t count, usearch_out
 
 #pragma endregion Executors and Arenas
 
-#pragma region Scalars
+#pragma region DTypes
 
 /** The stored width of one value, in bytes; zero names a kind the stand-ins reject. */
-inline std::size_t scalar_bytes(usearch_scalar_t kind) {
+inline std::size_t dtype_bytes(usearch_dtype_t kind) {
     switch (kind) {
-    case usearch_scalar_f64_k: return 8;
-    case usearch_scalar_f32_k: return 4;
-    case usearch_scalar_bf16_k: return 2;
-    case usearch_scalar_f16_k: return 2;
-    case usearch_scalar_e5m2_k: return 1;
-    case usearch_scalar_e4m3_k: return 1;
-    case usearch_scalar_e3m2_k: return 1;
-    case usearch_scalar_e2m3_k: return 1;
-    case usearch_scalar_i8_k: return 1;
-    case usearch_scalar_i4x2_k: return 1;
-    case usearch_scalar_i32_k: return 4;
-    case usearch_scalar_u8_k: return 1;
-    case usearch_scalar_u4x2_k: return 1;
-    case usearch_scalar_u1x8_k: return 1;
+    case usearch_dtype_f64_k: return 8;
+    case usearch_dtype_f32_k: return 4;
+    case usearch_dtype_bf16_k: return 2;
+    case usearch_dtype_f16_k: return 2;
+    case usearch_dtype_e5m2_k: return 1;
+    case usearch_dtype_e4m3_k: return 1;
+    case usearch_dtype_e3m2_k: return 1;
+    case usearch_dtype_e2m3_k: return 1;
+    case usearch_dtype_i8_k: return 1;
+    case usearch_dtype_i4x2_k: return 1;
+    case usearch_dtype_i32_k: return 4;
+    case usearch_dtype_u8_k: return 1;
+    case usearch_dtype_u4x2_k: return 1;
+    case usearch_dtype_u1x8_k: return 1;
     default: return 0;
     }
 }
 
 /** How many logical dimensions share one stored value, as the @c xN suffixes spell. */
-inline std::size_t dimensions_per_value(usearch_scalar_t kind) {
+inline std::size_t dimensions_per_value(usearch_dtype_t kind) {
     switch (kind) {
-    case usearch_scalar_i4x2_k: return 2;
-    case usearch_scalar_u4x2_k: return 2;
-    case usearch_scalar_u1x8_k: return 8;
+    case usearch_dtype_i4x2_k: return 2;
+    case usearch_dtype_u4x2_k: return 2;
+    case usearch_dtype_u1x8_k: return 8;
     default: return 1;
     }
 }
@@ -588,54 +607,17 @@ inline std::size_t dimensions_per_value(usearch_scalar_t kind) {
  *  @brief The bytes one row of @p dimensions occupies under @p kind, rounding a partial value up.
  *
  *  The one place packing enters the arithmetic. A bit-set row is a byte per eight dimensions, so
- *  multiplying a width by a scalar width - the shape every other kind takes - overstates it
+ *  multiplying a width by a dtype's width - the shape every other kind takes - overstates it
  *  eightfold and walks a caller's rows apart.
  */
-inline std::size_t row_extent(usearch_scalar_t kind, std::size_t dimensions) {
-    return util::divide_round_up(dimensions, dimensions_per_value(kind)) * scalar_bytes(kind);
+inline std::size_t row_extent(usearch_dtype_t kind, std::size_t dimensions) {
+    return util::divide_round_up(dimensions, dimensions_per_value(kind)) * dtype_bytes(kind);
 }
 
-/** Rejects a kind that names no scalar, rather than reading it as @c f32 - a wrong
+/** Rejects a kind that names no dtype, rather than reading it as @c f32 - a wrong
  *  row-byte computation would otherwise pass. */
-inline bool reject_scalar(usearch_scalar_t kind, usearch_outcome_t* outcome) {
-    return reject_if(!scalar_bytes(kind), usearch_status_unknown_kind_k, "Unknown scalar kind", outcome);
-}
-
-inline double read_half(util::u16_t bits) {
-    int const sign = (bits >> 15) & 1;
-    int const exponent = (bits >> 10) & 0x1F;
-    int const mantissa = bits & 0x3FF;
-    double value;
-    if (exponent == 0) { value = std::ldexp(static_cast<double>(mantissa), -24); }
-    else if (exponent == 31) {
-        value = mantissa ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
-    }
-    else { value = std::ldexp(1024.0 + mantissa, exponent - 25); }
-    return sign ? -value : value;
-}
-
-inline util::u16_t write_half(double value) {
-    util::u32_t const bits = std::bit_cast<util::u32_t>(static_cast<float>(value));
-    util::u32_t const sign = (bits >> 16) & 0x8000;
-    util::i32_t const exponent = static_cast<util::i32_t>((bits >> 23) & 0xFF) - 127 + 15;
-    util::u32_t const mantissa = (bits >> 13) & 0x3FF;
-    if (exponent <= 0) return static_cast<util::u16_t>(sign);
-    if (exponent >= 31) return static_cast<util::u16_t>(sign | 0x7C00);
-    return static_cast<util::u16_t>(sign | (static_cast<util::u32_t>(exponent) << 10) | mantissa);
-}
-
-/** A brain float is the high half of a single, so widening is a shift. */
-inline double read_brain(util::u16_t bits) { return std::bit_cast<float>(static_cast<util::u32_t>(bits) << 16); }
-
-/** Narrows to the high half, rounding half to even and keeping a NaN a NaN. */
-inline util::u16_t write_brain(double value) {
-    util::u32_t const bits = std::bit_cast<util::u32_t>(static_cast<float>(value));
-    bool const is_nan = (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu);
-    if (is_nan) return static_cast<util::u16_t>((bits >> 16) | 0x0040u);
-    // The tie-breaking increment carries into the exponent on its own, so an overflow
-    // saturates to infinity without a branch.
-    util::u32_t const rounded = bits + 0x7FFFu + ((bits >> 16) & 1u);
-    return static_cast<util::u16_t>(rounded >> 16);
+inline bool reject_dtype(usearch_dtype_t kind, usearch_outcome_t* outcome) {
+    return reject_if(!dtype_bytes(kind), usearch_status_unknown_kind_k, "Unknown dtype", outcome);
 }
 
 /** Which of a mini-float's codes name something other than a number. */
@@ -664,13 +646,29 @@ struct minifloat_t {
     minifloat_specials_t specials;
 };
 
+inline double read_half(util::u16_t bits) {
+    int const sign = (bits >> 15) & 1;
+    int const exponent = (bits >> 10) & 0x1F;
+    int const mantissa = bits & 0x3FF;
+    double value;
+    if (exponent == 0) { value = std::ldexp(static_cast<double>(mantissa), -24); }
+    else if (exponent == 31) {
+        value = mantissa ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
+    }
+    else { value = std::ldexp(1024.0 + mantissa, exponent - 25); }
+    return sign ? -value : value;
+}
+
+/** A brain float is the high half of a single, so widening is a shift. */
+inline double read_brain(util::u16_t bits) { return std::bit_cast<float>(static_cast<util::u32_t>(bits) << 16); }
+
 /** The shape of @p kind, or a zeroed one for a kind that is not a mini-float. */
-inline minifloat_t minifloat_of(usearch_scalar_t kind) {
+inline minifloat_t minifloat_of(usearch_dtype_t kind) {
     switch (kind) {
-    case usearch_scalar_e5m2_k: return {5, 2, minifloat_specials_t::inf_and_nan_k};
-    case usearch_scalar_e4m3_k: return {4, 3, minifloat_specials_t::nan_only_k};
-    case usearch_scalar_e3m2_k: return {3, 2, minifloat_specials_t::none_k};
-    case usearch_scalar_e2m3_k: return {2, 3, minifloat_specials_t::none_k};
+    case usearch_dtype_e5m2_k: return {5, 2, minifloat_specials_t::inf_and_nan_k};
+    case usearch_dtype_e4m3_k: return {4, 3, minifloat_specials_t::nan_only_k};
+    case usearch_dtype_e3m2_k: return {3, 2, minifloat_specials_t::none_k};
+    case usearch_dtype_e2m3_k: return {2, 3, minifloat_specials_t::none_k};
     default: return {0, 0, minifloat_specials_t::none_k};
     }
 }
@@ -698,6 +696,87 @@ inline double read_minifloat(util::u8_t bits, minifloat_t format) {
     unsigned const significand = exponent ? mantissa + mantissa_span : mantissa;
     int const scale = static_cast<int>(exponent ? exponent : 1) - bias - static_cast<int>(format.mantissa_bits);
     return sign * std::ldexp(static_cast<double>(significand), scale);
+}
+
+/** Widens a bit-set row, eight dimensions a byte from the low bit up, as NumKong packs them. */
+inline void widen_bits(util::bytes_view_t row, std::span<double> values) {
+    util::u8_t const* packed = static_cast<util::u8_t const*>(static_cast<void const*>(row.data()));
+    for (std::size_t position = 0; position != values.size(); ++position)
+        values[position] = (packed[position / 8] >> (position % 8)) & 1 ? 1.0 : 0.0;
+}
+
+/** Widens a nibble row, even dimensions in the low half of each byte, as NumKong packs them. */
+template <typename nibble_>
+void widen_nibbles(util::bytes_view_t row, std::span<double> values) {
+    util::u8_t const* packed = static_cast<util::u8_t const*>(static_cast<void const*>(row.data()));
+    for (std::size_t position = 0; position != values.size(); ++position) {
+        int const nibble = (packed[position / 2] >> (position % 2 * 4)) & 0xF;
+        // A signed nibble holds its sign in the high bit, so the upper half of the range wraps.
+        values[position] = std::is_signed_v<nibble_> && nibble >= 8 ? nibble - 16 : nibble;
+    }
+}
+
+/** Widens a whole row stored as @c scalar_, converting each element to a double. */
+template <typename scalar_>
+void widen_into(util::bytes_view_t row, std::span<double> values) {
+    scalar_ const* typed = static_cast<scalar_ const*>(static_cast<void const*>(row.data()));
+    for (std::size_t position = 0; position != values.size(); ++position) values[position] = typed[position];
+}
+
+/** Widens one stored row into @p values, whose extent decides how much is read. The kind is
+ *  fixed for the whole row, so it is switched on once here rather than once per element.
+ *  Callers gate on @c dtype_bytes first, so an unreachable arm leaves @p values untouched
+ *  rather than silently reinterpreting the row as another width. */
+inline void read_row(util::bytes_view_t row, usearch_dtype_t kind, std::span<double> values) {
+    switch (kind) {
+    case usearch_dtype_f64_k: return widen_into<double>(row, values);
+    case usearch_dtype_f32_k: return widen_into<float>(row, values);
+    case usearch_dtype_i8_k: return widen_into<util::i8_t>(row, values);
+    case usearch_dtype_i32_k: return widen_into<util::i32_t>(row, values);
+    case usearch_dtype_u8_k: return widen_into<util::u8_t>(row, values);
+    case usearch_dtype_i4x2_k: return widen_nibbles<util::i8_t>(row, values);
+    case usearch_dtype_u4x2_k: return widen_nibbles<util::u8_t>(row, values);
+    case usearch_dtype_u1x8_k: return widen_bits(row, values);
+    case usearch_dtype_e5m2_k:
+    case usearch_dtype_e4m3_k:
+    case usearch_dtype_e3m2_k:
+    case usearch_dtype_e2m3_k: {
+        // The mini-floats decode from one byte apiece, their shape read once for the whole row.
+        minifloat_t const format = minifloat_of(kind);
+        util::u8_t const* typed = static_cast<util::u8_t const*>(static_cast<void const*>(row.data()));
+        for (std::size_t position = 0; position != values.size(); ++position)
+            values[position] = read_minifloat(typed[position], format);
+        return;
+    }
+    case usearch_dtype_bf16_k:
+    case usearch_dtype_f16_k: break;
+    default: return;
+    }
+    // The half kinds decode rather than load, so they convert element by element.
+    util::u16_t const* typed = static_cast<util::u16_t const*>(static_cast<void const*>(row.data()));
+    for (std::size_t position = 0; position != values.size(); ++position)
+        values[position] = kind == usearch_dtype_bf16_k ? read_brain(typed[position]) : read_half(typed[position]);
+}
+
+inline util::u16_t write_half(double value) {
+    util::u32_t const bits = std::bit_cast<util::u32_t>(static_cast<float>(value));
+    util::u32_t const sign = (bits >> 16) & 0x8000;
+    util::i32_t const exponent = static_cast<util::i32_t>((bits >> 23) & 0xFF) - 127 + 15;
+    util::u32_t const mantissa = (bits >> 13) & 0x3FF;
+    if (exponent <= 0) return static_cast<util::u16_t>(sign);
+    if (exponent >= 31) return static_cast<util::u16_t>(sign | 0x7C00);
+    return static_cast<util::u16_t>(sign | (static_cast<util::u32_t>(exponent) << 10) | mantissa);
+}
+
+/** Narrows to the high half, rounding half to even and keeping a NaN a NaN. */
+inline util::u16_t write_brain(double value) {
+    util::u32_t const bits = std::bit_cast<util::u32_t>(static_cast<float>(value));
+    bool const is_nan = (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu);
+    if (is_nan) return static_cast<util::u16_t>((bits >> 16) | 0x0040u);
+    // The tie-breaking increment carries into the exponent on its own, so an overflow
+    // saturates to infinity without a branch.
+    util::u32_t const rounded = bits + 0x7FFFu + ((bits >> 16) & 1u);
+    return static_cast<util::u16_t>(rounded >> 16);
 }
 
 /** Narrows to the nearest code, ties to even, saturating rather than wrapping. */
@@ -736,13 +815,6 @@ inline util::u8_t write_minifloat(double value, minifloat_t format) {
     return static_cast<util::u8_t>(sign | util::min_of(code, largest));
 }
 
-/** Widens a bit-set row, eight dimensions a byte from the low bit up, as NumKong packs them. */
-inline void widen_bits(util::bytes_view_t row, std::span<double> values) {
-    util::u8_t const* packed = static_cast<util::u8_t const*>(static_cast<void const*>(row.data()));
-    for (std::size_t position = 0; position != values.size(); ++position)
-        values[position] = (packed[position / 8] >> (position % 8)) & 1 ? 1.0 : 0.0;
-}
-
 /** Narrows to a bit-set row, where every value that is not a zero sets its bit. */
 inline void narrow_bits(util::bytes_span_t row, std::span<double const> values) {
     util::u8_t* packed = static_cast<util::u8_t*>(static_cast<void*>(row.data()));
@@ -751,17 +823,6 @@ inline void narrow_bits(util::bytes_span_t row, std::span<double const> values) 
     std::fill_n(packed, row.size(), util::u8_t {0});
     for (std::size_t position = 0; position != values.size(); ++position)
         if (values[position] != 0) packed[position / 8] |= static_cast<util::u8_t>(1u << (position % 8));
-}
-
-/** Widens a nibble row, even dimensions in the low half of each byte, as NumKong packs them. */
-template <typename nibble_>
-void widen_nibbles(util::bytes_view_t row, std::span<double> values) {
-    util::u8_t const* packed = static_cast<util::u8_t const*>(static_cast<void const*>(row.data()));
-    for (std::size_t position = 0; position != values.size(); ++position) {
-        int const nibble = (packed[position / 2] >> (position % 2 * 4)) & 0xF;
-        // A signed nibble holds its sign in the high bit, so the upper half of the range wraps.
-        values[position] = std::is_signed_v<nibble_> && nibble >= 8 ? nibble - 16 : nibble;
-    }
 }
 
 /** Narrows into a nibble row, clamping to the four bits each dimension is given. */
@@ -777,13 +838,6 @@ void narrow_nibbles(util::bytes_span_t row, std::span<double const> values) {
     }
 }
 
-/** Widens a whole row stored as @c scalar_, converting each element to a double. */
-template <typename scalar_>
-void widen_into(util::bytes_view_t row, std::span<double> values) {
-    scalar_ const* typed = static_cast<scalar_ const*>(static_cast<void const*>(row.data()));
-    for (std::size_t position = 0; position != values.size(); ++position) values[position] = typed[position];
-}
-
 /** Narrows a whole row of doubles back into storage as @c scalar_. */
 template <typename scalar_>
 void narrow_from(util::bytes_span_t row, std::span<double const> values) {
@@ -792,69 +846,34 @@ void narrow_from(util::bytes_span_t row, std::span<double const> values) {
         typed[position] = static_cast<scalar_>(values[position]);
 }
 
-/** Widens one stored row into @p values, whose extent decides how much is read. The kind is
- *  fixed for the whole row, so it is switched on once here rather than once per element.
- *  Callers gate on @c scalar_bytes first, so an unreachable arm leaves @p values untouched
- *  rather than silently reinterpreting the row as another width. */
-inline void read_row(util::bytes_view_t row, usearch_scalar_t kind, std::span<double> values) {
-    switch (kind) {
-    case usearch_scalar_f64_k: return widen_into<double>(row, values);
-    case usearch_scalar_f32_k: return widen_into<float>(row, values);
-    case usearch_scalar_i8_k: return widen_into<util::i8_t>(row, values);
-    case usearch_scalar_i32_k: return widen_into<util::i32_t>(row, values);
-    case usearch_scalar_u8_k: return widen_into<util::u8_t>(row, values);
-    case usearch_scalar_i4x2_k: return widen_nibbles<util::i8_t>(row, values);
-    case usearch_scalar_u4x2_k: return widen_nibbles<util::u8_t>(row, values);
-    case usearch_scalar_u1x8_k: return widen_bits(row, values);
-    case usearch_scalar_e5m2_k:
-    case usearch_scalar_e4m3_k:
-    case usearch_scalar_e3m2_k:
-    case usearch_scalar_e2m3_k: {
-        // The mini-floats decode from one byte apiece, their shape read once for the whole row.
-        minifloat_t const format = minifloat_of(kind);
-        util::u8_t const* typed = static_cast<util::u8_t const*>(static_cast<void const*>(row.data()));
-        for (std::size_t position = 0; position != values.size(); ++position)
-            values[position] = read_minifloat(typed[position], format);
-        return;
-    }
-    case usearch_scalar_bf16_k:
-    case usearch_scalar_f16_k: break;
-    default: return;
-    }
-    // The half kinds decode rather than load, so they convert element by element.
-    util::u16_t const* typed = static_cast<util::u16_t const*>(static_cast<void const*>(row.data()));
-    for (std::size_t position = 0; position != values.size(); ++position)
-        values[position] = kind == usearch_scalar_bf16_k ? read_brain(typed[position]) : read_half(typed[position]);
-}
-
 /** Quantizes @p values back into one stored row, switching on the kind once. */
-inline void write_row(util::bytes_span_t row, usearch_scalar_t kind, std::span<double const> values) {
+inline void write_row(util::bytes_span_t row, usearch_dtype_t kind, std::span<double const> values) {
     switch (kind) {
-    case usearch_scalar_f64_k: return narrow_from<double>(row, values);
-    case usearch_scalar_f32_k: return narrow_from<float>(row, values);
-    case usearch_scalar_i8_k: return narrow_from<util::i8_t>(row, values);
-    case usearch_scalar_i32_k: return narrow_from<util::i32_t>(row, values);
-    case usearch_scalar_u8_k: return narrow_from<util::u8_t>(row, values);
-    case usearch_scalar_i4x2_k: return narrow_nibbles<util::i8_t>(row, values);
-    case usearch_scalar_u4x2_k: return narrow_nibbles<util::u8_t>(row, values);
-    case usearch_scalar_u1x8_k: return narrow_bits(row, values);
-    case usearch_scalar_e5m2_k:
-    case usearch_scalar_e4m3_k:
-    case usearch_scalar_e3m2_k:
-    case usearch_scalar_e2m3_k: {
+    case usearch_dtype_f64_k: return narrow_from<double>(row, values);
+    case usearch_dtype_f32_k: return narrow_from<float>(row, values);
+    case usearch_dtype_i8_k: return narrow_from<util::i8_t>(row, values);
+    case usearch_dtype_i32_k: return narrow_from<util::i32_t>(row, values);
+    case usearch_dtype_u8_k: return narrow_from<util::u8_t>(row, values);
+    case usearch_dtype_i4x2_k: return narrow_nibbles<util::i8_t>(row, values);
+    case usearch_dtype_u4x2_k: return narrow_nibbles<util::u8_t>(row, values);
+    case usearch_dtype_u1x8_k: return narrow_bits(row, values);
+    case usearch_dtype_e5m2_k:
+    case usearch_dtype_e4m3_k:
+    case usearch_dtype_e3m2_k:
+    case usearch_dtype_e2m3_k: {
         minifloat_t const format = minifloat_of(kind);
         util::u8_t* typed = static_cast<util::u8_t*>(static_cast<void*>(row.data()));
         for (std::size_t position = 0; position != values.size(); ++position)
             typed[position] = write_minifloat(values[position], format);
         return;
     }
-    case usearch_scalar_bf16_k:
-    case usearch_scalar_f16_k: break;
+    case usearch_dtype_bf16_k:
+    case usearch_dtype_f16_k: break;
     default: return;
     }
     util::u16_t* typed = static_cast<util::u16_t*>(static_cast<void*>(row.data()));
     for (std::size_t position = 0; position != values.size(); ++position)
-        typed[position] = kind == usearch_scalar_bf16_k ? write_brain(values[position]) : write_half(values[position]);
+        typed[position] = kind == usearch_dtype_bf16_k ? write_brain(values[position]) : write_half(values[position]);
 }
 
 /** The @p row -th row of a strided matrix, as @p count elements of @c value_type_. */
@@ -871,7 +890,7 @@ std::span<value_type_ const> row_at(void const* base, std::size_t row, std::size
     return std::span<value_type_ const>(static_cast<value_type_ const*>(static_cast<void const*>(at)), count);
 }
 
-#pragma endregion Scalars
+#pragma endregion DTypes
 
 #pragma region Storage
 
@@ -1064,14 +1083,14 @@ struct match_t {
     usearch_key_t key;
 };
 
-/** Writes @p tape over @p data of @p scalar with the @p offsets a get wrote, in place, as wide as
+/** Writes @p tape over @p data of @p dtype with the @p offsets a get wrote, in place, as wide as
  *  @c std::size_t. */
-inline void write_output_tape(void const* data, std::size_t const* offsets, usearch_scalar_t scalar,
+inline void write_output_tape(void const* data, std::size_t const* offsets, usearch_dtype_t dtype,
                               usearch_tape_view_t& tape) noexcept {
-    tape = {data, usearch_tape_u64_k, {}, scalar};
+    tape = {data, usearch_tape_layout_u64_k, {}, dtype};
     if constexpr (sizeof(std::size_t) == sizeof(std::uint64_t))
         tape.offsets.u64 = reinterpret_cast<std::uint64_t const*>(offsets);
-    else tape.layout = usearch_tape_u32_k, tape.offsets.u32 = reinterpret_cast<std::uint32_t const*>(offsets);
+    else tape.layout = usearch_tape_layout_u32_k, tape.offsets.u32 = reinterpret_cast<std::uint32_t const*>(offsets);
 }
 
 /** A ranked run's storage inside a claimed arena: @c wanted keys and scores per query, and a count
@@ -1809,7 +1828,7 @@ bool reject_sample(arguments_ const& arguments, usearch_outcome_t* outcome) {
                          (arguments.focus.stride && arguments.focus.stride < sizeof(usearch_key_t)),
                      usearch_status_unsupported_layout_k, "The key stride is shorter than a key", outcome) ||
            reject_if(arguments.shown_count &&
-                         (!coordinates.data || coordinates.columns != 3 || coordinates.scalar != usearch_scalar_f32_k ||
+                         (!coordinates.data || coordinates.columns != 3 || coordinates.dtype != usearch_dtype_f32_k ||
                           (coordinates.stride && coordinates.stride < 3 * sizeof(util::f32_t))),
                      usearch_status_invalid_argument_k, "The shown coordinates must be three f32 values per key",
                      outcome);
@@ -1860,7 +1879,7 @@ void draw_sample(arguments_ const& arguments, handle_& index, score_ const& scor
     *arguments.keys = {keys, sizeof(usearch_key_t)};
     *arguments.entry_ordinals = entry_ordinals;
     *arguments.parents = {parents, scores, counts, 1};
-    *arguments.coordinates = {coordinates, 3 * sizeof(util::f32_t), 3, usearch_scalar_f32_k};
+    *arguments.coordinates = {coordinates, 3 * sizeof(util::f32_t), 3, usearch_dtype_f32_k};
     *arguments.written = written;
 }
 
@@ -1910,9 +1929,9 @@ inline void report_round(usearch_refine_report_t* report, std::size_t entries, s
     report->changed = changed;
     report->neighborhoods = swept ? 1u : 0u;
     report->widest_neighborhood = swept;
-    report->verdict = swept != entries ? usearch_refine_stopped_k
-                      : changed        ? usearch_refine_improved_k
-                                       : usearch_refine_converged_k;
+    report->verdict = swept != entries ? usearch_refine_verdict_stopped_k
+                      : changed        ? usearch_refine_verdict_improved_k
+                                       : usearch_refine_verdict_converged_k;
 }
 
 /** The plan a long verb's call drives: the live one @p plan names, a copy of @p one_shot opened
@@ -2263,19 +2282,6 @@ inline util::mapped_file_t map_file(usearch_bytes_view_t path, usearch_outcome_t
     return std::move(mapping);
 }
 
-inline bool write_file(usearch_bytes_view_t path, util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    auto [file, status] = util::seekable_file_t::open(as_text(path), util::file_access_t::truncate_read_write_k);
-    if (util::failed(status)) {
-        propagate_error(usearch_status_io_k, outcome, "The checkpoint could not be opened for writing");
-        return false;
-    }
-    if (util::failed(file.write_at(0, blob)) || util::failed(file.close())) {
-        propagate_error(usearch_status_io_k, outcome, "The checkpoint could not be written");
-        return false;
-    }
-    return true;
-}
-
 /** A path in the shape every verb takes it. */
 inline usearch_bytes_view_t as_path(std::string const& text) noexcept {
     return {reinterpret_cast<std::uint8_t const*>(text.data()), text.size()};
@@ -2358,6 +2364,29 @@ handle_* open_parts(util::bytes_view_t blob, usearch_bytes_view_t path, open_ co
     }
     index->parts_opened = parts.size();
     return index;
+}
+
+/** Reports each part @p index was read from, as the engine reports a load's shards; false once the
+ *  handler stops the load. */
+template <typename handle_type_>
+bool report_parts(handle_type_ const& index, usearch_progress_t progress) {
+    std::size_t const parts = util::max_of(index.parts_opened, std::size_t {1});
+    for (std::size_t part = 0; part != parts; ++part)
+        if (!keep_going(progress, part + 1, parts)) return false;
+    return true;
+}
+
+inline bool write_file(usearch_bytes_view_t path, util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    auto [file, status] = util::seekable_file_t::open(as_text(path), util::file_access_t::truncate_read_write_k);
+    if (util::failed(status)) {
+        propagate_error(usearch_status_io_k, outcome, "The checkpoint could not be opened for writing");
+        return false;
+    }
+    if (util::failed(file.write_at(0, blob)) || util::failed(file.close())) {
+        propagate_error(usearch_status_io_k, outcome, "The checkpoint could not be written");
+        return false;
+    }
+    return true;
 }
 
 /** @p path without its @c .json and @c .safegraphs suffixes: the stem the engine names parts by. */

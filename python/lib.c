@@ -118,9 +118,13 @@ PyMODINIT_FUNC PyInit_lib(void) {
 
     if (usearch_py_register_error_types(module) < 0 || usearch_py_register_enums(module) < 0 ||
         PyModule_AddStringConstant(module, "__version__", usearch_version_name()) < 0 ||
-        PyModule_AddStringConstant(module, "version", usearch_version_name()) < 0 ||
-        PyModule_AddStringConstant(module, "capabilities_compiled", usearch_capabilities_compiled()) < 0)
+        PyModule_AddStringConstant(module, "version", usearch_version_name()) < 0)
         goto failed;
+
+    PyObject* const compiled = usearch_py_names_to_object(usearch_capabilities_compiled);
+    int const listed = PyModule_AddObjectRef(module, "capabilities_compiled", compiled);
+    Py_XDECREF(compiled);
+    if (listed < 0) goto failed;
 
     for (size_t mask = 0; mask != usearch_py_table_size_(module_masks); ++mask) {
         PyObject* const value = PyLong_FromUnsignedLongLong(module_masks[mask].read());

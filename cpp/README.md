@@ -37,7 +37,7 @@ namespace us = unum::usearch;
 
 int main() {
     auto [index, index_status] = us::dense_index_t::init_ram(
-        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_i8_k, .dimensions = 4});
+        {.metric = usearch_dense_metric_angular_k, .quantization = usearch_dtype_i8_k, .dimensions = 4});
     if (index_status.failed()) return 1;
     us::status_t const reserved = index.reserve(1000); // the calling thread; inserts grow on demand anyway
 
@@ -76,7 +76,7 @@ Every metric derives from a single inner-product kernel with pre-computed magnit
 - `usearch_dense_metric_hamming_k` - bit-level, over `u1x8` vectors alone.
 - `usearch_dense_metric_jaccard_k` - bit-level, over `u1x8` vectors alone.
 
-### Rows & Scalars
+### Rows & DTypes
 
 `rows_view<T>` views a packed slab the caller owns from a pointer, a row count and the values per row; a dataset whose rows are padded to a wider pitch passes the byte stride as a fourth argument, and a zero stride repeats the first row.
 The scalar type of the input is independent of the stored quantization, so the `float` slab of the Quickstart lands in an `i8` index with nothing converted beforehand.
@@ -94,7 +94,7 @@ Initializing an index with a packed quantization and inserting floating-point ve
 
 ```cpp
 auto [index, index_status] = us::dense_index_t::init_ram(
-    {.metric = usearch_dense_metric_hamming_k, .quantization = usearch_scalar_u1x8_k, .dimensions = 8});
+    {.metric = usearch_dense_metric_hamming_k, .quantization = usearch_dtype_u1x8_k, .dimensions = 8});
 us::u1x8_t const slab[2] = {{0b0000'1111}, {0b1111'0000}};
 us::status_t const inserted = index.insert<us::u1x8_t>(keys, {slab, 2, 8});
 ```
@@ -168,7 +168,7 @@ auto [stocked, stocked_status] = index.on(executor).search<float>({query, 1, 768
 A predicate is a `noexcept` callable with a `const` call operator, called by the executor's threads together, so a `mutable` lambda is refused at compile time and any state it reaches is guarded.
 One answering a single key as a `bool` is cheap, asked as candidates are scored.
 One writing an admission per key of a batch is expensive by default, asked once per round, unless `us::predicate_t {handler, usearch_predicate_cost_cheap_k}` says otherwise.
-A VRAM handle refuses a host predicate with `status_code_t::device_k`.
+A VRAM handle refuses a host predicate with `status_code_t::unsupported_k`.
 
 Every long verb's config takes a `progress` handler, called with the units finished so far and the units the call finishes if it runs to the end.
 Answering `usearch_cancel_k` stops the call at the next increment boundary.
@@ -184,7 +184,7 @@ if (refined.failed()) assert(refined == us::status_code_t::cancelled_k && "only 
 ```
 
 The handler arrives on whichever thread advanced the work and never on two at once, which is what lets it carry a counter or a deadline without a lock of its own.
-Reports are denominated in whatever the verb consumes: entries for an insertion, queries for a search, a phase's entries or islands for a refine or a reshard, draws for a sample, shards for a checkpoint, and bytes for a buffer.
+Reports are denominated in whatever the verb consumes: entries for an insertion, queries for a search, a phase's entries or islands for a refine or a reshard, draws for a sample, shards for a checkpoint or a buffer.
 How often they arrive is the increment's size rather than a guarantee, so read the counts and never the number of calls.
 
 What a stop leaves behind is each verb's own contract.
@@ -250,14 +250,14 @@ for (std::size_t draw = 0; draw != drawn.written; ++draw) place(drawn.keys.data[
 ### Refinement
 
 `refine` re-runs the neighbor selection over entries already in the graph and answers a `usearch_refine_report_t` of the nodes re-selected, those whose neighbors `changed`, the islands found and reconnected, the neighborhoods re-stitched with the links added and dropped, the `verdict`, and the `opening` and `reachability` health checks around the round, so a batch built at a low expansion factor reaches the quality of a slower build afterwards.
-A `verdict` other than `usearch_refine_improved_k` is what settled looks like.
+A `verdict` other than `usearch_refine_verdict_improved_k` is what settled looks like.
 On a RAM handle searches may run throughout, on a VRAM one they may not, and insertions never may.
 
 ```cpp
 us::dense_index_on<usearch_completion_blocking_k> const receiver = index.on(executor);
 for (;;) {
     auto [report, status] = receiver.refine({.refine = {.expansion_factor = 128}});
-    if (status.failed() || report.verdict != usearch_refine_improved_k) break;
+    if (status.failed() || report.verdict != usearch_refine_verdict_improved_k) break;
 }
 ```
 
@@ -334,8 +334,11 @@ auto [description, status] = index.describe();
 std::printf("%zu entries in %zu bytes\n", description.size, description.memory_usage);
 std::printf("dispatched to %s and %s\n", usearch_cpu_class_name(description.cpu_class),
             usearch_gpu_class_name(description.gpu_class));
-std::printf("compiled for %s\n", usearch_capabilities_compiled());
-std::printf("available here %s\n", usearch_capabilities_available());
+std::string names(64, '\0'); // a list that fills it may be cut
+while (us::capabilities_compiled(names) + 1 >= names.size()) names.resize(names.size() * 2);
+std::printf("compiled for %s\n", names.c_str());
+while (us::capabilities_available(names) + 1 >= names.size()) names.resize(names.size() * 2);
+std::printf("available here %s\n", names.c_str());
 
 auto [reachability, health_status] = index.health();
 std::printf("%zu of %zu entries reachable\n", reachability.reachable, reachability.audited);
@@ -376,7 +379,7 @@ Its tape holds `[x, y, z]` points end to end, with offsets that count points, as
 
 ```cpp
 auto [index, index_status] = us::shapes_index_t::init_ram( // Chamfer over f32 points
-    {.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_scalar_f32_k});
+    {.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_dtype_f32_k});
 float const points[5][3] = {{0, 0, 0}, {1.1f, 0, 0}, {0, 0, 0}, {1.5f, 0, 0}, {0, 1.5f, 0}};
 std::uint64_t const offsets[] = {0, 2, 5}; // a pair and a triple
 us::status_t const inserted = index.insert<float>(keys, {&points[0][0], offsets});
@@ -433,17 +436,17 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement, except that a VRAM index names its devices.
 
 ```cpp
 std::int32_t const sockets[2] = {0, 1}, gpus[4] = {0, 1, 2, 3};
 usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
 
 auto [in_ram, in_ram_status] = us::dense_index_t::init_ram( // one graph per socket
-    {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
+    {.metric = metric, .quantization = usearch_dtype_bf16_k, .dimensions = 768,
      .ram = {.memory_domains = sockets, .memory_domains_count = 2}});
 auto [in_vram, in_vram_status] = us::dense_index_t::init_vram( // sharded, never replicated
-    {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
+    {.metric = metric, .quantization = usearch_dtype_bf16_k, .dimensions = 768,
      .vram = {.devices = gpus, .devices_count = 4}});
 auto [on_nvme, on_nvme_status] = us::dense_index_t::view_nvme(
     {.path = us::bytes_view("index.safegraphs"), .nvme = {.paths = drives, .paths_count = 1}, // striped across the drives
@@ -534,7 +537,8 @@ us::executor_t const local;                                              // owns
 us::status_t const drained = threads.drain(usearch_mood_spinning_k); // waits out the holding call, then spins
 ```
 
-Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead of opened: a stream dies with the executor, a queue is retained, and every one stays yours when creation fails.
+Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead of opened.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
 Two threads that genuinely overlap take one executor apiece, while index handles stay freely shared.
 Destroying an executor drains it, so every arena it made is destroyed first.
 `us::gpu_devices(devices)` fills a span of `usearch_gpu_device_t` and answers how many GPUs the process can drive, a device's position there being what `for_vram` names it by, while `us::version_name()` spells the linked library's version.

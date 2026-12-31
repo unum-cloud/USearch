@@ -220,14 +220,17 @@ public readonly struct GeospatialIndexDescription
     /// <summary>The bytes the handle holds, observations and the terrain pack included.</summary>
     public ulong MemoryUsage { get; init; }
 
-    /// <summary>The CPU class dispatch picked on this machine; "unknown" on VRAM.</summary>
-    public string CpuClass { get; init; }
+    /// <summary>The CPU class dispatch picked on this machine; null on VRAM.</summary>
+    public CPUClass? CPUClass { get; init; }
 
-    /// <summary>The GPU class dispatch picked on the index's devices; "unknown" for a host index.</summary>
-    public string GpuClass { get; init; }
+    /// <summary>The GPU class dispatch picked on the index's devices; null for a host index.</summary>
+    public GPUClass? GPUClass { get; init; }
 
     /// <summary>The live shards.</summary>
     public ulong ShardsCount { get; init; }
+
+    /// <summary>How the last load from a path read the parts onto the devices.</summary>
+    public LoadPath LoadPath { get; init; }
 }
 
 /// <summary>The observations a <see cref="GeospatialIndex.Get"/> wrote into its <see cref="Arena"/>,
@@ -254,7 +257,7 @@ public readonly unsafe struct GeospatialObservations
     {
         get
         {
-            using ArenaExport read = this._stamp.Open();
+            using ArenaHold read = this._stamp.Hold();
             return new(this._observations, this.Count);
         }
     }
@@ -297,22 +300,22 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
     /// machine runs; null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static GeospatialIndex InitRam(
+    public static GeospatialIndex InitRAM(
         GeospatialOptions options, ReadOnlySpan<int> memoryDomains = default, CPUClass? cpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* domains = memoryDomains)
         {
-            NativeGeospatialInitRam arguments = new()
+            NativeGeospatialInitRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Terrain = GeospatialTerrain.Lower(options.Terrain),
                 Connectivity = (nuint)options.Connectivity, ValuesPerKey = (nuint)options.ValuesPerKey,
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_geospatial_init_ram(&arguments);
@@ -325,25 +328,26 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <summary>Creates an empty, mutable geospatial index in device memory. Calls
     /// <c>usearch_geospatial_init_vram</c>.</summary>
     /// <param name="options">The terrain and the graph's bounds.</param>
-    /// <param name="devices">GPU positions to place one shard on apiece; empty derives one.</param>
+    /// <param name="devices">GPU positions to place one shard on apiece; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static GeospatialIndex InitVram(
-        GeospatialOptions options, ReadOnlySpan<int> devices = default, GPUClass? gpuClassCeiling = null)
+    public static GeospatialIndex InitVRAM(
+        GeospatialOptions options, ReadOnlySpan<int> devices, GPUClass? gpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* ordinals = devices)
         {
-            NativeGeospatialInitVram arguments = new()
+            NativeGeospatialInitVRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Terrain = GeospatialTerrain.Lower(options.Terrain),
                 Connectivity = (nuint)options.Connectivity, ValuesPerKey = (nuint)options.ValuesPerKey,
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_geospatial_init_vram(&arguments);
@@ -366,7 +370,7 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static GeospatialIndex LoadRam(
+    public static GeospatialIndex LoadRAM(
         string path, GeospatialTerrain? terrain = null, ReadOnlySpan<int> memoryDomains = default,
         ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0)
@@ -378,14 +382,14 @@ public sealed unsafe class GeospatialIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* domains = memoryDomains)
         {
-            NativeGeospatialLoadRam arguments = new()
+            NativeGeospatialLoadRAM arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey, Terrain = GeospatialTerrain.Lower(terrain),
@@ -399,8 +403,9 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <summary>Copies a checkpoint into a new, mutable index in device memory. Calls
     /// <c>usearch_geospatial_load_vram</c>.</summary>
     /// <param name="path">The checkpoint to read.</param>
+    /// <param name="devices">Where the parts land; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="terrain">The terrain lines of sight are tested over, which no checkpoint holds.</param>
-    /// <param name="devices">Where the parts land; empty takes device zero.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -409,8 +414,8 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static GeospatialIndex LoadVram(
-        string path, GeospatialTerrain? terrain = null, ReadOnlySpan<int> devices = default,
+    public static GeospatialIndex LoadVRAM(
+        string path, ReadOnlySpan<int> devices, GeospatialTerrain? terrain = null,
         ulong valuesPerKey = 0, Executor? executor = null, GPUClass? gpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0)
     {
@@ -421,14 +426,14 @@ public sealed unsafe class GeospatialIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* ordinals = devices)
         {
-            NativeGeospatialLoadVram arguments = new()
+            NativeGeospatialLoadVRAM arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey, Terrain = GeospatialTerrain.Lower(terrain),
@@ -452,7 +457,7 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static GeospatialIndex LoadRamBuffer(
+    public static GeospatialIndex LoadRAMBuffer(
         ReadOnlySpan<byte> buffer, GeospatialTerrain? terrain = null, ReadOnlySpan<int> memoryDomains = default,
         ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0)
@@ -463,14 +468,14 @@ public sealed unsafe class GeospatialIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* domains = memoryDomains)
         {
-            NativeGeospatialLoadRamBuffer arguments = new()
+            NativeGeospatialLoadRAMBuffer arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Buffer = View(source, buffer.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey, Terrain = GeospatialTerrain.Lower(terrain),
@@ -484,8 +489,9 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <summary>Copies a checkpoint from a buffer into a new, mutable index in device memory. Calls
     /// <c>usearch_geospatial_load_vram_buffer</c>.</summary>
     /// <param name="buffer">The checkpoint's bytes.</param>
+    /// <param name="devices">Where the parts land; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="terrain">The terrain lines of sight are tested over, which no checkpoint holds.</param>
-    /// <param name="devices">Where the parts land; empty takes device zero.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -494,8 +500,8 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static GeospatialIndex LoadVramBuffer(
-        ReadOnlySpan<byte> buffer, GeospatialTerrain? terrain = null, ReadOnlySpan<int> devices = default,
+    public static GeospatialIndex LoadVRAMBuffer(
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices, GeospatialTerrain? terrain = null,
         ulong valuesPerKey = 0, Executor? executor = null, GPUClass? gpuClassCeiling = null,
         ulong shardCapacity = 0, ulong connectivity = 0)
     {
@@ -505,14 +511,14 @@ public sealed unsafe class GeospatialIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* ordinals = devices)
         {
-            NativeGeospatialLoadVramBuffer arguments = new()
+            NativeGeospatialLoadVRAMBuffer arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Buffer = View(source, buffer.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey, Terrain = GeospatialTerrain.Lower(terrain),
@@ -529,7 +535,7 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="terrain">The terrain lines of sight are tested over, which no checkpoint holds.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The read-only index.</returns>
-    public static GeospatialIndex ViewRam(
+    public static GeospatialIndex ViewRAM(
         string path, GeospatialTerrain? terrain = null, CPUClass? cpuClassCeiling = null)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -537,11 +543,11 @@ public sealed unsafe class GeospatialIndex : IDisposable
         NativeOutcome outcome = default;
         fixed (byte* data = encoded)
         {
-            NativeGeospatialViewRam arguments = new()
+            NativeGeospatialViewRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Path = View(data, encoded.Length),
                 Terrain = GeospatialTerrain.Lower(terrain),
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
             };
             usearch_geospatial_view_ram(&arguments);
         }
@@ -561,7 +567,7 @@ public sealed unsafe class GeospatialIndex : IDisposable
     /// <param name="keyTableLimit">Bytes of a key table held on the executor's memory domain, which
     /// counts, reads, samples and a cursor's start keys need; zero holds none.</param>
     /// <returns>The read-only index.</returns>
-    public static GeospatialIndex ViewNvme(
+    public static GeospatialIndex ViewNVME(
         string path, GeospatialTerrain? terrain = null, ReadOnlySpan<string> paths = default,
         Executor? executor = null, CPUClass? cpuClassCeiling = null, ulong keyTableLimit = 0)
     {
@@ -574,11 +580,11 @@ public sealed unsafe class GeospatialIndex : IDisposable
         {
             fixed (byte* data = encoded)
             {
-                NativeGeospatialViewNvme arguments = new()
+                NativeGeospatialViewNVME arguments = new()
                 {
                     Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    NVME = new NativeNVMEOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                     Terrain = GeospatialTerrain.Lower(terrain),
                     KeyTableLimit = (nuint)keyTableLimit,
                 };
@@ -739,10 +745,12 @@ public sealed unsafe class GeospatialIndex : IDisposable
 
     /// <summary>Waits out the calls running on the index, then releases its memory and files at once,
     /// so every later call on it and on its cursors, plans and streams fails with
-    /// <see cref="Status.Uninitialized"/>. It never throws and disposing again does nothing; the
-    /// finalizer frees the small handle left once nothing references the index or its cursors.
-    /// Calls <c>usearch_geospatial_close</c>.</summary>
-    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_geospatial_close);
+    /// <see cref="Status.Uninitialized"/>. Disposing again does nothing; the finalizer frees the small
+    /// handle left once nothing references the index or its cursors. Calls
+    /// <c>usearch_geospatial_close</c>.</summary>
+    /// <exception cref="StatusException"><see cref="Status.Device"/>, the index disposed all the same,
+    /// when a GPU did not finish an earlier change, health check or save of it.</exception>
+    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_geospatial_close).ThrowIfFailed();
 
     private static NativeBytesView View(byte* data, int length) =>
         new() { Data = (IntPtr)data, Length = (nuint)length };
@@ -1230,9 +1238,10 @@ internal unsafe struct GeospatialDescribeCall(CallHandles handles) : ICall<Geosp
         {
             Metadata = GeospatialMetadata.Lift(lowered->Metadata), Size = lowered->Size, Capacity = lowered->Capacity,
             MemoryUsage = lowered->MemoryUsage,
-            CpuClass = Marshal.PtrToStringUTF8(usearch_cpu_class_name(lowered->CpuClass)) ?? "unknown",
-            GpuClass = Marshal.PtrToStringUTF8(usearch_gpu_class_name(lowered->GpuClass)) ?? "unknown",
+            CPUClass = lowered->CPUClass == 0 ? null : (CPUClass)lowered->CPUClass,
+            GPUClass = lowered->GPUClass == 0 ? null : (GPUClass)lowered->GPUClass,
             ShardsCount = lowered->ShardsCount,
+            LoadPath = lowered->LoadPath,
         };
     }
 }
@@ -1306,7 +1315,7 @@ internal unsafe struct GeospatialInsertCall(
         // The call has one count, so only this side sees the keys and the observations disagree.
         if (keys.Length != observations.Length)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, "the key count does not match the observation count it accompanies");
         }
 
@@ -1653,7 +1662,7 @@ internal unsafe struct GeospatialSampleCall(CallHandles handles, int wanted, Are
         // The call reads three coordinates per shown key, so only this side sees the two disagree.
         if (shownCoordinates.Length != shown.Length * 3)
         {
-            throw new USearchException(Status.ShapeMismatch, "every shown key needs three coordinates");
+            throw new StatusException(Status.ShapeMismatch, "every shown key needs three coordinates");
         }
 
         nuint bound = Calls.Bound(wanted);
@@ -1672,7 +1681,7 @@ internal unsafe struct GeospatialSampleCall(CallHandles handles, int wanted, Are
             ShownCoordinates = new NativeRowsView
             {
                 Data = (IntPtr)this._shownCoordinates.Pointer, Stride = (nuint)(3 * sizeof(float)), Columns = 3,
-                Scalar = Scalar.F32,
+                DType = DType.F32,
             },
             FocusCount = (nuint)focus.Length,
             Focus = new NativeKeysView { Data = (IntPtr)this._focus.Pointer, Stride = (nuint)sizeof(Key) },
@@ -1797,10 +1806,10 @@ internal struct NativeGeospatialDescription
     public nuint Size;
     public nuint Capacity;
     public nuint MemoryUsage;
-    public int CpuClass;
-    public int GpuClass;
+    public int CPUClass;
+    public int GPUClass;
     public nuint ShardsCount;
-    public int LoadPath;
+    public LoadPath LoadPath;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1810,42 +1819,42 @@ internal struct NativeGeospatialKeyStats
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialInitRam
+internal unsafe struct NativeGeospatialInitRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeGeospatialTerrain Terrain;
     public nuint Connectivity;
     public nuint ValuesPerKey;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialInitVram
+internal unsafe struct NativeGeospatialInitVRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeGeospatialTerrain Terrain;
     public nuint Connectivity;
     public nuint ValuesPerKey;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialLoadRam
+internal unsafe struct NativeGeospatialLoadRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -1855,15 +1864,15 @@ internal unsafe struct NativeGeospatialLoadRam
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialLoadRamBuffer
+internal unsafe struct NativeGeospatialLoadRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -1873,15 +1882,15 @@ internal unsafe struct NativeGeospatialLoadRamBuffer
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialLoadVram
+internal unsafe struct NativeGeospatialLoadVRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint ValuesPerKey;
@@ -1890,15 +1899,15 @@ internal unsafe struct NativeGeospatialLoadVram
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialLoadVramBuffer
+internal unsafe struct NativeGeospatialLoadVRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint ValuesPerKey;
@@ -1907,25 +1916,25 @@ internal unsafe struct NativeGeospatialLoadVramBuffer
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialViewRam
+internal unsafe struct NativeGeospatialViewRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeBytesView Path;
     public NativeGeospatialTerrain Terrain;
-    public int CpuClassCeiling;
+    public int CPUClassCeiling;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGeospatialViewNvme
+internal unsafe struct NativeGeospatialViewNVME
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeNvmeOptions Nvme;
-    public int CpuClassCeiling;
+    public NativeNVMEOptions NVME;
+    public int CPUClassCeiling;
     public NativeGeospatialTerrain Terrain;
     public nuint KeyTableLimit;
 }
@@ -2097,22 +2106,22 @@ internal unsafe struct NativeGeospatialReshardPlanFinish
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeGeospatialCursorInit
 {
+    public IntPtr* Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public nuint StartsCount;
     public Key* Starts;
-    public IntPtr* Cursor;
 }
 
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeGeospatialCursorNext
 {
+    public IntPtr Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public Completion Completion;
-    public IntPtr Cursor;
     public NativeKeysView* Keys;
     public NativeKeysTapeView* Links;
     public nuint* Written;
@@ -2207,39 +2216,39 @@ internal static unsafe partial class NativeMethods
 {
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_init_ram(NativeGeospatialInitRam* arguments);
+    internal static partial void usearch_geospatial_init_ram(NativeGeospatialInitRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_init_vram(NativeGeospatialInitVram* arguments);
+    internal static partial void usearch_geospatial_init_vram(NativeGeospatialInitVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_load_ram(NativeGeospatialLoadRam* arguments);
+    internal static partial void usearch_geospatial_load_ram(NativeGeospatialLoadRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_load_ram_buffer(NativeGeospatialLoadRamBuffer* arguments);
+    internal static partial void usearch_geospatial_load_ram_buffer(NativeGeospatialLoadRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_load_vram(NativeGeospatialLoadVram* arguments);
+    internal static partial void usearch_geospatial_load_vram(NativeGeospatialLoadVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_load_vram_buffer(NativeGeospatialLoadVramBuffer* arguments);
+    internal static partial void usearch_geospatial_load_vram_buffer(NativeGeospatialLoadVRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_view_ram(NativeGeospatialViewRam* arguments);
+    internal static partial void usearch_geospatial_view_ram(NativeGeospatialViewRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_view_nvme(NativeGeospatialViewNvme* arguments);
+    internal static partial void usearch_geospatial_view_nvme(NativeGeospatialViewNVME* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_geospatial_close(IntPtr index);
+    internal static partial void usearch_geospatial_close(NativeClose* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

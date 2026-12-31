@@ -26,7 +26,7 @@
 
 #include "lib.hpp" // `arena_contains`, `arrow_device_t`, `copy_off_device` - as the engine or the stub defines them
 
-#pragma region Scalars
+#pragma region DTypes
 
 /** Where an exported column of no rows points its buffers, as consumers may read the one offset of
  *  an empty tape, and what a converted tape of no bytes points its data at. */
@@ -105,10 +105,10 @@ static std::string_view extension_of(char const* metadata) noexcept {
     return {};
 }
 
-/** How a scalar crosses into Arrow: the format of one element, the metadata tagging it where Arrow
+/** How a dtype crosses into Arrow: the format of one element, the metadata tagging it where Arrow
  *  has no name for it, its bytes, and the columns one element packs. */
-struct scalar_layout_t {
-    usearch_scalar_t scalar = usearch_scalar_unknown_k;
+struct dtype_layout_t {
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
     std::string_view format;
     std::array<char, metadata_capacity_k> metadata {};
     std::size_t element_bytes = 0;
@@ -118,56 +118,46 @@ struct scalar_layout_t {
     char const* tag() const noexcept { return extension_of(metadata.data()).empty() ? nullptr : metadata.data(); }
 };
 
-/** Every scalar Arrow holds, the untagged first so a format alone finds them; @c u1x8 is a column
+/** Every dtype Arrow holds, the untagged first so a format alone finds them; @c u1x8 is a column
  *  of its own, never an element. */
-inline constexpr std::array<scalar_layout_t, 13> scalar_layouts_k {{
-    {usearch_scalar_f64_k, "g", {}, 8, 1},
-    {usearch_scalar_f32_k, "f", {}, 4, 1},
-    {usearch_scalar_f16_k, "e", {}, 2, 1},
-    {usearch_scalar_i8_k, "c", {}, 1, 1},
-    {usearch_scalar_u8_k, "C", {}, 1, 1},
-    {usearch_scalar_i32_k, "i", {}, 4, 1},
-    {usearch_scalar_bf16_k, "S", extension_metadata("numkong.bf16"), 2, 1},
-    {usearch_scalar_e5m2_k, "C", extension_metadata("numkong.e5m2"), 1, 1},
-    {usearch_scalar_e4m3_k, "C", extension_metadata("numkong.e4m3"), 1, 1},
-    {usearch_scalar_e3m2_k, "C", extension_metadata("numkong.e3m2"), 1, 1},
-    {usearch_scalar_e2m3_k, "C", extension_metadata("numkong.e2m3"), 1, 1},
-    {usearch_scalar_i4x2_k, "C", extension_metadata("numkong.i4x2"), 1, 2},
-    {usearch_scalar_u4x2_k, "C", extension_metadata("numkong.u4x2"), 1, 2},
+inline constexpr std::array<dtype_layout_t, 13> dtype_layouts_k {{
+    {usearch_dtype_f64_k, "g", {}, 8, 1},
+    {usearch_dtype_f32_k, "f", {}, 4, 1},
+    {usearch_dtype_f16_k, "e", {}, 2, 1},
+    {usearch_dtype_i8_k, "c", {}, 1, 1},
+    {usearch_dtype_u8_k, "C", {}, 1, 1},
+    {usearch_dtype_i32_k, "i", {}, 4, 1},
+    {usearch_dtype_bf16_k, "S", extension_metadata("numkong.bf16"), 2, 1},
+    {usearch_dtype_e5m2_k, "C", extension_metadata("numkong.e5m2"), 1, 1},
+    {usearch_dtype_e4m3_k, "C", extension_metadata("numkong.e4m3"), 1, 1},
+    {usearch_dtype_e3m2_k, "C", extension_metadata("numkong.e3m2"), 1, 1},
+    {usearch_dtype_e2m3_k, "C", extension_metadata("numkong.e2m3"), 1, 1},
+    {usearch_dtype_i4x2_k, "C", extension_metadata("numkong.i4x2"), 1, 2},
+    {usearch_dtype_u4x2_k, "C", extension_metadata("numkong.u4x2"), 1, 2},
 }};
 
-/** The layout of @p scalar as an element, or null for one that crosses as none. */
-static scalar_layout_t const* layout_of(usearch_scalar_t const& scalar) noexcept {
-    for (scalar_layout_t const& layout : scalar_layouts_k)
-        if (std::to_underlying(layout.scalar) == util::stored_enum_value(scalar)) return &layout;
+/** The layout of @p dtype as an element, or null for one that crosses as none. */
+static dtype_layout_t const* layout_of(usearch_dtype_t const& dtype) noexcept {
+    for (dtype_layout_t const& layout : dtype_layouts_k)
+        if (std::to_underlying(layout.dtype) == util::stored_enum_value(dtype)) return &layout;
     return nullptr;
 }
 
 /** The layout of elements of @p format tagged with @p extension, or null for none. Another
  *  project's tag leaves the storage readable, while an unknown one of ours does not. */
-static scalar_layout_t const* layout_of(std::string_view format, std::string_view extension) noexcept {
+static dtype_layout_t const* layout_of(std::string_view format, std::string_view extension) noexcept {
     if (!extension.starts_with("numkong.")) extension = {};
-    for (scalar_layout_t const& layout : scalar_layouts_k)
+    for (dtype_layout_t const& layout : dtype_layouts_k)
         if (layout.format == format && extension_of(layout.metadata.data()) == extension) return &layout;
     return nullptr;
 }
 
-#pragma endregion Scalars
-
-#pragma region Converters
+#pragma endregion DTypes
 
 /** The format of a column, or empty for one missing or released. */
 static std::string_view format_of(ArrowSchema const* schema, ArrowArray const* array) noexcept {
     if (!schema || !array || !schema->release || !array->release || !schema->format) return {};
     return schema->format;
-}
-
-/** The positive width @p format spells past @p prefix, or zero for none. */
-static std::size_t width_of(std::string_view format, std::string_view prefix) noexcept {
-    std::size_t width = 0;
-    char const* const end = format.data() + format.size();
-    std::from_chars_result const parsed = std::from_chars(format.data() + prefix.size(), end, width);
-    return parsed.ec == std::errc {} && parsed.ptr == end ? width : 0;
 }
 
 /** Refuses a column of the right format that is dictionary-encoded, holds a null, or holds fewer
@@ -181,6 +171,28 @@ static usearch_status_t check_column(ArrowSchema const& schema, ArrowArray const
     if (array.null_count > 0 || (array.null_count < 0 && array.buffers[0])) return usearch_status_invalid_argument_k;
     if (!std::in_range<std::size_t>(array.length)) return usearch_status_overflow_k;
     return usearch_status_success_k;
+}
+
+USEARCH_EXPORT usearch_status_t usearch_keys_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
+                                                             usearch_keys_view_t* keys, size_t* count) {
+    std::string_view const format = format_of(schema, array);
+    if (!keys || !count || format.empty()) return usearch_status_invalid_argument_k;
+    if (format != "w:16") return usearch_status_unsupported_layout_k;
+    if (usearch_status_t const checked = check_column(*schema, *array, 2); checked != usearch_status_success_k)
+        return checked;
+    auto const* const data = static_cast<usearch_key_t const*>(array->buffers[1]);
+    if (!data && array->length) return usearch_status_malformed_k;
+    *keys = {data ? data + array->offset : nullptr, sizeof(usearch_key_t)};
+    *count = static_cast<size_t>(array->length);
+    return usearch_status_success_k;
+}
+
+/** The positive width @p format spells past @p prefix, or zero for none. */
+static std::size_t width_of(std::string_view format, std::string_view prefix) noexcept {
+    std::size_t width = 0;
+    char const* const end = format.data() + format.size();
+    std::from_chars_result const parsed = std::from_chars(format.data() + prefix.size(), end, width);
+    return parsed.ec == std::errc {} && parsed.ptr == end ? width : 0;
 }
 
 /** The one child of a column, or nulls for one that does not have exactly one. */
@@ -205,7 +217,93 @@ static bool holds_rows(ArrowArray const& list, ArrowArray const& values, std::si
     return !util::wraps_on_multiply(rows, width) && static_cast<std::size_t>(values.length) >= rows * width;
 }
 
-#pragma endregion Converters
+USEARCH_EXPORT usearch_status_t usearch_rows_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
+                                                             usearch_rows_view_t* rows, size_t* count) {
+    std::string_view const format = format_of(schema, array);
+    if (!rows || !count || format.empty()) return usearch_status_invalid_argument_k;
+    if (format.starts_with("w:") && extension_of(schema->metadata) == "numkong.u1x8") {
+        std::size_t const row_bytes = width_of(format, "w:");
+        if (!row_bytes) return usearch_status_malformed_k;
+        if (usearch_status_t const checked = check_column(*schema, *array, 2); checked != usearch_status_success_k)
+            return checked;
+        auto const* const data = static_cast<util::byte_t const*>(array->buffers[1]);
+        if (!data && array->length) return usearch_status_malformed_k;
+        if (util::wraps_on_multiply(static_cast<std::size_t>(array->offset), row_bytes))
+            return usearch_status_malformed_k;
+        *rows = {data ? data + array->offset * row_bytes : nullptr, row_bytes, row_bytes * 8, usearch_dtype_u1x8_k};
+        *count = static_cast<size_t>(array->length);
+        return usearch_status_success_k;
+    }
+    if (!format.starts_with("+w:")) return usearch_status_unsupported_layout_k;
+    std::size_t const width = width_of(format, "+w:");
+    if (!width) return usearch_status_malformed_k;
+    if (usearch_status_t const checked = check_column(*schema, *array, 1); checked != usearch_status_success_k)
+        return checked;
+    child_column_t const values = child_of(*schema, *array);
+    if (!values.schema || !values.array || !values.schema->format) return usearch_status_malformed_k;
+    dtype_layout_t const* const layout = layout_of(values.schema->format, extension_of(values.schema->metadata));
+    if (!layout) return usearch_status_unsupported_layout_k;
+    if (usearch_status_t const checked = check_column(*values.schema, *values.array, 2);
+        checked != usearch_status_success_k)
+        return checked;
+    if (!holds_rows(*array, *values.array, width)) return usearch_status_malformed_k;
+    auto const* const data = static_cast<util::byte_t const*>(values.array->buffers[1]);
+    if (!data && array->length) return usearch_status_malformed_k;
+    std::size_t const first = first_value(*array, *values.array, width);
+    *rows = {data ? data + first * layout->element_bytes : nullptr, width * layout->element_bytes,
+             width * layout->columns_per_element, layout->dtype};
+    *count = static_cast<size_t>(array->length);
+    return usearch_status_success_k;
+}
+
+USEARCH_EXPORT usearch_status_t usearch_tape_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
+                                                             usearch_tape_view_t* tape, size_t* count) {
+    std::string_view const format = format_of(schema, array);
+    if (!tape || !count || format.empty()) return usearch_status_invalid_argument_k;
+    bool const bytes = format == "z" || format == "u" || format == "Z" || format == "U";
+    if (!bytes && format != "+l" && format != "+L") return usearch_status_unsupported_layout_k;
+    if (usearch_status_t const checked = check_column(*schema, *array, bytes ? 3 : 2);
+        checked != usearch_status_success_k)
+        return checked;
+    void const* const offsets = array->buffers[1];
+    if (!offsets) return usearch_status_malformed_k;
+
+    usearch_tape_view_t viewed {};
+    if (format == "Z" || format == "U" || format == "+L") {
+        viewed.layout = usearch_tape_layout_u64_k;
+        viewed.offsets.u64 = static_cast<std::uint64_t const*>(offsets) + array->offset;
+    }
+    else viewed.offsets.u32 = static_cast<std::uint32_t const*>(offsets) + array->offset;
+
+    if (bytes) {
+        viewed.data = array->buffers[2] ? array->buffers[2] : no_rows_k;
+        viewed.dtype = usearch_dtype_u8_k;
+    }
+    else {
+        child_column_t const points = child_of(*schema, *array);
+        if (!points.schema || !points.array || !points.schema->format) return usearch_status_malformed_k;
+        if (std::string_view {points.schema->format} != "+w:3") return usearch_status_unsupported_layout_k;
+        if (usearch_status_t const checked = check_column(*points.schema, *points.array, 1);
+            checked != usearch_status_success_k)
+            return checked;
+        child_column_t const values = child_of(*points.schema, *points.array);
+        if (!values.schema || !values.array || !values.schema->format) return usearch_status_malformed_k;
+        dtype_layout_t const* const layout = layout_of(values.schema->format, extension_of(values.schema->metadata));
+        if (!layout || layout->columns_per_element != 1) return usearch_status_unsupported_layout_k;
+        if (usearch_status_t const checked = check_column(*values.schema, *values.array, 2);
+            checked != usearch_status_success_k)
+            return checked;
+        if (!holds_rows(*points.array, *values.array, 3)) return usearch_status_malformed_k;
+        auto const* const data = static_cast<util::byte_t const*>(values.array->buffers[1]);
+        if (!data && array->length) return usearch_status_malformed_k;
+        viewed.data = data ? data + first_value(*points.array, *values.array, 3) * layout->element_bytes
+                           : reinterpret_cast<util::byte_t const*>(no_rows_k);
+        viewed.dtype = layout->dtype;
+    }
+    *tape = viewed;
+    *count = static_cast<size_t>(array->length);
+    return usearch_status_success_k;
+}
 
 #pragma region Exporters
 
@@ -240,7 +338,7 @@ struct exported_schema_t {
 };
 
 /** The nested arrays of one exported column, as @c exported_schema_t, and the arena they read,
- *  whose export the last one standing closes. */
+ *  whose hold the last one standing releases. */
 struct exported_array_t {
     std::size_t live = 0;
     usearch_arena_t arena = nullptr;
@@ -259,7 +357,7 @@ static void release_exported(node_type_* node) noexcept {
     node->release = nullptr;
     if (fu::standard_atomic_ref<std::size_t>(shared->live).fetch_sub(1, std::memory_order_acq_rel) != 1) return;
     util::allocated_pointer<shared_type_, st::default_allocator_t> const shared_ptr {shared};
-    if constexpr (std::is_same_v<shared_type_, exported_array_t>) usearch_arena_export_close(shared->arena);
+    if constexpr (std::is_same_v<shared_type_, exported_array_t>) usearch_arena_release_outputs(shared->arena);
 }
 
 /** Whether the host reads no buffer on @p device, as in CUDA and ROCm memory. */
@@ -270,7 +368,7 @@ static bool is_device_only(arrow_device_t device) noexcept {
 /** Exports @p nodes of a column out of @p arena, the first being the column itself, into @p schema
  *  and @p device_array, its empty buffers null where only a device reads them. Every call filling
  *  the arena drained its uploads, so its outputs are final and no event guards them. The array
- *  keeps the export @ref exported_from opened until its last node is released. */
+ *  keeps the hold @ref exported_from took until its last node is released. */
 static usearch_status_t export_column(usearch_arena_t arena, std::span<column_node_t const> nodes, ArrowSchema* schema,
                                       ArrowDeviceArray* device_array) noexcept {
     util::allocated_pointer<exported_schema_t, st::default_allocator_t> schema_ptr =
@@ -322,15 +420,17 @@ static usearch_status_t export_column(usearch_arena_t arena, std::span<column_no
     return usearch_status_success_k;
 }
 
-/** Runs @p body, an export out of @p arena, under one export of the arena opened first, so no call
- *  rewinds it between the checks and the hand-out; a call holding the arena refuses it as
- *  contended, and a failed body closes it again. */
+/** Runs @p body, an export out of @p arena, under a hold on the arena's outputs taken first, so no
+ *  call rewinds it between the checks and the hand-out; a call holding the arena refuses it as
+ *  contended, and a failed body releases the hold again. */
 template <typename body_type_>
 static usearch_status_t exported_from(usearch_arena_t arena, body_type_&& body) noexcept {
-    if (usearch_status_t const open_status = usearch_arena_export_open(arena); open_status != usearch_status_success_k)
-        return open_status;
+    usearch_outcome_t held {};
+    usearch_arena_hold_outputs_t holding {.arena = arena, .outcome = &held};
+    usearch_arena_hold_outputs(&holding);
+    if (held.status != usearch_status_success_k) return held.status;
     usearch_status_t const status = body();
-    if (status != usearch_status_success_k) usearch_arena_export_close(arena);
+    if (status != usearch_status_success_k) usearch_arena_release_outputs(arena);
     return status;
 }
 
@@ -339,41 +439,6 @@ static bool arena_holds(usearch_arena_handle_t const& arena, void const* data, s
     if (!bytes) return true;
     return data && arena_contains(arena, data) &&
            arena_contains(arena, static_cast<util::byte_t const*>(data) + (bytes - 1));
-}
-
-/** The offset at @p offset of @p arena, which crosses from a device through its driver; Apple's
- *  unified memory reads in place. */
-template <typename offset_type_>
-static util::expected<std::size_t> read_offset(usearch_arena_handle_t const& arena,
-                                               offset_type_ const* offset) noexcept {
-    if (!is_device_only(arena.arrow_device)) return {static_cast<std::size_t>(*offset), util::status_code_t::success_k};
-    offset_type_ copied = 0;
-    util::status_t const status = copy_off_device(std::as_writable_bytes(std::span {&copied, 1}),
-                                                  std::as_bytes(std::span {offset, 1}));
-    return {static_cast<std::size_t>(copied), status};
-}
-
-/** The last of the @p count + 1 packed offsets at @p offsets inside @p arena, the child length of a
- *  list column. */
-template <typename offset_type_>
-static util::expected<std::size_t> last_offset(usearch_arena_handle_t const& arena, offset_type_ const* offsets,
-                                               std::size_t count) noexcept {
-    if (!count) return {0, util::status_code_t::success_k};
-    if (!arena_holds(arena, offsets, (count + 1) * sizeof(offset_type_)))
-        return {0, util::status_code_t::invalid_argument_k};
-    return read_offset(arena, offsets + count);
-}
-
-/** A list of @p count rows over the @c std::size_t @p offsets into the node after it. */
-static column_node_t list_node(std::size_t count, void const* offsets) noexcept {
-    column_node_t list;
-    list.format = sizeof(std::size_t) == sizeof(std::uint64_t) ? "+L" : "+l";
-    list.length = count;
-    list.buffers = {nullptr, count ? offsets : no_rows_k, nullptr};
-    list.buffers_count = 2;
-    list.first_child = 1;
-    list.children_count = 1;
-    return list;
 }
 
 /** A column of @p length packed keys at @p keys named @p name. */
@@ -389,131 +454,11 @@ static column_node_t keys_node(std::size_t length, void const* keys, char const*
     return column;
 }
 
-/** The @c struct{key, distance} over @p length matches, then its two columns, as the column's nodes
- *  from its second on. */
-static void matches_nodes(std::size_t length, usearch_key_t const* keys, usearch_distance_t const* scores,
-                          std::span<column_node_t> nodes) noexcept {
-    nodes[0].format = "+s";
-    nodes[0].length = length;
-    nodes[0].first_child = 2;
-    nodes[0].children_count = 2;
-    nodes[1] = keys_node(length, keys, "key");
-    nodes[2].format = "g";
-    nodes[2].name = "distance";
-    nodes[2].length = length;
-    nodes[2].buffers = {nullptr, length ? scores : static_cast<void const*>(no_rows_k), nullptr};
-    nodes[2].buffers_count = 2;
-}
-
-#pragma endregion Exporters
-
-USEARCH_EXPORT usearch_status_t usearch_keys_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
-                                                             usearch_keys_view_t* keys, size_t* count) {
-    std::string_view const format = format_of(schema, array);
-    if (!keys || !count || format.empty()) return usearch_status_invalid_argument_k;
-    if (format != "w:16") return usearch_status_unsupported_layout_k;
-    if (usearch_status_t const checked = check_column(*schema, *array, 2); checked != usearch_status_success_k)
-        return checked;
-    auto const* const data = static_cast<usearch_key_t const*>(array->buffers[1]);
-    if (!data && array->length) return usearch_status_malformed_k;
-    *keys = {data ? data + array->offset : nullptr, sizeof(usearch_key_t)};
-    *count = static_cast<size_t>(array->length);
-    return usearch_status_success_k;
-}
-
-USEARCH_EXPORT usearch_status_t usearch_rows_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
-                                                             usearch_rows_view_t* rows, size_t* count) {
-    std::string_view const format = format_of(schema, array);
-    if (!rows || !count || format.empty()) return usearch_status_invalid_argument_k;
-    if (format.starts_with("w:") && extension_of(schema->metadata) == "numkong.u1x8") {
-        std::size_t const row_bytes = width_of(format, "w:");
-        if (!row_bytes) return usearch_status_malformed_k;
-        if (usearch_status_t const checked = check_column(*schema, *array, 2); checked != usearch_status_success_k)
-            return checked;
-        auto const* const data = static_cast<util::byte_t const*>(array->buffers[1]);
-        if (!data && array->length) return usearch_status_malformed_k;
-        if (util::wraps_on_multiply(static_cast<std::size_t>(array->offset), row_bytes))
-            return usearch_status_malformed_k;
-        *rows = {data ? data + array->offset * row_bytes : nullptr, row_bytes, row_bytes * 8, usearch_scalar_u1x8_k};
-        *count = static_cast<size_t>(array->length);
-        return usearch_status_success_k;
-    }
-    if (!format.starts_with("+w:")) return usearch_status_unsupported_layout_k;
-    std::size_t const width = width_of(format, "+w:");
-    if (!width) return usearch_status_malformed_k;
-    if (usearch_status_t const checked = check_column(*schema, *array, 1); checked != usearch_status_success_k)
-        return checked;
-    child_column_t const values = child_of(*schema, *array);
-    if (!values.schema || !values.array || !values.schema->format) return usearch_status_malformed_k;
-    scalar_layout_t const* const layout = layout_of(values.schema->format, extension_of(values.schema->metadata));
-    if (!layout) return usearch_status_unsupported_layout_k;
-    if (usearch_status_t const checked = check_column(*values.schema, *values.array, 2);
-        checked != usearch_status_success_k)
-        return checked;
-    if (!holds_rows(*array, *values.array, width)) return usearch_status_malformed_k;
-    auto const* const data = static_cast<util::byte_t const*>(values.array->buffers[1]);
-    if (!data && array->length) return usearch_status_malformed_k;
-    std::size_t const first = first_value(*array, *values.array, width);
-    *rows = {data ? data + first * layout->element_bytes : nullptr, width * layout->element_bytes,
-             width * layout->columns_per_element, layout->scalar};
-    *count = static_cast<size_t>(array->length);
-    return usearch_status_success_k;
-}
-
-USEARCH_EXPORT usearch_status_t usearch_tape_view_from_arrow(ArrowSchema const* schema, ArrowArray const* array,
-                                                             usearch_tape_view_t* tape, size_t* count) {
-    std::string_view const format = format_of(schema, array);
-    if (!tape || !count || format.empty()) return usearch_status_invalid_argument_k;
-    bool const bytes = format == "z" || format == "u" || format == "Z" || format == "U";
-    if (!bytes && format != "+l" && format != "+L") return usearch_status_unsupported_layout_k;
-    if (usearch_status_t const checked = check_column(*schema, *array, bytes ? 3 : 2);
-        checked != usearch_status_success_k)
-        return checked;
-    void const* const offsets = array->buffers[1];
-    if (!offsets) return usearch_status_malformed_k;
-
-    usearch_tape_view_t viewed {};
-    if (format == "Z" || format == "U" || format == "+L") {
-        viewed.layout = usearch_tape_u64_k;
-        viewed.offsets.u64 = static_cast<std::uint64_t const*>(offsets) + array->offset;
-    }
-    else viewed.offsets.u32 = static_cast<std::uint32_t const*>(offsets) + array->offset;
-
-    if (bytes) {
-        viewed.data = array->buffers[2] ? array->buffers[2] : no_rows_k;
-        viewed.scalar = usearch_scalar_u8_k;
-    }
-    else {
-        child_column_t const points = child_of(*schema, *array);
-        if (!points.schema || !points.array || !points.schema->format) return usearch_status_malformed_k;
-        if (std::string_view {points.schema->format} != "+w:3") return usearch_status_unsupported_layout_k;
-        if (usearch_status_t const checked = check_column(*points.schema, *points.array, 1);
-            checked != usearch_status_success_k)
-            return checked;
-        child_column_t const values = child_of(*points.schema, *points.array);
-        if (!values.schema || !values.array || !values.schema->format) return usearch_status_malformed_k;
-        scalar_layout_t const* const layout = layout_of(values.schema->format, extension_of(values.schema->metadata));
-        if (!layout || layout->columns_per_element != 1) return usearch_status_unsupported_layout_k;
-        if (usearch_status_t const checked = check_column(*values.schema, *values.array, 2);
-            checked != usearch_status_success_k)
-            return checked;
-        if (!holds_rows(*points.array, *values.array, 3)) return usearch_status_malformed_k;
-        auto const* const data = static_cast<util::byte_t const*>(values.array->buffers[1]);
-        if (!data && array->length) return usearch_status_malformed_k;
-        viewed.data = data ? data + first_value(*points.array, *values.array, 3) * layout->element_bytes
-                           : reinterpret_cast<util::byte_t const*>(no_rows_k);
-        viewed.scalar = layout->scalar;
-    }
-    *tape = viewed;
-    *count = static_cast<size_t>(array->length);
-    return usearch_status_success_k;
-}
-
 USEARCH_EXPORT usearch_status_t usearch_keys_view_to_arrow(usearch_keys_view_t keys, size_t count,
                                                            usearch_arena_t arena, ArrowSchema* schema,
                                                            ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
-        if (!arena || !schema || !device_array || (count && !keys.data)) return usearch_status_invalid_argument_k;
+        if (!schema || !device_array || (count && !keys.data)) return usearch_status_invalid_argument_k;
         if (count > 1 && keys.stride != sizeof(usearch_key_t)) return usearch_status_unsupported_layout_k;
         if (!arena_holds(*arena, keys.data, count * sizeof(usearch_key_t))) return usearch_status_invalid_argument_k;
         std::array const nodes {keys_node(count, keys.data, nullptr)};
@@ -525,9 +470,9 @@ USEARCH_EXPORT usearch_status_t usearch_rows_view_to_arrow(usearch_rows_view_t r
                                                            usearch_arena_t arena, ArrowSchema* schema,
                                                            ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
-        if (!arena || !schema || !device_array || (count && !rows.data)) return usearch_status_invalid_argument_k;
-        bool const bits = util::stored_enum_value(rows.scalar) == usearch_scalar_u1x8_k;
-        scalar_layout_t const* const layout = layout_of(rows.scalar);
+        if (!schema || !device_array || (count && !rows.data)) return usearch_status_invalid_argument_k;
+        bool const bits = util::stored_enum_value(rows.dtype) == usearch_dtype_u1x8_k;
+        dtype_layout_t const* const layout = layout_of(rows.dtype);
         if (!rows.columns || (!bits && !layout)) return usearch_status_unsupported_layout_k;
         std::size_t const columns_per_element = bits ? 8 : layout->columns_per_element;
         if (rows.columns % columns_per_element) return usearch_status_unsupported_layout_k;
@@ -566,20 +511,55 @@ USEARCH_EXPORT usearch_status_t usearch_rows_view_to_arrow(usearch_rows_view_t r
     });
 }
 
+/** The offset at @p offset of @p arena, which crosses from a device through its driver; Apple's
+ *  unified memory reads in place. */
+template <typename offset_type_>
+static util::expected<std::size_t> read_offset(usearch_arena_handle_t const& arena,
+                                               offset_type_ const* offset) noexcept {
+    if (!is_device_only(arena.arrow_device)) return {static_cast<std::size_t>(*offset), util::status_code_t::success_k};
+    offset_type_ copied = 0;
+    util::status_t const status = copy_off_device(std::as_writable_bytes(std::span {&copied, 1}),
+                                                  std::as_bytes(std::span {offset, 1}));
+    return {static_cast<std::size_t>(copied), status};
+}
+
+/** The last of the @p count + 1 packed offsets at @p offsets inside @p arena, the child length of a
+ *  list column. */
+template <typename offset_type_>
+static util::expected<std::size_t> last_offset(usearch_arena_handle_t const& arena, offset_type_ const* offsets,
+                                               std::size_t count) noexcept {
+    if (!count) return {0, util::status_code_t::success_k};
+    if (!arena_holds(arena, offsets, (count + 1) * sizeof(offset_type_)))
+        return {0, util::status_code_t::invalid_argument_k};
+    return read_offset(arena, offsets + count);
+}
+
+/** A list of @p count rows over the @c std::size_t @p offsets into the node after it. */
+static column_node_t list_node(std::size_t count, void const* offsets) noexcept {
+    column_node_t list;
+    list.format = sizeof(std::size_t) == sizeof(std::uint64_t) ? "+L" : "+l";
+    list.length = count;
+    list.buffers = {nullptr, count ? offsets : no_rows_k, nullptr};
+    list.buffers_count = 2;
+    list.first_child = 1;
+    list.children_count = 1;
+    return list;
+}
+
 USEARCH_EXPORT usearch_status_t usearch_tape_view_to_arrow(usearch_tape_view_t tape, size_t count,
                                                            usearch_arena_t arena, ArrowSchema* schema,
                                                            ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
-        if (!arena || !schema || !device_array) return usearch_status_invalid_argument_k;
-        bool const wide = util::stored_enum_value(tape.layout) == usearch_tape_u64_k;
-        if (!wide && util::stored_enum_value(tape.layout) != usearch_tape_u32_k)
+        if (!schema || !device_array) return usearch_status_invalid_argument_k;
+        bool const wide = util::stored_enum_value(tape.layout) == usearch_tape_layout_u64_k;
+        if (!wide && util::stored_enum_value(tape.layout) != usearch_tape_layout_u32_k)
             return usearch_status_unsupported_layout_k;
         void const* const offsets = wide ? static_cast<void const*>(tape.offsets.u64) : tape.offsets.u32;
         if (count && !offsets) return usearch_status_invalid_argument_k;
-        scalar_layout_t const* const layout = layout_of(tape.scalar);
+        dtype_layout_t const* const layout = layout_of(tape.dtype);
         if (!layout || layout->columns_per_element != 1) return usearch_status_unsupported_layout_k;
 
-        bool const bytes = tape.scalar == usearch_scalar_u8_k;
+        bool const bytes = tape.dtype == usearch_dtype_u8_k;
         std::size_t const element_bytes = bytes ? 1 : 3 * layout->element_bytes;
         auto const [elements, status] = wide ? last_offset(*arena, tape.offsets.u64, count)
                                              : last_offset(*arena, tape.offsets.u32, count);
@@ -616,7 +596,7 @@ USEARCH_EXPORT usearch_status_t usearch_keys_tape_view_to_arrow(usearch_keys_tap
                                                                 usearch_arena_t arena, ArrowSchema* schema,
                                                                 ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
-        if (!arena || !schema || !device_array || (count && !ragged.offsets)) return usearch_status_invalid_argument_k;
+        if (!schema || !device_array || (count && !ragged.offsets)) return usearch_status_invalid_argument_k;
         auto const [elements, status] = last_offset(*arena, ragged.offsets, count);
         if (failed(status)) return static_cast<usearch_status_t>(status.code);
         if (!arena_holds(*arena, ragged.keys, elements * sizeof(usearch_key_t)))
@@ -626,11 +606,27 @@ USEARCH_EXPORT usearch_status_t usearch_keys_tape_view_to_arrow(usearch_keys_tap
     });
 }
 
+/** The @c struct{key, distance} over @p length matches, then its two columns, as the column's nodes
+ *  from its second on. */
+static void matches_nodes(std::size_t length, usearch_key_t const* keys, usearch_distance_t const* scores,
+                          std::span<column_node_t> nodes) noexcept {
+    nodes[0].format = "+s";
+    nodes[0].length = length;
+    nodes[0].first_child = 2;
+    nodes[0].children_count = 2;
+    nodes[1] = keys_node(length, keys, "key");
+    nodes[2].format = "g";
+    nodes[2].name = "distance";
+    nodes[2].length = length;
+    nodes[2].buffers = {nullptr, length ? scores : static_cast<void const*>(no_rows_k), nullptr};
+    nodes[2].buffers_count = 2;
+}
+
 USEARCH_EXPORT usearch_status_t usearch_matches_tape_view_to_arrow(usearch_matches_tape_view_t matches, size_t count,
                                                                    usearch_arena_t arena, ArrowSchema* schema,
                                                                    ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
-        if (!arena || !schema || !device_array || (count && !matches.offsets)) return usearch_status_invalid_argument_k;
+        if (!schema || !device_array || (count && !matches.offsets)) return usearch_status_invalid_argument_k;
         auto const [elements, status] = last_offset(*arena, matches.offsets, count);
         if (failed(status)) return static_cast<usearch_status_t>(status.code);
         if (!arena_holds(*arena, matches.keys, elements * sizeof(usearch_key_t)) ||
@@ -642,3 +638,5 @@ USEARCH_EXPORT usearch_status_t usearch_matches_tape_view_to_arrow(usearch_match
         return export_column(arena, nodes, schema, device_array);
     });
 }
+
+#pragma endregion Exporters

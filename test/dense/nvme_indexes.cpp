@@ -27,7 +27,7 @@ static_assert(test::dense::a_dense_shard_searcher<nvme_shapes_index_t, nvme_shap
                   test::dense::a_dense_shard_multiplier<nvme_shapes_index_t, nvme_shapes_index_t::traversal_context_t,
                                                         nvme_shapes_index_t::executor_t> &&
                   test::dense::a_dense_shard_attender<
-                      nvme_shapes_index_t, test::dense_attend_sink<nvme_shapes_index_t::dot_result_t>,
+                      nvme_shapes_index_t, test::dense_attend_sink<nvme_shapes_index_t::dot_output_t>,
                       nvme_shapes_index_t::traversal_context_t, nvme_shapes_index_t::executor_t>,
               "The NVMe part takes every reading verb in the shape every residency shares, batches on its executor");
 static_assert(!test::dense::a_dense_shard_writer<nvme_shapes_index_t>,
@@ -62,7 +62,7 @@ static case_result_t test_uring_registered_pieces() {
         expect_equal(medium_status, status_code_t::success_k);
         linux_uring_files_queue<fu::standard_yield_t> queue {forkunion_allocator_t {}};
         io_queue_config_t config;
-        config.transport = io_transport_t::linux_uring_k, config.queue_depth = 2;
+        config.nvme_class = nvme_class_t::linux_uring_k, config.queue_depth = 2;
         if (failed(queue.open(config)))
             return case_result_t::skipped("linux_uring_files_queue is refused on this machine");
         expect_equal(queue.register_media(std::span<file_medium_t const> {&medium, 1}, media_list_key_t {1, 0}),
@@ -105,7 +105,7 @@ static case_result_t test_uring_media_keys() {
         media[list] = std::move(medium);
     }
     io_queue_config_t config;
-    config.transport = io_transport_t::linux_uring_k;
+    config.nvme_class = nvme_class_t::linux_uring_k;
     auto [threads, threads_status] = executor_t::threads_t::on_calling_thread();
     expect_equal(threads_status, status_code_t::success_k);
     auto [executor, executor_status] = executor_t::acquire(std::move(threads), config);
@@ -149,7 +149,7 @@ void test::dense::run_nvme_indexes_cases() {
     run_test_case("test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_bf16_k, nk_kernel_dot_k>",
                   test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_bf16_k, nk_kernel_dot_k>, seed,
                   "blocking_files_queue is refused on this machine");
-    if constexpr (dense_dtype_compiled(usearch_scalar_nvfp4_k))
+    if constexpr (dense_dtype_compiled(usearch_dtype_nvfp4_k))
         run_test_case(
             "test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_nvfp4_k, nk_kernel_angular_k>",
             test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_nvfp4_k, nk_kernel_angular_k>, seed,

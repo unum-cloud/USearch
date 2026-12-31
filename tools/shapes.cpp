@@ -7,7 +7,7 @@
  *
  *  Point clouds come as the shapes benchmark reads them: the points of every cloud end to end, 3
  *  f32 or f16 columns per point, and the points per cloud, 1 u32 column per cloud, both in
- *  RetriEval files. Points are stored in the scalar the file holds, and keys are the clouds'
+ *  RetriEval files. Points are stored in the dtype the file holds, and keys are the clouds'
  *  numbers, so slices built apart keep distinct keys when merged.
  */
 #include <cstdio> // `stderr`
@@ -49,7 +49,7 @@ int modality_insert(shapes_verbs_t, world_t& world, int argc, char const* const*
                 return std::nullopt;
             }
             if (!open_point_clouds(path, counts_path, clouds)) return std::nullopt;
-            usearch_shapes_metadata_t const geometry {metric, clouds.points.scalar(), 0, settings.connectivity.value};
+            usearch_shapes_metadata_t const geometry {metric, clouds.points.dtype(), 0, settings.connectivity.value};
             std::optional<st::vector<usearch_key_t>> keys = checkpoint_read_keys(settings, clouds.size());
             if (!keys) return std::nullopt;
             return checkpoint_entries<shapes_verbs_t> {clouds.view(), clouds.size(), geometry, std::move(*keys)};

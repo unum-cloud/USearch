@@ -21,7 +21,7 @@ Expect[label_String, actual_, expected_] := If[actual =!= expected,
 (* Keys are integers below 2^128, so a UUID is the number its hexadecimal digits spell. *)
 $uuid = FromDigits[StringDelete["5f9c2b71-8e4d-4a63-b2f1-0c7a9d3e6b58", "-"], 16]
 
-$executor = ExecutorForRam[]
+$executor = ExecutorForRAM[]
 Print["New Executor: ", $executor]
 $arena = ArenaInit["Executor" -> $executor, "Residency" -> "ram"]
 $local = ArenaInit[]
@@ -29,9 +29,9 @@ Expect["a host arena", ArenaResidency[$arena], "ram"]
 Expect["an arena for the calling thread", ArenaResidency[$local], "ram"]
 Expect["an unknown mood", First[ExecutorDrain[$executor, "chill"]], "invalid-argument"]
 
-Expect["an unknown quantization", First[DenseInitRam["inner", "f24", 5]], "unknown-kind"]
-Expect["a quantization the engine never stores", First[DenseInitRam["inner", "f32", 5]], "unknown-kind"]
-$index = DenseInitRam["inner", "bf16", 5]
+Expect["an unknown quantization", First[DenseInitRAM["inner", "f24", 5]], "unknown-kind"]
+Expect["a quantization the engine never stores", First[DenseInitRAM["inner", "f32", 5]], "unknown-kind"]
+$index = DenseInitRAM["inner", "bf16", 5]
 Print["New Index: ", $index]
 Expect["a reservation", DenseReserve[$index, 10], Null]
 Expect["the frozen geometry", KeyTake[DenseDescribe[$index], {"Metric", "Quantization", "Dimensions", "Size"}],
@@ -56,7 +56,7 @@ Expect["the earlier result", $matches["Keys"], {{$uuid, 43}, {43, $uuid}}]
 Expect["no arena", Head[DenseSearch[$index, $rows, 10]], DenseSearch]
 Expect["an executor's arena without a residency", ArenaInit["Executor" -> $executor][[1]], "invalid-argument"]
 (* Memory the host may not read is never copied out: a search into such an arena is refused. *)
-$gpu = ExecutorForVram[]
+$gpu = ExecutorForVRAM[]
 If[!FailureQ[$gpu], With[{arena = ArenaInit["Executor" -> $gpu, "Residency" -> "vram"]},
     Expect["device memory", ArenaResidency[arena], "vram"];
     Expect["a host read of device memory", First[DenseSearch[$index, $rows, 1, arena]], "device"]]]
@@ -77,7 +77,7 @@ Expect["an empty batch", DenseInsert[$index, {}, {}], Null]
 Expect["no queries", DenseSearch[$index, {}, 10, $arena], <|"Keys" -> {}, "Scores" -> {}|>]
 
 (* The defaults make an angular bf16 index, and a scan scores every entry exactly, so each vector finds itself first. *)
-$scanned = DenseInitRam[5]
+$scanned = DenseInitRAM[5]
 Expect["the default geometry", KeyTake[DenseDescribe[$scanned], {"Metric", "Quantization"}],
     <|"Metric" -> "angular", "Quantization" -> "bf16"|>]
 Expect["a reservation to scan", DenseReserve[$scanned, 2], Null]
@@ -124,8 +124,8 @@ Expect["a second finish", First[DenseRefinePlanFinish[DenseIndexOn[$index, $exec
 Expect["a plan on the calling thread", First[DenseRefine[$index, "Plan" -> PlanInit[$index, $executor]]], "invalid-argument"]
 Expect["a recut keeps every entry", {AssociationQ[DenseReshard[DenseIndexOn[$index, $executor], {$index}, {$index},
     "MemoryDomains" -> {}, "ShardCapacity" -> 8]], DenseDescribe[$index]["Size"]}, {True, 2}]
-$source = DenseInitRam["inner", "bf16", 5]
-$gathered = DenseInitRam["inner", "bf16", 5]
+$source = DenseInitRAM["inner", "bf16", 5]
+$gathered = DenseInitRAM["inner", "bf16", 5]
 Expect["a source insertion", DenseInsert[$source, {44}, {First[$rows]}], Null]
 Expect["a gather empties its other sources into the target", {AssociationQ[DenseReshard[$gathered,
     {$gathered, $source}, {$gathered}]], DenseDescribe[$gathered]["Size"], DenseDescribe[$source]["Size"]},
@@ -135,26 +135,26 @@ Expect["an audit", KeyTake[DenseHealth[$index], {"Audited", "Reachable"}], <|"Au
 
 $checkpoint = FileNameJoin[{$TemporaryDirectory, "usearch-test-wolfram.safegraphs"}]
 Expect["a save", DenseSave[DenseIndexOn[$index, $executor], $checkpoint], Null]
-$loaded = DenseLoadRam[$checkpoint, "Executor" -> $executor]
+$loaded = DenseLoadRAM[$checkpoint, "Executor" -> $executor]
 Expect["a checkpoint round trip", DenseDescribe[$loaded]["Size"], 2]
-$nvme = DenseViewNvme[$checkpoint];
+$nvme = DenseViewNVME[$checkpoint];
 Expect["an NVMe view without a key table refuses key lookups", First[DenseCount[$nvme, $uuid]], "unsupported"]
-$drives = ExecutorForNvme["Threads" -> 1]
+$drives = ExecutorForNVME["Threads" -> 1]
 Expect["an NVMe executor opens the engine it names",
-    Head[ExecutorForNvme["Threads" -> 1, "NVMeClass" -> "posix"]], Executor]
-Expect["an unknown NVMe class", First[ExecutorForNvme["NVMeClass" -> "unrecognized"]], "invalid-argument"]
-Expect["an unknown CPU class ceiling", First[ExecutorForNvme["CPUClassCeiling" -> "unrecognized"]], "invalid-argument"]
+    Head[ExecutorForNVME["Threads" -> 1, "NVMEClass" -> "posix"]], Executor]
+Expect["an unknown NVMe class", First[ExecutorForNVME["NVMEClass" -> "unrecognized"]], "invalid-argument"]
+Expect["an unknown CPU class ceiling", First[ExecutorForNVME["CPUClassCeiling" -> "unrecognized"]], "invalid-argument"]
 Expect["a lone monolith has no manifest to load writable",
-    First[DenseLoadNvme[$checkpoint, "Executor" -> $drives]], "unsupported"]
+    First[DenseLoadNVME[$checkpoint, "Executor" -> $drives]], "unsupported"]
 Expect["an NVMe view counts through its key table", DenseCount[DenseIndexOn[
-    DenseViewNvme[$checkpoint, "Executor" -> $drives, "KeyTableLimit" -> 2^62], $drives], $uuid], 1]
+    DenseViewNVME[$checkpoint, "Executor" -> $drives, "KeyTableLimit" -> 2^62], $drives], $uuid], 1]
 Expect["the checkpoint metadata", DenseMetadataRead[$checkpoint],
     <|"Metric" -> "inner", "Quantization" -> "bf16", "Dimensions" -> 5,
         "Connectivity" -> DenseDescribe[$index]["Connectivity"]|>]
 $monolith = DenseSaveBuffer[$index, $local]
-Expect["a buffer round trip", DenseDescribe[DenseLoadRamBuffer[$monolith]]["Size"], 2]
+Expect["a buffer round trip", DenseDescribe[DenseLoadRAMBuffer[$monolith]]["Size"], 2]
 (* The engine declares views before it serves them, so only the refusal is checked there. *)
-$viewed = DenseViewRam[$checkpoint]
+$viewed = DenseViewRAM[$checkpoint]
 If[FailureQ[$viewed],
     Expect["a view the build does not serve yet", $viewed[[1]], "unsupported"],
     Expect["a viewed index refuses writes", First[DenseInsert[$viewed, {45}, {First[$rows]}]], "read-only"]]
@@ -182,7 +182,7 @@ entriesOf["Geospatial", count_Integer, seed_Integer] :=
     (SeedRandom[seed]; located[RandomReal[{-60, 60}, count], RandomReal[{-180, 180}, count]])
 
 (* A host index of the family holding count entries under consecutive keys from first. *)
-build[family_String, count_Integer, first_Integer : 0, seed_Integer : 0] := With[{index = verbOf[family, "InitRam"][]},
+build[family_String, count_Integer, first_Integer : 0, seed_Integer : 0] := With[{index = verbOf[family, "InitRAM"][]},
     Expect[family <> ": a build", verbOf[family, "Insert"][verbOf[family, "IndexOn"][index, $executor],
         Range[first, first + count - 1], entriesOf[family, count, seed]], Null];
     index]
@@ -205,7 +205,7 @@ checkFamily[family_String] := Module[{verb = verbOf[family, #] &, say = family <
     on = verb["IndexOn"][#, $executor] &;
     deferred = verb["IndexDeferred"][#, $executor] &;
 
-    vram = verb["InitVram"][];
+    vram = verb["InitVRAM"]["Devices" -> {0}];
     Expect[say["a VRAM index or the library's refusal"], If[FailureQ[vram],
         !MemberQ[{"success", "deferred"}, vram[[1]]], verb["Describe"][vram]["GPUClass"] =!= "unknown"], True];
 
@@ -217,7 +217,7 @@ checkFamily[family_String] := Module[{verb = verbOf[family, #] &, say = family <
     Expect[say["a refinement audits every entry"], report["Reachability"]["Audited"], 64];
     Expect[say["a refined entry stays findable"], entriesUnder[family, index, 17], 1];
 
-    index = verb["InitRam"][];
+    index = verb["InitRAM"][];
     pending = verb["Insert"][deferred[index], Range[0, 63], entriesOf[family, 64, 0]];
     Expect[say["a deferred insertion"], {Head[pending], MemberQ[{"deferred", "success"}, DeferredStatus[pending]]},
         {DeferredCall, True}];
@@ -240,9 +240,9 @@ checkFamily[family_String] := Module[{verb = verbOf[family, #] &, say = family <
     Expect[say["an insertion past a released plan"],
         verb["Insert"][on[index], Range[64, 127], entriesOf[family, 64, 64]], Null];
     Expect[say["a plan made over another index"],
-        First[verb["Refine"][on[verb["InitRam"][]], "Plan" -> PlanInit[index, $executor]]], "invalid-argument"];
+        First[verb["Refine"][on[verb["InitRAM"][]], "Plan" -> PlanInit[index, $executor]]], "invalid-argument"];
     Expect[say["a plan on the calling thread"],
-        With[{fresh = verb["InitRam"][]}, First[verb["Refine"][fresh, "Plan" -> PlanInit[fresh, $executor]]]], "invalid-argument"];
+        With[{fresh = verb["InitRAM"][]}, First[verb["Refine"][fresh, "Plan" -> PlanInit[fresh, $executor]]]], "invalid-argument"];
 
     first = build[family, 32];
     donors = {build[family, 32, 32, 1], build[family, 32, 64, 2]};
@@ -264,11 +264,11 @@ checkFamily[family_String] := Module[{verb = verbOf[family, #] &, say = family <
 
     checkpoint = FileNameJoin[{$TemporaryDirectory, "usearch-test-wolfram-" <> ToLowerCase[family] <> ".safegraphs"}];
     Expect[say["a save"], verb["Save"][on[index], checkpoint], Null];
-    loaded = verb["LoadRam"][checkpoint, "Executor" -> $executor];
+    loaded = verb["LoadRAM"][checkpoint, "Executor" -> $executor];
     Expect[say["a checkpoint round trip"], {sizeOf[family, loaded], entriesUnder[family, loaded, 9]}, {16, 1}];
     Expect[say["the checkpoint metadata"], verb["MetadataRead"][checkpoint],
         metadataOf[family, verb["Describe"][index]]];
-    Expect[say["a buffer round trip"], sizeOf[family, verb["LoadRamBuffer"][verb["SaveBuffer"][index, $local]]], 16];
+    Expect[say["a buffer round trip"], sizeOf[family, verb["LoadRAMBuffer"][verb["SaveBuffer"][index, $local]]], 16];
     DeleteFile[checkpoint]]
 
 (* The basic families take their own entries, and each one searched for comes back first under its own key. A member
@@ -283,7 +283,7 @@ nucleotides[self_Integer, near_Integer] := Normal[SparseArray[Join[Thread[({#, #
     self], {{66, 72} -> near, {72, 66} -> near}], {256, 256}]]
 
 If[defaultCompiledQ["Sequence"],
-    $sequences = SequenceInitRam[];
+    $sequences = SequenceInitRAM[];
     Expect["a fresh sequence index", KeyTake[SequenceDescribe[$sequences], {"Metric", "Size", "GPUClass"}],
         <|"Metric" -> "utf8-containment", "Size" -> 0, "GPUClass" -> "unknown"|>];
     Expect["a sequence index on a CPU class", SequenceDescribe[$sequences]["CPUClass"] =!= "unknown", True];
@@ -297,26 +297,26 @@ If[defaultCompiledQ["Sequence"],
     Expect["the sequence tally under a key", SequenceCount[$sequences, 2],
         <|"Entries" -> 1, "TotalBytes" -> 7, "LargestBytes" -> 7|>];
     Expect["a verb takes only its own family's receivers", Head[ShapesDescribe[$sequences]], ShapesDescribe];
-    Expect["a containment refuses costs", FailureQ[SequenceInitRam["utf8-containment",
+    Expect["a containment refuses costs", FailureQ[SequenceInitRAM["utf8-containment",
         "Similarities" -> nucleotides[2, 0], "Gap" -> 2]], True];
     Expect["a containment finds the text holding a query whatever the case",
-        With[{index = SequenceInitRam["utf8-containment"]},
+        With[{index = SequenceInitRAM["utf8-containment"]},
             SequenceInsert[index, {1, 2}, {"the quick brown fox jumps over the lazy dog",
                 "a journey of a thousand miles begins with a single step"}];
             First[First[SequenceSearch[index, {"BROWN FOX jumps"}, 2, $local]["Keys"]]]], 1],
-    Expect["a sequence index without its default metric", First[SequenceInitRam[]], "unsupported"];
+    Expect["a sequence index without its default metric", First[SequenceInitRAM[]], "unsupported"];
     skipped["utf8-containment in USEARCH_SEQUENCE_METRICS"]]
 If[compiledQ[SequenceMetricsCompiled[], 2],
-    Expect["the metric a sequence index froze", SequenceDescribe[SequenceInitRam["dna-overlap"]]["Metric"],
+    Expect["the metric a sequence index froze", SequenceDescribe[SequenceInitRAM["dna-overlap"]]["Metric"],
         "dna-overlap"];
-    Expect["an overlap finds the read a query reverse complements", With[{index = SequenceInitRam["dna-overlap"]},
+    Expect["an overlap finds the read a query reverse complements", With[{index = SequenceInitRAM["dna-overlap"]},
         SequenceInsert[index, {1, 2, 3}, {"ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA",
             "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"}];
         With[{found = SequenceSearch[index, {"TGCTGCAAATCGATCGTAACCGGTTAAGCC"}, 2, $local]},
             {First[First[found["Keys"]]], First[First[found["Scores"]]] == 0}]], {2, True}],
     skipped["dna-overlap in USEARCH_SEQUENCE_METRICS"]]
 If[compiledQ[SequenceMetricsCompiled[], 1],
-    Expect["an alignment under costs ranks a near substitution above a far one", With[{index = SequenceInitRam[
+    Expect["an alignment under costs ranks a near substitution above a far one", With[{index = SequenceInitRAM[
         "protein-alignment", "Similarities" -> nucleotides[4, 3], "Gap" -> 4]},
         SequenceInsert[index, {1, 2}, {"GCGTTGCAACGT", "CCGTTGCAACGT"}];
         With[{found = SequenceSearch[index, {"ACGTTGCAACGT"}, 2, $local]},
@@ -326,7 +326,7 @@ If[compiledQ[SequenceMetricsCompiled[], 1],
 SeedRandom[42];
 $points = RandomReal[1, {#, 3}] & /@ {5, 9, 13};
 If[defaultCompiledQ["Shapes"],
-    $shapes = ShapesInitRam[];
+    $shapes = ShapesInitRAM[];
     Expect["a fresh shapes index", KeyTake[ShapesDescribe[$shapes], {"Metric", "Quantization", "Size", "GPUClass"}],
         <|"Metric" -> "chamfer", "Quantization" -> "f32", "Size" -> 0, "GPUClass" -> "unknown"|>];
     Expect["a shapes index on a CPU class", ShapesDescribe[$shapes]["CPUClass"] =!= "unknown", True];
@@ -338,20 +338,20 @@ If[defaultCompiledQ["Shapes"],
         Max[Abs[Flatten[First[ShapesGet[$shapes, 3, $local]] - Last[$points]]]] < 10^-6, True];
     Expect["the shapes tally under a key", ShapesCount[$shapes, 3],
         <|"Entries" -> 1, "TotalPoints" -> 13, "LargestPoints" -> 13|>],
-    Expect["a shapes index without its default metric", First[ShapesInitRam[]], "unsupported"];
+    Expect["a shapes index without its default metric", First[ShapesInitRAM[]], "unsupported"];
     skipped["chamfer in USEARCH_SHAPES_METRICS"]]
 If[compiledQ[ShapesMetricsCompiled[], 2],
-    Expect["the metric a shapes index froze", ShapesDescribe[ShapesInitRam["hausdorff"]]["Metric"], "hausdorff"],
+    Expect["the metric a shapes index froze", ShapesDescribe[ShapesInitRAM["hausdorff"]]["Metric"], "hausdorff"],
     skipped["hausdorff in USEARCH_SHAPES_METRICS"]]
 
 $stops = located[{48.8566, 52.52, 40.7128}, {2.3522, 13.405, -74.006}];
 Which[!defaultCompiledQ["Geospatial"],
-    Expect["a geospatial index without any relation", First[GeospatialInitRam[]], "unsupported"];
+    Expect["a geospatial index without any relation", First[GeospatialInitRAM[]], "unsupported"];
     skipped["any relation in USEARCH_GEOSPATIAL_RELATIONS"],
   !compiledQ[GeospatialRelationsCompiled[], 1],
     skipped["near in USEARCH_GEOSPATIAL_RELATIONS"],
   True,
-    $geospatial = GeospatialInitRam[];
+    $geospatial = GeospatialInitRAM[];
     Expect["a fresh geospatial index", KeyTake[GeospatialDescribe[$geospatial], {"Size", "GPUClass"}],
         <|"Size" -> 0, "GPUClass" -> "unknown"|>];
     Expect["a geospatial index on a CPU class", GeospatialDescribe[$geospatial]["CPUClass"] =!= "unknown", True];
@@ -363,7 +363,7 @@ Which[!defaultCompiledQ["Geospatial"],
         {Max[Abs[row[[;; 2]] - {52.52, 13.405}]] < 10^-5, row[[3]]}], {True, Missing["NotRecorded"]}];
     Expect["the observations under a key", GeospatialCount[$geospatial, 2], 1];
     (* Two observations a kilometre apart fall inside a two-kilometre radius, and a far one does not. *)
-    $nearby = GeospatialInitRam[];
+    $nearby = GeospatialInitRAM[];
     Expect["observations a kilometre apart", GeospatialInsert[$nearby, {1, 2, 3},
         located[{48.8566, 48.8656, 52.52}, {2.3522, 2.3522, 13.405}]], Null];
     Expect["only the entries inside the radius",
@@ -373,10 +373,10 @@ Scan[checkFamily, Select[{"Sequence", "Shapes", "Geospatial"}, defaultCompiledQ]
 Print["Basic Indexes"]
 
 (* The one-to-many cut runs last, since the RAM engine's cut is known flaky and a crash ends the script. *)
-$cut = DenseInitRam["inner", "bf16", 5]
+$cut = DenseInitRAM["inner", "bf16", 5]
 Expect["a cut source insertion", DenseInsert[$cut, {45, 46}, $rows], Null]
-$left = DenseInitRam["inner", "bf16", 5]
-$right = DenseInitRam["inner", "bf16", 5]
+$left = DenseInitRAM["inner", "bf16", 5]
+$right = DenseInitRAM["inner", "bf16", 5]
 Expect["a cut empties its source into its targets", {AssociationQ[DenseReshard[DenseIndexOn[$cut, $executor],
     {$cut}, {$left, $right}, "Seed" -> 7]], DenseDescribe[$cut]["Size"],
     DenseDescribe[$left]["Size"] + DenseDescribe[$right]["Size"]}, {True, 0, 2}]

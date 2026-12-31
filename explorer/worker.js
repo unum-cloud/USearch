@@ -241,14 +241,14 @@ function enumerator(name) {
 }
 
 /** @param {number} value */
-function scalarName(value) {
-  for (const [name, known] of enumerators) if (known === value && name.startsWith("usearch_scalar_")) return name;
-  throw new Error(`No scalar numbered ${value}`);
+function dtypeName(value) {
+  for (const [name, known] of enumerators) if (known === value && name.startsWith("usearch_dtype_")) return name;
+  throw new Error(`No dtype numbered ${value}`);
 }
 
 /** Bytes per scalar of the plain kinds a payload comes out in. @param {string} name */
-function scalarBytes(name) {
-  const bits = /^usearch_scalar_(?:b?f|i|u)(\d+)_k$/.exec(name);
+function dtypeBytes(name) {
+  const bits = /^usearch_dtype_(?:b?f|i|u)(\d+)_k$/.exec(name);
   if (!bits) throw new Error(`No byte width for ${name}`);
   return Number(bits[1]) / 8;
 }
@@ -350,9 +350,9 @@ function view(payloads) {
       const base = offsets[entry];
       for (let local = 1; local <= payload.count; local++) offsets[++entry] = base + payload.offsets[local];
     }
-    return { count, value: { data, offsets: place(new Uint8Array(offsets.buffer)), scalar: first.scalar } };
+    return { count, value: { data, offsets: place(new Uint8Array(offsets.buffer)), dtype: first.dtype } };
   }
-  return { count, value: { data, stride: first.stride, columns: first.columns, scalar: first.scalar } };
+  return { count, value: { data, stride: first.stride, columns: first.columns, dtype: first.dtype } };
 }
 
 /**
@@ -364,15 +364,15 @@ function copied(view, count) {
     const record = typeNamed(entries.type);
     return { count, records: Array.from({ length: count }, (_, entry) => read(view + entry * record.size, record)) };
   }
-  const scalar = scalarName(view.scalar);
+  const dtype = dtypeName(view.dtype);
   if ("offsets" in view) {
     const offsets = count ? copySizes(view.offsets, count + 1) : new Uint32Array(1);
     const first = offsets[0];
-    const element = count ? tapeColumns * scalarBytes(scalar) : 0;
+    const element = count ? tapeColumns * dtypeBytes(dtype) : 0;
     const bytes = copy(view.data + first * element, (offsets[count] - first) * element);
-    return { count, bytes, scalar, offsets: offsets.map((offset) => offset - first), columns: tapeColumns };
+    return { count, bytes, dtype, offsets: offsets.map((offset) => offset - first), columns: tapeColumns };
   }
-  return { count, bytes: copy(view.data, count * view.stride), scalar, stride: view.stride, columns: view.columns };
+  return { count, bytes: copy(view.data, count * view.stride), dtype, stride: view.stride, columns: view.columns };
 }
 
 /** The outcome as the library reported it, with the status' canonical name. */
@@ -447,7 +447,7 @@ const handlers = {
             data: place(new Uint8Array(shown.coordinates.buffer, shown.coordinates.byteOffset, shownCount * 12)),
             stride: 12,
             columns: 3,
-            scalar: "usearch_scalar_f32_k",
+            dtype: "usearch_dtype_f32_k",
           }
         : undefined,
       focus_count: looked,
@@ -479,15 +479,13 @@ const handlers = {
   get({ keys }) {
     const name = named("get");
     const member = entriesMember(name, 1);
-    const scalar = typeNamed(`${name}_t`).members?.has("outputs_scalar")
-      ? { outputs_scalar: "usearch_scalar_f32_k" }
-      : {};
+    const dtype = typeNamed(`${name}_t`).members?.has("outputs_dtype") ? { outputs_dtype: "usearch_dtype_f32_k" } : {};
     /** @type {Payload[]} */
     const payloads = [];
     for (let key = 0; key < keys.byteLength / keyBytes; key++) {
       const out = outputs(name, member, "written");
       call(name, {
-        ...scalar,
+        ...dtype,
         index,
         outcome,
         arena,

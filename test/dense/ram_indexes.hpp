@@ -712,7 +712,7 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
     using index_t = typename indexes_type_::index_t;
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    using dot_result_t = typename indexes_type_::dot_result_t;
+    using dot_output_t = typename indexes_type_::dot_output_t;
     using search_config_t = typename indexes_type_::search_config_t;
     if constexpr (kernel_ != nk_kernel_dot_k) return;
     else {
@@ -739,10 +739,10 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
 
         auto const left = vectors[nk::range(std::size_t {0}, queries_count), nk::slice];
         nk::vector<key_t> product_keys = make_vector<key_t>(queries_count * rows_count);
-        nk::vector<dot_result_t> products = make_vector<dot_result_t>(queries_count * rows_count);
+        nk::vector<dot_output_t> products = make_vector<dot_output_t>(queries_count * rows_count);
         std::array<std::size_t, queries_count + 1> offsets {};
         std::array<std::size_t, queries_count> scored {};
-        products_tape<key_t, dot_result_t> const pairs {to_writable_span(product_keys), to_writable_span(products),
+        products_tape<key_t, dot_output_t> const pairs {to_writable_span(product_keys), to_writable_span(products),
                                                         std::span {offsets}, rows_count};
         for (search_config_t const config : {exhaustive, scan}) {
             offsets[0] = 0;
@@ -808,8 +808,8 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
 
 /** The fewest dimensions whose block-scaled rows fill whole blocks, scales included. */
 template <nk::a_block_scaled_dtype scalar_type_>
-inline constexpr std::size_t whole_blocks_depth = nk::scaled_matrix_view<scalar_type_>::block_size *
-                                                  nk::scaled_matrix_view<scalar_type_>::block_bytes;
+inline constexpr std::size_t whole_blocks_depth = nk::block_scaled_matrix_view<scalar_type_>::block_size *
+                                                  nk::block_scaled_matrix_view<scalar_type_>::block_bytes;
 
 /** A MaxSim scan over rows of @p dimensions scores every key exactly once though its rows span
  *  shards: keeping every key, it writes each document once at its exact total and counts each
@@ -946,7 +946,7 @@ template <typename indexes_type_>
 static void test_ram_product_order() {
     using scalar_t = typename indexes_type_::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    using product_t = typename indexes_type_::dot_result_t;
+    using product_t = typename indexes_type_::dot_output_t;
     dense_indexes_executor<indexes_type_> driver;
     if (!expect_true(succeeded(driver.status))) return;
     indexes_type_ indexes {nk_kernel_dot_k, {2, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -989,7 +989,7 @@ static void test_ram_indexes_exact_scans(u64_t seed, std::size_t dimensions) {
     using index_t = typename indexes_type_::index_t;
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    using dot_result_t = typename indexes_type_::dot_result_t;
+    using dot_output_t = typename indexes_type_::dot_output_t;
     using search_config_t = typename indexes_type_::search_config_t;
     if constexpr (kernel_ != nk_kernel_dot_k) return;
     else {
@@ -1014,15 +1014,15 @@ static void test_ram_indexes_exact_scans(u64_t seed, std::size_t dimensions) {
             tiled = tiled && dimensions % whole_blocks_depth<scalar_t> == 0;
         expect_equal(indexes.shard(0).scans_tiled(left), tiled);
         nk::vector<key_t> product_keys = make_vector<key_t>(left_count * wanted);
-        nk::vector<dot_result_t> products = make_vector<dot_result_t>(left_count * wanted);
+        nk::vector<dot_output_t> products = make_vector<dot_output_t>(left_count * wanted);
         std::array<std::size_t, left_count + 1> offsets {};
         std::array<std::size_t, left_count> scored {};
-        products_tape<key_t, dot_result_t> const pairs {to_writable_span(product_keys), to_writable_span(products),
+        products_tape<key_t, dot_output_t> const pairs {to_writable_span(product_keys), to_writable_span(products),
                                                         std::span {offsets}, wanted};
         expect_true(succeeded(
             indexes.multiply(left, pairs, std::span {scored}, scan, driver.executor, driver.traversals()).status));
         nk::vector_view<key_t> const product_keys_view = product_keys.view();
-        nk::vector_view<dot_result_t> const products_view = products.view();
+        nk::vector_view<dot_output_t> const products_view = products.view();
         nk::vector<f64_t> exact = make_vector<f64_t>(rows_count);
         for (std::size_t row = 0; row != left_count; ++row) {
             std::size_t const first = offsets[row];
@@ -1039,9 +1039,9 @@ static void test_ram_indexes_exact_scans(u64_t seed, std::size_t dimensions) {
             std::nth_element(exact.data(), exact.data() + wanted - 1, exact.data() + rows_count,
                              std::greater<f64_t> {});
             f64_t const cut = exact[wanted - 1], tolerance = 1e-3 * max_of(std::fabs(cut), 1.0);
-            std::span<dot_result_t const> const kept {products.data() + first, wanted};
+            std::span<dot_output_t const> const kept {products.data() + first, wanted};
             expect_true(std::ranges::is_sorted(kept, std::ranges::greater {},
-                                               [](dot_result_t dot) noexcept { return static_cast<f64_t>(dot); }));
+                                               [](dot_output_t dot) noexcept { return static_cast<f64_t>(dot); }));
             expect_true(static_cast<f64_t>(kept.back()) + tolerance >= cut);
         }
     }

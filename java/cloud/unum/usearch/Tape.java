@@ -11,11 +11,12 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.VarHandle;
 import java.nio.charset.StandardCharsets;
 
-import cloud.unum.usearch.Types.Call;
-import cloud.unum.usearch.Types.Scalar;
-import cloud.unum.usearch.Types.Status;
-import cloud.unum.usearch.Types.USearchException;
 import org.jspecify.annotations.Nullable;
+
+import cloud.unum.usearch.Types.Call;
+import cloud.unum.usearch.Types.DType;
+import cloud.unum.usearch.Types.Status;
+import cloud.unum.usearch.Types.StatusException;
 
 /**
  * A ragged batch: the elements of every entry end to end, and one more offset than entries around
@@ -36,7 +37,7 @@ public final class Tape {
     private final MemorySegment data;
     private final MemorySegment offsets;
     private final long count;
-    private final Scalar scalar;
+    private final DType dtype;
     private final int width;
 
     /** The arena and call a lifted tape was written by; {@code null} for one built from the caller's arrays. */
@@ -46,14 +47,14 @@ public final class Tape {
             MemorySegment data,
             MemorySegment offsets,
             long count,
-            Scalar scalar,
+            DType dtype,
             int width,
             Types.@Nullable Stamp stamp) {
         this.stamp = stamp;
         this.data = data;
         this.offsets = offsets;
         this.count = count;
-        this.scalar = scalar;
+        this.dtype = dtype;
         this.width = width;
     }
 
@@ -67,7 +68,8 @@ public final class Tape {
         for (int entry = 0; entry != sequences.length; ++entry) {
             System.arraycopy(sequences[entry], 0, joined, (int) offsets[entry], sequences[entry].length);
         }
-        return new Tape(MemorySegment.ofArray(joined), MemorySegment.ofArray(offsets), sequences.length, Scalar.U8, 1, null);
+        return new Tape(
+                MemorySegment.ofArray(joined), MemorySegment.ofArray(offsets), sequences.length, DType.U8, 1, null);
     }
 
     /** Texts as their UTF-8 bytes, one entry apiece, for a {@link SequenceIndex}. */
@@ -83,13 +85,13 @@ public final class Tape {
      * Point clouds of F32 coordinates, {@code x}, {@code y} and {@code z} interleaved, one entry
      * apiece, for a {@link ShapesIndex}.
      *
-     * @throws USearchException SHAPE_MISMATCH when a cloud does not hold three coordinates per point.
+     * @throws StatusException SHAPE_MISMATCH when a cloud does not hold three coordinates per point.
      */
     public static Tape ofPoints(float[]... shapes) {
         long[] offsets = new long[shapes.length + 1];
         for (int entry = 0; entry != shapes.length; ++entry) {
             if (shapes[entry].length % 3 != 0) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "a point holds three coordinates");
+                throw new StatusException(Status.SHAPE_MISMATCH, "a point holds three coordinates");
             }
             offsets[entry + 1] = offsets[entry] + shapes[entry].length / 3;
         }
@@ -97,52 +99,53 @@ public final class Tape {
         for (int entry = 0; entry != shapes.length; ++entry) {
             System.arraycopy(shapes[entry], 0, joined, (int) offsets[entry] * 3, shapes[entry].length);
         }
-        return new Tape(MemorySegment.ofArray(joined), MemorySegment.ofArray(offsets), shapes.length, Scalar.F32, 3, null);
+        return new Tape(
+                MemorySegment.ofArray(joined), MemorySegment.ofArray(offsets), shapes.length, DType.F32, 3, null);
     }
 
     /**
      * Elements already end to end, like an Arrow {@code LargeBinary} column or a mapped file, with
      * {@code width} scalars per element: one for sequences, three for shape points.
      *
-     * @throws USearchException SHAPE_MISMATCH when the offsets are empty, decrease, or reach past
+     * @throws StatusException SHAPE_MISMATCH when the offsets are empty, decrease, or reach past
      *     {@code data}.
      */
-    public static Tape of(MemorySegment data, long[] offsets, Scalar scalar, int width) {
+    public static Tape of(MemorySegment data, long[] offsets, DType dtype, int width) {
         if (offsets.length == 0 || width <= 0) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "a tape holds one more offset than entries");
+            throw new StatusException(Status.SHAPE_MISMATCH, "a tape holds one more offset than entries");
         }
         for (int entry = 1; entry != offsets.length; ++entry) {
             if (offsets[entry] < offsets[entry - 1]) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the offsets decrease");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the offsets decrease");
             }
         }
-        long elementBytes = Types.Extents.product(scalar.valueBytes(), width, "the element");
+        long elementBytes = Types.Extents.product(dtype.valueBytes(), width, "the element");
         if (Types.Extents.product(offsets[offsets.length - 1], elementBytes, "the tape") > data.byteSize()) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the offsets reach past the data");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the offsets reach past the data");
         }
-        return new Tape(data, MemorySegment.ofArray(offsets), offsets.length - 1, scalar, width, null);
+        return new Tape(data, MemorySegment.ofArray(offsets), offsets.length - 1, dtype, width, null);
     }
 
     /** Lifts the {@code usearch_tape_view_t} of {@code written} entries a call wrote into its arena. */
     static Tape lift(Call call, MemorySegment view, long written, int width) {
-        Scalar scalar = Scalar.of((int) SCALAR.get(view, 0L));
+        DType dtype = DType.of((int) DTYPE.get(view, 0L));
         if (written == 0) {
-            return new Tape(MemorySegment.NULL, MemorySegment.ofArray(new long[1]), 0, scalar, width, null);
+            return new Tape(MemorySegment.NULL, MemorySegment.ofArray(new long[1]), 0, dtype, width, null);
         }
         MemorySegment offsets = call.reach((MemorySegment) OFFSETS.get(view, 0L), (written + 1) * Long.BYTES);
         long elements = call.stamp().read(() -> offsets.getAtIndex(ValueLayout.JAVA_LONG, written));
-        long bytes = Types.Extents.product(elements, (long) scalar.valueBytes() * width, "the tape");
+        long bytes = Types.Extents.product(elements, (long) dtype.valueBytes() * width, "the tape");
         return new Tape(
-                call.reach((MemorySegment) DATA.get(view, 0L), bytes), offsets, written, scalar, width, call.stamp());
+                call.reach((MemorySegment) DATA.get(view, 0L), bytes), offsets, written, dtype, width, call.stamp());
     }
 
     /** Fills the {@code usearch_tape_view_t} embedded at {@code at} of the call's structure. */
     void fill(Call call, long at) {
-        long bytes = offset(count) * scalar.valueBytes() * width;
+        long bytes = offset(count) * dtype.valueBytes() * width;
         DATA.set(call.arguments, at, call.input(data.asSlice(0, bytes)));
         LAYOUT.set(call.arguments, at, 1);
         OFFSETS.set(call.arguments, at, call.input(offsets.asSlice(0, (count + 1) * Long.BYTES)));
-        SCALAR.set(call.arguments, at, scalar.code());
+        DTYPE.set(call.arguments, at, dtype.code());
     }
 
     /** How many entries the tape holds. */
@@ -150,9 +153,9 @@ public final class Tape {
         return count;
     }
 
-    /** The scalar type every element's values are in. */
-    public Scalar scalar() {
-        return scalar;
+    /** The dtype every element's values are in. */
+    public DType dtype() {
+        return dtype;
     }
 
     /** Scalars per element: one for a sequence's bytes, three for a shape's points. */
@@ -163,16 +166,16 @@ public final class Tape {
     /**
      * Where an entry starts, in elements; {@code offset(count())} closes the last one.
      *
-     * @throws USearchException SHAPE_MISMATCH past the last offset.
+     * @throws StatusException SHAPE_MISMATCH past the last offset.
      */
     public long offset(long entry) {
         if (entry < 0 || entry > count) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the tape holds " + count + " entries");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the tape holds " + count + " entries");
         }
         return reading(() -> offsets.getAtIndex(ValueLayout.JAVA_LONG, entry));
     }
 
-    /** Runs {@code copy} under an export of the arena a lifted tape lives in, and bare for an input tape. */
+    /** Runs {@code copy} under a hold on the arena a lifted tape lives in, and bare for an input tape. */
     private <T> T reading(java.util.function.Supplier<T> copy) {
         return stamp == null ? copy.get() : stamp.read(copy);
     }
@@ -180,14 +183,14 @@ public final class Tape {
     /**
      * One entry's elements in place, valid until the arena's next call for a lifted tape.
      *
-     * @throws USearchException SHAPE_MISMATCH when the entry is past the tape, and CONTENDED once a later
+     * @throws StatusException SHAPE_MISMATCH when the entry is past the tape, and CONTENDED once a later
      *     call took the arena.
      */
     public MemorySegment segment(long entry) {
         if (entry < 0 || entry >= count) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the tape holds " + count + " entries");
+            throw new StatusException(Status.SHAPE_MISMATCH, "the tape holds " + count + " entries");
         }
-        long elementBytes = (long) scalar.valueBytes() * width;
+        long elementBytes = (long) dtype.valueBytes() * width;
         long begin = offset(entry) * elementBytes;
         return reading(() -> data.asSlice(begin, offset(entry + 1) * elementBytes - begin));
     }
@@ -205,12 +208,12 @@ public final class Tape {
     /**
      * One entry's F32 coordinates, {@code x}, {@code y} and {@code z} interleaved, copied out.
      *
-     * @throws USearchException INVALID_ARGUMENT on a tape of another scalar, read through
+     * @throws StatusException INVALID_ARGUMENT on a tape of another dtype, read through
      *     {@link #segment(long)} instead.
      */
     public float[] points(long entry) {
-        if (scalar != Scalar.F32) {
-            throw new USearchException(Status.INVALID_ARGUMENT, "the tape holds " + scalar + " values");
+        if (dtype != DType.F32) {
+            throw new StatusException(Status.INVALID_ARGUMENT, "the tape holds " + dtype + " values");
         }
         return segment(entry).toArray(ValueLayout.JAVA_FLOAT);
     }
@@ -218,11 +221,11 @@ public final class Tape {
     /** Renders the tape's shape, not its contents. */
     @Override
     public String toString() {
-        return "Tape(count=" + count + ", " + scalar + ", width=" + width + ")";
+        return "Tape(count=" + count + ", " + dtype + ", width=" + width + ")";
     }
 
     private static final VarHandle DATA = Library.field(BasicCalls.TAPE_VIEW, "data");
     private static final VarHandle LAYOUT = Library.field(BasicCalls.TAPE_VIEW, "layout");
     private static final VarHandle OFFSETS = Library.field(BasicCalls.TAPE_VIEW, "offsets");
-    private static final VarHandle SCALAR = Library.field(BasicCalls.TAPE_VIEW, "scalar");
+    private static final VarHandle DTYPE = Library.field(BasicCalls.TAPE_VIEW, "dtype");
 }

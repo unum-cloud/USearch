@@ -35,8 +35,8 @@ __all__: list[str] = [
 """`integers_to_keys` and `keys_to_integers` are re-exported so a caller reaching for the recall
 harness finds the identity bridge beside it."""
 
-_NUMKONG_METRICS: dict[DenseMetric, Literal["inner", "angular", "euclidean", "hamming", "jaccard"]] = {
-    DenseMetric.INNER: "inner",
+_NUMKONG_METRICS: dict[DenseMetric, Literal["dot", "angular", "euclidean", "hamming", "jaccard"]] = {
+    DenseMetric.INNER: "dot",
     DenseMetric.ANGULAR: "angular",
     DenseMetric.EUCLIDEAN: "euclidean",
     DenseMetric.HAMMING: "hamming",
@@ -48,7 +48,7 @@ _BITWISE_METRICS: tuple[DenseMetric, ...] = (DenseMetric.HAMMING, DenseMetric.JA
 """Metrics over packed bits, where generation produces bit vectors rather than gaussians."""
 
 _DESCENDING_METRICS: tuple[DenseMetric, ...] = (DenseMetric.INNER,)
-"""NumKong scores `inner` as the raw dot product while the index scores it as `1 - dot`, so the
+"""NumKong scores `dot` as the raw dot product while the index scores `inner` as `1 - dot`, so the
 two rank a candidate list in opposite directions. Every other metric agrees on direction, and
 ranking is all an oracle needs - a monotone difference in magnitude changes no ordering."""
 
@@ -85,10 +85,13 @@ def exact_matches(vectors, queries, wanted: int, *, metric: DenseMetric = DenseM
     """
     metric_name, wanted = _NUMKONG_METRICS[metric], min(wanted, len(vectors))
     matches = np.empty((len(queries), wanted), dtype=np.intp)
+    packed_dtype = "uint1" if metric in _BITWISE_METRICS else None
     # Scoring a block of queries at a time caps the distance matrix near 128 MiB at any query count.
     block = max(1, 2**24 // max(len(vectors), 1))
     for start in range(0, len(queries), block):
-        scores = np.asarray(nk.cdist(queries[start : start + block], vectors, metric_name, out_dtype="float64"))
+        scores = np.asarray(
+            nk.cdist(queries[start : start + block], vectors, metric_name, dtype=packed_dtype, out_dtype="float64")
+        )
         if metric in _DESCENDING_METRICS:
             np.negative(scores, out=scores)
         partitioned = np.argpartition(scores, wanted - 1, axis=1)

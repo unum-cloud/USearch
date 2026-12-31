@@ -4,11 +4,11 @@
  *  @date August 16, 2026
  *  @brief Shared vocabulary of the USearch Swift SDK.
  *
- *  Statuses, keys, scalar kinds, rows, executors, arenas, and deferred calls are
+ *  Statuses, keys, dtypes, rows, executors, arenas, and deferred calls are
  *  modality-agnostic, so they live here and the dense modality builds on them in DenseIndex.swift.
  *
  *  Batches travel in a `RowsView` over NumKong's `MatrixView` or `Tensor`, and its low-precision
- *  types are the scalars a caller builds rows out of, and this file only tags them by `Scalar`.
+ *  types are the scalars a caller builds rows out of, and this file only tags them by `DType`.
  */
 
 import NumKong
@@ -21,7 +21,7 @@ import USearchC
 /// engine status. Validation performed here before a call crosses reports the status the engine
 /// would have reported for the same fault.
 ///
-/// A `USearchError` never holds `success` or `deferred`; a `Deferred` call reports both.
+/// An `Error` never holds `success` or `deferred`; a `Deferred` call reports both.
 public struct Status: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_status_t
@@ -36,7 +36,7 @@ public struct Status: Hashable, Sendable, CustomStringConvertible {
     public static let shapeMismatch = Status(raw: usearch_status_shape_mismatch_k)
     /// A stride or packing the engine cannot traverse.
     public static let unsupportedLayout = Status(raw: usearch_status_unsupported_layout_k)
-    /// A scalar, metric, or residency tag this build does not know.
+    /// A dtype, metric, or residency tag this build does not know.
     public static let unknownKind = Status(raw: usearch_status_unknown_kind_k)
     /// A mutating verb reached a handle that serves its checkpoint in place.
     public static let readOnly = Status(raw: usearch_status_read_only_k)
@@ -79,13 +79,15 @@ public struct Status: Hashable, Sendable, CustomStringConvertible {
 
 /// One failed call: a status every caller can branch on, and the detail the status cannot
 /// carry.
-public struct USearchError: Swift.Error, CustomStringConvertible, Equatable, Sendable {
+public struct Error: Swift.Error, CustomStringConvertible, Equatable, Sendable {
     /// The failure identity, shared with every other SDK.
     public let status: Status
     /// The library's static detail, or this binding's own when it rejected the call.
     public let message: String
 
-    public var description: String { "usearch: \(status): \(message)" }
+    public var description: String {
+        message == status.description ? "usearch: \(status)" : "usearch: \(status): \(message)"
+    }
 
     init(status: Status, message: String) {
         self.status = status
@@ -143,17 +145,17 @@ public struct Key: Hashable, Comparable, CustomStringConvertible, ExpressibleByI
     public init(integerLiteral value: UInt64) { self.init(value) }
 
     /// Adopts sixteen bytes, most significant first.
-    public init(bytes: [UInt8]) throws(USearchError) {
+    public init(bytes: [UInt8]) throws(Error) {
         guard bytes.count == 16 else {
-            throw USearchError(status: .malformed, message: "a key is sixteen bytes, most significant first")
+            throw Error(status: .malformed, message: "a key is sixteen bytes, most significant first")
         }
         raw = usearch_key_t()
         for position in 0 ..< 16 { raw[position] = bytes[position] }
     }
 
     /// Reads the rendering `description` produces. Dashes may sit anywhere, or nowhere.
-    public init(parsing text: String) throws(USearchError) {
-        let malformed = USearchError(status: .malformed, message: "the key is not thirty-two hexadecimal digits")
+    public init(parsing text: String) throws(Error) {
+        let malformed = Error(status: .malformed, message: "the key is not thirty-two hexadecimal digits")
         var digits: [UInt8] = []
         digits.reserveCapacity(32)
         for character in text.unicodeScalars where character != "-" {
@@ -220,7 +222,7 @@ extension usearch_key_t {
 
 extension Key: Codable {
     /// Reads the key from the lowercase dashed rendering `description` produces.
-    public init(from decoder: any Decoder) throws {
+    public init(from decoder: any Decoder) throws(any Swift.Error) {
         let container = try decoder.singleValueContainer()
         let text = try container.decode(String.self)
         do {
@@ -232,7 +234,7 @@ extension Key: Codable {
     }
 
     /// Writes the key as that same rendering.
-    public func encode(to encoder: any Encoder) throws {
+    public func encode(to encoder: any Encoder) throws(any Swift.Error) {
         var container = encoder.singleValueContainer()
         try container.encode(description)
     }
@@ -250,59 +252,59 @@ extension Unicode.Scalar {
     }
 }
 
-// MARK: - Scalars
+// MARK: - DTypes
 
-/// A stored or exchanged scalar type, named by width and encoding. Sub-byte kinds pack several
+/// A stored or exchanged dtype, named by width and encoding. Sub-byte kinds pack several
 /// dimensions per byte, as their `xN` suffixes spell.
-public struct Scalar: Hashable, Sendable, CustomStringConvertible {
+public struct DType: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
-    let raw: usearch_scalar_t
-    /// The number the library gives this scalar, its bit in the compiled dtype masks.
+    let raw: usearch_dtype_t
+    /// The number the library gives this dtype, its bit in the compiled dtype masks.
     public var code: UInt64 { UInt64(raw.rawValue) }
 
-    /// No scalar named - an unset field.
-    public static let unknown = Scalar(raw: usearch_scalar_unknown_k)
+    /// No dtype named - an unset field.
+    public static let unknown = DType(raw: usearch_dtype_unknown_k)
     /// 64-bit double precision.
-    public static let f64 = Scalar(raw: usearch_scalar_f64_k)
+    public static let f64 = DType(raw: usearch_dtype_f64_k)
     /// 32-bit single precision.
-    public static let f32 = Scalar(raw: usearch_scalar_f32_k)
+    public static let f32 = DType(raw: usearch_dtype_f32_k)
     /// The brain floating-point format.
-    public static let bf16 = Scalar(raw: usearch_scalar_bf16_k)
+    public static let bf16 = DType(raw: usearch_dtype_bf16_k)
     /// IEEE half precision.
-    public static let f16 = Scalar(raw: usearch_scalar_f16_k)
+    public static let f16 = DType(raw: usearch_dtype_f16_k)
     /// 8-bit floating point with five exponent bits.
-    public static let e5m2 = Scalar(raw: usearch_scalar_e5m2_k)
+    public static let e5m2 = DType(raw: usearch_dtype_e5m2_k)
     /// 8-bit floating point with four exponent bits.
-    public static let e4m3 = Scalar(raw: usearch_scalar_e4m3_k)
+    public static let e4m3 = DType(raw: usearch_dtype_e4m3_k)
     /// 6-bit floating point with three exponent bits.
-    public static let e3m2 = Scalar(raw: usearch_scalar_e3m2_k)
+    public static let e3m2 = DType(raw: usearch_dtype_e3m2_k)
     /// 6-bit floating point with two exponent bits.
-    public static let e2m3 = Scalar(raw: usearch_scalar_e2m3_k)
+    public static let e2m3 = DType(raw: usearch_dtype_e2m3_k)
     /// An 8-bit signed integer.
-    public static let i8 = Scalar(raw: usearch_scalar_i8_k)
+    public static let i8 = DType(raw: usearch_dtype_i8_k)
     /// Two 4-bit signed integers per byte.
-    public static let i4x2 = Scalar(raw: usearch_scalar_i4x2_k)
+    public static let i4x2 = DType(raw: usearch_dtype_i4x2_k)
     /// A 32-bit signed integer, the coordinates of geospatial points.
-    public static let i32 = Scalar(raw: usearch_scalar_i32_k)
+    public static let i32 = DType(raw: usearch_dtype_i32_k)
     /// An 8-bit unsigned integer.
-    public static let u8 = Scalar(raw: usearch_scalar_u8_k)
+    public static let u8 = DType(raw: usearch_dtype_u8_k)
     /// Two 4-bit unsigned integers per byte.
-    public static let u4x2 = Scalar(raw: usearch_scalar_u4x2_k)
+    public static let u4x2 = DType(raw: usearch_dtype_u4x2_k)
     /// Eight single-bit dimensions per byte.
-    public static let u1x8 = Scalar(raw: usearch_scalar_u1x8_k)
+    public static let u1x8 = DType(raw: usearch_dtype_u1x8_k)
     /// Block-scaled 4-bit floating point, 16 dimensions sharing a UE4M3 scale.
-    public static let nvfp4 = Scalar(raw: usearch_scalar_nvfp4_k)
+    public static let nvfp4 = DType(raw: usearch_dtype_nvfp4_k)
 
     /// The kind rendered as the library spells it.
-    public var description: String { String(cString: usearch_scalar_name(raw)) }
+    public var description: String { String(cString: usearch_dtype_name(raw)) }
 
     /// Reads a spelling back, and nil for one no kind holds.
     public init?(name: String) {
-        guard let raw = parsed(name, usearch_scalar_from_name, usearch_scalar_unknown_k) else { return nil }
+        guard let raw = parsed(name, usearch_dtype_from_name, usearch_dtype_unknown_k) else { return nil }
         self.raw = raw
     }
 
-    init(raw: usearch_scalar_t) { self.raw = raw }
+    init(raw: usearch_dtype_t) { self.raw = raw }
 
     /// How many logical dimensions one stored value holds: one for the byte-and-wider kinds,
     /// more for the packed ones.
@@ -319,48 +321,48 @@ public struct Scalar: Hashable, Sendable, CustomStringConvertible {
 /// already owns, so a caller converts a `Float` into any stored kind rather than only naming it,
 /// and this SDK defines no scalar of its own.
 public protocol ScalarValue {
-    /// The scalar kind this element type crosses the boundary as.
-    static var scalarKind: Scalar { get }
+    /// The dtype this element type crosses the boundary as.
+    static var dtype: DType { get }
 }
 
 extension Double: ScalarValue {
-    public static var scalarKind: Scalar { .f64 }
+    public static var dtype: DType { .f64 }
 }
 extension Float: ScalarValue {
-    public static var scalarKind: Scalar { .f32 }
+    public static var dtype: DType { .f32 }
 }
-extension BFloat16: ScalarValue {
-    public static var scalarKind: Scalar { .bf16 }
+extension BF16: ScalarValue {
+    public static var dtype: DType { .bf16 }
 }
 extension Float16: ScalarValue {
-    public static var scalarKind: Scalar { .f16 }
+    public static var dtype: DType { .f16 }
 }
 extension E5M2: ScalarValue {
-    public static var scalarKind: Scalar { .e5m2 }
+    public static var dtype: DType { .e5m2 }
 }
 extension E4M3: ScalarValue {
-    public static var scalarKind: Scalar { .e4m3 }
+    public static var dtype: DType { .e4m3 }
 }
 extension E3M2: ScalarValue {
-    public static var scalarKind: Scalar { .e3m2 }
+    public static var dtype: DType { .e3m2 }
 }
 extension E2M3: ScalarValue {
-    public static var scalarKind: Scalar { .e2m3 }
+    public static var dtype: DType { .e2m3 }
 }
 extension Int8: ScalarValue {
-    public static var scalarKind: Scalar { .i8 }
+    public static var dtype: DType { .i8 }
 }
 extension I4x2: ScalarValue {
-    public static var scalarKind: Scalar { .i4x2 }
+    public static var dtype: DType { .i4x2 }
 }
 extension UInt8: ScalarValue {
-    public static var scalarKind: Scalar { .u8 }
+    public static var dtype: DType { .u8 }
 }
 extension U4x2: ScalarValue {
-    public static var scalarKind: Scalar { .u4x2 }
+    public static var dtype: DType { .u4x2 }
 }
 extension U1x8: ScalarValue {
-    public static var scalarKind: Scalar { .u1x8 }
+    public static var dtype: DType { .u1x8 }
 }
 
 // MARK: - Rows
@@ -380,8 +382,8 @@ public struct RowsView: @unchecked Sendable {
     public let stride: Int
     /// Logical values per row, wider than a view's `columns` for the packed sub-byte kinds.
     public let columns: Int
-    /// The scalar kind the rows hold.
-    public let scalar: Scalar
+    /// The dtype the rows hold.
+    public let dtype: DType
     /// The storage the rows live in, held when the view keeps it alive.
     let owner: AnyObject?
 
@@ -395,14 +397,14 @@ public struct RowsView: @unchecked Sendable {
         data = UnsafeRawPointer(matrix.baseAddress)
         rows = matrix.rows
         stride = matrix.rowStrideBytes
-        columns = matrix.columns * Element.scalarKind.dimensionsPerValue
-        scalar = Element.scalarKind
+        columns = matrix.columns * Element.dtype.dimensionsPerValue
+        dtype = Element.dtype
         self.owner = owner
     }
 
     /// The descriptor the engine reads.
     var raw: usearch_rows_view_t {
-        usearch_rows_view_t(data: data, stride: stride, columns: columns, scalar: scalar.raw)
+        usearch_rows_view_t(data: data, stride: stride, columns: columns, dtype: dtype.raw)
     }
 }
 
@@ -547,23 +549,6 @@ public enum Continuation: Sendable {
 /// synchronization of its own. It runs on whichever thread advanced the work, hence `@Sendable`.
 public typealias Progress = @Sendable (_ completed: Int, _ total: Int) -> Continuation
 
-/// A handler placed where its trampoline reads it, since a Swift closure has no stable
-/// representation the engine can call.
-final class Handler<Body> {
-    let body: Body
-
-    init(_ body: Body) { self.body = body }
-
-    /// The pointer the trampoline reads the handler through, valid while the handler lives.
-    var state: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
-}
-
-/// The trampoline every reporting verb hands the engine.
-private let progressTrampoline: usearch_progress_callback_t = { completed, total, state in
-    let progress = Unmanaged<Handler<Progress>>.fromOpaque(state!).takeUnretainedValue()
-    return progress.body(completed, total) == .cancel ? usearch_cancel_k : usearch_continue_k
-}
-
 /// The kind of work a refine or reshard plan is doing, the same in every residency.
 public struct Phase: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
@@ -623,225 +608,7 @@ public struct PhaseProgress: Sendable {
     public var total: Int { raw.total }
 }
 
-// MARK: - Call State
-
-/// Everything one call points the library at, held where it cannot move until the call is final.
-///
-/// Submission copies the argument structure, so only its pointees live here: the outcome, the slots
-/// the call writes, the handlers it calls back, the copies of what it views and the objects whose
-/// memory it reads. A blocking call releases it on return, and a deferred one is kept by its
-/// `Deferred` until final.
-final class CallState {
-    /// Whether the call blocks or returns once submitted.
-    let completion: usearch_completion_t
-    /// The outcome the call stores its final status in.
-    let outcome = UnsafeMutablePointer<usearch_outcome_t>.allocate(capacity: 1)
-    /// The values the call reads or writes through, released with the call state.
-    private var slots: [any Allocation] = []
-    /// The handler the call reports its advance to.
-    private var progress: Handler<Progress>?
-    /// The handler a search admits candidates through.
-    var predicate: Handler<Predicate.Body>?
-    /// The telemetry the call writes.
-    var stats: DenseTraversalStats?
-    /// The plan a refine or a reshard continues.
-    var plan: AnyObject?
-    /// The indexes a reshard moves entries out of.
-    var sources: [AnyObject] = []
-    /// The indexes a reshard moves entries into.
-    var targets: [AnyObject] = []
-    /// The storage of the rows the call reads.
-    private var owners: [AnyObject] = []
-
-    init(_ completion: usearch_completion_t = usearch_completion_blocking_k) {
-        self.completion = completion
-        outcome.initialize(to: usearch_outcome_t())
-    }
-
-    /// Runs only once the call is final: it returned blocking, its `Deferred` waited, or it never crossed.
-    deinit {
-        for slot in slots { slot.release() }
-        outcome.deallocate()
-    }
-
-    /// Whether the call returns once submitted, so its result is read on a later wait.
-    var isDeferred: Bool { completion == usearch_completion_deferred_k }
-
-    /// Allocates `count` values, initialized to `initial`, which the call reads or writes through.
-    func slots<Value>(_ initial: Value, count: Int = 1) -> UnsafeMutablePointer<Value> {
-        let values = UnsafeMutablePointer<Value>.allocate(capacity: count)
-        values.initialize(repeating: initial, count: count)
-        slots.append(Values(start: values, count: count))
-        return values
-    }
-
-    /// Refuses a plan until the call opening it is final, as that call writes the plan's handle.
-    static func requireFinal(_ opener: CallState?) throws(USearchError) {
-        if let opener, usearch_outcome_status(opener.outcome) == usearch_status_deferred_k {
-            throw USearchError(status: .contended, message: "another call is opening the plan")
-        }
-    }
-
-    /// Keeps the storage of `rows` alive until the call is final.
-    func hold(_ rows: RowsView) {
-        if let owner = rows.owner { owners.append(owner) }
-    }
-
-    /// Passes trivial `values` to the call: in place while a blocking call runs, or as a copy the
-    /// call state owns, since a deferred call reads them after the verb returns.
-    func pass<Element, Value>(
-        _ values: [Element],
-        _ body: (UnsafePointer<Element>?) throws(USearchError) -> Value
-    ) throws(USearchError) -> Value {
-        guard isDeferred, !values.isEmpty else {
-            return try values.withUnsafeBufferPointer { (values) throws(USearchError) -> Value in
-                try body(values.baseAddress)
-            }
-        }
-        return try body(copied(values))
-    }
-
-    /// Copies trivial `values` into slots the call state owns until final; empty answers nil.
-    func copied<Element>(_ values: [Element]) -> UnsafeMutablePointer<Element>? {
-        guard let first = values.first else { return nil }
-        let copy = slots(first, count: values.count)
-        _ = UnsafeMutableBufferPointer(start: copy, count: values.count).update(fromContentsOf: values)
-        return copy
-    }
-
-    /// Passes the UTF-8 bytes of a path, never terminated, by contract.
-    func pass<Value>(
-        _ text: String,
-        _ body: (usearch_bytes_view_t) throws(USearchError) -> Value
-    ) throws(USearchError) -> Value {
-        let bytes = Array(text.utf8)
-        return try pass(bytes) { (data) throws(USearchError) -> Value in
-            try body(usearch_bytes_view_t(data: data, length: bytes.count))
-        }
-    }
-
-    /// Passes an optional handler and its report count as the progress every reporting verb takes,
-    /// so the trampoline can never be paired with the wrong state; nil passes a null callback.
-    func pass(_ progress: Progress?, steps: Int) -> usearch_progress_t {
-        guard let progress else { return usearch_progress_t(callback: nil, state: nil, steps: steps) }
-        let handler = Handler(progress)
-        self.progress = handler
-        return usearch_progress_t(callback: progressTrampoline, state: handler.state, steps: steps)
-    }
-
-    /// Waits until the call is final, then throws its failure.
-    func wait() throws(USearchError) {
-        guard usearch_outcome_wait(outcome) == usearch_status_success_k else { throw USearchError(outcome.pointee) }
-    }
-
-    /// The submission of a verb whose result the library wrote into `result`.
-    func submitted<Value>(_ result: UnsafeMutablePointer<Value>) throws(USearchError) -> Submission<Value> {
-        guard isDeferred else {
-            try wait()
-            return .final(result.pointee)
-        }
-        return .pending(self, result)
-    }
-
-    /// The submission of a verb with nothing to read but its status.
-    func submitted() throws(USearchError) -> Submission<Void> { try submitted(slots(())) }
-}
-
-/// A run of values a call state allocated, released with it.
-private protocol Allocation {
-    func release()
-}
-
-private struct Values<Value>: Allocation {
-    let start: UnsafeMutablePointer<Value>
-    let count: Int
-
-    func release() { start.deinitialize(count: count).deallocate() }
-}
-
-/// A call the library accepted, and the slot its result lands in.
-enum Submission<Value> {
-    /// A blocking call's result, read once the call returned final.
-    case final(Value)
-    /// A deferred call's state, and the slot its result lands in once final.
-    case pending(CallState, UnsafeMutablePointer<Value>)
-
-    /// Blocks until the call is final, then answers its result or throws its failure.
-    func wait() throws(USearchError) -> Value {
-        switch self {
-        case .final(let value): return value
-        case .pending(let callState, let result):
-            try callState.wait()
-            return result.pointee
-        }
-    }
-}
-
-/// The handle a lifecycle call wrote, which its success promises.
-func created<Handle>(_ slot: UnsafeMutablePointer<Handle?>) throws(USearchError) -> Handle {
-    guard let handle = slot.pointee else {
-        throw USearchError(status: .internal, message: "the library reported success without a handle")
-    }
-    return handle
-}
-
-/// Traps on a position past `count`, as a collection does.
-func boundsCheck(_ position: Int, below count: Int) {
-    precondition(position >= 0 && position < count, "the position is out of bounds")
-}
-
-// MARK: - Deferred Calls
-
-/// A call submitted to an executor, which finishes there while its one owner polls, waits, or does
-/// other work.
-///
-/// It owns the call's outcome and outputs, and keeps alive every object whose memory the call
-/// reads, until the call is final. The handles it names, the arena among them, it views as a
-/// blocking call does. Releasing an unfinished one waits for it first.
-public final class Deferred<Value> {
-    /// The call state and the result slot.
-    private let submission: Submission<Value>
-
-    init(_ submission: Submission<Value>) { self.submission = submission }
-
-    deinit {
-        if case .pending(let callState, _) = submission { _ = usearch_outcome_wait(callState.outcome) }
-    }
-
-    /// `deferred` until the call is final, then `success` or its failure, read without blocking.
-    /// Binding-only: reads the status word `wait` would, with its acquire ordering.
-    public var status: Status {
-        guard case .pending(let callState, _) = submission else { return .success }
-        return Status(raw: usearch_outcome_status(callState.outcome))
-    }
-
-    /// Blocks until the call is final, then answers its result or throws its failure, the same
-    /// every time it is asked.
-    public func wait() throws(USearchError) -> Value { try submission.wait() }
-}
-
-// A call reading arena views stays on the arena's thread, so only a Sendable result may travel.
-extension Deferred: @unchecked Sendable where Value: Sendable {}
-
-extension Deferred {
-    /// Suspends until the call is final, polling its status between sleeps that double from 1 µs
-    /// to 1 ms, so no thread is parked on it; a cancelled task falls through to the blocking wait.
-    /// The result is read back in the caller's isolation. Binding-only: polls `status`, runs
-    /// `wait`.
-    nonisolated(nonsending) public var value: Value {
-        get async throws(USearchError) {
-            var pause = Duration.microseconds(1)
-            while status == .deferred {
-                do { try await Task.sleep(for: pause) }
-                catch { break }
-                pause = min(pause * 2, .milliseconds(1))
-            }
-            return try wait()
-        }
-    }
-}
-
-// MARK: - Classes
+// MARK: - Classes & Devices
 
 /// A CPU family USearch ships tuned variants for; dispatch reports its pick in this vocabulary, and
 /// a RAM or NVMe placement or executor may cap dispatch at one.
@@ -940,7 +707,9 @@ public struct GPUClass: Hashable, Sendable, CustomStringConvertible {
 
     /// Reads a spelling back, and nil for one no class holds.
     public init?(name: String) {
-        guard let raw = parsed(name, usearch_gpu_class_from_name, usearch_gpu_class_unknown_k) else { return nil }
+        guard let raw = parsed(name, usearch_gpu_class_from_name, usearch_gpu_class_unknown_k),
+            raw != usearch_gpu_class_unknown_k
+        else { return nil }
         self.raw = raw
     }
 
@@ -949,22 +718,22 @@ public struct GPUClass: Hashable, Sendable, CustomStringConvertible {
 
 /// An I/O engine an NVMe executor submits through, newest first; one pinned there tries it and
 /// degrades down the ladder the media admit.
-public struct NVMeClass: Hashable, Sendable, CustomStringConvertible {
+public struct NVMEClass: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_nvme_class_t
 
     /// `pread` or `ReadFile` on the calling thread.
-    public static let posix = NVMeClass(raw: usearch_nvme_class_posix_k)
+    public static let posix = NVMEClass(raw: usearch_nvme_class_posix_k)
     /// Linux AIO over `io_submit` and `io_getevents`, with `O_DIRECT`.
-    public static let linuxAIO = NVMeClass(raw: usearch_nvme_class_linux_aio_k)
+    public static let linuxAIO = NVMEClass(raw: usearch_nvme_class_linux_aio_k)
     /// io_uring reads on files and block devices.
-    public static let linuxUring = NVMeClass(raw: usearch_nvme_class_linux_uring_k)
+    public static let linuxUring = NVMEClass(raw: usearch_nvme_class_linux_uring_k)
     /// io_uring NVMe passthrough on namespace character devices, such as `/dev/ng0n1`.
-    public static let linuxUringPassthrough = NVMeClass(raw: usearch_nvme_class_linux_uring_passthrough_k)
+    public static let linuxUringPassthrough = NVMEClass(raw: usearch_nvme_class_linux_uring_passthrough_k)
     /// The SPDK user-space driver, over namespaces named by transport identifiers.
-    public static let linuxSPDK = NVMeClass(raw: usearch_nvme_class_linux_spdk_k)
+    public static let linuxSPDK = NVMEClass(raw: usearch_nvme_class_linux_spdk_k)
     /// I/O Rings, on Windows 11 22H2 and newer.
-    public static let windowsIORing = NVMeClass(raw: usearch_nvme_class_windows_ioring_k)
+    public static let windowsIORing = NVMEClass(raw: usearch_nvme_class_windows_ioring_k)
 
     /// The class as the library spells it.
     public var description: String { String(cString: usearch_nvme_class_name(raw)) }
@@ -978,6 +747,96 @@ public struct NVMeClass: Hashable, Sendable, CustomStringConvertible {
     }
 
     init(raw: usearch_nvme_class_t) { self.raw = raw }
+}
+
+/// The vendor whose runtime drives a GPU.
+public enum GPUVendor: Sendable {
+    /// No vendor, as host pages report.
+    case unknown
+    /// NVIDIA, through the CUDA driver.
+    case nvidia
+    /// AMD, through the HIP runtime.
+    case amd
+    /// Apple, through Metal.
+    case apple
+
+    /// Lifts the engine's value, `unknown` for none it names.
+    init(raw: usearch_gpu_vendor_t) {
+        switch raw {
+        case usearch_gpu_vendor_nvidia_k: self = .nvidia
+        case usearch_gpu_vendor_amd_k: self = .amd
+        case usearch_gpu_vendor_apple_k: self = .apple
+        default: self = .unknown
+        }
+    }
+}
+
+/// One GPU this process can drive, which every VRAM placement names by its position in
+/// `gpuDevices`. Mirrors `usearch_gpu_device_t`.
+public struct GPUDevice: Sendable {
+    /// The vendor whose runtime drives the device.
+    public var vendor: GPUVendor
+    /// The device's ordinal in its vendor's runtime.
+    public var vendorOrdinal: UInt32
+    /// The class whose kernels run on it, or nil for none.
+    public var gpuClass: GPUClass?
+    /// Streaming multiprocessors, compute units or GPU cores.
+    public var computeUnits: UInt32
+    /// Device memory in bytes, or the working set Metal recommends for unified memory.
+    public var memoryBytes: UInt64
+    /// The vendor's own name for the device.
+    public var name: String
+
+    init(_ raw: usearch_gpu_device_t) {
+        vendor = GPUVendor(raw: raw.vendor)
+        vendorOrdinal = raw.vendor_ordinal
+        gpuClass = raw.gpu_class == usearch_gpu_class_unknown_k ? nil : GPUClass(raw: raw.gpu_class)
+        computeUnits = raw.compute_units
+        memoryBytes = raw.memory_bytes
+        name = withUnsafeBytes(of: raw.name) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+}
+
+/// Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple; empty on a machine
+/// without GPUs. Each read opens every GPU it lists, throwing if a vendor's runtime refuses.
+/// Calls `usearch_gpu_devices`.
+public var gpuDevices: [GPUDevice] {
+    get throws(Error) {
+        let callState = CallState()
+        let count = callState.slots(0)
+        var arguments = usearch_gpu_devices_t(
+            outcome: callState.outcome,
+            devices: nil,
+            devices_capacity: 0,
+            devices_count: count
+        )
+        usearch_gpu_devices(&arguments)
+        try callState.wait()
+        let capacity = count.pointee
+        let devices = callState.slots(usearch_gpu_device_t(), count: capacity)
+        arguments.devices = devices
+        arguments.devices_capacity = capacity
+        usearch_gpu_devices(&arguments)
+        try callState.wait()
+        return (0 ..< capacity).map { GPUDevice(devices[$0]) }
+    }
+}
+
+/// The position in `gpuDevices` of the GPU its vendor's runtime names: `cuda:N`,
+/// `rocm:N` or `metal:N`, where `N` is its ordinal there. Another spelling fails with
+/// `.invalidArgument`, and a device this process cannot drive with `.device`. Calls
+/// `usearch_device_from_name`.
+public func device(named name: String) throws(Error) -> Int32 {
+    var position: Int32 = -1
+    let status = Array(name.utf8).withUnsafeBufferPointer {
+        usearch_device_from_name(usearch_bytes_view_t(data: $0.baseAddress, length: $0.count), &position)
+    }
+    guard status == usearch_status_success_k else {
+        throw Error(status: Status(raw: status), message: "the name spells no GPU this process drives")
+    }
+    return position
 }
 
 /// How a load from a path read the parts onto the devices, as a description reports it.
@@ -999,24 +858,6 @@ public struct LoadPath: Hashable, Sendable, CustomStringConvertible {
 }
 
 // MARK: - Executors
-
-/// Where an executor computes, and with it where the arenas it makes keep their memory.
-public struct Residency: Hashable, Sendable, CustomStringConvertible {
-    /// The engine's own value.
-    let raw: usearch_residency_t
-
-    /// Host memory, walked by host threads.
-    public static let ram = Residency(raw: usearch_residency_ram_k)
-    /// Device memory, walked by device streams; no host read reaches it.
-    public static let vram = Residency(raw: usearch_residency_vram_k)
-    /// NVMe drives, read through host submission rings into host memory.
-    public static let nvme = Residency(raw: usearch_residency_nvme_k)
-
-    /// The residency rendered as the library spells it.
-    public var description: String { String(cString: usearch_residency_name(raw)) }
-
-    init(raw: usearch_residency_t) { self.raw = raw }
-}
 
 /// How a search reaches the entries it scores.
 public struct Traversal: Hashable, Sendable, CustomStringConvertible {
@@ -1062,6 +903,34 @@ public struct Mood: Hashable, Sendable, CustomStringConvertible {
     init(raw: usearch_mood_t) { self.raw = raw }
 }
 
+/// Passes NVMe paths as the byte views the engine's NVMe options point at, for one blocking call.
+func withPaths<Value>(
+    _ paths: [String],
+    _ body: (usearch_nvme_options_t) -> Value
+) -> Value {
+    let bytes = paths.flatMap(\.utf8)
+    return bytes.withUnsafeBufferPointer { bytes in
+        var offset = 0
+        let views = paths.map { path in
+            defer { offset += path.utf8.count }
+            return usearch_bytes_view_t(data: bytes.baseAddress.map { $0 + offset }, length: path.utf8.count)
+        }
+        return views.withUnsafeBufferPointer { views in
+            body(
+                usearch_nvme_options_t(paths: views.baseAddress, paths_count: views.count)
+            )
+        }
+    }
+}
+
+/// The handle a lifecycle call wrote, which its success promises.
+func created<Handle>(_ slot: UnsafeMutablePointer<Handle?>) throws(Error) -> Handle {
+    guard let handle = slot.pointee else {
+        throw Error(status: .internal, message: "the library reported success without a handle")
+    }
+    return handle
+}
+
 /// The host threads or device streams a fanned-out verb runs on, and the traversal scratch each
 /// of them walks with.
 ///
@@ -1092,18 +961,19 @@ public final class Executor: @unchecked Sendable {
     /// domains local to `memoryDomains` - the very list the indexes were initialized with.
     ///
     /// Zero `threads` takes 7/8 of the cores those domains hold, since full occupancy starves the
-    /// ordered publication path. A `cpuClassCeiling` intersects with what the machine runs, so a
-    /// class the machine lacks narrows rather than refuses; nil means no ceiling. A nonzero
-    /// `scratchLimit` caps each thread's scratch, past which a call answers out of memory.
-    public static func forRam(
+    /// ordered publication path. A `cpuClassCeiling` limits the instructions the threads wait with,
+    /// never an index, whose constructor names its own; a class the machine lacks narrows rather
+    /// than refuses, and nil means no ceiling. A nonzero `scratchLimit` caps each thread's scratch,
+    /// past which a call answers out of memory.
+    public static func forRAM(
         memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
         threads: Int = 0,
         scratchLimit: Int = 0
-    ) throws(USearchError) -> Executor {
+    ) throws(Error) -> Executor {
         let callState = CallState()
         let executor = callState.slots(usearch_executor_t?.none)
-        try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(memoryDomains) { (domains) throws(Error) in
             var arguments = usearch_executor_for_ram_t(
                 executor: executor,
                 outcome: callState.outcome,
@@ -1124,18 +994,18 @@ public final class Executor: @unchecked Sendable {
     /// Zero `threads` derives from those devices' queue capabilities. Every ring submits through
     /// `nvmeClass`, opened exactly or refused, while nil tries io_uring, then AIO, then blocking
     /// reads. `memoryDomains` places the threads' scratch, and a nonzero `scratchLimit` caps it as
-    /// `forRam` does.
-    public static func forNvme(
+    /// `forRAM` does.
+    public static func forNVME(
         paths: [String] = [],
+        memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
         threads: Int = 0,
-        nvmeClass: NVMeClass? = nil,
-        memoryDomains: [Int32] = [],
+        nvmeClass: NVMEClass? = nil,
         scratchLimit: Int = 0
-    ) throws(USearchError) -> Executor {
+    ) throws(Error) -> Executor {
         let callState = CallState()
         let executor = callState.slots(usearch_executor_t?.none)
-        try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(memoryDomains) { (domains) throws(Error) in
             withPaths(paths) { nvme in
                 var arguments = usearch_executor_for_nvme_t(
                     executor: executor,
@@ -1159,26 +1029,26 @@ public final class Executor: @unchecked Sendable {
     /// positions among the library's devices, as `device(named:)` reads them.
     ///
     /// `streams` adopts the caller's streams, one per device in `devices` order, an
-    /// `id<MTLCommandQueue>` on Apple: a CUDA or HIP stream becomes the executor's, which destroys
-    /// it when freed, and a Metal queue is retained, the executor releasing its own reference while
-    /// the caller keeps theirs. A refused call leaves every stream the caller's, and nil opens one
-    /// non-blocking stream per device, destroyed with the executor. A zero `scratchLimit` lets
-    /// per-device scratch grow as geometry asks. A `gpuClassCeiling` no named device loads is
-    /// refused with `unsupported`; nil means no ceiling.
-    public static func forVram(
+    /// `id<MTLCommandQueue>` on Apple. The stream stays yours: the executor waits for it when it
+    /// closes, and you destroy it after. A nil opens one non-blocking stream per device, destroyed
+    /// with the executor. A zero `scratchLimit` lets per-device scratch grow as geometry asks. A
+    /// `gpuClassCeiling` limits which devices it accepts, all of which must load one class at or
+    /// under it or it is refused with `unsupported`, and never an index, whose constructor names
+    /// its own; nil means no ceiling.
+    public static func forVRAM(
         devices: [Int32] = [],
         gpuClassCeiling: GPUClass? = nil,
         streams: [UnsafeMutableRawPointer?]? = nil,
         scratchLimit: Int = 0
-    ) throws(USearchError) -> Executor {
+    ) throws(Error) -> Executor {
         // The C side reads one stream per device behind a pointer that holds no count.
         if let streams, streams.count != devices.count {
-            throw USearchError(status: .shapeMismatch, message: "the streams must name one per device")
+            throw Error(status: .shapeMismatch, message: "the streams must name one per device")
         }
         let callState = CallState()
         let executor = callState.slots(usearch_executor_t?.none)
-        try callState.pass(devices) { (passedDevices) throws(USearchError) in
-            try callState.pass(streams ?? []) { (passedStreams) throws(USearchError) in
+        try callState.pass(devices) { (passedDevices) throws(Error) in
+            try callState.pass(streams ?? []) { (passedStreams) throws(Error) in
                 var arguments = usearch_executor_for_vram_t(
                     executor: executor,
                     outcome: callState.outcome,
@@ -1198,14 +1068,22 @@ public final class Executor: @unchecked Sendable {
     deinit { usearch_executor_free(raw) }
 
     /// Waits out the calls holding the executor and its devices' work, then releases its threads,
-    /// devices and scratch at once, or once the last arena it made is freed, so every later call on
-    /// it throws `.uninitialized`; closing again does nothing, and `deinit` frees the small handle
-    /// left. Never call it from a callback of a call holding the executor.
-    public func close() { usearch_executor_close(raw) }
+    /// devices and scratch at once, open arenas or not, so every later call on it fails
+    /// `.uninitialized`; closing again does nothing, and `deinit` frees the small handle left.
+    /// Throws `.device`, the executor closed all the same, when a device could not finish its work,
+    /// as the memory that device may still write stays allocated. Never call it from a callback of
+    /// the call it holds: the thread serving that call gets `.contended` and keeps the executor
+    /// open, and any other waits forever.
+    public func close() throws(Error) {
+        let callState = CallState()
+        var arguments = usearch_executor_close_t(executor: raw, outcome: callState.outcome)
+        usearch_executor_close(&arguments)
+        try callState.wait()
+    }
 
     /// Waits until no call holds this executor, then adopts `mood` until the next call; a failure
     /// is the executor's own, such as a lost device, never one of a drained call.
-    public func drain(mood: Mood = .parked) throws(USearchError) {
+    public func drain(mood: Mood = .parked) throws(Error) {
         let callState = CallState()
         var arguments = usearch_executor_drain_t(executor: raw, outcome: callState.outcome, mood: mood.raw)
         usearch_executor_drain(&arguments)
@@ -1213,117 +1091,25 @@ public final class Executor: @unchecked Sendable {
     }
 }
 
-/// Passes NVMe paths as the byte views the engine's NVMe options point at, for one blocking call.
-func withPaths<Value>(
-    _ paths: [String],
-    _ body: (usearch_nvme_options_t) -> Value
-) -> Value {
-    let bytes = paths.flatMap(\.utf8)
-    return bytes.withUnsafeBufferPointer { bytes in
-        var offset = 0
-        let views = paths.map { path in
-            defer { offset += path.utf8.count }
-            return usearch_bytes_view_t(data: bytes.baseAddress.map { $0 + offset }, length: path.utf8.count)
-        }
-        return views.withUnsafeBufferPointer { views in
-            body(
-                usearch_nvme_options_t(paths: views.baseAddress, paths_count: views.count)
-            )
-        }
-    }
-}
-
-/// The vendor whose runtime drives a GPU.
-public enum GpuVendor: Sendable {
-    /// No vendor, as host pages report.
-    case unknown
-    /// NVIDIA, through the CUDA driver.
-    case nvidia
-    /// AMD, through the HIP runtime.
-    case amd
-    /// Apple, through Metal.
-    case apple
-
-    /// Lifts the engine's value, `unknown` for none it names.
-    init(raw: usearch_gpu_vendor_t) {
-        switch raw {
-        case usearch_gpu_vendor_nvidia_k: self = .nvidia
-        case usearch_gpu_vendor_amd_k: self = .amd
-        case usearch_gpu_vendor_apple_k: self = .apple
-        default: self = .unknown
-        }
-    }
-}
-
-/// One GPU this process can drive, which every VRAM placement names by its position in
-/// `gpuDevices`. Mirrors `usearch_gpu_device_t`.
-public struct GPUDevice: Sendable {
-    /// The vendor whose runtime drives the device.
-    public var vendor: GpuVendor
-    /// The device's ordinal in its vendor's runtime.
-    public var vendorOrdinal: UInt32
-    /// The class whose kernels run on it, or nil for none.
-    public var gpuClass: GPUClass?
-    /// Streaming multiprocessors, compute units or GPU cores.
-    public var computeUnits: UInt32
-    /// Device memory in bytes, or the working set Metal recommends for unified memory.
-    public var memoryBytes: UInt64
-    /// The vendor's own name for the device.
-    public var name: String
-
-    init(_ raw: usearch_gpu_device_t) {
-        vendor = GpuVendor(raw: raw.vendor)
-        vendorOrdinal = raw.vendor_ordinal
-        gpuClass = raw.gpu_class == usearch_gpu_class_unknown_k ? nil : GPUClass(raw: raw.gpu_class)
-        computeUnits = raw.compute_units
-        memoryBytes = raw.memory_bytes
-        name = withUnsafeBytes(of: raw.name) { bytes in
-            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-        }
-    }
-}
-
-/// Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple; empty on a machine
-/// without GPUs. Each read opens every GPU it lists, throwing if a vendor's runtime refuses.
-/// Calls `usearch_gpu_devices`.
-public var gpuDevices: [GPUDevice] {
-    get throws(USearchError) {
-        let callState = CallState()
-        let count = callState.slots(0)
-        var arguments = usearch_gpu_devices_t(
-            outcome: callState.outcome,
-            devices: nil,
-            devices_capacity: 0,
-            devices_count: count
-        )
-        usearch_gpu_devices(&arguments)
-        try callState.wait()
-        let capacity = count.pointee
-        let devices = callState.slots(usearch_gpu_device_t(), count: capacity)
-        arguments.devices = devices
-        arguments.devices_capacity = capacity
-        usearch_gpu_devices(&arguments)
-        try callState.wait()
-        return (0 ..< capacity).map { GPUDevice(devices[$0]) }
-    }
-}
-
-/// The position in `gpuDevices` of the GPU its vendor's runtime names: `cuda:N`,
-/// `rocm:N` or `metal:N`, where `N` is its ordinal there. Another spelling throws
-/// `.invalidArgument`, and a device this process cannot drive `.device`. Calls
-/// `usearch_device_from_name`.
-public func device(named name: String) throws(USearchError) -> Int32 {
-    var position: Int32 = -1
-    let status = Array(name.utf8).withUnsafeBufferPointer {
-        usearch_device_from_name(usearch_bytes_view_t(data: $0.baseAddress, length: $0.count), &position)
-    }
-    guard status == usearch_status_success_k else {
-        throw USearchError(status: Status(raw: status), message: "the name spells no GPU this process drives")
-    }
-    return position
-}
-
 // MARK: - Arenas
+
+/// Where an executor computes, and with it where the arenas it makes keep their memory.
+public struct Residency: Hashable, Sendable, CustomStringConvertible {
+    /// The engine's own value.
+    let raw: usearch_residency_t
+
+    /// Host memory, walked by host threads.
+    public static let ram = Residency(raw: usearch_residency_ram_k)
+    /// Device memory, walked by device streams; no host read reaches it.
+    public static let vram = Residency(raw: usearch_residency_vram_k)
+    /// NVMe drives, read through host submission rings into host memory.
+    public static let nvme = Residency(raw: usearch_residency_nvme_k)
+
+    /// The residency rendered as the library spells it.
+    public var description: String { String(cString: usearch_residency_name(raw)) }
+
+    init(raw: usearch_residency_t) { self.raw = raw }
+}
 
 /// Memory the library writes every output whose length scales with a call into - matches, rows,
 /// products, monoliths, cursor and stream batches - reused across calls so a steady loop allocates
@@ -1346,12 +1132,12 @@ public final class Arena {
     let deviceType: Int32
 
     /// Makes host pages for calls on the calling thread.
-    public convenience init() throws(USearchError) { try self.init(on: nil, residency: .ram) }
+    public convenience init() throws(Error) { try self.init(on: nil, residency: .ram) }
 
     /// Makes memory for the calls of `executor` in the `residency` named: `ram` is host memory,
     /// page-locked for a GPU executor, which views read, and `vram` leaves its outputs on the
     /// device. `vram` throws `.device` without a GPU executor.
-    public init(on executor: Executor?, residency: Residency) throws(USearchError) {
+    public init(on executor: Executor?, residency: Residency) throws(Error) {
         let callState = CallState()
         let arena = callState.slots(usearch_arena_t?.none)
         var arguments = usearch_arena_init_t(
@@ -1365,26 +1151,36 @@ public final class Arena {
         raw = try created(arena)
         var deviceType: Int32 = 0
         var deviceID: Int64 = 0
-        usearch_arena_export_device(raw, &deviceType, &deviceID)
+        usearch_arena_device(raw, &deviceType, &deviceID)
         self.deviceType = deviceType
         self.executor = executor
     }
 
     /// Refuses a call on `executor` when another one's GPU stream fills the arena: with
     /// `.uninitialized` once the arena is closed, else `.device`.
-    func serves(_ executor: Executor?) throws(USearchError) {
+    func serves(_ executor: Executor?) throws(Error) {
         guard self.executor?.residency != .vram || self.executor === executor else {
-            let opened = Status(raw: usearch_arena_export_open(raw))
-            if opened == .success { usearch_arena_export_close(raw) }
-            guard opened != .uninitialized else {
-                throw USearchError(status: opened, message: "the arena is closed")
+            let held = holdOutputs()
+            if held == .success { usearch_arena_release_outputs(raw) }
+            guard held != .uninitialized else {
+                throw Error(status: held, message: "the arena is closed")
             }
-            throw USearchError(status: .device, message: "the arena serves another executor's calls")
+            throw Error(status: .device, message: "the arena serves another executor's calls")
         }
     }
 
-    /// Frees the arena once every deferred call naming it is final; no Swift view opens an Arrow
-    /// export of the outputs, so none outlives it.
+    /// Holds the outputs until `usearch_arena_release_outputs`, so no call takes the arena.
+    func holdOutputs() -> Status {
+        var outcome = usearch_outcome_t()
+        return withUnsafeMutablePointer(to: &outcome) { outcome in
+            var arguments = usearch_arena_hold_outputs_t(arena: raw, outcome: outcome)
+            usearch_arena_hold_outputs(&arguments)
+            return Status(raw: outcome.pointee.status)
+        }
+    }
+
+    /// Frees the arena once every deferred call naming it is final; no Swift view holds the outputs
+    /// past one read, so none outlives it.
     deinit { usearch_arena_free(raw) }
 
     /// Waits out the calls writing the arena, then releases its memory at once, so every later call
@@ -1392,18 +1188,20 @@ public final class Arena {
     /// handle left. Throws `.contended` while a view of the arena is being read, leaving the arena
     /// usable, and `.device`, the arena closed all the same, when some memory could not be freed
     /// and stays allocated. Never call it from a callback of a call naming the arena.
-    public func close() throws(USearchError) {
-        let released = Status(raw: usearch_arena_close(raw))
-        guard released != .contended else {
-            throw USearchError(status: released, message: "a view of the arena is still open")
-        }
-        guard released == .success else {
-            throw USearchError(status: released, message: "the arena's memory could not be freed and stays allocated")
-        }
+    public func close() throws(Error) {
+        let callState = CallState()
+        var arguments = usearch_arena_close_t(arena: raw, outcome: callState.outcome)
+        usearch_arena_close(&arguments)
+        try callState.wait()
     }
 
     /// The residency the arena was made with, `ram` or `vram`.
     public var residency: Residency { Residency(raw: usearch_arena_residency(raw)) }
+}
+
+/// Traps on a position past `count`, as a collection does.
+func boundsCheck(_ position: Int, below count: Int) {
+    precondition(position >= 0 && position < count, "the position is out of bounds")
 }
 
 /// The arena a view reads, and which of the calls given it wrote the view.
@@ -1411,14 +1209,11 @@ struct ArenaWrite {
     let arena: Arena
     let generation: UInt64
 
-    /// Runs `body`, which copies out of the arena, under an open export, so no call takes the arena
+    /// Runs `body`, which copies out of the arena, under a hold on its outputs, so no call takes it
     /// meanwhile. Traps on an arena closed or rewound since the call, or of host-unreadable memory.
     func read<Value, Failure: Swift.Error>(_ body: () throws(Failure) -> Value) throws(Failure) -> Value {
-        precondition(
-            usearch_arena_export_open(arena.raw) == usearch_status_success_k,
-            "the arena is closed, or a call holds it"
-        )
-        defer { usearch_arena_export_close(arena.raw) }
+        precondition(arena.holdOutputs() == .success, "the arena is closed, or a call holds it")
+        defer { usearch_arena_release_outputs(arena.raw) }
         precondition(
             usearch_arena_generation(arena.raw) == generation,
             "the arena was rewound since this view was written"
@@ -1444,16 +1239,249 @@ extension ArenaWrite {
     }
 }
 
+// MARK: - Deferred Calls
+
+/// A run of values a call state allocated, released with it.
+private protocol Allocation {
+    func release()
+}
+
+private struct Values<Value>: Allocation {
+    let start: UnsafeMutablePointer<Value>
+    let count: Int
+
+    func release() { start.deinitialize(count: count).deallocate() }
+}
+
+/// A handler placed where its trampoline reads it, since a Swift closure has no stable
+/// representation the engine can call.
+final class Handler<Body> {
+    let body: Body
+
+    init(_ body: Body) { self.body = body }
+
+    /// The pointer the trampoline reads the handler through, valid while the handler lives.
+    var state: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
+}
+
+/// The trampoline every reporting verb hands the engine.
+private let progressTrampoline: usearch_progress_callback_t = { completed, total, state in
+    let progress = Unmanaged<Handler<Progress>>.fromOpaque(state!).takeUnretainedValue()
+    return progress.body(completed, total) == .cancel ? usearch_cancel_k : usearch_continue_k
+}
+
+/// A call the library accepted, and the slot its result lands in.
+enum Submission<Value> {
+    /// A blocking call's result, read once the call returned final.
+    case final(Value)
+    /// A deferred call's state, and the slot its result lands in once final.
+    case pending(CallState, UnsafeMutablePointer<Value>)
+
+    /// Blocks until the call is final, then answers its result or raises its failure.
+    func wait() throws(Error) -> Value {
+        switch self {
+        case .final(let value): return value
+        case .pending(let callState, let result):
+            try callState.wait()
+            return result.pointee
+        }
+    }
+}
+
+/// Everything one call points the library at, held where it cannot move until the call is final.
+///
+/// Submission copies the argument structure, so only its pointees live here: the outcome, the slots
+/// the call writes, the handlers it calls back, the copies of what it views and the objects whose
+/// memory it reads. A blocking call releases it on return, and a deferred one is kept by its
+/// `Deferred` until final.
+final class CallState {
+    /// Whether the call blocks or returns once submitted.
+    let completion: usearch_completion_t
+    /// The outcome the call stores its final status in.
+    let outcome = UnsafeMutablePointer<usearch_outcome_t>.allocate(capacity: 1)
+    /// The values the call reads or writes through, released with the call state.
+    private var slots: [any Allocation] = []
+    /// The handler the call reports its advance to.
+    private var progress: Handler<Progress>?
+    /// The handler a search admits candidates through.
+    var predicate: Handler<Predicate.Body>?
+    /// The telemetry the call writes.
+    var stats: DenseTraversalStats?
+    /// The plan a refine or a reshard continues.
+    var plan: AnyObject?
+    /// The indexes a reshard moves entries out of.
+    var sources: [AnyObject] = []
+    /// The indexes a reshard moves entries into.
+    var targets: [AnyObject] = []
+    /// The storage of the rows the call reads.
+    private var owners: [AnyObject] = []
+
+    init(_ completion: usearch_completion_t = usearch_completion_blocking_k) {
+        self.completion = completion
+        outcome.initialize(to: usearch_outcome_t())
+    }
+
+    /// Runs only once the call is final: it returned blocking, its `Deferred` waited, or it never
+    /// crossed.
+    deinit {
+        for slot in slots { slot.release() }
+        outcome.deallocate()
+    }
+
+    /// Whether the call returns once submitted, so its result is read on a later wait.
+    var isDeferred: Bool { completion == usearch_completion_deferred_k }
+
+    /// Allocates `count` values, initialized to `initial`, which the call reads or writes through.
+    func slots<Value>(_ initial: Value, count: Int = 1) -> UnsafeMutablePointer<Value> {
+        let values = UnsafeMutablePointer<Value>.allocate(capacity: count)
+        values.initialize(repeating: initial, count: count)
+        slots.append(Values(start: values, count: count))
+        return values
+    }
+
+    /// Refuses a plan until the call opening it is final, as that call writes the plan's handle.
+    static func requireFinal(_ opener: CallState?) throws(Error) {
+        if let opener, usearch_outcome_status(opener.outcome) == usearch_status_deferred_k {
+            throw Error(status: .contended, message: "another call is opening the plan")
+        }
+    }
+
+    /// Keeps the storage of `rows` alive until the call is final.
+    func hold(_ rows: RowsView) {
+        if let owner = rows.owner { owners.append(owner) }
+    }
+
+    /// Passes trivial `values` to the call: in place while a blocking call runs, or as a copy the
+    /// call state owns, since a deferred call reads them after the verb returns.
+    func pass<Element, Value>(
+        _ values: [Element],
+        _ body: (UnsafePointer<Element>?) throws(Error) -> Value
+    ) throws(Error) -> Value {
+        guard isDeferred, !values.isEmpty else {
+            return try values.withUnsafeBufferPointer { (values) throws(Error) -> Value in
+                try body(values.baseAddress)
+            }
+        }
+        return try body(copied(values))
+    }
+
+    /// Copies trivial `values` into slots the call state owns until final; empty answers nil.
+    func copied<Element>(_ values: [Element]) -> UnsafeMutablePointer<Element>? {
+        guard let first = values.first else { return nil }
+        let copy = slots(first, count: values.count)
+        _ = UnsafeMutableBufferPointer(start: copy, count: values.count).update(fromContentsOf: values)
+        return copy
+    }
+
+    /// Passes the UTF-8 bytes of a path, never terminated, by contract.
+    func pass<Value>(
+        _ text: String,
+        _ body: (usearch_bytes_view_t) throws(Error) -> Value
+    ) throws(Error) -> Value {
+        let bytes = Array(text.utf8)
+        return try pass(bytes) { (data) throws(Error) -> Value in
+            try body(usearch_bytes_view_t(data: data, length: bytes.count))
+        }
+    }
+
+    /// Passes an optional handler and its report count as the progress every reporting verb takes,
+    /// so the trampoline can never be paired with the wrong state; nil passes a null callback.
+    func pass(_ progress: Progress?, steps: Int) -> usearch_progress_t {
+        guard let progress else { return usearch_progress_t(callback: nil, state: nil, steps: steps) }
+        let handler = Handler(progress)
+        self.progress = handler
+        return usearch_progress_t(callback: progressTrampoline, state: handler.state, steps: steps)
+    }
+
+    /// Waits until the call is final, then raises its failure.
+    func wait() throws(Error) {
+        guard usearch_outcome_wait(outcome) == usearch_status_success_k else { throw Error(outcome.pointee) }
+    }
+
+    /// The submission of a verb whose result the library wrote into `result`.
+    func submitted<Value>(_ result: UnsafeMutablePointer<Value>) throws(Error) -> Submission<Value> {
+        guard isDeferred else {
+            try wait()
+            return .final(result.pointee)
+        }
+        return .pending(self, result)
+    }
+
+    /// The submission of a verb with nothing to read but its status.
+    func submitted() throws(Error) -> Submission<Void> { try submitted(slots(())) }
+}
+
+/// A call submitted to an executor, which finishes there while its one owner polls, waits, or does
+/// other work.
+///
+/// It owns the call's outcome and outputs, and keeps alive every object whose memory the call
+/// reads, until the call is final. The handles it names, the arena among them, it views as a
+/// blocking call does. Releasing an unfinished one waits for it first.
+public final class Deferred<Value> {
+    /// The call state and the result slot.
+    private let submission: Submission<Value>
+
+    init(_ submission: Submission<Value>) { self.submission = submission }
+
+    deinit {
+        if case .pending(let callState, _) = submission { _ = usearch_outcome_wait(callState.outcome) }
+    }
+
+    /// `deferred` until the call is final, then `success` or its failure, read without blocking.
+    /// Binding-only: reads the status word `wait` would, with its acquire ordering.
+    public var status: Status {
+        guard case .pending(let callState, _) = submission else { return .success }
+        return Status(raw: usearch_outcome_status(callState.outcome))
+    }
+
+    /// Blocks until the call is final, then answers its result or raises its failure, the same
+    /// every time it is asked.
+    public func wait() throws(Error) -> Value { try submission.wait() }
+}
+
+// A call reading arena views stays on the arena's thread, so only a Sendable result may travel.
+extension Deferred: @unchecked Sendable where Value: Sendable {}
+
+extension Deferred {
+    /// Suspends until the call is final, polling its status between sleeps that double from 1 µs
+    /// to 1 ms, so no thread is parked on it; a cancelled task falls through to the blocking wait.
+    /// The result is read back in the caller's isolation. Binding-only: polls `status`, runs
+    /// `wait`.
+    nonisolated(nonsending) public var value: Value {
+        get async throws(Error) {
+            var pause = Duration.microseconds(1)
+            while status == .deferred {
+                do { try await Task.sleep(for: pause) }
+                catch { break }
+                pause = min(pause * 2, .milliseconds(1))
+            }
+            return try wait()
+        }
+    }
+}
+
 // MARK: - Introspection
 
 /// The version of the linked library, like `3.0.0`.
 public var version: String { String(cString: usearch_version_name()) }
 
-/// The hardware capabilities the linked binary was compiled with, comma separated.
-public var capabilitiesCompiled: String { String(cString: usearch_capabilities_compiled()) }
+/// The list that `read` writes, in text grown until it fits.
+private func readNames(_ read: (UnsafeMutablePointer<CChar>?, Int) -> Int) -> String {
+    var capacity = 64
+    while true {
+        let names = String(unsafeUninitializedCapacity: capacity) { names in
+            names.withMemoryRebound(to: CChar.self) { read($0.baseAddress, $0.count) }
+        }
+        if names.utf8.count + 1 < capacity { return names }
+        capacity *= 2
+    }
+}
 
-/// A mask of the dense storage scalars the linked binary was compiled with, bit `n` set for the
-/// scalar the library numbers `n`; every other scalar is refused as `unsupported`.
+/// The hardware capabilities the linked binary was compiled with, comma separated.
+public var capabilitiesCompiled: String { readNames(usearch_capabilities_compiled) }
+
+/// A mask of the dense storage dtypes the linked binary was compiled with, bit `n` set for the
+/// dtype the library numbers `n`; every other dtype is refused as `unsupported`.
 public var denseDTypesCompiled: UInt64 { usearch_dense_dtypes_compiled() }
 
 /// A mask of the shapes metrics the linked binary was compiled with, bit `n` set for the metric the
@@ -1461,7 +1489,7 @@ public var denseDTypesCompiled: UInt64 { usearch_dense_dtypes_compiled() }
 public var shapesMetricsCompiled: UInt64 { usearch_shapes_metrics_compiled() }
 
 /// A mask of the shapes storage widths the linked binary was compiled with, bit `n` set for the
-/// scalar the library numbers `n`; zero when it leaves shapes out.
+/// dtype the library numbers `n`; zero when it leaves shapes out.
 public var shapesDTypesCompiled: UInt64 { usearch_shapes_dtypes_compiled() }
 
 /// A mask of the sequence metrics the linked binary was compiled with, bit `n` set for the metric
@@ -1473,4 +1501,4 @@ public var sequenceMetricsCompiled: UInt64 { usearch_sequence_metrics_compiled()
 public var geospatialRelationsCompiled: UInt64 { usearch_geospatial_relations_compiled() }
 
 /// The hardware capabilities the current machine offers at runtime, comma separated.
-public var capabilitiesAvailable: String { String(cString: usearch_capabilities_available()) }
+public var capabilitiesAvailable: String { readNames(usearch_capabilities_available) }

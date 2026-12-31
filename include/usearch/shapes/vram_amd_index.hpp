@@ -7,8 +7,8 @@
  *
  *  Plain C++, so the host classes build with any compiler: the members reading the kits, which size
  *  a launch's spans, are defined beside the kits in the metric, which only the modality's AMD unit
- *  compiles. Shapes are NumKong packs end to end, as @c nk::shapes_pack lays them out, in the
- *  caller's tape and in the index.
+ *  compiles. Shapes are NumKong packs end to end, as @c nk::shapes_packed_matrix lays them out, in
+ *  the caller's tape and in the index.
  */
 #pragma once
 

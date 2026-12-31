@@ -10,7 +10,7 @@
  *  batches and schemas belong to their callers.
  *
  *  Keys are @c fixed_size_binary(16), tagged as the @c arrow.uuid extension or not, whose bytes are
- *  those of @c usearch_key_t. Rows are a @c fixed_size_list of their scalar: @c double, @c float,
+ *  those of @c usearch_key_t. Rows are a @c fixed_size_list of their dtype: @c double, @c float,
  *  @c halffloat, @c int8, @c uint8 or @c int32 as Arrow names them, @c bf16 as @c uint16 elements
  *  tagged @c numkong.bf16, the @c e5m2, @c e4m3, @c e3m2 and @c e2m3 floats as @c uint8 elements
  *  tagged @c numkong.e5m2 and alike, @c i4x2 and @c u4x2 as tagged @c uint8 elements of two columns
@@ -62,7 +62,7 @@ USEARCH_EXPORT usearch_status_t usearch_keys_view_from_arrow(struct ArrowSchema 
  *      tagged @c numkong.u1x8, in place, the offsets of the column and its child applied.
  *  @param[in] schema The column's schema.
  *  @param[in] array The column, whose @c offset is applied.
- *  @param[out] rows The rows, packed, with their @c columns and @c scalar.
+ *  @param[out] rows The rows, packed, with their @c columns and @c dtype.
  *  @param[out] count The number of rows.
  *  @return The statuses of @c usearch_keys_view_from_arrow, refusing a list of @c bool elements as
  *      an unsupported layout too.
@@ -77,7 +77,7 @@ USEARCH_EXPORT usearch_status_t usearch_rows_view_from_arrow(struct ArrowSchema 
  *      @c large_list of them as one of 64-bit offsets, starting at the column's @c offset.
  *  @param[in] schema The column's schema.
  *  @param[in] array The column, whose @c offset is applied.
- *  @param[out] tape The tape, its @c scalar @c u8 for bytes and the points' otherwise.
+ *  @param[out] tape The tape, its @c dtype @c u8 for bytes and the points' otherwise.
  *  @param[out] count The number of entries.
  *  @return The statuses of @c usearch_keys_view_from_arrow.
  */
@@ -89,7 +89,7 @@ USEARCH_EXPORT usearch_status_t usearch_tape_view_from_arrow(struct ArrowSchema 
  *  @brief Exports @p count keys a call wrote into @p arena as one Arrow @c fixed_size_binary(16)
  *      column tagged as @c arrow.uuid, in place.
  *
- *  The array holds an export of @p arena open, as @c usearch_arena_export_open does, until its
+ *  The array holds the outputs of @p arena, as @c usearch_arena_hold_outputs does, until its
  *  @c release, so no call rewinds the arena meanwhile. Arenas on host pages export as
  *  @c ARROW_DEVICE_CPU, VRAM ones as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM or
  *  @c ARROW_DEVICE_METAL, and the RAM ones of a GPU executor as @c ARROW_DEVICE_CUDA_HOST,
@@ -102,7 +102,7 @@ USEARCH_EXPORT usearch_status_t usearch_tape_view_from_arrow(struct ArrowSchema 
  *  @par Statuses:
  *  - @c usearch_status_contended_k A call holds @p arena.
  *  - @c usearch_status_uninitialized_k A @c NULL or closed @p arena.
- *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX exports.
+ *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX holds.
  *  - @c usearch_status_invalid_argument_k An output is missing, or the keys lie outside @p arena.
  *  - @c usearch_status_unsupported_layout_k The keys are not packed.
  *  - @c usearch_status_out_of_memory_k An allocation failed.
@@ -113,8 +113,8 @@ USEARCH_EXPORT usearch_status_t usearch_keys_view_to_arrow(usearch_keys_view_t k
 
 /**
  *  @brief Exports @p count packed rows a call wrote into @p arena as one Arrow @c fixed_size_list
- *      column of their scalar, or a @c fixed_size_binary one for @c u1x8, in place.
- *  @return The statuses of @c usearch_keys_view_to_arrow, with a scalar Arrow holds no layout
+ *      column of their dtype, or a @c fixed_size_binary one for @c u1x8, in place.
+ *  @return The statuses of @c usearch_keys_view_to_arrow, with a dtype Arrow holds no layout
  *      for, or columns filling no whole element, refused as an unsupported layout.
  */
 USEARCH_EXPORT usearch_status_t usearch_rows_view_to_arrow(usearch_rows_view_t rows, size_t count,
@@ -124,13 +124,13 @@ USEARCH_EXPORT usearch_status_t usearch_rows_view_to_arrow(usearch_rows_view_t r
 /**
  *  @brief Exports a tape of @p count entries a call wrote into @p arena as one Arrow column in
  *      place, its offsets as they are: @c binary or @c large_binary for @c u8 elements, which a
- *      sequence's are, and a @c list or @c large_list of 3-element lists for any other scalar.
+ *      sequence's are, and a @c list or @c large_list of 3-element lists for any other dtype.
  *  @return The statuses of @c usearch_keys_view_to_arrow, with an unknown layout refused as an
  *      unsupported one, and @c usearch_status_device_k for a device's last offset no driver reads.
  *
  *  A @c list length comes from the tape's last offset, which crosses from a device arena through
  *  its driver. Shape points asked for in @c u8 read as @c binary, whose offsets are bytes, so ask
- *  a shapes get for another scalar before exporting it.
+ *  a shapes get for another dtype before exporting it.
  */
 USEARCH_EXPORT usearch_status_t usearch_tape_view_to_arrow(usearch_tape_view_t tape, size_t count,
                                                            usearch_arena_t arena, struct ArrowSchema* schema,

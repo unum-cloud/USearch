@@ -225,8 +225,8 @@ struct vram_nvidia_kernels {
                                    vectors_allocator_type_, neighbors_allocator_type_, traversals_allocator_type_,
                                    key_type_, key_hash_type_>;
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
-    using dot_result_t = typename scalar_t::dot_result_t;
-    using dot_t = typename dot_result_t::raw_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
+    using dot_t = typename dot_output_t::raw_t;
     using norms_t = vector_norms<scalar_t>;
     using traversal_context_t = cuda_vendor_t::traversal_context<traversals_allocator_type_>;
     using frontier_kind_t = vram_frontier_kind_t;
@@ -263,8 +263,15 @@ struct vram_nvidia_kernels {
         part_reader_t(part_reader_t const&) = delete;
         part_reader_t& operator=(part_reader_t const&) = delete;
         ~part_reader_t() noexcept {
-            if (cufile_) [[maybe_unused]]
-                cufile_error_t const deregistered = cufile_->buffer_deregister(staging_.get());
+            // Staging cuFile still holds is never freed.
+            if (cufile_ && cufile_->buffer_deregister(staging_.get()).error != cufile_success_k) abandon();
+        }
+
+        /** Gives the staging up, neither deregistered nor freed, as the device or cuFile may still
+         *  reach it. */
+        void abandon() noexcept {
+            cufile_ = nullptr;
+            [[maybe_unused]] byte_t* const abandoned = staging_.release();
         }
 
         /** Whether the staging slots opened, so a step waits for its slot to drain. */
@@ -692,7 +699,7 @@ struct vram_nvidia_kernels {
     /** The submission half of @c multiply: stages the rows, launches walks over the @p visible
      *  rows, and queues the writeback of the kept pairs and the scored counts. */
     expected<search_result_t> submit_multiply_(core_t& core, rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                               nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                               nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                                traversal_context_t& context, vram_search_config_t config,
                                                std::size_t visible) noexcept {
         std::size_t const rows_count = left.rows;
@@ -701,7 +708,7 @@ struct vram_nvidia_kernels {
             counts.size() != rows_count || left.columns != core.dimensions())
             return {{}, status_code_t::config_mismatch_k};
         if (rows_count && (node_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(node_id_t)) ||
-                           products.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(dot_result_t)) ||
+                           products.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(dot_output_t)) ||
                            (left.stride && left.stride < packed_bytes(left.dtype, left.columns))))
             return {{}, status_code_t::unsupported_layout_k};
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
@@ -1084,7 +1091,7 @@ struct vram_nvidia_index {
 
     /* Scalars and IDs */
     using scalar_t = typename core_t::scalar_t;
-    using dot_result_t = typename core_t::dot_result_t;
+    using dot_output_t = typename core_t::dot_output_t;
     using dot_t = typename core_t::dot_t;
     using norms_t = typename core_t::norms_t;
     using vectors_view_t = typename core_t::vectors_view_t;
@@ -1140,6 +1147,9 @@ struct vram_nvidia_index {
                                neighbors_allocator_t const& neighbors_allocator = {},
                                forkunion_allocator_t const& keys_allocator = {}) noexcept
         : core_(kernel, geometry, vectors_allocator, neighbors_allocator, keys_allocator) {}
+
+    /** Waits for the copies out of the key staging, as the core's @c drain does. */
+    status_t drain() noexcept { return core_.drain(); }
 
     std::size_t size() const noexcept { return core_.size(); }
 
@@ -1220,7 +1230,7 @@ struct vram_nvidia_index {
      *      word for the call, unless @p holder is a caller that closed it.
      *
      *  @par Statuses:
-     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c unknown_kind_k The metric is not one the kits score for this dtype.
      *  - @c config_mismatch_k The neighbors live on another device, the dimensions are zero, the
      *    connectivity is not a power of two, @p config names another geometry, or no walk fits the
      *    geometry.
@@ -1232,7 +1242,7 @@ struct vram_nvidia_index {
     }
 
     /** Grows @p context 's insert staging for batches of up to @p insert_rows rows of the stored
-     *  scalar until the capacity, and its arena for inserts under @p config, so no such insert on
+     *  dtype until the capacity, and its arena for inserts under @p config, so no such insert on
      *  it allocates; @c reserve runs first. @c config_mismatch_k for a @p context of another
      *  device and @c out_of_memory_k when the staging or the arena cannot grow. */
     status_t reserve_traversal(traversal_context_t& context, std::size_t insert_rows,
@@ -1268,7 +1278,7 @@ struct vram_nvidia_index {
      *    index, @p node_ids are neither empty nor one per row, @p context rides another device or
      *    cannot walk, or @c status keeps it.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @c status keeps it.
-     *  - @c unsupported_k The rows' scalar has no device cast into the stored one, or @c status
+     *  - @c unsupported_k The rows' dtype has no device cast into the stored one, or @c status
      *    keeps it.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
@@ -1318,7 +1328,7 @@ struct vram_nvidia_index {
      *    @p context rides another device or cannot walk.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or query rows sit
      *    closer than one packed row apart.
-     *  - @c unsupported_k The queries' scalar has no device cast into the stored one.
+     *  - @c unsupported_k The queries' dtype has no device cast into the stored one.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
@@ -1339,7 +1349,7 @@ struct vram_nvidia_index {
      *    walk.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or query or head
      *    rows sit closer than one packed row apart.
-     *  - @c unsupported_k A scan is asked, or the queries' or heads' scalar has no device cast into
+     *  - @c unsupported_k A scan is asked, or the queries' or heads' dtype has no device cast into
      *    the stored one.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
@@ -1427,12 +1437,12 @@ struct vram_nvidia_index {
      *    rides another device or cannot walk.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or rows sit closer
      *    than one packed row apart.
-     *  - @c unsupported_k A scan is asked, or the rows' scalar has no device cast into the stored
+     *  - @c unsupported_k A scan is asked, or the rows' dtype has no device cast into the stored
      *    one.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                       nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                       nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                        search_config_t config, traversal_context_t& context,
                                        completion_t completion = completion_t::blocking_k) noexcept {
         return core_.multiply(left, node_ids, products, counts, config, context, completion);
@@ -1447,7 +1457,7 @@ struct vram_nvidia_index {
      *  - Those of the batch @c multiply.
      */
     expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
-                                       std::span<dot_result_t> products, search_config_t config,
+                                       std::span<dot_output_t> products, search_config_t config,
                                        traversal_context_t& context) noexcept {
         return core_.multiply(left, node_ids, products, config, context);
     }
@@ -1462,7 +1472,7 @@ struct vram_nvidia_index {
      *    the queries are not as wide as the index, the heads' scratch fits no walk, or @p context
      *    rides another device or cannot walk.
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
-     *  - @c unsupported_k A scan is asked, or the queries' scalar has no device cast.
+     *  - @c unsupported_k A scan is asked, or the queries' dtype has no device cast.
      *  - @c shape_mismatch_k The @p heads_count is zero or does not divide the rows.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
@@ -1699,7 +1709,7 @@ struct vram_nvidia_index {
     }
 
     expected<search_result_t> submit_multiply_(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                               nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                               nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                                traversal_context_t& context, vram_search_config_t config,
                                                std::size_t visible) noexcept {
         return core_.kernels().submit_multiply_(core_, left, node_ids, products, counts, context, config, visible);
@@ -1743,7 +1753,7 @@ struct vram_nvidia_index {
         return core_.launch_sum_counts_(*kernels, counts, total, context.stream());
     }
 
-    status_t launch_resolve_products_(nk::matrix_view<node_id_t> ids, nk::matrix_view<dot_result_t> products,
+    status_t launch_resolve_products_(nk::matrix_view<node_id_t> ids, nk::matrix_view<dot_output_t> products,
                                       std::span<u32_t const> scored, vram_ranking_t const& ranking,
                                       traversal_context_t const& context) const noexcept {
         auto const [kernels, status] = kernels_t::kernel_table_of(context);
@@ -1773,7 +1783,7 @@ struct vram_nvidia_index {
     status_t launch_maxsim_rescore_(rows_view_t queries, std::span<u32_t const> query_offsets,
                                     std::span<std::size_t const> nominee_offsets,
                                     std::span<vram_gathered_row_t const> entries,
-                                    nk::matrix_span<dot_result_t> partials,
+                                    nk::matrix_span<dot_output_t> partials,
                                     traversal_context_t const& context) const noexcept {
         auto const [kernels, status] = kernels_t::kernel_table_of(context);
         if (failed(status)) return status;
@@ -1781,7 +1791,7 @@ struct vram_nvidia_index {
                                             context.stream());
     }
 
-    status_t launch_maxsim_fold_(nk::matrix_span<dot_result_t> partials, std::size_t block_bytes, u32_t shards,
+    status_t launch_maxsim_fold_(nk::matrix_span<dot_output_t> partials, std::size_t block_bytes, u32_t shards,
                                  std::span<u32_t const> query_offsets, std::span<std::size_t const> nominee_offsets,
                                  std::span<f64_t> sums, traversal_context_t const& context) const noexcept {
         auto const [kernels, status] = kernels_t::kernel_table_of(context);

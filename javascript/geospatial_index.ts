@@ -8,7 +8,6 @@
 import {
   Completion,
   CompiledPhaseProgress,
-  CompiledPlan,
   CompiledGeospatialDescription,
   CompiledGeospatialIndex,
   CompiledGeospatialKeyStats,
@@ -26,6 +25,7 @@ import {
   KeysLike,
   Matches,
   Monolith,
+  Plan,
   RowsView,
   Status,
   crossing,
@@ -156,24 +156,32 @@ export interface GeospatialWithinConfig extends Omit<DenseSearchConfig, "expansi
   seconds?: number;
 }
 
-/** Optional settings of a load from a path or a buffer. */
-export interface GeospatialLoadConfig {
+/** Where a checkpoint loaded into host memory lands, read from a path or a buffer. */
+export interface GeospatialLoadRAMConfig {
   /** The workers the read fans out over; absent reads on the calling thread. */
   executor?: Executor;
-  /** NUMA node IDs for a RAM load, or GPU positions for a VRAM one; absent derives them. */
-  placement?: number[];
+  /** NUMA node IDs to place the parts on; absent spreads them over every node. */
+  memoryDomains?: number[];
   /** Entries one key may hold; absent is unbounded. */
   valuesPerKey?: number;
-  /** The newest CPU or GPU class dispatch may pick, by canonical name; absent means no ceiling. */
-  classCeiling?: string;
+  /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
+  cpuClassCeiling?: string;
   /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's; absent keeps the checkpoint's. */
   connectivity?: number;
 }
 
+/** Where a checkpoint loaded into device memory lands, read from a path or a buffer. */
+export interface GeospatialLoadVRAMConfig extends Omit<GeospatialLoadRAMConfig, "memoryDomains" | "cpuClassCeiling"> {
+  /** GPU positions to place the parts on; an empty list throws `invalid-argument`. */
+  devices: number[];
+  /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
+  gpuClassCeiling?: string;
+}
+
 /** Optional settings of a view from NVMe drives. */
-export interface GeospatialViewNvmeConfig {
+export interface GeospatialViewNVMEConfig {
   /** The NVMe executor whose rings read the checkpoint. */
   executor?: Executor;
   /** The drives to serve the parts from; absent serves each where its manifest points. */
@@ -203,38 +211,12 @@ export type GeospatialKeyStats = CompiledGeospatialKeyStats;
 export type GeospatialPhaseProgress = CompiledPhaseProgress;
 
 /** One refine continued across calls; a receiver's `refinePlanFinish` closes it. Until then, or
- *  until a dropped plan is collected, the index admits no insertion and no save. */
-export class GeospatialRefinePlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its round ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): GeospatialPhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  until `close` or the collector frees it, the index admits no insertion and no save. */
+export class GeospatialRefinePlan extends Plan {}
 
 /** One reshard continued across calls; a receiver's `reshardPlanFinish` closes it. Until then,
- *  or until a dropped plan is collected, every index it names admits no insertion and no save. */
-export class GeospatialReshardPlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): GeospatialPhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  or until `close` or the collector frees it, no index it names admits an insertion or a save. */
+export class GeospatialReshardPlan extends Plan {}
 
 /** Optional per-call settings of a refinement round. */
 export type GeospatialRefineConfig = Omit<DenseRefineConfig, "plan"> & {
@@ -878,8 +860,10 @@ export class GeospatialIndex implements Disposable {
   }
 
   /** Waits out the calls running on the index, then releases its memory and files at once, so every
-   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
-   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`;
+   *  closing again does nothing, and the collector frees the small handle left. Throws
+   *  `Status.Device`, the index closed all the same, if a GPU did not finish an earlier change,
+   *  health check or save of it. */
   close(): void {
     this.compiled.close();
   }
@@ -898,10 +882,10 @@ export class GeospatialIndex implements Disposable {
    *  @param options - The graph.
    *  @param memoryDomains - NUMA node IDs to shard over; absent spreads over every node.
    */
-  static initRam(options: GeospatialOptions = {}, memoryDomains?: number[]): GeospatialIndex {
+  static initRAM(options: GeospatialOptions = {}, memoryDomains?: number[]): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.initRam(
+      compiled.CompiledGeospatialIndex.initRAM(
         options.connectivity,
         options.valuesPerKey,
         memoryDomains,
@@ -914,12 +898,12 @@ export class GeospatialIndex implements Disposable {
   /**
    *  Creates an empty, mutable index in device memory, one shard per named GPU.
    *  @param options - The graph.
-   *  @param devices - GPU positions to shard over; absent takes device zero.
+   *  @param devices - GPU positions to shard over; an empty list throws `invalid-argument`.
    */
-  static initVram(options: GeospatialOptions = {}, devices?: number[]): GeospatialIndex {
+  static initVRAM(options: GeospatialOptions, devices: number[]): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.initVram(
+      compiled.CompiledGeospatialIndex.initVRAM(
         options.connectivity,
         options.valuesPerKey,
         devices,
@@ -930,15 +914,15 @@ export class GeospatialIndex implements Disposable {
   }
 
   /** Copies a checkpoint into a new, mutable index in host memory. */
-  static loadRam(path: string, config: GeospatialLoadConfig = {}): GeospatialIndex {
+  static loadRAM(path: string, config: GeospatialLoadRAMConfig = {}): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.loadRam(
+      compiled.CompiledGeospatialIndex.loadRAM(
         path,
         config.executor,
-        config.placement,
+        config.memoryDomains,
         config.valuesPerKey,
-        config.classCeiling,
+        config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -946,15 +930,15 @@ export class GeospatialIndex implements Disposable {
   }
 
   /** Copies a checkpoint into a new, mutable index in device memory. */
-  static loadVram(path: string, config: GeospatialLoadConfig = {}): GeospatialIndex {
+  static loadVRAM(path: string, config: GeospatialLoadVRAMConfig): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.loadVram(
+      compiled.CompiledGeospatialIndex.loadVRAM(
         path,
         config.executor,
-        config.placement,
+        config.devices,
         config.valuesPerKey,
-        config.classCeiling,
+        config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -962,15 +946,15 @@ export class GeospatialIndex implements Disposable {
   }
 
   /** Copies a monolith held in memory into a new, mutable index in host memory. */
-  static loadRamBuffer(buffer: Uint8Array | Monolith, config: GeospatialLoadConfig = {}): GeospatialIndex {
+  static loadRAMBuffer(buffer: Uint8Array | Monolith, config: GeospatialLoadRAMConfig = {}): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.loadRamBuffer(
+      compiled.CompiledGeospatialIndex.loadRAMBuffer(
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
-        config.placement,
+        config.memoryDomains,
         config.valuesPerKey,
-        config.classCeiling,
+        config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -978,15 +962,15 @@ export class GeospatialIndex implements Disposable {
   }
 
   /** Copies a monolith held in memory into a new, mutable index in device memory. */
-  static loadVramBuffer(buffer: Uint8Array | Monolith, config: GeospatialLoadConfig = {}): GeospatialIndex {
+  static loadVRAMBuffer(buffer: Uint8Array | Monolith, config: GeospatialLoadVRAMConfig): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.loadVramBuffer(
+      compiled.CompiledGeospatialIndex.loadVRAMBuffer(
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
-        config.placement,
+        config.devices,
         config.valuesPerKey,
-        config.classCeiling,
+        config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
       ),
@@ -994,15 +978,15 @@ export class GeospatialIndex implements Disposable {
   }
 
   /** Serves a checkpoint in place through a memory mapping, as a read-only index. */
-  static viewRam(path: string, config: { cpuClassCeiling?: string } = {}): GeospatialIndex {
-    return new GeospatialIndex(indexSeal, compiled.CompiledGeospatialIndex.viewRam(path, config.cpuClassCeiling));
+  static viewRAM(path: string, config: { cpuClassCeiling?: string } = {}): GeospatialIndex {
+    return new GeospatialIndex(indexSeal, compiled.CompiledGeospatialIndex.viewRAM(path, config.cpuClassCeiling));
   }
 
   /** Serves a checkpoint in place from NVMe drives, as a read-only index. */
-  static viewNvme(path: string, config: GeospatialViewNvmeConfig = {}): GeospatialIndex {
+  static viewNVME(path: string, config: GeospatialViewNVMEConfig = {}): GeospatialIndex {
     return new GeospatialIndex(
       indexSeal,
-      compiled.CompiledGeospatialIndex.viewNvme(
+      compiled.CompiledGeospatialIndex.viewNVME(
         path,
         config.executor,
         config.paths,

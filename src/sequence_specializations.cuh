@@ -109,117 +109,7 @@ util::expected<counted_tape_t> fold_texts_with(counted_tape_t texts,
         std::memmove(folded + offsets[entry], folded + 3 * (texts.offsets[entry] - first), length);
         offsets[entry + 1] = offsets[entry] + length;
     }
-    return {{folded, {offsets, count + 1}, usearch_scalar_u8_k}, util::status_code_t::success_k};
-}
-
-/** The tape a variant of @p metric stores or scores for the caller's @p texts : folded by @p fold
- *  for a containment, and the tape itself otherwise. */
-inline util::expected<counted_tape_t> folded_tape_in(usearch_sequence_metric_t metric, fold_texts_t fold,
-                                                     counted_tape_t texts,
-                                                     util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                     util::ram_executor<fu::pool_t>* threads) noexcept {
-    if (metric != usearch_sequence_metric_utf8_containment_k) return {texts, util::status_code_t::success_k};
-    if (!fold) return {{}, util::status_code_t::unsupported_k};
-    return fold(texts, memory, threads);
-}
-
-/** The tape an insertion of @p metric lowers for the caller's @p texts : lowered and folded on
- *  @p memory for a containment, and the tape itself otherwise. */
-inline util::expected<caller_tape_t> folded_caller_tape_in(usearch_sequence_metric_t metric, fold_texts_t fold,
-                                                           caller_tape_t texts,
-                                                           util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                           util::ram_executor<fu::pool_t>* threads) noexcept {
-    if (metric != usearch_sequence_metric_utf8_containment_k) return {texts, util::status_code_t::success_k};
-    auto const [lowered, lower_status] = counted_tape_of(texts.tape, texts.count, memory);
-    if (failed(lower_status)) return {{}, lower_status};
-    auto const [folded, folding_status] = folded_tape_in(metric, fold, lowered, memory, threads);
-    if (failed(folding_status)) return {{}, folding_status};
-    caller_tape_t folded_texts {{}, texts.count};
-    write_output_tape(folded.elements, folded.offsets.data(), folded.scalar, folded_texts.tape);
-    return {folded_texts, util::status_code_t::success_k};
-}
-
-/** A query @p text in the form @p metric stores a sequence in, as every canonical score reads
- *  both sides: its class codes under @p alphabet, packed or a byte apiece, carved from @p memory,
- *  or the folded text itself for a containment. */
-inline util::expected<std::string_view> stored_form_in(util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                       std::string_view text, usearch_sequence_metric_t metric,
-                                                       us::sequence::alignment_alphabet_t const& alphabet) noexcept {
-    std::size_t const bytes = stored_sequence_bytes(metric, text.size());
-    if (metric == usearch_sequence_metric_utf8_containment_k || !bytes) return {text, util::status_code_t::success_k};
-    char* const packed = carve<char>(memory, bytes);
-    if (!packed) return {{}, util::status_code_t::out_of_memory_k};
-    store_sequence(metric, util::bytes_of(text.data(), text.size()), alphabet, util::bytes_of(packed, bytes));
-    return {{packed, bytes}, util::status_code_t::success_k};
-}
-
-/** Whether @p kit_type_ binds the case fold of a containment. */
-template <typename kit_type_>
-concept a_kit_folding_texts = requires { kit_type_::canonical_fold; };
-
-/** A query @p text in the stored form of @p metric, folded by the fold @p kit_type_ binds for a
- *  containment, carved from @p memory. */
-template <typename kit_type_>
-util::expected<std::string_view> stored_query_in(util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                 std::string_view text, usearch_sequence_metric_t metric,
-                                                 us::sequence::alignment_alphabet_t const& alphabet) noexcept {
-    if constexpr (a_kit_folding_texts<kit_type_>) {
-        if (text.empty()) return {text, util::status_code_t::success_k};
-        char* const folded = carve<char>(memory, text.size() * 3);
-        if (!folded) return {{}, util::status_code_t::out_of_memory_k};
-        return {{folded, fold_text_into<kit_type_>(text, folded)}, util::status_code_t::success_k};
-    }
-    else return stored_form_in(memory, text, metric, alphabet);
-}
-
-/** Every query of @p tape in the form @p stored_form_in gives one, offsets and bytes carved from
- *  @p memory; the tape itself for a containment. */
-inline util::expected<counted_tape_t> stored_form_tape_in(util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                          counted_tape_t const& tape, usearch_sequence_metric_t metric,
-                                                          us::sequence::alignment_alphabet_t const& alphabet) noexcept {
-    if (metric == usearch_sequence_metric_utf8_containment_k) return {tape, util::status_code_t::success_k};
-    std::size_t const count = tape.count();
-    std::size_t* const offsets = carve<std::size_t>(memory, count + 1);
-    if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
-    offsets[0] = 0;
-    for (std::size_t entry = 0; entry != count; ++entry)
-        offsets[entry + 1] = offsets[entry] + stored_sequence_bytes(metric, chars_at(tape, entry).size());
-    util::byte_t* const bytes = carve<util::byte_t>(memory, offsets[count]);
-    if (offsets[count] && !bytes) return {{}, util::status_code_t::out_of_memory_k};
-    for (std::size_t entry = 0; entry != count; ++entry) {
-        std::string_view const text = chars_at(tape, entry);
-        store_sequence(metric, util::bytes_of(text.data(), text.size()), alphabet,
-                       {bytes + offsets[entry], offsets[entry + 1] - offsets[entry]});
-    }
-    return {{bytes, {offsets, count + 1}, usearch_scalar_u8_k}, util::status_code_t::success_k};
-}
-
-/** Every sequence of @p tape laid out as a device tape stores it: a gap of @p sketch_bytes the
- *  device fills, the sequence in its stored form under @p metric and @p alphabet, and its closing
- *  padding; offsets and bytes carved from @p memory. */
-inline util::expected<counted_tape_t> stored_tape_in(util::growing_arena<util::forkunion_allocator_t>& memory,
-                                                     counted_tape_t const& tape, usearch_sequence_metric_t metric,
-                                                     std::size_t sketch_bytes,
-                                                     us::sequence::alignment_alphabet_t const& alphabet) noexcept {
-    std::size_t const count = tape.count();
-    std::size_t* const offsets = carve<std::size_t>(memory, count + 1);
-    if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
-    offsets[0] = 0;
-    for (std::size_t entry = 0; entry != count; ++entry)
-        offsets[entry + 1] = offsets[entry] +
-                             us::sequence::vram_stored_bytes(
-                                 stored_sequence_bytes(metric, chars_at(tape, entry).size()), sketch_bytes);
-    util::byte_t* const bytes = carve<util::byte_t>(memory, offsets[count]);
-    if (offsets[count] && !bytes) return {{}, util::status_code_t::out_of_memory_k};
-    for (std::size_t entry = 0; entry != count; ++entry) {
-        std::string_view const text = chars_at(tape, entry);
-        std::size_t const sequence_bytes = stored_sequence_bytes(metric, text.size());
-        util::bytes_span_t const stored {bytes + offsets[entry], offsets[entry + 1] - offsets[entry]};
-        store_sequence(metric, util::bytes_of(text.data(), text.size()), alphabet,
-                       stored.subspan(sketch_bytes, sequence_bytes));
-        us::sequence::vram_close_stored(stored, sequence_bytes, sketch_bytes);
-    }
-    return {{bytes, {offsets, count + 1}, usearch_scalar_u8_k}, util::status_code_t::success_k};
+    return {{folded, {offsets, count + 1}, usearch_dtype_u8_k}, util::status_code_t::success_k};
 }
 
 /** The factory of the sketch metric of @p kit_type_ over values of @p value_type_, staging over a
@@ -414,12 +304,31 @@ struct sequence_ram_variant {
                                                  util::sample_config_t config, executor_t& executor) noexcept;
 };
 
-template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
-template <typename callback_type_>
-auto sequence_ram_variant<metric_, cpu_class_>::with_codec(callback_type_&& callback) const noexcept {
-    using kit_t = sequence_kit<metric_, capability_k>;
-    return callback(us::sequence::stored_codec<kit_t> {
-        sketch_tables_for(std::type_identity<typename kit_t::sketch_tables_t> {}, spectrum), geometry.sketch_bytes});
+/** The tape a variant of @p metric stores or scores for the caller's @p texts : folded by @p fold
+ *  for a containment, and the tape itself otherwise. */
+inline util::expected<counted_tape_t> folded_tape_in(usearch_sequence_metric_t metric, fold_texts_t fold,
+                                                     counted_tape_t texts,
+                                                     util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                     util::ram_executor<fu::pool_t>* threads) noexcept {
+    if (metric != usearch_sequence_metric_utf8_containment_k) return {texts, util::status_code_t::success_k};
+    if (!fold) return {{}, util::status_code_t::unsupported_k};
+    return fold(texts, memory, threads);
+}
+
+/** The tape an insertion of @p metric lowers for the caller's @p texts : lowered and folded on
+ *  @p memory for a containment, and the tape itself otherwise. */
+inline util::expected<caller_tape_t> folded_caller_tape_in(usearch_sequence_metric_t metric, fold_texts_t fold,
+                                                           caller_tape_t texts,
+                                                           util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                           util::ram_executor<fu::pool_t>* threads) noexcept {
+    if (metric != usearch_sequence_metric_utf8_containment_k) return {texts, util::status_code_t::success_k};
+    auto const [lowered, lower_status] = counted_tape_of(texts.tape, texts.count, memory);
+    if (failed(lower_status)) return {{}, lower_status};
+    auto const [folded, folding_status] = folded_tape_in(metric, fold, lowered, memory, threads);
+    if (failed(folding_status)) return {{}, folding_status};
+    caller_tape_t folded_texts {{}, texts.count};
+    write_output_tape(folded.elements, folded.offsets.data(), folded.dtype, folded_texts.tape);
+    return {folded_texts, util::status_code_t::success_k};
 }
 
 template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
@@ -467,6 +376,39 @@ util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::ins
         geometry, costs, spectrum, with_metric);
 }
 
+/** A query @p text in the form @p metric stores a sequence in, as every canonical score reads
+ *  both sides: its class codes under @p alphabet, packed or a byte apiece, carved from @p memory,
+ *  or the folded text itself for a containment. */
+inline util::expected<std::string_view> stored_form_in(util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                       std::string_view text, usearch_sequence_metric_t metric,
+                                                       us::sequence::alignment_alphabet_t const& alphabet) noexcept {
+    std::size_t const bytes = stored_sequence_bytes(metric, text.size());
+    if (metric == usearch_sequence_metric_utf8_containment_k || !bytes) return {text, util::status_code_t::success_k};
+    char* const packed = carve<char>(memory, bytes);
+    if (!packed) return {{}, util::status_code_t::out_of_memory_k};
+    store_sequence(metric, util::bytes_of(text.data(), text.size()), alphabet, util::bytes_of(packed, bytes));
+    return {{packed, bytes}, util::status_code_t::success_k};
+}
+
+/** Whether @p kit_type_ binds the case fold of a containment. */
+template <typename kit_type_>
+concept a_kit_folding_texts = requires { kit_type_::canonical_fold; };
+
+/** A query @p text in the stored form of @p metric, folded by the fold @p kit_type_ binds for a
+ *  containment, carved from @p memory. */
+template <typename kit_type_>
+util::expected<std::string_view> stored_query_in(util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                 std::string_view text, usearch_sequence_metric_t metric,
+                                                 us::sequence::alignment_alphabet_t const& alphabet) noexcept {
+    if constexpr (a_kit_folding_texts<kit_type_>) {
+        if (text.empty()) return {text, util::status_code_t::success_k};
+        char* const folded = carve<char>(memory, text.size() * 3);
+        if (!folded) return {{}, util::status_code_t::out_of_memory_k};
+        return {{folded, fold_text_into<kit_type_>(text, folded)}, util::status_code_t::success_k};
+    }
+    else return stored_form_in(memory, text, metric, alphabet);
+}
+
 template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::search(
     counted_tape_t queries, usearch_matches_view_t const* hints, matches_outputs_t& outputs, search_config_t config,
@@ -512,6 +454,14 @@ util::status_t sequence_ram_variant<metric_, cpu_class_>::drive(plan_type_& plan
     };
     return with_sequence_metric<metric_, util::score_role_t::build_k, capability_k, cache_hints_t, value_t>(
         geometry, costs, spectrum, with_metric);
+}
+
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+template <typename callback_type_>
+auto sequence_ram_variant<metric_, cpu_class_>::with_codec(callback_type_&& callback) const noexcept {
+    using kit_t = sequence_kit<metric_, capability_k>;
+    return callback(us::sequence::stored_codec<kit_t> {
+        sketch_tables_for(std::type_identity<typename kit_t::sketch_tables_t> {}, spectrum), geometry.sketch_bytes});
 }
 
 /** Hands @p write, as <tt>write(config) → status_t</tt>, the save configuration recording what
@@ -677,6 +627,57 @@ inline constexpr usearch_distance_t distance_unit<us::sequence::vram_nvidia_inde
     1.0 / us::sequence::share_resolution_k;
 
 #endif
+
+/** Every query of @p tape in the form @p stored_form_in gives one, offsets and bytes carved from
+ *  @p memory; the tape itself for a containment. */
+inline util::expected<counted_tape_t> stored_form_tape_in(util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                          counted_tape_t const& tape, usearch_sequence_metric_t metric,
+                                                          us::sequence::alignment_alphabet_t const& alphabet) noexcept {
+    if (metric == usearch_sequence_metric_utf8_containment_k) return {tape, util::status_code_t::success_k};
+    std::size_t const count = tape.count();
+    std::size_t* const offsets = carve<std::size_t>(memory, count + 1);
+    if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
+    offsets[0] = 0;
+    for (std::size_t entry = 0; entry != count; ++entry)
+        offsets[entry + 1] = offsets[entry] + stored_sequence_bytes(metric, chars_at(tape, entry).size());
+    util::byte_t* const bytes = carve<util::byte_t>(memory, offsets[count]);
+    if (offsets[count] && !bytes) return {{}, util::status_code_t::out_of_memory_k};
+    for (std::size_t entry = 0; entry != count; ++entry) {
+        std::string_view const text = chars_at(tape, entry);
+        store_sequence(metric, util::bytes_of(text.data(), text.size()), alphabet,
+                       {bytes + offsets[entry], offsets[entry + 1] - offsets[entry]});
+    }
+    return {{bytes, {offsets, count + 1}, usearch_dtype_u8_k}, util::status_code_t::success_k};
+}
+
+/** Every sequence of @p tape laid out as a device tape stores it: a gap of @p sketch_bytes the
+ *  device fills, the sequence in its stored form under @p metric and @p alphabet, and its closing
+ *  padding; offsets and bytes carved from @p memory. */
+inline util::expected<counted_tape_t> stored_tape_in(util::growing_arena<util::forkunion_allocator_t>& memory,
+                                                     counted_tape_t const& tape, usearch_sequence_metric_t metric,
+                                                     std::size_t sketch_bytes,
+                                                     us::sequence::alignment_alphabet_t const& alphabet) noexcept {
+    std::size_t const count = tape.count();
+    std::size_t* const offsets = carve<std::size_t>(memory, count + 1);
+    if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
+    offsets[0] = 0;
+    for (std::size_t entry = 0; entry != count; ++entry)
+        offsets[entry + 1] = offsets[entry] +
+                             us::sequence::vram_stored_bytes(
+                                 stored_sequence_bytes(metric, chars_at(tape, entry).size()), sketch_bytes);
+    util::byte_t* const bytes = carve<util::byte_t>(memory, offsets[count]);
+    if (offsets[count] && !bytes) return {{}, util::status_code_t::out_of_memory_k};
+    for (std::size_t entry = 0; entry != count; ++entry) {
+        std::string_view const text = chars_at(tape, entry);
+        std::size_t const sequence_bytes = stored_sequence_bytes(metric, text.size());
+        util::bytes_span_t const stored {bytes + offsets[entry], offsets[entry + 1] - offsets[entry]};
+        store_sequence(metric, util::bytes_of(text.data(), text.size()), alphabet,
+                       stored.subspan(sketch_bytes, sequence_bytes));
+        us::sequence::vram_close_stored(stored, sequence_bytes, sketch_bytes);
+    }
+    return {{bytes, {offsets, count + 1}, usearch_dtype_u8_k}, util::status_code_t::success_k};
+}
+
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
 
 /** The parameters a sequence kit scores with on a GPU, from the frozen @p geometry and @p costs:
@@ -1327,7 +1328,7 @@ struct variant_bodies<sequence_traits_t> {
         for (std::size_t entry = 0; entry != count; ++entry)
             if (auto const& value = value_at(entry); value.size() != sketch_bytes)
                 std::memcpy(bytes + offsets[entry], value.data() + sketch_bytes, value.size() - sketch_bytes);
-        write_output_tape(bytes, offsets, usearch_scalar_u8_k, *sequences);
+        write_output_tape(bytes, offsets, usearch_dtype_u8_k, *sequences);
         return util::status_code_t::success_k;
     }
 

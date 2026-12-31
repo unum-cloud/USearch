@@ -25,7 +25,7 @@
 
 #include <numkong/types.h>       // the vendor detection the two below test before including it
 #include <numkong/cast/simt.cuh> // `nk_cast_unit_simt_` - the import and export casts' device body
-#include <numkong/each/cuda.cuh> // `nk_each_rmscast_e4m3_cuda_vectors_` & kin - the unit-RMS import's device bodies
+#include <numkong/each/cuda.cuh> // `nk_each_rmscast_vectors_nvfp4_cuda_` - the NVFP4 import's device body
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/vram_nvidia_device.hpp"
@@ -818,18 +818,10 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && an_absmax_integer_dtype<dtype_>)
         vram_absmax_cast<warp_t, dtype_>(arguments.rmscast);
     // Narrow floats and block-scaled formats import at unit RMS; other dtypes never launch theirs.
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_f16_k)
-        nk_each_rmscast_f16_cuda_vectors_(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e4m3_k)
-        nk_each_rmscast_e4m3_cuda_vectors_(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e5m2_k)
-        nk_each_rmscast_e5m2_cuda_vectors_(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e2m3_k)
-        nk_each_rmscast_e2m3_cuda_vectors_(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e3m2_k)
-        nk_each_rmscast_e3m2_cuda_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && a_unit_rms_dtype<dtype_>)
+        vram_rms_cast<warp_t, dtype_>(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_nvfp4_k)
-        nk_each_rmscast_nvfp4_cuda_vectors_(arguments.rmscast);
+        nk_each_rmscast_vectors_nvfp4_cuda_(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::resolve_matches_k)
         vram_resolve_matches<cuda_warp_t>(arguments.matches.ids, arguments.matches.distances, arguments.matches.walked,
                                           arguments.matches.keys, arguments.matches.queries_count,

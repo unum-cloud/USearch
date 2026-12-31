@@ -77,9 +77,9 @@ __device__ __forceinline__ distance_t hip_angular_through_dot(f32_t dot, f32_t q
 
 /** A numeric kit's distance for @p kernel "through the dot": @b 1-dot for the inner product, the
  *  clamped angular, and the squared Euclidean the walk ranks by. */
-template <nk::a_numeric_dtype scalar_type_>
+template <nk::a_dtype scalar_type_>
 __device__ __forceinline__ distance_t hip_distance(nk_kernel_kind_t kernel,
-                                                   typename scalar_type_::dot_result_t::raw_t dot,
+                                                   typename scalar_type_::dot_output_t::raw_t dot,
                                                    vector_norms<scalar_type_> query,
                                                    vector_norms<scalar_type_> target) noexcept {
     switch (kernel) {

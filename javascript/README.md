@@ -34,13 +34,13 @@ Create an index, insert a vector, and search it on an executor, writing the matc
 
 ```js
 const assert = require('node:assert');
-const { default: usearch } = require('usearch');
+const usearch = require('usearch');
 
-const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+const index = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
 index.insert(42n, new Float32Array([0.2, 0.6, 0.4]));
 
-const executor = usearch.Executor.forRam(); // Absent counts derive the worker count from the hardware
-const arena = new usearch.Arena(executor, usearch.Residency.Ram); // Host memory reused by every call
+const executor = usearch.Executor.forRAM(); // Absent counts derive the worker count from the hardware
+const arena = new usearch.Arena(executor, usearch.Residency.RAM); // Host memory reused by every call
 const matches = index.on(executor).search(new Float32Array([0.2, 0.6, 0.4]), 10, arena); // One query, up to ten matches
 const found = matches.get(0);
 
@@ -55,11 +55,11 @@ A dense index holds equidimensional embeddings.
 Only `dimensions` is required, and every other field derives from the geometry when it is left out:
 
 ```js
-const index = usearch.DenseIndex.initRam(
+const index = usearch.DenseIndex.initRAM(
   {
     dimensions: 128,
     metric: usearch.DenseMetric.Inner, // or Angular, the default, Euclidean, Hamming, Jaccard
-    quantization: usearch.Scalar.BF16, // the default, or F16, E5M2, E4M3, E3M2, E2M3, I8, I4x2, U8, U4x2, U1x8
+    quantization: usearch.DType.BF16,  // the default, or F16, E5M2, E4M3, E3M2, E2M3, I8, I4x2, U8, U4x2, U1x8, NVFP4
     connectivity: 32,                  // a power of two; absent derives it from the geometry
     valuesPerKey: 2,                   // absent is unbounded
   },
@@ -67,7 +67,7 @@ const index = usearch.DenseIndex.initRam(
 );
 ```
 
-### Rows & Scalars
+### Rows & DTypes
 
 A bare `TypedArray` is one row, and a `RowsView` is a run of them read in place.
 It names the array, the row count, the columns, the bytes between rows, and the scalar kind, so a memory-mapped dataset reaches the index with no reshape and no copy.
@@ -78,7 +78,7 @@ const keys = new BigUint64Array([15n, 16n]);
 const vectors = usearch.RowsView.of(new Float32Array([10, 20, 10, 25]), 2); // two rows of two
 index.insert(keys, vectors);
 
-const padded = new usearch.RowsView(mapped, rows, 768, 1024 * 4, usearch.Scalar.F32); // a pitch of 1024 floats
+const padded = new usearch.RowsView(mapped, rows, 768, 1024 * 4, usearch.DType.F32); // a pitch of 1024 floats
 const matches = index.search(vectors, 2, arena);
 ```
 
@@ -86,12 +86,12 @@ The engine converts rows on ingest, so what a caller holds is independent of wha
 A `Float64Array`, `Float32Array`, `Float16Array`, `Int8Array` or `Uint8Array` names its own scalar kind; every other kind travels as bytes in a `RowsView` naming what they mean:
 
 ```js
-const bits = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Hamming, dimensions: 64, quantization: usearch.Scalar.U1x8 });
-const packed = usearch.RowsView.of(new Uint8Array([0b10101010, 0, 0, 0, 0, 0, 0, 0]), 64, usearch.Scalar.U1x8);
+const bits = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Hamming, dimensions: 64, quantization: usearch.DType.U1x8 });
+const packed = usearch.RowsView.of(new Uint8Array([0b10101010, 0, 0, 0, 0, 0, 0, 0]), 64, usearch.DType.U1x8);
 bits.insert(1n, packed);
 bits.search(packed, 2, arena);
 
-const halves = usearch.RowsView.of(new Uint16Array([0x3f80, 0x3f80, 0x3f80, 0x3f80]), 4, usearch.Scalar.BF16);
+const halves = usearch.RowsView.of(new Uint16Array([0x3f80, 0x3f80, 0x3f80, 0x3f80]), 4, usearch.DType.BF16);
 ```
 
 A row run claiming more bytes than its array holds is refused before it crosses.
@@ -167,12 +167,12 @@ The engine-side predicate and the progress handlers are not exposed, for the rea
 
 ### Retrieval and Streaming
 
-`get` exports the vectors stored under one key into the arena, as `f32` unless `scalar` names another kind:
+`get` exports the vectors stored under one key into the arena, as `f32` unless `dtype` names another kind:
 
 ```js
 const stored = index.get(42n, arena); // The vectors under a key, as f32 DenseVectors
 using bitsArena = new usearch.Arena();
-const packed = index.get(42n, bitsArena, { scalar: usearch.Scalar.U1x8 }); // Or as packed bits, in another arena
+const packed = index.get(42n, bitsArena, { dtype: usearch.DType.U1x8 }); // Or as packed bits, in another arena
 ```
 
 `get` shapes its rows from the width and stride the call reports: `stored.data` holds `stored.rows` rows of `stored.columns` values, `stored.stride` bytes apart, and no rows when the key is absent.
@@ -223,7 +223,7 @@ Each call answers a `DenseRefineReport`: the entries re-selected and changed, th
 A caller loops until the `verdict` is no longer "improved".
 
 A `DenseRefinePlan` keeps one root across rounds: each `refine` naming it runs the next round, its `phase` names where the last call stopped, and a receiver's `refinePlanFinish(plan)` closes it with the whole plan's report, as `reshardPlanFinish(plan)` closes a `DenseReshardPlan`.
-The index admits no insertion and no save until that finish, or until the collector frees a plan dropped unfinished.
+The index admits no insertion and no save until that finish, or until `close()`, `using` or the collector frees an unfinished plan.
 A finish refused by a busy executor leaves the plan live for another try.
 
 ```js
@@ -257,7 +257,7 @@ On a loaded NVMe index, `memoryLimit` beside `expansionFactor` bounds the bytes 
 How many pairs a walk scores is known only once it ends, so the call answers with a `DenseProducts` run using its arena, laid out with Apache Arrow offsets:
 
 ```js
-const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Inner, dimensions: 128 });
+const index = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Inner, dimensions: 128 });
 const products = index.on(executor).multiply(left, arena, { wanted: 64 }); // Up to 64 pairs per left row
 for (let row = 0; row < products.queries; row++) {
   const pairs = products.get(row); // A QueryMatches over `offsets[row]` up to `offsets[row + 1]`
@@ -275,7 +275,7 @@ An index whose `valuesPerKey` is above one holds several token rows per document
 It answers the `DenseProducts` run `multiply` does, one run of documents per query, largest first, and a zero `wanted` keeps every document a query scored:
 
 ```js
-const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Inner, dimensions: 128, valuesPerKey: 64 });
+const index = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Inner, dimensions: 128, valuesPerKey: 64 });
 index.on(executor).insert(documentKeys, tokenRows);
 
 // 32 padded token rows per query, up to 10 documents each, query `i` spanning `offsets[i]` up to `offsets[i + 1]`
@@ -294,9 +294,9 @@ const containsKey = index.contains(42n);               // Whether a key is in th
 const count = index.count(42n);                        // The number of vectors under a key
 const { audited, reachable } = index.health();         // How much of the graph a search reaches
 
-usearch.version;
-usearch.capabilitiesCompiled;
-usearch.capabilitiesAvailable;                          // Read on each access, as is `gpuDevices`
+usearch.Library.version;
+usearch.Library.capabilitiesCompiled;
+usearch.Library.capabilitiesAvailable;                 // Read on each access, as is `gpuDevices`
 ```
 
 `health` audits from the search landmarks, and entries it misses stay unfound until a `refine` re-links them; its `depthFromRoot` counts the depths the check took to converge.
@@ -309,7 +309,7 @@ Its verbs and receivers are the dense ones, and its sequences cross as one Apach
 ```js
 const { Arena, SequenceIndex, SequenceMetric, integerFromKey } = require("usearch");
 
-const words = SequenceIndex.initRam({ metric: SequenceMetric.Utf8Containment });
+const words = SequenceIndex.initRAM({ metric: SequenceMetric.UTF8Containment });
 words.insert([1n, 2n, 3n], ["Kitten", "Sitting", "Mitten"]);
 const { keys, scores } = words.search(["SITTING"], 1, new Arena()).get(0);
 console.log(integerFromKey(keys), scores[0]);                               // 2n 0
@@ -319,8 +319,8 @@ console.log(new TextDecoder().decode(words.get(2n, new Arena()).get(0)));   // "
 | Metric                            | Sequences   | Score                             | Default costs                |
 | :-------------------------------- | :---------- | :-------------------------------- | :--------------------------- |
 | `SequenceMetric.ProteinAlignment` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7              |
-| `SequenceMetric.DnaOverlap`       | DNA and RNA | shifted overlap ¹                 | transitions at half ², gap 2 |
-| `SequenceMetric.Utf8Containment`  | UTF-8 text  | missing windows ³                 | none                         |
+| `SequenceMetric.DNAOverlap`       | DNA and RNA | shifted overlap ¹                 | transitions at half ², gap 2 |
+| `SequenceMetric.UTF8Containment`  | UTF-8 text  | missing windows ³                 | none                         |
 
 > ¹ Also as the reverse complement.
 > ² A transition costs half a transversion.
@@ -330,14 +330,14 @@ console.log(new TextDecoder().decode(words.get(2n, new Arena()).get(0)));   // "
 Absent, the index scores by the metric's own costs, and a containment refuses any.
 `sketchBytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where absent takes the metric's default of 512 for protein alignment and UTF-8 containment.
 A DNA overlap keeps no sketch and refuses any.
-A checkpoint records the classes and costs, so `loadRam`, `loadVram`, their `Buffer` forms and the views take none, and `describe().metadata` answers the `classes` its costs folded bytes into.
+A checkpoint records the classes and costs, so `loadRAM`, `loadVRAM`, their `Buffer` forms and the views take none, and `describe().metadata` answers the `classes` its costs folded bytes into.
 Stored sequences read back folded: packed class codes for proteins, class bytes for DNA, and case-folded UTF-8 for text.
 `count` answers `{entries, totalBytes, largestBytes}`, and `get` answers a `Tape` viewed inside its arena.
 
 ## Shape Indexes
 
 `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, with Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, all invariant to rotation, reflection, translation and point order, or with Warping-Procrustes, which keeps the order and the handedness of curves and poses.
-`ProteinSuperposition` and `RnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
+`ProteinSuperposition` and `RNASuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A shape is one `Float32Array`, `Float64Array` or `Float16Array` of `x, y, z` interleaved, and `Tape.ofShapes` packs a list into one tape whose offsets count points.
 
 ```js
@@ -345,7 +345,7 @@ const { Arena, ShapesIndex, ShapesMetric, integerFromKey } = require("usearch");
 
 const random = () => Math.random();
 const shapes = [5, 9, 13].map((points) => Float32Array.from({ length: 3 * points }, random));
-const conformers = ShapesIndex.initRam({ metric: ShapesMetric.Hausdorff });
+const conformers = ShapesIndex.initRAM({ metric: ShapesMetric.Hausdorff });
 conformers.insert([1n, 2n, 3n], shapes);
 console.log(conformers.describe().totalPoints); // 27
 const matches = conformers.search([shapes[2]], 1, new Arena());
@@ -353,7 +353,7 @@ console.log(integerFromKey(matches.get(0).keys)); // 3n
 ```
 
 A non-zero `points` option freezes the count every shape holds, and `quantization` picks `f16` or `f32` storage.
-`get` converts the points to its `scalar`, `f32` by default, and returns each shape in the pose it was inserted in; `count` answers `{entries, totalPoints, largestPoints}`.
+`get` converts the points to its `dtype`, `f32` by default, and returns each shape in the pose it was inserted in; `count` answers `{entries, totalPoints, largestPoints}`.
 
 ## Geospatial Indexes
 
@@ -368,7 +368,7 @@ const stops = observationsOf([
   { latitudeDegrees: 48.8656, longitudeDegrees: 2.3522 },
   { latitudeDegrees: 52.52, longitudeDegrees: 13.405 },
 ]);
-const places = GeospatialIndex.initRam();
+const places = GeospatialIndex.initRAM();
 places.insert([1n, 2n, 3n], stops);
 const nearby = places.within(stops.subarray(0, 11), GeospatialRelation.Near, 2000, new Arena());
 console.log(nearby.get(0).count); // 2: the two Paris stops, a kilometre apart
@@ -399,9 +399,9 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 An executor and an index are each built through the residency they drive, so a direct `new usearch.Executor()` or `new usearch.DenseIndex()` throws and names the factories instead.
 
 ```js
-const hostIndex = usearch.DenseIndex.initRam({ dimensions: 128 }, [0, 1]);
-const deviceIndex = usearch.DenseIndex.initVram({ dimensions: 128 }, [0, 1]);
-const diskIndex = usearch.DenseIndex.viewNvme('index.safegraphs.json', { executor: diskPool, paths: ['/mnt/nvme0', '/mnt/nvme1'] });
+const hostIndex = usearch.DenseIndex.initRAM({ dimensions: 128 }, [0, 1]);
+const deviceIndex = usearch.DenseIndex.initVRAM({ dimensions: 128 }, [0, 1]);
+const diskIndex = usearch.DenseIndex.viewNVME('index.safegraphs.json', { executor: diskPool, paths: ['/mnt/nvme0', '/mnt/nvme1'] });
 ```
 
 `keyTableLimit` holds an NVMe view's key table of up to that many bytes; without one, `count`, `get`, `sample`, `maxsim` and hinted searches refuse with `Status.Unsupported`.
@@ -415,12 +415,12 @@ Loading creates a new index, its geometry read from the checkpoint, so the verb 
 
 ```js
 index.on(executor).save('index.safegraphs');
-const loaded = usearch.DenseIndex.loadRam('index.safegraphs', { executor, memoryDomains: [0, 1] });
-const onDevice = usearch.DenseIndex.loadVram('index.safegraphs', { executor: devicePool, devices: [0] });
-const viewed = usearch.DenseIndex.viewRam('index.safegraphs'); // Read-only, served from a memory mapping
+const loaded = usearch.DenseIndex.loadRAM('index.safegraphs', { executor, memoryDomains: [0, 1] });
+const onDevice = usearch.DenseIndex.loadVRAM('index.safegraphs', { executor: devicePool, devices: [0] });
+const viewed = usearch.DenseIndex.viewRAM('index.safegraphs'); // Read-only, served from a memory mapping
 const metadata = usearch.DenseIndex.metadataRead('index.safegraphs', { executor });
 const monolith = index.on(executor).saveBuffer(arena); // A Monolith using the arena
-const restored = usearch.DenseIndex.loadRamBuffer(monolith, { executor });
+const restored = usearch.DenseIndex.loadRAMBuffer(monolith, { executor });
 ```
 
 `valuesPerKey` bounds a live handle rather than the file, so a load takes it among its config.
@@ -452,28 +452,29 @@ A call that names no executor runs on the calling thread and spawns nothing behi
 Each residency has its own factory, whose config holds only what its own C structure takes:
 
 ```js
-const hostPool = usearch.Executor.forRam({ threads: 2, memoryDomains: [0, 1] });
-const devicePool = usearch.Executor.forVram({ devices: [0, 1], scratchLimit: 1 << 30 });
-const diskPool = usearch.Executor.forNvme({ threads: 4, paths: ['/mnt/nvme0', '/mnt/nvme1'], nvmeClass: 'linux-uring' });
+const hostPool = usearch.Executor.forRAM({ threads: 2, memoryDomains: [0, 1] });
+const devicePool = usearch.Executor.forVRAM({ devices: [0, 1], scratchLimit: 1 << 30 });
+const diskPool = usearch.Executor.forNVME({ threads: 4, paths: ['/mnt/nvme0', '/mnt/nvme1'], nvmeClass: 'linux-uring' });
 hostPool.drain(usearch.Mood.Spinning); // waits out the holding call, then keeps idle workers hot
 ```
 
-`forVram` adopts `streams` given as `BigInt` addresses of CUDA or HIP streams or Metal command queues, one per device.
-Its `devices` are positions in `usearch.gpuDevices`, and `deviceFromName('rocm:0')` reads one position from its vendor's name for the device.
-The collector frees an executor eventually, and `free()` closes it now: it waits out the call holding it and joins its workers, or once the last arena made on it is freed.
+`forVRAM` adopts `streams` given as `BigInt` addresses of CUDA or HIP streams or Metal command queues, one per device.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
+Its `devices` are positions in `usearch.Library.gpuDevices`, and `deviceFromName('rocm:0')` reads one position from its vendor's name for the device.
+The collector frees an executor eventually, and `free()` closes it now: it waits out the call holding it and joins its workers, open arenas or not.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
 An arena of an executor names its residency, or throws `Status.InvalidArgument`, and `new Arena()` makes host pages for the calling thread.
-`new Arena(executor, Residency.Ram)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `Residency.Vram` leaves them on the device.
-The next call on an arena detaches every typed array over the previous call's outputs before it rewinds them, so an old view reads as empty, with `buffer.detached` set, instead of whatever the arena holds next.
+`new Arena(executor, Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `Residency.VRAM` leaves them on the device.
+The next call on an arena detaches every typed array over the previous call's outputs once it rewinds them, so an old view reads as empty, with `buffer.detached` set, instead of whatever the arena holds next.
 `using` frees an arena at the end of its block, and `free()` detaches the views still held the same way.
 
 ```js
 const { Arena, keyAt } = usearch;
-using arena = new Arena(executor, Residency.Ram); // new Arena() is host pages for the calling thread
+using arena = new Arena(executor, Residency.RAM); // new Arena() is host pages for the calling thread
 for (const batch of batches) {
   const matches = index.on(executor).search(batch, 10, arena); // rewinds: last batch's matches are gone
   total += matches.scores.reduce((sum, score) => sum + score, 0);
@@ -501,7 +502,7 @@ try {
 }
 ```
 
-TypeScript callers can narrow a caught value to the exported `USearchError` type, an `Error` with that `code`.
+TypeScript callers can narrow a caught value to the exported `StatusError` type, an `Error` with that `code`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound

@@ -49,7 +49,7 @@ def prepare_wikipedia(output: pathlib.Path, limit: int) -> None:
     from datasets import load_dataset
 
     import usearch
-    from usearch import DenseIndex, DenseMetric, Scalar
+    from usearch import DenseIndex, DenseMetric, DType
 
     paragraphs = load_dataset("Cohere/wikipedia-22-12-simple-embeddings", split="train")
     if limit:
@@ -67,7 +67,7 @@ def prepare_wikipedia(output: pathlib.Path, limit: int) -> None:
     values_per_key = int(np.bincount(keys.astype(np.int64)).max())
 
     pool = usearch.Executor.for_ram()
-    index = DenseIndex.init_ram(768, DenseMetric.ANGULAR, Scalar.BF16, connectivity=16, values_per_key=values_per_key)
+    index = DenseIndex.init_ram(768, DenseMetric.ANGULAR, DType.BF16, connectivity=16, values_per_key=values_per_key)
     index.reserve(len(paragraphs))
     embeddings = paragraphs.with_format("numpy", columns=["emb"])
     for first in range(0, len(paragraphs), batch_rows):

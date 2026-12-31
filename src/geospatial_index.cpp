@@ -36,7 +36,9 @@ USEARCH_EXPORT void usearch_geospatial_view_ram(usearch_geospatial_view_ram_t* a
 USEARCH_EXPORT void usearch_geospatial_view_nvme(usearch_geospatial_view_nvme_t* arguments) {
     route<&serve_basic_view_nvme<usearch_geospatial_view_nvme_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_geospatial_close(usearch_geospatial_index_t index) { close_index(index); }
+USEARCH_EXPORT void usearch_geospatial_close(usearch_geospatial_close_t* arguments) {
+    propagate_error(close_index(arguments->index), arguments->outcome);
+}
 USEARCH_EXPORT void usearch_geospatial_free(usearch_geospatial_index_t index) { free_index(index); }
 USEARCH_EXPORT void usearch_geospatial_reserve(usearch_geospatial_reserve_t* arguments) {
     route<&serve_basic_reserve<usearch_geospatial_reserve_t>>(arguments);
@@ -44,18 +46,20 @@ USEARCH_EXPORT void usearch_geospatial_reserve(usearch_geospatial_reserve_t* arg
 USEARCH_EXPORT void usearch_geospatial_clear(usearch_geospatial_clear_t* arguments) {
     route<&serve_basic_clear<usearch_geospatial_clear_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_geospatial_describe(usearch_geospatial_describe_t* arguments) {
-    route<&serve_basic_describe<usearch_geospatial_describe_t>>(arguments);
-}
-USEARCH_EXPORT void usearch_geospatial_count(usearch_geospatial_count_t* arguments) {
-    route<&serve_basic_count<usearch_geospatial_count_t>>(arguments);
-}
 USEARCH_EXPORT void usearch_geospatial_insert(usearch_geospatial_insert_t* arguments) {
     route<&serve_basic_insert<usearch_geospatial_insert_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_geospatial_refine(usearch_geospatial_refine_t* arguments) {
     route<&serve_basic_refine<usearch_geospatial_refine_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_geospatial_refine_plan_finish(usearch_geospatial_refine_plan_finish_t* arguments) {
+    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_geospatial_refine_plan_handle_t,
+                                usearch_geospatial_refine_plan_finish_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_geospatial_refine_plan_free(usearch_geospatial_refine_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_geospatial_health(usearch_geospatial_health_t* arguments) {
     route<&serve_basic_health<usearch_geospatial_health_t>>(arguments);
 }
@@ -67,9 +71,25 @@ USEARCH_EXPORT void usearch_geospatial_within(usearch_geospatial_within_t* argum
     route<&serve_basic_within<usearch_geospatial_within_t>>(arguments);
 }
 
+USEARCH_EXPORT void usearch_geospatial_count(usearch_geospatial_count_t* arguments) {
+    route<&serve_basic_count<usearch_geospatial_count_t>>(arguments);
+}
+
 USEARCH_EXPORT void usearch_geospatial_get(usearch_geospatial_get_t* arguments) {
     route<&serve_basic_get<usearch_geospatial_get_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_geospatial_reshard(usearch_geospatial_reshard_t* arguments) {
+    route<&serve_basic_reshard<usearch_geospatial_index_handle_t, usearch_geospatial_reshard_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_geospatial_reshard_plan_finish(usearch_geospatial_reshard_plan_finish_t* arguments) {
+    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_geospatial_reshard_plan_handle_t,
+                                usearch_geospatial_reshard_plan_finish_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_geospatial_reshard_plan_free(usearch_geospatial_reshard_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_geospatial_cursor_init(usearch_geospatial_cursor_init_t* arguments) {
     run_alone<&serve_basic_cursor_init<usearch_geospatial_cursor_init_t>>(arguments);
 }
@@ -80,21 +100,6 @@ USEARCH_EXPORT void usearch_geospatial_cursor_free(usearch_geospatial_cursor_t c
 USEARCH_EXPORT void usearch_geospatial_sample(usearch_geospatial_sample_t* arguments) {
     route<&serve_basic_sample<usearch_geospatial_sample_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_geospatial_reshard(usearch_geospatial_reshard_t* arguments) {
-    route<&serve_basic_reshard<usearch_geospatial_index_handle_t, usearch_geospatial_reshard_t>>(arguments);
-}
-USEARCH_EXPORT void usearch_geospatial_refine_plan_finish(usearch_geospatial_refine_plan_finish_t* arguments) {
-    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_geospatial_refine_plan_handle_t,
-                                usearch_geospatial_refine_plan_finish_t>>(arguments);
-}
-
-USEARCH_EXPORT void usearch_geospatial_refine_plan_free(usearch_geospatial_refine_plan_t plan) { free_plan(plan); }
-USEARCH_EXPORT void usearch_geospatial_reshard_plan_finish(usearch_geospatial_reshard_plan_finish_t* arguments) {
-    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_geospatial_reshard_plan_handle_t,
-                                usearch_geospatial_reshard_plan_finish_t>>(arguments);
-}
-
-USEARCH_EXPORT void usearch_geospatial_reshard_plan_free(usearch_geospatial_reshard_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_geospatial_save(usearch_geospatial_save_t* arguments) {
     route<&serve_basic_save<usearch_geospatial_save_t>>(arguments);
 }
@@ -109,6 +114,10 @@ USEARCH_EXPORT void usearch_geospatial_metadata_read_buffer(usearch_geospatial_m
     route<
         &serve_basic_metadata_read<geospatial_traits_t, usearch_geospatial_metadata_read_buffer_t, util::bytes_view_t>>(
         arguments);
+}
+
+USEARCH_EXPORT void usearch_geospatial_describe(usearch_geospatial_describe_t* arguments) {
+    route<&serve_basic_describe<usearch_geospatial_describe_t>>(arguments);
 }
 
 } // extern "C"

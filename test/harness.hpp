@@ -39,7 +39,7 @@
 #include <regex>           // `std::regex` - the filter
 #include <source_location> // `std::source_location` - where a check failed
 #include <span>            // `std::span` - the dispensed-ID density check
-#include <string>          // `std::string` - a cell's checkpoint stem
+#include <string>          // `std::string` - a cell's checkpoint stem, the capability lists
 #include <string_view>     // `std::string_view` - the stream names
 #include <system_error>    // `std::errc`, `std::error_code` - parsed numbers & scratch directories
 #include <thread>          // `std::this_thread::yield` - bounded spins and the flaky waiter's stalls
@@ -95,6 +95,13 @@ namespace us = unum::usearch;
 
 namespace unum::usearch::test {
 
+/** Every vendor's driver table, shared with the tools' read-backs. */
+using us::tools::gpu_drivers;
+using us::tools::spawn_harness_executor;
+
+using us::tools::copied_matches_t;
+using us::tools::copy_matches;
+
 using namespace unum::usearch::utilities;
 
 /** Stops in an attached debugger, or dumps core without one; no crash handler catches SIGTRAP. */
@@ -108,22 +115,29 @@ inline void trap_into_debugger() noexcept {
 #endif
 }
 
-/** Prints the case in progress and a backtrace on a fatal signal; defined beside the run. */
-inline void install_test_signal_handlers() noexcept;
-
 /** The names the C interface reports for this build and machine, which users see. */
 struct machine_t {
     char const* version = nullptr;
-    char const* compiled = nullptr;
-    char const* available = nullptr;
+    std::string compiled;
+    std::string available;
 };
 
 /** Probes the names @c machine_t reports; each binary defines it, as only library linkers can. */
 machine_t probe_machine() noexcept;
 
+/** The capability list @p read writes, in text grown until it fits. */
+inline std::string read_names(std::size_t (*read)(char*, std::size_t)) {
+    std::string names(64, '\0');
+    std::size_t length = 0;
+    while ((length = read(names.data(), names.size())) + 1 >= names.size()) names.resize(names.size() * 2);
+    names.resize(length);
+    return names;
+}
+
 /** The names the library reports, for the binaries that link it. */
 inline machine_t probe_library_machine() noexcept {
-    return {usearch_version_name(), usearch_capabilities_compiled(), usearch_capabilities_available()};
+    return {usearch_version_name(), read_names(usearch_capabilities_compiled),
+            read_names(usearch_capabilities_available)};
 }
 
 /** Prints the version line, then the capabilities as "- Compiled for:" and "- This machine:". */
@@ -337,6 +351,9 @@ struct test_settings_t : common_settings_t {
  *  library parse the class names, through @ref read_session_settings . */
 test_settings_t read_test_settings(int argc, char** argv) noexcept;
 
+/** Prints the case in progress and a backtrace on a fatal signal; defined beside the run. */
+inline void install_test_signal_handlers() noexcept;
+
 #pragma region Shared Run
 
 /** What a case reports beyond its checks: that it ran, or why it skipped. */
@@ -437,10 +454,10 @@ struct regex_escaped_t {
 
 /** Writes a @ref regex_escaped_t straight to the output, a backslash before each metacharacter. */
 template <>
-struct fmt::formatter<us::test::regex_escaped_t> {
+struct fmt::formatter<unum::usearch::test::regex_escaped_t> {
     constexpr auto parse(fmt::format_parse_context& context) { return context.begin(); }
     template <typename context_type_>
-    auto format(us::test::regex_escaped_t const& escaped, context_type_& context) const {
+    auto format(auto const& escaped, context_type_& context) const {
         auto output = context.out();
         for (char const character : escaped.label) {
             if (std::string_view {"\\^$.|?*+()[]{}"}.find(character) != std::string_view::npos) *output++ = '\\';
@@ -607,26 +624,26 @@ constexpr char const* constant_of(usearch_residency_t value) noexcept {
     }
 }
 
-/** The exact spelling of a scalar's constant, for the labels of the cases that sweep it. */
-constexpr char const* constant_of(usearch_scalar_t value) noexcept {
+/** The exact spelling of a dtype's constant, for the labels of the cases that sweep it. */
+constexpr char const* constant_of(usearch_dtype_t value) noexcept {
     switch (value) {
-    case usearch_scalar_unknown_k: return "usearch_scalar_unknown_k";
-    case usearch_scalar_f64_k: return "usearch_scalar_f64_k";
-    case usearch_scalar_f32_k: return "usearch_scalar_f32_k";
-    case usearch_scalar_bf16_k: return "usearch_scalar_bf16_k";
-    case usearch_scalar_f16_k: return "usearch_scalar_f16_k";
-    case usearch_scalar_e5m2_k: return "usearch_scalar_e5m2_k";
-    case usearch_scalar_e4m3_k: return "usearch_scalar_e4m3_k";
-    case usearch_scalar_e3m2_k: return "usearch_scalar_e3m2_k";
-    case usearch_scalar_e2m3_k: return "usearch_scalar_e2m3_k";
-    case usearch_scalar_i8_k: return "usearch_scalar_i8_k";
-    case usearch_scalar_i4x2_k: return "usearch_scalar_i4x2_k";
-    case usearch_scalar_i32_k: return "usearch_scalar_i32_k";
-    case usearch_scalar_u8_k: return "usearch_scalar_u8_k";
-    case usearch_scalar_u4x2_k: return "usearch_scalar_u4x2_k";
-    case usearch_scalar_u1x8_k: return "usearch_scalar_u1x8_k";
-    case usearch_scalar_nvfp4_k: return "usearch_scalar_nvfp4_k";
-    default: return "usearch_scalar_t";
+    case usearch_dtype_unknown_k: return "usearch_dtype_unknown_k";
+    case usearch_dtype_f64_k: return "usearch_dtype_f64_k";
+    case usearch_dtype_f32_k: return "usearch_dtype_f32_k";
+    case usearch_dtype_bf16_k: return "usearch_dtype_bf16_k";
+    case usearch_dtype_f16_k: return "usearch_dtype_f16_k";
+    case usearch_dtype_e5m2_k: return "usearch_dtype_e5m2_k";
+    case usearch_dtype_e4m3_k: return "usearch_dtype_e4m3_k";
+    case usearch_dtype_e3m2_k: return "usearch_dtype_e3m2_k";
+    case usearch_dtype_e2m3_k: return "usearch_dtype_e2m3_k";
+    case usearch_dtype_i8_k: return "usearch_dtype_i8_k";
+    case usearch_dtype_i4x2_k: return "usearch_dtype_i4x2_k";
+    case usearch_dtype_i32_k: return "usearch_dtype_i32_k";
+    case usearch_dtype_u8_k: return "usearch_dtype_u8_k";
+    case usearch_dtype_u4x2_k: return "usearch_dtype_u4x2_k";
+    case usearch_dtype_u1x8_k: return "usearch_dtype_u1x8_k";
+    case usearch_dtype_nvfp4_k: return "usearch_dtype_nvfp4_k";
+    default: return "usearch_dtype_t";
     }
 }
 
@@ -658,6 +675,15 @@ constexpr char const* constant_of(usearch_cpu_class_t value) noexcept {
     }
 }
 
+/** The exact spelling of @p vendor 's constant, for the labels of the cases that run on it. */
+constexpr char const* constant_of(gpu_vendor_t vendor) noexcept {
+    switch (vendor) {
+    case gpu_vendor_t::nvidia_k: return "gpu_vendor_t::nvidia_k";
+    case gpu_vendor_t::amd_k: return "gpu_vendor_t::amd_k";
+    case gpu_vendor_t::apple_k: return "gpu_vendor_t::apple_k";
+    default: return "gpu_vendor_t::unknown_k";
+    }
+}
 #if USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
 
 /**
@@ -843,9 +869,6 @@ struct scratch_directory_t {
     std::string path(std::string_view name) const { return (root / name).string(); }
 };
 
-/** The relative error a @c -ffast-math build leaves, which @c expect_errors allows. */
-inline constexpr f64_t approximate_tolerance_k = 1e-3;
-
 /** Recall an index may lose against its reference - a rewritten, refined, re-sharded or stopped
  *  graph against its source, a VRAM index against its RAM twin - as a share of the results, one
  *  bound for every modality and residency. */
@@ -910,6 +933,9 @@ struct error_stats_t {
         return static_cast<u64_t>(gap < 0 ? -gap : gap);
     }
 };
+
+/** The relative error a @c -ffast-math build leaves, which @c expect_errors allows. */
+inline constexpr f64_t approximate_tolerance_k = 1e-3;
 
 /** Judges the statistics of @p cell by its @p family's bound and, when @p sigmas is positive, by no
  *  error past rounding lying beyond @p sigmas standard deviations past the mean; on @c warn_k
@@ -1007,20 +1033,6 @@ struct registered_suite_t {
     gpu_vendor_t vendor = gpu_vendor_t::unknown_k;
     void (*run_cases)(gpu_device_t const& device) = nullptr;
 };
-
-/** The exact spelling of @p vendor 's constant, for the labels of the cases that run on it. */
-constexpr char const* constant_of(gpu_vendor_t vendor) noexcept {
-    switch (vendor) {
-    case gpu_vendor_t::nvidia_k: return "gpu_vendor_t::nvidia_k";
-    case gpu_vendor_t::amd_k: return "gpu_vendor_t::amd_k";
-    case gpu_vendor_t::apple_k: return "gpu_vendor_t::apple_k";
-    default: return "gpu_vendor_t::unknown_k";
-    }
-}
-
-/** Every vendor's driver table, shared with the tools' read-backs. */
-using us::tools::gpu_drivers;
-using us::tools::spawn_harness_executor;
 
 /** Every device the C interface numbers, in its order, which @c USEARCH_DEVICES indexes. */
 std::span<gpu_device_t const> gpu_devices() noexcept;
@@ -1139,27 +1151,6 @@ struct counting_allocator {
 /** The byte specialization every fixture places its index through. */
 using counting_allocator_t = counting_allocator<byte_t>;
 
-/**
- *  @brief Distinct levels one component of @p scalar_ draws from: a packed bit has two, since
- *      its proxy sets the bit for any nonzero and a wider draw would bias it toward ones; every
- *      other type keeps the eight levels the fixtures are built around.
- *  @sa @c nk::fill_uniform, which ranges every dtype by its own @c finite_min & @c finite_max.
- */
-template <typename scalar_>
-constexpr u32_t random_component_levels() noexcept {
-    if constexpr (std::is_same_v<scalar_, nk::u1x8_t>) return 2;
-    else return 8;
-}
-
-/** Whether @p scalar_ is a float narrower than 32 bits, which converts only through NumKong's
- *  dispatched exports. */
-template <typename scalar_>
-constexpr bool is_narrow_float() noexcept {
-    return std::is_same_v<scalar_, nk::f16_t> || std::is_same_v<scalar_, nk::bf16_t> ||
-           std::is_same_v<scalar_, nk::e4m3_t> || std::is_same_v<scalar_, nk::e5m2_t> ||
-           std::is_same_v<scalar_, nk::e2m3_t> || std::is_same_v<scalar_, nk::e3m2_t>;
-}
-
 /** The value of one narrow float as a @c float, through its dispatched conversion export. */
 template <typename scalar_>
 float narrow_to_f32(scalar_ value) noexcept {
@@ -1186,6 +1177,15 @@ scalar_ f32_to_narrow(float value) noexcept {
     else if constexpr (std::is_same_v<scalar_, nk::e3m2_t>) nk_f32_to_e3m2_best(&value, &result.raw_, nk_cap_serial_k);
     else static_assert(false, "not a narrow float");
     return result;
+}
+
+/** Whether @p scalar_ is a float narrower than 32 bits, which converts only through NumKong's
+ *  dispatched exports. */
+template <typename scalar_>
+constexpr bool is_narrow_float() noexcept {
+    return std::is_same_v<scalar_, nk::f16_t> || std::is_same_v<scalar_, nk::bf16_t> ||
+           std::is_same_v<scalar_, nk::e4m3_t> || std::is_same_v<scalar_, nk::e5m2_t> ||
+           std::is_same_v<scalar_, nk::e2m3_t> || std::is_same_v<scalar_, nk::e3m2_t>;
 }
 
 /** One element of a @p scalar_ vector as an @c f64: narrow floats through @ref narrow_to_f32, the
@@ -1293,9 +1293,21 @@ nk::matrix<scalar_> make_sketched_vectors(std::size_t count, std::size_t dimensi
     return std::move(made);
 }
 
-/** Fills a row-major matrix with pseudo-random small values from {0..7}, exactly
- *  representable in every supported scalar type down to i4 nibbles. Binary vectors
- *  route through the sign-sketch generator: their flat draw has no navigable structure. */
+/**
+ *  @brief Distinct levels one component of @p scalar_ draws from: a packed bit has two, since
+ *      its proxy sets the bit for any nonzero and a wider draw would bias it toward ones; every
+ *      other type keeps the eight levels the fixtures are built around.
+ *  @sa nk::fill_uniform, which ranges every dtype by its own @c finite_min & @c finite_max.
+ */
+template <typename scalar_>
+constexpr u32_t random_component_levels() noexcept {
+    if constexpr (std::is_same_v<scalar_, nk::u1x8_t>) return 2;
+    else return 8;
+}
+
+/** Fills a row-major matrix with pseudo-random small values from {0..7}, exactly representable in
+ *  every supported dtype down to i4 nibbles. Binary vectors route through the sign-sketch
+ *  generator: their flat draw has no navigable structure. */
 template <typename scalar_>
 nk::matrix<scalar_> make_vectors(std::size_t count, std::size_t dimensions, u64_t seed) {
     if constexpr (std::is_same_v<scalar_, nk::u1x8_t>) return make_sketched_vectors<scalar_>(count, dimensions, seed);
@@ -1370,62 +1382,10 @@ void expect_sharded_cursor(indexes_type_& indexes, typename indexes_type_::key_t
     }
 }
 
-using us::tools::copied_matches_t;
-using us::tools::copy_matches;
-
-namespace dense {
-void run_ram_metric_cases();
-void run_nvme_indexes_cases();
-} // namespace dense
-
-namespace utilities {
-void run_ram_buffers_cases();
-void run_ram_tables_cases();
-void run_safegraphs_format_cases();
-} // namespace utilities
-
-namespace basic {
-void run_sentences_cases();
-void run_bioinformatics_cases();
-void run_meshes_cases();
-} // namespace basic
-
-namespace sequence {
-void run_sequence_cases();
-
-/** The sequence VRAM cases on @p device , of the vendor of @p executor_type_ , which each
- *  vendor's units specialize. */
-template <typename executor_type_>
-void run_sequence_vram_cases(gpu_device_t const& device);
-} // namespace sequence
-
-namespace shapes {
-void run_shapes_cases();
-
-/** The shapes VRAM cases on @p device , of the vendor of @p executor_type_ , which each vendor's
- *  units specialize. */
-template <typename executor_type_>
-void run_shapes_vram_cases(gpu_device_t const& device);
-} // namespace shapes
-
-namespace geospatial {
-void run_geospatial_cases();
-
-/** The geospatial VRAM cases on @p device , of the vendor of @p executor_type_ , which each
- *  vendor's units specialize. */
-template <typename executor_type_>
-void run_geospatial_vram_cases(gpu_device_t const& device);
-} // namespace geospatial
-
 /** The suites over the C interface, each sweeping its modality's diagonal, and the checks every
  *  modality's cells share. */
 namespace abi {
 using namespace unum::usearch::tools;
-
-void run_dense_abi_cases();
-void run_sequence_abi_cases();
-void run_shapes_abi_cases();
-void run_geospatial_abi_cases();
 
 /** Entries or queries each call of a cell takes, so a build spans several calls. */
 inline constexpr std::size_t cell_batch_k = 384;
@@ -1459,100 +1419,6 @@ inline bool equivalent_matches(copied_matches_t const& first, copied_matches_t c
         if (!within(one, other) || !within(other, one)) return false;
     }
     return true;
-}
-
-/** Whether the files at @p first and @p second both open and hold the same bytes. */
-inline bool same_file_bytes(std::string_view first, std::string_view second) {
-    auto [first_file, first_status] = mapped_file_t::read(first);
-    auto [second_file, second_status] = mapped_file_t::read(second);
-    return succeeded(first_status) && succeeded(second_status) &&
-           std::ranges::equal(first_file.view(), second_file.view());
-}
-
-/** Whether a reloaded checkpoint must save again byte for byte. */
-enum class saved_bytes_t {
-    identical_k,
-    differing_k,
-};
-
-/**
- *  @brief Saves @p index under @p stem, reloads it into its own residency, into RAM, onto the
- *      session's devices when it has any, and as an NVMe view, and judges every copy.
- *
- *  A checkpoint of one shard is one monolith, and one of @p parts shards is that many parts beside
- *  a manifest. The copy in the index's own residency must land matches equivalent to the original's
- *  under @p search, as <tt>search(handle) → copied_matches_t</tt>, within @p score_band when the stored
- *  values round on the way; every loaded copy must save again, byte for byte when @p bytes says so;
- *  the view must answer the search. Every file the round trip wrote is removed.
- */
-template <typename verbs_type_, typename search_type_>
-void expect_checkpoint_round_trip(handle<verbs_type_>& index, std::string_view stem, std::size_t parts,
-                                  saved_bytes_t bytes, double score_band, search_type_&& search) {
-    session_t& session = *index.session;
-    sz::string_t const path = formatted("{}.safegraphs", stem);
-    usearch_outcome_t outcome {};
-    verbs_type_::save(index.get(), index.executor(), bytes_view(path), &outcome);
-    if (!expect_success(outcome)) return;
-    expect_true(describe(index).shards_count == parts);
-    st::vector<sz::string_t> const saved = files_starting_with(stem);
-    expect_true(saved.size() == (parts == 1 ? 1 : parts + 1));
-    copied_matches_t const original_matches = search(index);
-
-    // Every loaded copy saves again under its own stem, and its files compare to the original's.
-    auto const same_checkpoint = [&](std::string_view other_stem) {
-        st::vector<sz::string_t> const resaved = files_starting_with(other_stem);
-        if (resaved.size() != saved.size()) return false;
-        bool same = true;
-        // A manifest names its parts by their own stem, so only the parts compare.
-        for (std::size_t file = 0; file != saved.size(); ++file)
-            if (parts == 1 || saved[file] != path) same = same && same_file_bytes(saved[file], resaved[file]);
-        return same;
-    };
-    auto const judge_copy = [&](typename verbs_type_::index_t copy, usearch_residency_t residency,
-                                std::string_view copy_stem) {
-        if (!copy) return;
-        handle<verbs_type_> reopened {copy, session, residency, index.geometry};
-        if (residency == index.residency) {
-            copied_matches_t const reloaded = search(reopened);
-            bool const equivalent = equivalent_matches(reloaded, original_matches, score_band);
-            if (!equivalent && reloaded.scores.size() == original_matches.scores.size())
-                fmt::println(stderr, "  reloaded scores moved {:.3g} on average against a band of {:.3g}",
-                             mean_score_deviation(reloaded, original_matches), score_band);
-            expect_true(equivalent);
-        }
-        if (residency == usearch_residency_nvme_k) return;
-        sz::string_t const copy_path = formatted("{}.safegraphs", copy_stem);
-        verbs_type_::save(reopened.get(), reopened.executor(), bytes_view(copy_path), &outcome);
-        expect_success(outcome);
-        if (bytes == saved_bytes_t::identical_k) expect_true(same_checkpoint(copy_stem));
-        for (sz::string_t const& file : files_starting_with(copy_stem)) std::remove(file.c_str());
-    };
-
-    st::vector<std::int32_t> placement;
-    typename verbs_type_::index_t copy = nullptr;
-    verbs_type_::load_ram(&copy, session.executor_for(usearch_residency_ram_k), bytes_view(path),
-                          session.ram_options(0, placement), session.cpu_class_ceiling, session.shard_capacity,
-                          index.geometry, &outcome);
-    expect_success(outcome);
-    judge_copy(copy, usearch_residency_ram_k, formatted("{}-ram", stem));
-
-    if (!session.devices.empty()) {
-        copy = nullptr;
-        verbs_type_::load_vram(&copy, session.executor, bytes_view(path), session.vram_options(parts, placement),
-                               session.gpu_class_ceiling, session.shard_capacity, index.geometry, &outcome);
-        expect_success(outcome);
-        judge_copy(copy, usearch_residency_vram_k, formatted("{}-vram", stem));
-    }
-
-    if (session.storage) {
-        copy = nullptr;
-        verbs_type_::view_nvme(&copy, session.storage, bytes_view(path), session.nvme_options(),
-                               session.cpu_class_ceiling, session.key_table_limit, index.geometry, &outcome);
-        expect_success(outcome);
-        judge_copy(copy, usearch_residency_nvme_k, formatted("{}-nvme", stem));
-    }
-
-    for (sz::string_t const& file : saved) std::remove(file.c_str());
 }
 
 /** How far one coordinate of a cloud spanning @p extent may move through the two roundings a stored
@@ -1611,22 +1477,6 @@ bool check_built(sweep_cell_t const& cell, handle<verbs_type_>& index, typename 
     return true;
 }
 
-/** Writes into @p recall the share of the exact scan's top ten in @p oracle a walk at @p expansion
- *  keeps over the first @p count queries of @p queries, ties at the cut counting however the scan
- *  happened to break them, and into @p spent, when named, what the walk spent. */
-template <typename verbs_type_>
-usearch_outcome_t walk_recall(handle<verbs_type_>& index, typename verbs_type_::queries_t queries, std::size_t count,
-                              std::size_t expansion, copied_matches_t const& oracle, double& recall,
-                              usearch_traversal_stats_t* spent = nullptr) {
-    copied_matches_t found;
-    usearch_traversal_stats_t stats {};
-    usearch_outcome_t const walked = search_queries(index, queries, count, cell_batch_k, cell_wanted_k, expansion,
-                                                    usearch_traversal_walk_k, stats, found);
-    if (spent) *spent = stats;
-    if (walked.status == usearch_status_success_k) recall = k_recall_at(cell_wanted_k, found, oracle);
-    return walked;
-}
-
 /** A VRAM index's exact scan of the first @p count queries of @p queries scores every rank as the
  *  same index, saved under @p stem and reloaded on RAM, scans it, within @p score_band, ties free
  *  to name other keys; and it scores every query against every entry. */
@@ -1667,6 +1517,22 @@ void expect_device_scan(handle<verbs_type_>& index, typename verbs_type_::querie
         return;
     expect_true(equivalent_matches(on_device, on_host, score_band));
     expect_true(device_stats.computed_distances >= count * describe(index).size);
+}
+
+/** Writes into @p recall the share of the exact scan's top ten in @p oracle a walk at @p expansion
+ *  keeps over the first @p count queries of @p queries, ties at the cut counting however the scan
+ *  happened to break them, and into @p spent, when named, what the walk spent. */
+template <typename verbs_type_>
+usearch_outcome_t walk_recall(handle<verbs_type_>& index, typename verbs_type_::queries_t queries, std::size_t count,
+                              std::size_t expansion, copied_matches_t const& oracle, double& recall,
+                              usearch_traversal_stats_t* spent = nullptr) {
+    copied_matches_t found;
+    usearch_traversal_stats_t stats {};
+    usearch_outcome_t const walked = search_queries(index, queries, count, cell_batch_k, cell_wanted_k, expansion,
+                                                    usearch_traversal_walk_k, stats, found);
+    if (spent) *spent = stats;
+    if (walked.status == usearch_status_success_k) recall = k_recall_at(cell_wanted_k, found, oracle);
+    return walked;
 }
 
 /** A walk at @p expansion keeps @p floor of the exact scan's top ten over the first @p count
@@ -1807,6 +1673,36 @@ void expect_cursor(handle<verbs_type_>& index, std::size_t count) {
     }
 }
 
+/** An executor closing while a cursor opens on it either places the cursor or refuses it, and once
+ *  closed always refuses, as a cursor reads its first thread. */
+template <typename verbs_type_>
+void expect_closing_executor(handle<verbs_type_>& index) {
+    if (index.residency != usearch_residency_ram_k) return;
+    for (std::size_t round = 0; round != 32; ++round) {
+        usearch_outcome_t outcome {};
+        usearch_executor_t executor = nullptr;
+        usearch_executor_for_ram_t spawn {};
+        spawn.executor = &executor, spawn.outcome = &outcome, spawn.threads = 1;
+        usearch_executor_for_ram(&spawn);
+        if (!expect_success(outcome)) return;
+        typename verbs_type_::cursor_t racing = nullptr, late = nullptr;
+        usearch_outcome_t closed {};
+        std::thread closer {[&] {
+            usearch_executor_close_t closing {executor, &closed};
+            usearch_executor_close(&closing);
+        }};
+        verbs_type_::cursor_init(index.get(), executor, {}, &racing, &outcome);
+        closer.join();
+        expect_success(closed);
+        expect_status(outcome, racing ? usearch_status_success_k : usearch_status_uninitialized_k);
+        verbs_type_::cursor_init(index.get(), executor, {}, &late, &outcome);
+        expect_status(outcome, usearch_status_uninitialized_k);
+        expect_true(late == nullptr);
+        verbs_type_::cursor_free(racing);
+        usearch_executor_free(executor);
+    }
+}
+
 /** A sample of the whole of @p index draws as many of its @p count entries as it wants, each a
  *  distinct minted key, its key's only entry, hanging from an earlier draw at finite coordinates,
  *  and an equal seed draws the same keys again; a GPU index refuses it and says why. */
@@ -1876,10 +1772,11 @@ void drive_cancelled_plan(plan_type_ const& plan, usearch_outcome_t const& outco
                     plan != nullptr ? "live" : "null", static_cast<int>(progress.phase), progress.completed,
                     progress.total);
         // The handler cancels only past the last stop, so the budget bounds steps, not passes.
-        expect_true(
-            progress.phase != last.phase || progress.ordinal != last.ordinal || progress.completed != last.completed,
-            "Cancelled call {} stopped where call {} did, in phase {} at {} of {}", calls, calls - 1,
-            static_cast<int>(progress.phase), progress.completed, progress.total);
+        // A shard whose round ended leaves both counts, so either may repeat alone.
+        expect_true(progress.phase != last.phase || progress.ordinal != last.ordinal ||
+                        progress.completed != last.completed || progress.total != last.total,
+                    "Cancelled call {} stopped where call {} did, in phase {} at {} of {}", calls, calls - 1,
+                    static_cast<int>(progress.phase), progress.completed, progress.total);
         last = progress;
     }
 }
@@ -2167,6 +2064,100 @@ void test_metric_names() {
     expect_true(untouched == static_cast<metric_t>(1));
 }
 
+/** Whether the files at @p first and @p second both open and hold the same bytes. */
+inline bool same_file_bytes(std::string_view first, std::string_view second) {
+    auto [first_file, first_status] = mapped_file_t::read(first);
+    auto [second_file, second_status] = mapped_file_t::read(second);
+    return succeeded(first_status) && succeeded(second_status) &&
+           std::ranges::equal(first_file.view(), second_file.view());
+}
+
+/** Whether a reloaded checkpoint must save again byte for byte. */
+enum class saved_bytes_t {
+    identical_k,
+    differing_k,
+};
+
+/**
+ *  @brief Saves @p index under @p stem, reloads it into its own residency, into RAM, onto the
+ *      session's devices when it has any, and as an NVMe view, and judges every copy.
+ *
+ *  A checkpoint of one shard is one monolith, and one of @p parts shards is that many parts beside
+ *  a manifest. The copy in the index's own residency must land matches equivalent to the original's
+ *  under @p search, as <tt>search(handle) → copied_matches_t</tt>, within @p score_band when the stored
+ *  values round on the way; every loaded copy must save again, byte for byte when @p bytes says so;
+ *  the view must answer the search. Every file the round trip wrote is removed.
+ */
+template <typename verbs_type_, typename search_type_>
+void expect_checkpoint_round_trip(handle<verbs_type_>& index, std::string_view stem, std::size_t parts,
+                                  saved_bytes_t bytes, double score_band, search_type_&& search) {
+    session_t& session = *index.session;
+    sz::string_t const path = formatted("{}.safegraphs", stem);
+    usearch_outcome_t outcome {};
+    verbs_type_::save(index.get(), index.executor(), bytes_view(path), &outcome);
+    if (!expect_success(outcome)) return;
+    expect_true(describe(index).shards_count == parts);
+    st::vector<sz::string_t> const saved = files_starting_with(stem);
+    expect_true(saved.size() == (parts == 1 ? 1 : parts + 1));
+    copied_matches_t const original_matches = search(index);
+
+    // Every loaded copy saves again under its own stem, and its files compare to the original's.
+    auto const same_checkpoint = [&](std::string_view other_stem) {
+        st::vector<sz::string_t> const resaved = files_starting_with(other_stem);
+        if (resaved.size() != saved.size()) return false;
+        bool same = true;
+        // A manifest names its parts by their own stem, so only the parts compare.
+        for (std::size_t file = 0; file != saved.size(); ++file)
+            if (parts == 1 || saved[file] != path) same = same && same_file_bytes(saved[file], resaved[file]);
+        return same;
+    };
+    auto const judge_copy = [&](typename verbs_type_::index_t copy, usearch_residency_t residency,
+                                std::string_view copy_stem) {
+        if (!copy) return;
+        handle<verbs_type_> reopened {copy, session, residency, index.geometry};
+        if (residency == index.residency) {
+            copied_matches_t const reloaded = search(reopened);
+            bool const equivalent = equivalent_matches(reloaded, original_matches, score_band);
+            if (!equivalent && reloaded.scores.size() == original_matches.scores.size())
+                fmt::println(stderr, "  reloaded scores moved {:.3g} on average against a band of {:.3g}",
+                             mean_score_deviation(reloaded, original_matches), score_band);
+            expect_true(equivalent);
+        }
+        if (residency == usearch_residency_nvme_k) return;
+        sz::string_t const copy_path = formatted("{}.safegraphs", copy_stem);
+        verbs_type_::save(reopened.get(), reopened.executor(), bytes_view(copy_path), &outcome);
+        expect_success(outcome);
+        if (bytes == saved_bytes_t::identical_k) expect_true(same_checkpoint(copy_stem));
+        for (sz::string_t const& file : files_starting_with(copy_stem)) std::remove(file.c_str());
+    };
+
+    st::vector<std::int32_t> placement;
+    typename verbs_type_::index_t copy = nullptr;
+    verbs_type_::load_ram(&copy, session.executor_for(usearch_residency_ram_k), bytes_view(path),
+                          session.ram_options(0, placement), session.cpu_class_ceiling, session.shard_capacity,
+                          index.geometry, &outcome);
+    expect_success(outcome);
+    judge_copy(copy, usearch_residency_ram_k, formatted("{}-ram", stem));
+
+    if (!session.devices.empty()) {
+        copy = nullptr;
+        verbs_type_::load_vram(&copy, session.executor, bytes_view(path), session.vram_options(parts, placement),
+                               session.gpu_class_ceiling, session.shard_capacity, index.geometry, &outcome);
+        expect_success(outcome);
+        judge_copy(copy, usearch_residency_vram_k, formatted("{}-vram", stem));
+    }
+
+    if (session.storage) {
+        copy = nullptr;
+        verbs_type_::view_nvme(&copy, session.storage, bytes_view(path), session.nvme_options(),
+                               session.cpu_class_ceiling, session.key_table_limit, index.geometry, &outcome);
+        expect_success(outcome);
+        judge_copy(copy, usearch_residency_nvme_k, formatted("{}-nvme", stem));
+    }
+
+    for (sz::string_t const& file : saved) std::remove(file.c_str());
+}
+
 /** The index round-trips through all residencies under @p stem, as
  *  @ref expect_checkpoint_round_trip judges it on the first @p count queries of @p queries, within
  *  @p score_band where stored entries round; in an NVMe cell its saved view then answers the same
@@ -2356,6 +2347,55 @@ void expect_cleared(handle<verbs_type_>& index, typename verbs_type_::values_t i
     expect_true(outcome.status == usearch_status_contended_k && written == 0);
 }
 
+void run_dense_abi_cases();
+void run_sequence_abi_cases();
+void run_shapes_abi_cases();
+void run_geospatial_abi_cases();
+
 } // namespace abi
+
+namespace dense {
+void run_ram_metric_cases();
+void run_nvme_indexes_cases();
+} // namespace dense
+
+namespace utilities {
+void run_ram_buffers_cases();
+void run_ram_tables_cases();
+void run_safegraphs_format_cases();
+} // namespace utilities
+
+namespace basic {
+void run_sentences_cases();
+void run_bioinformatics_cases();
+void run_meshes_cases();
+} // namespace basic
+
+namespace sequence {
+void run_sequence_cases();
+
+/** The sequence VRAM cases on @p device , of the vendor of @p executor_type_ , which each
+ *  vendor's units specialize. */
+template <typename executor_type_>
+void run_sequence_vram_cases(gpu_device_t const& device);
+} // namespace sequence
+
+namespace shapes {
+void run_shapes_cases();
+
+/** The shapes VRAM cases on @p device , of the vendor of @p executor_type_ , which each vendor's
+ *  units specialize. */
+template <typename executor_type_>
+void run_shapes_vram_cases(gpu_device_t const& device);
+} // namespace shapes
+
+namespace geospatial {
+void run_geospatial_cases();
+
+/** The geospatial VRAM cases on @p device , of the vendor of @p executor_type_ , which each
+ *  vendor's units specialize. */
+template <typename executor_type_>
+void run_geospatial_vram_cases(gpu_device_t const& device);
+} // namespace geospatial
 
 } // namespace unum::usearch::test

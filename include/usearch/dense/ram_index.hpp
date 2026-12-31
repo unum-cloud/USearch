@@ -27,7 +27,7 @@
 #include "usearch/utilities/ram_tables.hpp"  // `growing_hash_set`, `keyed_nodes` - visited rows & the keys
 #include "usearch/utilities/ram_walks.hpp"   // `ram_head_groups_frontier` - an attend's frontiers
 #include "usearch/dense/types.hpp"           // `search_config_t`, `closing_phase` - settings & how a round ends
-#include "usearch/dense/ram_metric.hpp"      // `a_quads_kit`, `dot_result_t` - the kernels a quad scores through
+#include "usearch/dense/ram_metric.hpp"      // `a_quads_kit`, `dot_output_t` - the kernels a quad scores through
 
 namespace unum::usearch::dense {
 
@@ -116,8 +116,8 @@ struct predicate_fold {
     ranking_type_& admitted;
     std::size_t breadth;
 
-    template <typename dot_result_type_>
-    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_result_type_>) noexcept {
+    template <typename dot_output_type_>
+    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_output_type_>) noexcept {
         quad<node_id_t> ids;
         quad<scored_node_t> contenders;
         std::size_t count = 0;
@@ -166,9 +166,9 @@ struct predicate_fold {
 /** Reads every scored quad - live lanes in kernel order beside their native dots, one row per
  *  query head and one column per lane, both valid only for the call - and answers whether the walk
  *  should go on. A walk of one query hands one row. */
-template <typename fold_type_, typename dot_result_type_>
+template <typename fold_type_, typename dot_output_type_>
 concept a_fold = requires(fold_type_& fold, std::span<scored_node_t const> scored_nodes,
-                          nk::matrix_view<dot_result_type_> dots) {
+                          nk::matrix_view<dot_output_type_> dots) {
     { fold.absorb(scored_nodes, dots) } noexcept -> std::same_as<walk_demand_t>;
 };
 
@@ -197,8 +197,8 @@ struct multiply_fold {
     /** Pairs admitted, written or not - above the row's width when it was truncated. */
     std::size_t scored = 0;
 
-    template <typename dot_result_type_>
-    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_result_type_> dots) noexcept {
+    template <typename dot_output_type_>
+    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_output_type_> dots) noexcept {
         with_static_extent<quad_lanes_k>(scored_nodes.size(), [&]<std::size_t extent_>() noexcept {
             std::array<id_type_, extent_> lane_ids;
             std::array<admission_t, extent_> admissions;
@@ -214,8 +214,8 @@ struct multiply_fold {
         return walk_demand_t::continue_k;
     }
 
-    template <typename dot_result_type_>
-    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_result_type_> dots) noexcept
+    template <typename dot_output_type_>
+    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_output_type_> dots) noexcept
         requires std::same_as<std::remove_cvref_t<predicate_type_>, dummy_predicate_t>
     {
         std::size_t const writable = min_of<std::size_t>(scored_nodes.size(), ids.size() - written);
@@ -244,13 +244,13 @@ void ask_contenders(admits_type_& admits, quad<node_id_t> const& nodes, quad<sca
     });
 }
 
-/** The scorer of an exact scan's blocks where NumKong packs no dots for the scalar: a block of
+/** The scorer of an exact scan's blocks where NumKong packs no dots for the dtype: a block of
  *  queries stays resident in cache while each stored row of a task scores against four of them a
  *  call, through @c score_step_loop_t under the kit's target. */
 template <a_quads_kit quads_kit_type_>
 struct quads_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using norms_t = vector_norms<scalar_t>;
 
     /** A quad of rows a task: the most an aggregating predicate gathers between settles. */
@@ -270,7 +270,7 @@ struct quads_scorer {
     byte_t const* packed;
 
     /** Unused: the kit finalizes its dots in registers. */
-    nk::matrix_span<dot_result_t> dots;
+    nk::matrix_span<dot_output_t> dots;
 
     /** Unused: the kit reads each row's scales where they lie. */
     [[no_unique_address]] block_scales_span<scalar_t> scales;
@@ -300,18 +300,18 @@ struct quads_scorer {
     }
 };
 
-/** The scorer of an exact scan's blocks where NumKong packs dots for the scalar: a block of
+/** The scorer of an exact scan's blocks where NumKong packs dots for the dtype: a block of
  *  queries is packed once, stored rows stream against the pack a task at a time, and every quad
  *  of a row's dots finalizes through @p quads_kit_type_, so the distances match a walk's. */
 template <a_tiles_kit tiles_kit_type_, a_quads_kit quads_kit_type_>
     requires std::same_as<typename tiles_kit_type_::scalar_t, typename quads_kit_type_::scalar_t>
 struct tiles_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using squared_norm_t = typename scalar_t::squared_norm_t;
     using norms_t = vector_norms<scalar_t>;
     using finalized_vec_t = typename quads_kit_type_::finalized_vec_t;
-    static_assert(sizeof(finalized_vec_t) == quad_lanes_k * sizeof(dot_result_t), "A finalizer takes four dot lanes");
+    static_assert(sizeof(finalized_vec_t) == quad_lanes_k * sizeof(dot_output_t), "A finalizer takes four dot lanes");
 
     /** Rows one engine call streams against a pack: the most an aggregating predicate gathers
      *  between settles. */
@@ -331,7 +331,7 @@ struct tiles_scorer {
     byte_t const* packed;
 
     /** One task's dots, @b [rows,pack], read a quad at a time past the block's last query. */
-    nk::matrix_span<dot_result_t> dots;
+    nk::matrix_span<dot_output_t> dots;
 
     /** The scales of one task's block-scaled rows, strided as the packed products read them. */
     [[no_unique_address]] block_scales_span<scalar_t> scales;
@@ -355,13 +355,13 @@ struct tiles_scorer {
     }
 
     /** Packs the block of @p queries, at most a pack of them, into @p packed, a block-scaled
-     *  scalar's scales copied into @p scales first. */
+     *  dtype's scales copied into @p scales first. */
     static status_t pack(nk::matrix_view<scalar_t> queries, byte_t* packed,
                          block_scales_span<scalar_t> scales) noexcept {
         std::size_t const columns = queries.extent(0);
         nk_status_t packing;
         if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
-            nk::scaled_matrix_view<scalar_t> const stored = scaled_rows(queries, scales);
+            nk::block_scaled_matrix_view<scalar_t> const stored = scaled_rows(queries, scales);
             packing = tiles_kit_type_::pack(&stored.cref(), columns, queries.extent(1), stored.row_stride_bytes(),
                                             packed, 0, columns, nullptr);
         }
@@ -380,7 +380,7 @@ struct tiles_scorer {
         std::size_t const rows = task.extent(0), columns = queries.extent(0);
         [[maybe_unused]] nk_status_t scored;
         if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
-            nk::scaled_matrix_view<scalar_t> const stored = scaled_rows(task, scales);
+            nk::block_scaled_matrix_view<scalar_t> const stored = scaled_rows(task, scales);
             scored = tiles_kit_type_::dots_packed(&stored.cref(), packed, dots.raw_values_data(), rows, columns,
                                                   task.extent(1), stored.row_stride_bytes(),
                                                   static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
@@ -391,7 +391,7 @@ struct tiles_scorer {
                                                   static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
         assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != rows; ++row) {
-            dot_result_t const* const row_dots = &dots[row, 0];
+            dot_output_t const* const row_dots = &dots[row, 0];
             squared_norm_t const row_sumsq = row_norms.empty() ? squared_norm_t {}
                                                                : squared_norm_t {row_norms[row].sumsq};
             f32_t* const distances = &step_distances[row, 0];
@@ -410,7 +410,7 @@ struct tiles_scorer {
 };
 
 /** The scorer of an exact scan's blocks: the packed kernel's where the class has one for the
- *  scalar, the walk's quads kit otherwise, and for block-scaled scalars, whose rows reach the
+ *  dtype, the walk's quads kit otherwise, and for block-scaled dtypes, whose rows reach the
  *  packed kernel in place only at some strides, the quads kit wherever a scan cannot choose. */
 template <typename tiles_kit_type_, a_quads_kit quads_kit_type_>
 struct scan_scorer {
@@ -441,7 +441,7 @@ inline bool reaches_threshold(f32_t distance, f32_t threshold) noexcept {
 /** What a dense scan scores its row blocks with: @ref quads_scorer or @ref tiles_scorer. */
 template <typename scorer_type_>
 concept a_scan_scorer =
-    nk::a_numeric_dtype<typename scorer_type_::scalar_t> &&
+    nk::a_dtype<typename scorer_type_::scalar_t> &&
     requires(scorer_type_ const& scorer, std::size_t size, nk::matrix_view<typename scorer_type_::scalar_t> rows,
              byte_t* packed, block_scales_span<typename scorer_type_::scalar_t> scales,
              std::span<typename scorer_type_::norms_t const> norms, nk::matrix_span<f32_t> distances) {
@@ -509,16 +509,16 @@ void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type
  *      raise segment s's row of @p maxima, one column per packed query row.
  *
  *  Rows stream through the packed kernel @c stream_rows_k at a time into @p dots, as a
- *  @c tiles_scorer streams them, a block-scaled scalar's scales copied into @p scales; a packed
+ *  @c tiles_scorer streams them, a block-scaled dtype's scales copied into @p scales; a packed
  *  kernel answers inner products, which MaxSim takes as they are.
  */
-template <a_tiles_kit tiles_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <a_tiles_kit tiles_kit_type_, nk::a_dtype scalar_type_>
     requires std::same_as<typename tiles_kit_type_::scalar_t, scalar_type_>
 void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::span<std::size_t const> segment_ends,
-                nk::matrix_span<typename scalar_type_::dot_result_t> maxima,
-                nk::matrix_span<typename scalar_type_::dot_result_t> dots,
+                nk::matrix_span<typename scalar_type_::dot_output_t> maxima,
+                nk::matrix_span<typename scalar_type_::dot_output_t> dots,
                 block_scales_span<scalar_type_> scales) noexcept {
-    using dot_result_t = typename scalar_type_::dot_result_t;
+    using dot_output_t = typename scalar_type_::dot_output_t;
     std::size_t const rows_count = rows.extent(0), dimensions = rows.extent(1), columns = maxima.extent(1);
     std::size_t segment = 0;
     for (std::size_t offset = 0; offset < rows_count; offset += tiles_kit_type_::stream_rows_k) {
@@ -526,7 +526,7 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
         nk::matrix_view<scalar_type_> const task = rows[nk::range(offset, offset + step_rows), nk::slice];
         [[maybe_unused]] nk_status_t scored;
         if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
-            nk::scaled_matrix_view<scalar_type_> const stored = scaled_rows(task, scales);
+            nk::block_scaled_matrix_view<scalar_type_> const stored = scaled_rows(task, scales);
             scored = tiles_kit_type_::dots_packed(&stored.cref(), packed, dots.raw_values_data(), step_rows, columns,
                                                   dimensions, stored.row_stride_bytes(),
                                                   static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
@@ -538,8 +538,8 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
         assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != step_rows; ++row) {
             while (segment_ends[segment] <= offset + row) ++segment;
-            std::span<dot_result_t const> const row_dots = to_span(dots.row(row).as_vector());
-            std::span<dot_result_t> const segment_maxima = to_span(maxima.row(segment).as_vector());
+            std::span<dot_output_t const> const row_dots = to_span(dots.row(row).as_vector());
+            std::span<dot_output_t> const segment_maxima = to_span(maxima.row(segment).as_vector());
             for (std::size_t column = 0; column != columns; ++column)
                 segment_maxima[column] = max_of(segment_maxima[column], row_dots[column]);
         }
@@ -548,13 +548,13 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
 
 /** Folds stored @p row against @p query_rows a quad of them a call, handing @p update each of
  *  @p maxima beside its dot; the 4-way sibling of @ref fold_tiles. */
-template <a_quads_kit quads_kit_type_, nk::a_numeric_dtype scalar_type_, typename update_type_>
+template <a_quads_kit quads_kit_type_, nk::a_dtype scalar_type_, typename update_type_>
     requires std::same_as<typename quads_kit_type_::scalar_t, scalar_type_>
 void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename quads_kit_type_::scalar_t> row_norms,
                 nk::matrix_view<scalar_type_> query_rows,
                 std::span<vector_norms<typename quads_kit_type_::scalar_t> const> query_norms,
-                std::span<typename scalar_type_::dot_result_t> maxima, update_type_&& update) noexcept {
-    using dot_result_t = typename scalar_type_::dot_result_t;
+                std::span<typename scalar_type_::dot_output_t> maxima, update_type_&& update) noexcept {
+    using dot_output_t = typename scalar_type_::dot_output_t;
     for (std::size_t first = 0; first < maxima.size(); first += quad_lanes_k) {
         std::size_t const lanes = min_of(quad_lanes_k, maxima.size() - first);
         quad<nk::vector_view<scalar_type_>> lane_rows;
@@ -564,7 +564,7 @@ void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename quads_k
             lane_rows[lane] = query_rows.row(source).as_vector();
             lane_norms[lane] = query_norms[source];
         }
-        scores_result<dot_result_t> const scored = scores<quads_kit_type_>(nk_kernel_dot_k, row, row_norms, lane_rows,
+        scores_result<dot_output_t> const scored = scores<quads_kit_type_>(nk_kernel_dot_k, row, row_norms, lane_rows,
                                                                            lane_norms);
         for (std::size_t lane = 0; lane != lanes; ++lane) update(maxima[first + lane], scored.dots[lane]);
     }
@@ -628,34 +628,34 @@ template <typename quads_kit_type_>
 struct attend_heads_rescoring {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using vector_view_t = nk::vector_view<scalar_t>;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using vector_norms_t = vector_norms<scalar_t>;
 
     /** The token's heads, one row each. */
     nk::matrix_view<scalar_t> heads;
 
     /** Every head's dots of the latest batch, one row per head of @c quad_lanes_k columns. */
-    nk::matrix_span<dot_result_t> head_dots;
+    nk::matrix_span<dot_output_t> head_dots;
 
     /** Bytes @c head_dots spans for @p heads_count heads. */
     static std::size_t head_dots_bytes(std::size_t heads_count) noexcept {
-        return heads_count * quad_lanes_k * sizeof(dot_result_t);
+        return heads_count * quad_lanes_k * sizeof(dot_output_t);
     }
 
     /** @c head_dots carved from @p staged, as many heads as its @ref head_dots_bytes hold. */
-    static nk::matrix_span<dot_result_t> head_dots_of(bytes_span_t staged) noexcept {
-        return {reinterpret_cast<dot_result_t*>(staged.data()), staged.size() / head_dots_bytes(1), quad_lanes_k};
+    static nk::matrix_span<dot_output_t> head_dots_of(bytes_span_t staged) noexcept {
+        return {reinterpret_cast<dot_output_t*>(staged.data()), staged.size() / head_dots_bytes(1), quad_lanes_k};
     }
 
     void operator()(quad<node_id_t> const&, quad<vector_view_t> const& keys, quad<vector_norms_t> const& norms,
-                    scores_result<dot_result_t>& scores, std::size_t count) const noexcept {
+                    scores_result<dot_output_t>& scores, std::size_t count) const noexcept {
         for (std::size_t lane = 0; lane != count; ++lane) head_dots[0, lane] = scores.dots[lane];
         for (std::size_t head = 1; head != heads.extent(0); ++head) {
             vector_view_t const head_row = heads.row(head).as_vector();
             // A compensated finalize reads the head's own row sum beside the keys' stored ones.
             vector_norms_t head_norms {};
             if constexpr (quads_compensated<quads_kit_type_>) head_norms = dense::norms<quads_kit_type_>(head_row);
-            scores_result<dot_result_t> const head_scores = dense::scores<quads_kit_type_>(nk_kernel_dot_k, head_row,
+            scores_result<dot_output_t> const head_scores = dense::scores<quads_kit_type_>(nk_kernel_dot_k, head_row,
                                                                                            head_norms, keys, norms);
             for (std::size_t lane = 0; lane != count; ++lane) {
                 head_dots[head, lane] = head_scores.dots[lane];
@@ -669,17 +669,17 @@ struct attend_heads_rescoring {
 
 /** The dots a fold reads beside a scored batch of @p count, whose @p rescoring_type_ - a RAM walk's
  *  rescoring or an NVMe walk's row - ranks by one query: the walked query's own, one row. */
-template <typename rescoring_type_, typename dot_result_type_>
-nk::matrix_view<dot_result_type_> scored_head_dots(rescoring_type_ const&,
-                                                   scores_result<dot_result_type_> const& scores,
+template <typename rescoring_type_, typename dot_output_type_>
+nk::matrix_view<dot_output_type_> scored_head_dots(rescoring_type_ const&,
+                                                   scores_result<dot_output_type_> const& scores,
                                                    std::size_t count) noexcept {
     return {scores.dots.data(), 1, count};
 }
 
 /** Every head's dots of a scored batch of @p count, one row per head. */
-template <typename quads_kit_type_, typename dot_result_type_>
-nk::matrix_view<dot_result_type_> scored_head_dots(attend_heads_rescoring<quads_kit_type_> const& rescoring,
-                                                   scores_result<dot_result_type_> const&, std::size_t count) noexcept {
+template <typename quads_kit_type_, typename dot_output_type_>
+nk::matrix_view<dot_output_type_> scored_head_dots(attend_heads_rescoring<quads_kit_type_> const& rescoring,
+                                                   scores_result<dot_output_type_> const&, std::size_t count) noexcept {
     return rescoring.head_dots[nk::all, nk::range(std::size_t {0}, count), nk::slice];
 }
 
@@ -695,7 +695,7 @@ inline std::size_t staged_rows_bytes(nk_dtype_t dtype, std::size_t rows, std::si
 
 /** Rows @b [first,first+count) of @p source as @p scalar_type_, through @ref import_rows into
  *  @p staged laid out as @ref staged_rows_bytes counts it. */
-template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_numeric_dtype scalar_type_>
+template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_dtype scalar_type_>
 nk::matrix_view<scalar_type_> import_staged_rows(rows_view_t source, std::size_t first, std::size_t count,
                                                  nk_kernel_kind_t kernel, byte_t* staged) noexcept {
     std::size_t const columns = source.columns;
@@ -818,11 +818,11 @@ struct traversal_context {
     using views_tensor_t = nk::tensor<vector_view_t, views_allocator_t, 1>;
     using norms_tensor_t = nk::tensor<vector_norms_t, norms_allocator_t, 1>;
 
-    using dot_result_t = typename scalar_t::dot_result_t;
-    using dots_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<dot_result_t>;
+    using dot_output_t = typename scalar_t::dot_output_t;
+    using dots_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<dot_output_t>;
     using distances_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<f32_t>;
     using bytes_tensor_t = nk::tensor<std::byte, visits_allocator_t, 1>;
-    using dots_tensor_t = nk::tensor<dot_result_t, dots_allocator_t, 2>;
+    using dots_tensor_t = nk::tensor<dot_output_t, dots_allocator_t, 2>;
     using block_scales_t = block_scales_of<scalar_t, allocator_t>;
     using distances_tensor_t = nk::tensor<f32_t, distances_allocator_t, 2>;
     using thresholds_tensor_t = nk::tensor<f32_t, distances_allocator_t, 1>;
@@ -890,7 +890,7 @@ struct traversal_context {
     /** Stored norms, parallel to @c staged_vectors. */
     norms_tensor_t staged_norms;
 
-    /** One verb's queries in the stored scalar, laid out as @ref staged_rows_bytes counts them,
+    /** One verb's queries in the stored dtype, laid out as @ref staged_rows_bytes counts them,
      *  then whatever the verb keeps past them: the head dots of an attended token, or the packed
      *  block of a scan. */
     bytes_tensor_t staged_queries;
@@ -898,7 +898,7 @@ struct traversal_context {
     /** The dots one task of stored rows scores against a packed block, @b [rows,queries]. */
     dots_tensor_t step_dots;
 
-    /** One block's scales of a block-scaled scalar, strided as its packed products read them;
+    /** One block's scales of a block-scaled dtype, strided as its packed products read them;
      *  queries packed for a block and the rows then scored against it take it in turn. */
     [[no_unique_address]] typename block_scales_t::tensor_t step_scales;
 
@@ -1001,7 +1001,7 @@ struct traversal_context {
     }
 
     /** Sizes the @p rows by @p columns dots tile a packed kernel answers, and for a block-scaled
-     *  scalar the scales of the larger of them in rows of @p row_bytes; geometry is fixed at
+     *  dtype the scales of the larger of them in rows of @p row_bytes; geometry is fixed at
      *  construction, so each allocates once per context. */
     status_t reserve_tiles(std::size_t rows, std::size_t columns, std::size_t row_bytes) noexcept {
         if (step_dots.numel() < rows * columns) {
@@ -1014,7 +1014,7 @@ struct traversal_context {
             if (!columns) return status_code_t::success_k;
             using scales_tensor_t = typename block_scales_t::tensor_t;
             std::size_t const table_rows = max_of(rows, columns),
-                              table_width = row_bytes / nk::scaled_matrix_view<scalar_t>::block_bytes;
+                              table_width = row_bytes / nk::block_scaled_matrix_view<scalar_t>::block_bytes;
             if (step_scales.extent(0) >= table_rows && step_scales.extent(1) == table_width)
                 return status_code_t::success_k;
             auto scales = scales_tensor_t::uninitialized({table_rows, table_width},
@@ -1086,7 +1086,7 @@ struct ram_index {
     using scalar_t = typename quads_kit_type_::scalar_t;
     inline static constexpr nk_dtype_t vector_dtype_k = scalar_t::dtype();
 
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using distance_t = f32_t;
     using candidate_t = scored_node_t;
 
@@ -1150,10 +1150,10 @@ struct ram_index {
     using quads_kit_t = quads_kit_type_;
 
     /** The packed-dots kit an exact scan streams through, @c no_tiles_kit_t where NumKong packs no
-     *  dots for the scalar. */
+     *  dots for the dtype. */
     using tiles_kit_t = tiles_kit_type_;
 
-    /** Whether NumKong packs dots for the scalar, so many queries scan through it at once. */
+    /** Whether NumKong packs dots for the dtype, so many queries scan through it at once. */
     inline static constexpr bool has_tiles_k = !std::is_same_v<tiles_kit_t, no_tiles_kit_t>;
 
     /** The scorer every exact-scan block takes, from the kits the class picked. */
@@ -1234,12 +1234,12 @@ struct ram_index {
     bool stores_norms() const noexcept { return kernel_ != nk_kernel_dot_k || quads_compensated<quads_kit_t>; }
 
     /** Whether stored rows and @p queries reach the packed products in place: always for plain
-     *  scalars, and for block-scaled ones when the row stride is a whole number of blocks and
+     *  dtypes, and for block-scaled ones when the row stride is a whole number of blocks and
      *  queries viewed in place share it. */
     bool scans_tiled(rows_view_t queries) const noexcept {
         if constexpr (!has_tiles_k) return false;
         else if constexpr (nk::a_block_scaled_dtype<scalar_t>)
-            return padded_row_bytes_() % nk::scaled_matrix_view<scalar_t>::block_bytes == 0 &&
+            return padded_row_bytes_() % nk::block_scaled_matrix_view<scalar_t>::block_bytes == 0 &&
                    (!queries.template holds<scalar_t>() || queries.stride == padded_row_bytes_());
         else return true;
     }
@@ -1350,7 +1350,7 @@ struct ram_index {
     /** Whether any published node is stored under @p key, as of one acquire of the watermark. */
     bool contains(key_t const& key) const noexcept { return keyed_.contains(key, static_cast<node_id_t>(size())); }
 
-    /** Exports up to @p wanted rows stored under @p key into @p vectors in their scalar, and
+    /** Exports up to @p wanted rows stored under @p key into @p vectors in their dtype, and
      *  reports the @b true total under that key - a return above @p wanted means the copy
      *  truncated; zero means absent. Rows at least as wide as the index take its columns and keep
      *  their tails as they were. */
@@ -1614,7 +1614,7 @@ struct ram_index {
      *  dispensed, this thread must roll forward to publication. @ref dense_ram_index_concurrency
      *
      *  @param[in] keys One key per row; several rows may share one.
-     *  @param[in] new_rows One row per entry, in any scalar NumKong casts into the stored one,
+     *  @param[in] new_rows One row per entry, in any dtype NumKong casts into the stored one,
      *      imported as each row is stored.
      *  @param[out] node_ids Either empty, or one slot per row receiving its node ID. One batch's
      *      IDs are contiguous from @c first_id, in the order of its rows.
@@ -4338,10 +4338,10 @@ struct ram_index {
      *  @brief Finds the nearest published neighbors of every row of @p queries into one row each
      *      of @p node_ids and @p distances; the batch form, walking every row on @p context.
      *
-     *  Each row imports into the stored scalar in @p context 's staged queries and walks as the
+     *  Each row imports into the stored dtype in @p context 's staged queries and walks as the
      *  latency @c search does, so a warm context allocates nothing.
      *
-     *  @param[in] queries One query per row, in any scalar NumKong casts into the stored one.
+     *  @param[in] queries One query per row, in any dtype NumKong casts into the stored one.
      *  @param[out] node_ids @b [queries,width] - each row's matches, the nearest first, then the
      *      sentinel; the width is what every walk's breadth widens to.
      *  @param[out] distances @b [queries,width] parallel to @p node_ids, or empty to skip them.
@@ -4492,14 +4492,14 @@ struct ram_index {
      *  - @c overflow_k A queue capacity of @p context wraps when rounded.
      */
     expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
-                                       std::span<dot_result_t> products, search_config_t config,
+                                       std::span<dot_output_t> products, search_config_t config,
                                        traversal_context_t& context) noexcept {
         if (kernel_ != nk_kernel_dot_k || left.size() != dimensions() || products.size() != node_ids.size())
             return {{}, status_code_t::config_mismatch_k};
         if (!left.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         context.random_generator = seeded_stream(1);
-        multiply_fold<node_id_t, dot_result_t> fold {node_ids, products};
+        multiply_fold<node_id_t, dot_output_t> fold {node_ids, products};
         auto [walked, status] = walk_(left, fold, dummy_rescoring_t {}, context, config,
                                       static_cast<node_id_t>(size()));
         walked.count = fold.scored;
@@ -4512,7 +4512,7 @@ struct ram_index {
      *  @brief Keeps the graph products of every row of @p left in one row each of @p node_ids and
      *      @p products; the batch form, walking every row on @p context.
      *
-     *  @param[in] left The left-hand rows, in any scalar NumKong casts into the stored one.
+     *  @param[in] left The left-hand rows, in any dtype NumKong casts into the stored one.
      *  @param[out] node_ids @b [rows,width] - each row's kept pairs' node IDs in walk order, the
      *      sentinel filling the rest of the row.
      *  @param[out] products @b [rows,width] - their dots, parallel to @p node_ids.
@@ -4531,14 +4531,14 @@ struct ram_index {
      *  - @c out_of_memory_k The staged queries cannot be placed in @p context.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                       nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                       nk::matrix_span<dot_output_t> products, std::span<u32_t> counts,
                                        search_config_t config, traversal_context_t& context,
                                        [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
         std::size_t const rows_count = left.rows;
         if (kernel_ != nk_kernel_dot_k || left.columns != dimensions() || node_ids.extent(0) != rows_count ||
             products.extent(0) != rows_count || products.extent(1) != node_ids.extent(1) || counts.size() != rows_count)
             return {{}, status_code_t::config_mismatch_k};
-        if (node_ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_result_t))
+        if (node_ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_output_t))
             return {{}, status_code_t::unsupported_layout_k};
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         if (!rows_count) return {{}, status_code_t::success_k};
@@ -4550,7 +4550,7 @@ struct ram_index {
             return {{}, status_code_t::out_of_memory_k};
         search_result_t result;
         for (std::size_t row = 0; row != rows_count; ++row) {
-            multiply_fold<node_id_t, dot_result_t> fold {to_span(node_ids.row(row).as_vector()),
+            multiply_fold<node_id_t, dot_output_t> fold {to_span(node_ids.row(row).as_vector()),
                                                          to_span(products.row(row).as_vector())};
             context.random_generator = seeded_stream(u64_t(row) + 1);
             auto const [walked, status] = walk_(import_rows_(left, row, 1, context).row(0).as_vector(), fold,
@@ -4618,7 +4618,7 @@ struct ram_index {
      *  - @c out_of_memory_k The heads' dots and the sink's scratch do not fit
      *    @c context.staged_queries.
      */
-    template <a_host_attend_sink<dot_result_t> sink_type_>
+    template <a_host_attend_sink<dot_output_t> sink_type_>
     expected<search_result_t> attend(vectors_view_t heads, sink_type_ const& sink, search_config_t config,
                                      traversal_context_t& context) noexcept {
         std::size_t const heads_count = heads.extent(0);
@@ -4649,11 +4649,11 @@ struct ram_index {
      *  @brief Walks for every token of @p queries, @p heads_count rows each, into the caller's
      *      @p sink; the batch form, walking every token on @p context.
      *
-     *  Each token's heads import into the stored scalar in @p context 's staged queries, its dots
+     *  Each token's heads import into the stored dtype in @p context 's staged queries, its dots
      *  and the sink's scratch past them, and the sink opens and closes the token's fold around its
      *  walk, tokens in row order.
      *
-     *  @param[in] queries The tokens' heads, @p heads_count rows a token, in any scalar NumKong
+     *  @param[in] queries The tokens' heads, @p heads_count rows a token, in any dtype NumKong
      *      casts into the stored one.
      *  @param[in] heads_count The heads of every token.
      *  @param[in] sink Opens, feeds and closes every token's fold - see @c a_host_attend_sink.
@@ -4671,7 +4671,7 @@ struct ram_index {
      *  - @c out_of_memory_k A token's heads, their dots and the sink's scratch do not fit
      *    @c context.staged_queries.
      */
-    template <a_host_attend_sink<dot_result_t> sink_type_>
+    template <a_host_attend_sink<dot_output_t> sink_type_>
     expected<search_result_t> attend(rows_view_t queries, std::size_t heads_count, sink_type_ const& sink,
                                      search_config_t config, traversal_context_t& context,
                                      [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
@@ -5323,14 +5323,14 @@ struct ram_index {
 
     /** Trampoline for @c dense::scores with hardened types - the walk's scoring,
      *  whose dots a fold reads. */
-    inline scores_result<dot_result_t> scores(vector_view_t query, vector_norms_t query_norms,
+    inline scores_result<dot_output_t> scores(vector_view_t query, vector_norms_t query_norms,
                                               quad<vector_view_t> candidates,
                                               quad<vector_norms_t> candidates_norms) const noexcept {
         return dense::scores<quads_kit_t>(kernel_, query, query_norms, candidates, candidates_norms);
     }
 
     /** As @c scores, streaming @p next_candidates in through the prefetcher. */
-    inline scores_result<dot_result_t> scores(vector_view_t query, vector_norms_t query_norms,
+    inline scores_result<dot_output_t> scores(vector_view_t query, vector_norms_t query_norms,
                                               quad<vector_view_t> candidates, quad<vector_norms_t> candidates_norms,
                                               quad<vector_view_t> next_candidates) const noexcept {
         return dense::scores<quads_kit_t>( //
@@ -5989,7 +5989,7 @@ struct ram_index {
         context.visited.clear();
 
         // Norms derive from the owned copy - the exact bytes future distance computations stream -
-        // and storing it is the import, a byte move when the scalars agree. An `f64` row widens
+        // and storing it is the import, a byte move when the dtypes agree. An `f64` row widens
         // through the head of the staged queries, which an insertion walks without.
         vector_span_t const owned_vector = vector_span_for(new_location);
         nk::vector_span<f32_t> const widened {reinterpret_cast<f32_t*>(context.staged_queries.data()),
@@ -6323,7 +6323,7 @@ struct ram_index {
                     vectors[lane] = vector_for(location);
                     vectors_norms[lane] = norm_for(location);
                 }
-                scores_result<dot_result_t> batch_scores = scores(query, query_norms, vectors, vectors_norms);
+                scores_result<dot_output_t> batch_scores = scores(query, query_norms, vectors, vectors_norms);
                 rescoring(ids, vectors, vectors_norms, batch_scores, count);
                 context.computed_distances += count;
                 walked.computed_distances += count;
@@ -6456,7 +6456,7 @@ struct ram_index {
         return {result, status_code_t::success_k};
     }
 
-    /** Rows @b [first,first+count) of @p rows in the stored scalar: viewed when they already are,
+    /** Rows @b [first,first+count) of @p rows in the stored dtype: viewed when they already are,
      *  else imported into @p context 's staged queries, sized for them beforehand. */
     vectors_view_t import_rows_(rows_view_t rows, std::size_t first, std::size_t count,
                                 traversal_context_t& context) const noexcept {
@@ -6487,7 +6487,7 @@ struct ram_index {
 
     /** The exact dots of @p query against the published @p nodes into @p dots, four nodes a call
      *  through the walk's kit, as a fold reads them. */
-    void dots_(vector_view_t query, std::span<node_id_t const> nodes, std::span<dot_result_t> dots) const noexcept {
+    void dots_(vector_view_t query, std::span<node_id_t const> nodes, std::span<dot_output_t> dots) const noexcept {
         vector_norms_t const query_norms = norms(query);
         for (std::size_t first = 0; first < nodes.size(); first += quad_lanes_k) {
             std::size_t const lanes = min_of<std::size_t>(quad_lanes_k, nodes.size() - first);
@@ -6498,7 +6498,7 @@ struct ram_index {
                 lane_rows[lane] = vector_for(location);
                 lane_norms[lane] = norm_for(location);
             }
-            scores_result<dot_result_t> const scored = scores(query, query_norms, lane_rows, lane_norms);
+            scores_result<dot_output_t> const scored = scores(query, query_norms, lane_rows, lane_norms);
             for (std::size_t lane = 0; lane != lanes; ++lane) dots[first + lane] = scored.dots[lane];
         }
     }
@@ -6576,7 +6576,7 @@ struct ram_index {
     }
 
     /** Packs @p queries a block at a time into @p packs, once for every thread that scans against
-     *  them, each block of a block-scaled scalar's scales copied into @p scales first. */
+     *  them, each block of a block-scaled dtype's scales copied into @p scales first. */
     template <a_scan_scorer scorer_type_ = scan_scorer_t>
     status_t pack_queries_(vectors_view_t queries, byte_t* packs, std::size_t cache_bytes,
                            block_scales_span<scalar_t> scales) const noexcept {
@@ -6826,7 +6826,7 @@ struct ram_index {
             landmarks_vectors[lane] = landmarks_vectors[0];
             landmarks_norms[lane] = landmarks_norms[0];
         }
-        scores_result<dot_result_t> landmark_scores = scores(query, query_norms, landmarks_vectors, landmarks_norms);
+        scores_result<dot_output_t> landmark_scores = scores(query, query_norms, landmarks_vectors, landmarks_norms);
         rescoring(landmarks_ids, landmarks_vectors, landmarks_norms, landmark_scores, landmarks_in_batch);
         context.computed_distances += landmarks_in_batch;
         quad<scored_node_t> landmarks_scored;
@@ -6913,7 +6913,7 @@ struct ram_index {
                 gathered_vectors[lane] = gathered_vectors[0];
                 gathered_norms[lane] = gathered_norms[0];
             }
-            scores_result<dot_result_t> gathered_scores = scores( //
+            scores_result<dot_output_t> gathered_scores = scores( //
                 query, query_norms, gathered_vectors, gathered_norms,
                 // A row's last quad streams in the first quad of the row held next.
                 (!list_ended && neighbor_slot != slots_count) || context.ahead.empty()
@@ -7101,7 +7101,7 @@ struct ram_index {
         status_t& queued;
 
         void operator()(quad<node_id_t> const& ids, quad<vector_view_t> const& keys, quad<vector_norms_t> const& norms,
-                        scores_result<dot_result_t>& scores, std::size_t count) const noexcept {
+                        scores_result<dot_output_t>& scores, std::size_t count) const noexcept {
             attend(ids, keys, norms, scores, count);
             quad<scored_node_t> scored;
             for (std::size_t lane = 0; lane != count; ++lane)
@@ -7112,8 +7112,8 @@ struct ram_index {
                 queued = ranked;
         }
 
-        friend nk::matrix_view<dot_result_t> scored_head_dots(rank_head_groups_rescoring_t const& rescoring,
-                                                              scores_result<dot_result_t> const& scores,
+        friend nk::matrix_view<dot_output_t> scored_head_dots(rank_head_groups_rescoring_t const& rescoring,
+                                                              scores_result<dot_output_t> const& scores,
                                                               std::size_t count) noexcept {
             return scored_head_dots(rescoring.attend, scores, count);
         }

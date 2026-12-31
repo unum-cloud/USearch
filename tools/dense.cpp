@@ -89,7 +89,7 @@ struct dense_source_t {
     std::size_t rows = 0;
     std::size_t columns = 0;
     std::size_t row_bytes = 0;
-    usearch_scalar_t scalar = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
     std::uint64_t first_row = 0;
     std::size_t slice_rows = 0;
 
@@ -134,8 +134,8 @@ static bool dense_failed(world_t const& world, usearch_outcome_t const& outcome,
 
 /** Opens @p path and checks its counters against its size. */
 static bool dense_open_vectors(world_t const& world, std::string_view path, dense_source_t& source) {
-    source.scalar = scalar_of_extension(path);
-    if (source.scalar == usearch_scalar_unknown_k) {
+    source.dtype = dtype_of_extension(path);
+    if (source.dtype == usearch_dtype_unknown_k) {
         fmt::println(stderr, "{}{} is none of .fbin, .bf16bin, .f16bin, .i8bin, .u8bin or .u1x8bin", rank_label(world),
                      path);
         return false;
@@ -150,7 +150,7 @@ static bool dense_open_vectors(world_t const& world, std::string_view path, dens
         return false;
     }
     source.rows = counters[0], source.columns = counters[1];
-    source.row_bytes = row_bytes_of(source.scalar, source.columns);
+    source.row_bytes = row_bytes_of(source.dtype, source.columns);
     if (!source.rows || !source.columns ||
         static_cast<std::uint64_t>(file_stat.st_size) <
             dense_header_bytes_k + static_cast<std::uint64_t>(source.rows) * source.row_bytes) {
@@ -162,7 +162,7 @@ static bool dense_open_vectors(world_t const& world, std::string_view path, dens
 }
 
 /** Opens @p path as the keys of the vectors' rows: a `.u64bin` or `.u128bin` of one little-endian
- *  integer per row, as every RetriEval scalar is stored, filling a key's low bytes as row numbers
+ *  integer per row, as every RetriEval dtype is stored, filling a key's low bytes as row numbers
  *  do; a 128-bit integer fills the whole key, so a UUID's integer form keys its row. */
 static bool dense_open_keys(world_t const& world, std::string_view path, dense_source_t& source) {
     source.key_bytes = key_width_of(path);
@@ -279,7 +279,7 @@ static bool dense_insert_slice(world_t const& world, dense_settings_t const& set
             .completion = usearch_completion_deferred_k,
             .count = count,
             .keys = {staging.keys.data(), sizeof(usearch_key_t)},
-            .vectors = {staging.rows.data(), source.row_bytes, source.columns, source.scalar},
+            .vectors = {staging.rows.data(), source.row_bytes, source.columns, source.dtype},
             .expansion_factor = settings.checkpoint.expansion_add.value,
         };
         // The executor runs one call at a time; a zeroed outcome already reads as final.
@@ -329,7 +329,7 @@ static bool dense_insert_batch(world_t const& world, dense_settings_t const& set
             .count = util::min_of(batch_rows, count - offset),
             .keys = {keys.data + position, keys.stride},
             .vectors = {static_cast<usearch_byte_t const*>(rows.data) + position * rows.stride, rows.stride,
-                        rows.columns, rows.scalar},
+                        rows.columns, rows.dtype},
             .expansion_factor = settings.checkpoint.expansion_add.value,
         };
         usearch_dense_insert(&insert);
@@ -371,7 +371,7 @@ static bool dense_insert_arrow(world_t const& world, dense_settings_t const& set
 }
 
 /** Opens the Arrow input, picks its columns and reads its first non-empty batch, which sets the
- *  rows' scalar and width; across several ranks, walks a second reading to count the rows they
+ *  rows' dtype and width; across several ranks, walks a second reading to count the rows they
  *  share, and otherwise leaves the count unknown, as a pipe has it. */
 static bool dense_open_arrow(world_t const& world, dense_settings_t const& settings, dense_source_t& source,
                              dense_arrow_t& arrow) {
@@ -388,7 +388,7 @@ static bool dense_open_arrow(world_t const& world, dense_settings_t const& setti
         fmt::println(stderr, "{}{}", rank_label(world), failure);
         return false;
     }
-    source.scalar = rows.scalar, source.columns = rows.columns, source.row_bytes = rows.stride;
+    source.dtype = rows.dtype, source.columns = rows.columns, source.row_bytes = rows.stride;
     source.rows = dense_rows_unknown_k;
     if (world.size == 1) return true;
 
@@ -434,10 +434,10 @@ static bool dense_insert_setup(world_t const& world, dense_settings_t const& set
         return false;
     }
 
-    usearch_scalar_t quantization = source.scalar;
+    usearch_dtype_t quantization = source.dtype;
     if (!settings.stored_dtype.empty()) {
-        if (usearch_scalar_from_name(bytes_view(settings.stored_dtype), &quantization) != usearch_status_success_k) {
-            fmt::println(stderr, "{}--stored-dtype=\"{}\" names no scalar", rank, settings.stored_dtype);
+        if (usearch_dtype_from_name(bytes_view(settings.stored_dtype), &quantization) != usearch_status_success_k) {
+            fmt::println(stderr, "{}--stored-dtype=\"{}\" names no dtype", rank, settings.stored_dtype);
             return false;
         }
     }
@@ -622,7 +622,7 @@ static std::optional<checkpoint_queries<dense_verbs_t>> dense_read_queries(std::
     if (failure.empty()) failure = arrow_pick_rows(source, vectors_column, vectors);
     if (failure.empty() && !keys_column.empty()) failure = arrow_pick_column(source, keys_column, keys);
 
-    checkpoint_queries<dense_verbs_t> queries;
+    checkpoint_queries<dense_verbs_t> gathered;
     st::vector<usearch_key_t> widened;
     while (failure.empty()) {
         bool more = false;
@@ -633,29 +633,29 @@ static std::optional<checkpoint_queries<dense_verbs_t>> dense_read_queries(std::
         failure = arrow_rows_of(source, vectors, batch);
         if (failure.empty() && keys != arrow_no_column_k) failure = arrow_keys_of(source, keys, widened, batch_keys);
         if (!failure.empty()) break;
-        if (queries.count && (batch.columns != queries.queries.columns || batch.scalar != queries.queries.scalar)) {
+        if (gathered.count && (batch.columns != gathered.queries.columns || batch.dtype != gathered.queries.dtype)) {
             failure = formatted("{} changes its rows' type between batches", source.name());
             break;
         }
-        queries.queries.columns = batch.columns, queries.queries.scalar = batch.scalar;
-        queries.queries.stride = batch.stride;
+        gathered.queries.columns = batch.columns, gathered.queries.dtype = batch.dtype;
+        gathered.queries.stride = batch.stride;
         auto const* const bytes = static_cast<usearch_byte_t const*>(batch.data);
         std::size_t const held = rows.size();
         if (st::failed(rows.resize(st::assume_uninitialized, held + source.rows() * batch.stride)))
             exit_out_of_memory("the queries");
         for (std::size_t row = 0; row != source.rows(); ++row) {
             std::memcpy(rows.data() + held + row * batch.stride, bytes + row * batch.stride, batch.stride);
-            if (keys != arrow_no_column_k && st::failed(queries.keys.push_back(usearch_key_t {batch_keys.data[row]})))
+            if (keys != arrow_no_column_k && st::failed(gathered.keys.push_back(usearch_key_t {batch_keys.data[row]})))
                 exit_out_of_memory("the query keys");
         }
-        queries.count += source.rows();
+        gathered.count += source.rows();
     }
     if (!failure.empty()) {
         fmt::println(stderr, "{}", failure);
         return std::nullopt;
     }
-    queries.queries.data = rows.data();
-    return queries;
+    gathered.queries.data = rows.data();
+    return gathered;
 }
 
 int modality_search(dense_verbs_t, world_t& world, int argc, char const* const* argv) {
@@ -684,7 +684,7 @@ int modality_search(dense_verbs_t, world_t& world, int argc, char const* const* 
             auto [file, status] = mapped_rows_t::open(query_vectors);
             queries_file = std::move(file);
             usearch_rows_view_t const rows = queries_file.view(0, queries_file.rows());
-            if (failed(status) || queries_file.scalar() == usearch_scalar_unknown_k || !rows.data) {
+            if (failed(status) || queries_file.dtype() == usearch_dtype_unknown_k || !rows.data) {
                 fmt::println(stderr,
                              "--query-vectors=\"{}\" is no .fbin, .bf16bin, .f16bin, .i8bin, .u8bin or .u1x8bin",
                              query_vectors);
@@ -712,7 +712,7 @@ struct dense_retrieved_t {
 
 /** Retrieves every vector under @p key out of @p index into @p retrieved; false after printing
  *  why. */
-static bool dense_get_key(handle<dense_verbs_t> const& index, usearch_key_t key, usearch_scalar_t outputs,
+static bool dense_get_key(handle<dense_verbs_t> const& index, usearch_key_t key, usearch_dtype_t outputs,
                           dense_retrieved_t& retrieved) {
     usearch_outcome_t outcome {};
     usearch_rows_view_t vectors {};
@@ -725,7 +725,7 @@ static bool dense_get_key(handle<dense_verbs_t> const& index, usearch_key_t key,
         .vectors = &vectors,
         .written = &written,
         .arena = index.session->arena,
-        .outputs_scalar = outputs,
+        .outputs_dtype = outputs,
     };
     usearch_dense_get(&get);
     if (report_failure(outcome, "getting")) return false;
@@ -760,7 +760,7 @@ int dense_get(world_t& world, int argc, char const* const* argv) {
             {"--index", "address", "required: the checkpoint at any address, or - for standard input", &index_address},
             {"--input", "path", "required: an Arrow file or stream of keys, or - for standard input", &input},
             {"--keys-column", "name", "required: a uuid, uint64 or int64 column of --input", &keys_column},
-            {"--outputs-dtype", "name", "defaults to the checkpoint's: the scalar to convert the vectors to",
+            {"--outputs-dtype", "name", "defaults to the checkpoint's: the dtype to convert the vectors to",
              &outputs_dtype},
             {"--output", "path",
              "required: where the keys and vectors land as Arrow, a stream for - or an .arrows path, else a file",
@@ -782,10 +782,10 @@ int dense_get(world_t& world, int argc, char const* const* argv) {
         fmt::println(stderr, "--input and --index cannot both read standard input");
         return EXIT_FAILURE;
     }
-    usearch_scalar_t outputs = usearch_scalar_unknown_k;
+    usearch_dtype_t outputs = usearch_dtype_unknown_k;
     if (!outputs_dtype.empty()) {
-        if (usearch_scalar_from_name(bytes_view(outputs_dtype), &outputs) != usearch_status_success_k) {
-            fmt::println(stderr, "--outputs-dtype=\"{}\" names no scalar", outputs_dtype);
+        if (usearch_dtype_from_name(bytes_view(outputs_dtype), &outputs) != usearch_status_success_k) {
+            fmt::println(stderr, "--outputs-dtype=\"{}\" names no dtype", outputs_dtype);
             return EXIT_FAILURE;
         }
     }
@@ -805,7 +805,7 @@ int dense_get(world_t& world, int argc, char const* const* argv) {
     handle<dense_verbs_t> index = checkpoint_open<dense_verbs_t>(
         session, index_address, residencies_k[settings.session.residency.selected], {}, steps);
     if (!index) return EXIT_FAILURE;
-    if (outputs == usearch_scalar_unknown_k) outputs = describe(index).metadata.quantization;
+    if (outputs == usearch_dtype_unknown_k) outputs = describe(index).metadata.quantization;
 
     checkpoint_clock_t::time_point const started = checkpoint_clock_t::now();
     dense_retrieved_t retrieved;

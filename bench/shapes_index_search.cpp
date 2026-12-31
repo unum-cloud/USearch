@@ -5,7 +5,7 @@
  *  @brief The shapes search benchmark: point clouds end to end and their point counts, built into
  *      one index of any residency through the C interface and judged against an exact scan.
  *
- *  Points are stored in the scalar the file holds. Queries are the file's last shapes, kept out of
+ *  Points are stored in the dtype the file holds. Queries are the file's last shapes, kept out of
  *  the index, so no query finds itself; a hit counts when its distance is within the exact k-th. A
  *  VRAM index places its shards over the devices `USEARCH_DEVICES` names, and an NVMe run builds in
  *  RAM, saves a checkpoint and searches a view of it on storage threads.
@@ -59,10 +59,10 @@ int bench_shapes_index_search(int argc, char const* const* argv) {
     std::size_t const base_count = search.max_base_entries.value ? min_of(search.max_base_entries.value, query_first)
                                                                  : query_first;
     usearch_tape_view_t const tape = clouds.view();
-    fmt::println("- Metric: {} · scalar: {} · {} shapes of {} points", metric_name,
-                 usearch_scalar_name(clouds.points.scalar()), shapes, clouds.points.rows());
+    fmt::println("- Metric: {} · dtype: {} · {} shapes of {} points", metric_name,
+                 usearch_dtype_name(clouds.points.dtype()), shapes, clouds.points.rows());
 
-    usearch_shapes_metadata_t const geometry {metric, clouds.points.scalar(), 0, search.connectivity.value};
+    usearch_shapes_metadata_t const geometry {metric, clouds.points.dtype(), 0, search.connectivity.value};
     return run_search_bench<shapes_verbs_t>(settings, search, geometry, geometry, tape, base_count,
                                             shapes_verbs_t::slice(tape, query_first), search.queries.value,
                                             settings.checkpoint);

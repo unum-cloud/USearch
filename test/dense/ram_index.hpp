@@ -665,7 +665,7 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
     else {
         using index_t = ram_index_for<dtype_, caps_, waiter_type_, atomic_ref_>;
         static_assert(a_dense_shard_searcher<index_t> && a_dense_shard_multiplier<index_t> &&
-                          a_dense_shard_attender<index_t, dense_attend_sink<typename index_t::dot_result_t>> &&
+                          a_dense_shard_attender<index_t, dense_attend_sink<typename index_t::dot_output_t>> &&
                           a_dense_shard_writer<index_t>,
                       "Every residency's single shard takes both forms of every verb in one order");
 

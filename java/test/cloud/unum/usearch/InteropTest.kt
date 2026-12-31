@@ -3,19 +3,21 @@ package cloud.unum.usearch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertTrue
+import kotlin.test.assertNull
 
 import cloud.unum.usearch.DenseIndex.DenseMetric
 import cloud.unum.usearch.DenseIndex.DenseOptions
 import cloud.unum.usearch.Types.Arena
+import cloud.unum.usearch.Types.DType
 import cloud.unum.usearch.Types.Deferred
 import cloud.unum.usearch.Types.Executor
+import cloud.unum.usearch.Types.GPUClass
 import cloud.unum.usearch.Types.Key
+import cloud.unum.usearch.Types.LoadPath
 import cloud.unum.usearch.Types.Matches
 import cloud.unum.usearch.Types.Mood
 import cloud.unum.usearch.Types.Residency
 import cloud.unum.usearch.Types.RowsView
-import cloud.unum.usearch.Types.Scalar
 
 /**
  * The Java surface as a Kotlin caller meets it.
@@ -32,27 +34,29 @@ class InteropTest {
      */
     @Test
     fun nullnessReachesKotlin() {
-        val options: DenseOptions = DenseOptions().dimensions(2).quantization(Scalar.BF16)
-        val index: DenseIndex = DenseIndex.initRam(options, intArrayOf())
+        val options: DenseOptions = DenseOptions().dimensions(2).quantization(DType.BF16)
+        val index: DenseIndex = DenseIndex.initRAM(options, intArrayOf())
         index.use {
-            val cpuClass: String = it.describe().cpuClass()
-            assertTrue(cpuClass.isNotEmpty())
+            val loadPath: LoadPath = it.describe().loadPath()
+            val gpuClass: GPUClass? = it.describe().gpuClass()
+            assertEquals(LoadPath.NONE, loadPath)
+            assertNull(gpuClass)
         }
     }
 
     /** `AutoCloseable` is Kotlin's `use`, so a handle's lifetime needs no `try`/`finally`. */
     @Test
     fun handlesCloseThroughUse() {
-        Executor.forRam(intArrayOf(), null, 2).use { pool ->
-            val options = DenseOptions().dimensions(2).metric(DenseMetric.EUCLIDEAN).quantization(Scalar.BF16)
-            DenseIndex.initRam(options, intArrayOf()).use { index ->
+        Executor.forRAM(intArrayOf(), null, 2).use { pool ->
+            val options = DenseOptions().dimensions(2).metric(DenseMetric.EUCLIDEAN).quantization(DType.BF16)
+            DenseIndex.initRAM(options, intArrayOf()).use { index ->
                 val receiver = index.on(pool)
                 receiver.reserve(2)
                 val keys = arrayOf(Key.of(1), Key.of(2))
                 receiver.insert(keys, RowsView.of(floatArrayOf(1f, 0f, 0f, 1f), 2))
                 assertEquals(2L, receiver.describe().size())
                 // The arena is `AutoCloseable` too, and the view it answers reads in place until its next call.
-                Arena(pool, Residency.RAM).use { arena -> assertEquals(1L, receiver.get(keys[0], Scalar.F32, arena).rows()) }
+                Arena(pool, Residency.RAM).use { arena -> assertEquals(1L, receiver.get(keys[0], DType.F32, arena).rows()) }
                 pool.drain(Mood.PARKED)
             }
         }
@@ -61,9 +65,9 @@ class InteropTest {
     /** A deferred call is `AutoCloseable` too; a coroutine waits with `withContext(Dispatchers.IO) { call.join() }`. */
     @Test
     fun deferredCallsJoinWhereKotlinWaits() {
-        Executor.forRam(intArrayOf(), null, 0).use { pool ->
-            val options = DenseOptions().dimensions(2).quantization(Scalar.BF16)
-            DenseIndex.initRam(options, intArrayOf()).use { index ->
+        Executor.forRAM(intArrayOf(), null, 0).use { pool ->
+            val options = DenseOptions().dimensions(2).quantization(DType.BF16)
+            DenseIndex.initRAM(options, intArrayOf()).use { index ->
                 index.reserve(2)
                 index.insert(arrayOf(Key.of(1), Key.of(2)), RowsView.of(floatArrayOf(1f, 0f, 0f, 1f), 2))
                 val query = RowsView.of(floatArrayOf(1f, 0f), 2)

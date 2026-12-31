@@ -1,8 +1,8 @@
 //! Sequence Search over byte strings, UTF-8 text, DNA, RNA and proteins, under global alignment,
 //! window containment and shifted overlap.
 //!
-//! Sequences cross as one [`Tape`]: their bytes end to end, and one more offset than entries, as
-//! an Apache Arrow `Binary` or `LargeBinary` column lays them out. Every verb comes from
+//! Sequences cross as one [`TapeView`]: their bytes end to end, and one more offset than entries,
+//! as an Apache Arrow `Binary` or `LargeBinary` column lays them out. Every verb comes from
 //! [`SequenceVerbs`], written once over the receiver: a [`SequenceIndex`] blocks on the calling
 //! thread, `index.on(&executor)` blocks on an executor, and `index.deferred(&executor)` answers a
 //! [`Deferred`](crate::Deferred) from the same verbs given owned arguments.
@@ -29,15 +29,15 @@ use crate::dense_index::{
     usearch_refine_report_t, usearch_traversal_stats_t,
 };
 use crate::types::{
-    Accepts, Arena, Blocking, CPUClass, Calling, Completion, Deferring, Error, Executor, GPUClass, Handles, Key,
-    Matches, On, PhaseProgress, Predicate, Progress, ReshardHandles, Result, Scalar, Status, Tape, TapeEntries,
-    TapeOffset, Traversal, check, fail, lower_predicate, lower_progress, nvme_options, output_slot, path_view,
-    path_views, ram_options, read_named, spelling, usearch_arena_t, usearch_bytes_view_t,
-    usearch_completion_blocking_k, usearch_completion_t, usearch_cpu_class_name, usearch_cpu_class_t,
-    usearch_executor_t, usearch_gpu_class_name, usearch_gpu_class_t, usearch_key_t, usearch_keys_tape_view_t,
-    usearch_keys_view_t, usearch_load_path_name, usearch_load_path_t, usearch_matches_view_t, usearch_nvme_options_t,
-    usearch_outcome_t, usearch_predicate_t, usearch_progress_t, usearch_ram_options_t, usearch_rows_view_t,
-    usearch_status_t, usearch_tape_view_t, usearch_traversal_t, usearch_vram_options_t, vram_options,
+    Accepts, Arena, Blocking, CPUClass, Calling, Completion, DType, Deferring, Error, Executor, GPUClass, Handles, Key,
+    Matches, On, PhaseProgress, Predicate, Progress, ReshardHandles, Result, Status, Tape, TapeOffset, TapeView,
+    Traversal, check, fail, lower_predicate, lower_progress, nvme_options, output_slot, path_view, path_views,
+    ram_options, read_named, spelling, usearch_arena_t, usearch_bytes_view_t, usearch_completion_blocking_k,
+    usearch_completion_t, usearch_cpu_class_t, usearch_executor_t, usearch_gpu_class_t, usearch_key_t,
+    usearch_keys_tape_view_t, usearch_keys_view_t, usearch_load_path_name, usearch_load_path_t, usearch_matches_view_t,
+    usearch_nvme_options_t, usearch_outcome_t, usearch_predicate_t, usearch_progress_t, usearch_ram_options_t,
+    usearch_rows_view_t, usearch_status_t, usearch_tape_view_t, usearch_traversal_t, usearch_vram_options_t,
+    vram_options,
 };
 
 // region: Raw Declarations
@@ -303,21 +303,21 @@ pub struct usearch_sequence_reshard_plan_finish_t {
 
 #[repr(C)]
 pub struct usearch_sequence_cursor_init_t {
+    pub cursor: *mut usearch_sequence_cursor_t,
+    pub outcome: *mut usearch_outcome_t,
     pub index: usearch_sequence_index_t,
     pub executor: usearch_executor_t,
-    pub outcome: *mut usearch_outcome_t,
     pub starts_count: usize,
     pub starts: *const usearch_key_t,
-    pub cursor: *mut usearch_sequence_cursor_t,
 }
 
 #[repr(C)]
 pub struct usearch_sequence_cursor_next_t {
+    pub cursor: usearch_sequence_cursor_t,
+    pub outcome: *mut usearch_outcome_t,
     pub index: usearch_sequence_index_t,
     pub executor: usearch_executor_t,
-    pub outcome: *mut usearch_outcome_t,
     pub completion: usearch_completion_t,
-    pub cursor: usearch_sequence_cursor_t,
     pub keys: *mut usearch_keys_view_t,
     pub links: *mut usearch_keys_tape_view_t,
     pub written: *mut usize,
@@ -585,9 +585,9 @@ pub struct SequenceIndexDescription {
     pub capacity: usize,
     /// Bytes the handle holds, payload storage included; traversal scratch is the executor's.
     pub memory_usage: usize,
-    /// The CPU class dispatch picked, spelled by [`SequenceIndexDescription::cpu_class`].
+    /// The CPU class dispatch picked, read by [`SequenceIndexDescription::cpu_class`].
     cpu_class: usearch_cpu_class_t,
-    /// The GPU class dispatch picked, spelled by [`SequenceIndexDescription::gpu_class`].
+    /// The GPU class dispatch picked, read by [`SequenceIndexDescription::gpu_class`].
     gpu_class: usearch_gpu_class_t,
     /// Live shards.
     pub shards_count: usize,
@@ -596,14 +596,14 @@ pub struct SequenceIndexDescription {
 }
 
 impl SequenceIndexDescription {
-    /// The CPU class dispatch picked on this machine, as [`CPUClass`] spells it.
-    pub fn cpu_class(&self) -> &'static str {
-        spelling(usearch_cpu_class_name, self.cpu_class)
+    /// The CPU class dispatch picked on this machine; `None` for a device index.
+    pub fn cpu_class(&self) -> Option<CPUClass> {
+        CPUClass::from_raw(self.cpu_class)
     }
 
-    /// The GPU class dispatch picked on the index's devices; "unknown" for a host index.
-    pub fn gpu_class(&self) -> &'static str {
-        spelling(usearch_gpu_class_name, self.gpu_class)
+    /// The GPU class dispatch picked on the index's devices; `None` for a host index.
+    pub fn gpu_class(&self) -> Option<GPUClass> {
+        GPUClass::from_raw(self.gpu_class)
     }
 
     /// How the last load from a path read the parts: "none", "host-copy" or "cufile".
@@ -681,8 +681,6 @@ pub struct SequenceLoadVRAMConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// GPU positions to place the parts on; empty takes device zero.
-    pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
@@ -706,7 +704,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Sequen
         SequenceLoadVRAMConfig {
             path: path.as_ref(),
             executor: None,
-            devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
             shard_capacity: 0,
@@ -740,7 +737,7 @@ pub struct SequenceLoadRAMBufferConfig<'config> {
     /// Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
     /// the sequences load; zero keeps the checkpoint's.
     pub sketch_bytes: usize,
-    /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
+    /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
@@ -776,8 +773,6 @@ pub struct SequenceLoadVRAMBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// GPU positions to place shards on; empty takes device zero.
-    pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
@@ -790,7 +785,7 @@ pub struct SequenceLoadVRAMBufferConfig<'config> {
     /// Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
     /// the sequences load; zero keeps the checkpoint's.
     pub sketch_bytes: usize,
-    /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
+    /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
@@ -801,7 +796,6 @@ impl<'config> From<&'config [u8]> for SequenceLoadVRAMBufferConfig<'config> {
         SequenceLoadVRAMBufferConfig {
             buffer,
             executor: None,
-            devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
             shard_capacity: 0,
@@ -852,9 +846,9 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Sequen
 }
 
 /// The sequences an insertion adds and the knobs of its walks; see [`SequenceVerbs::insert`].
-pub struct SequenceInsertConfig<'config, Offset: Clone = u64> {
+pub struct SequenceInsertConfig<'config, Offset: Clone = u64, Stats = &'config mut DenseTraversalStats> {
     /// One entry per key, its bytes end to end.
-    pub sequences: Tape<'config, u8, Offset>,
+    pub sequences: TapeView<'config, u8, Offset>,
     /// The breadth of the candidates the walk explores; zero derives it.
     pub expansion_factor: usize,
     /// Reports the entries inserted; every entry is claimed before the first report, so a `Break`
@@ -863,17 +857,19 @@ pub struct SequenceInsertConfig<'config, Offset: Clone = u64> {
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
 }
 
-impl<'config, Offset: Clone> From<Tape<'config, u8, Offset>> for SequenceInsertConfig<'config, Offset> {
-    fn from(sequences: Tape<'config, u8, Offset>) -> Self {
+impl<'config, Offset: Clone, Stats> From<TapeView<'config, u8, Offset>>
+    for SequenceInsertConfig<'config, Offset, Stats>
+{
+    fn from(sequences: TapeView<'config, u8, Offset>) -> Self {
         SequenceInsertConfig { sequences, expansion_factor: 0, progress: None, progress_steps: 0, stats: None }
     }
 }
 
 /// The matches a search keeps and the knobs of its walk; see [`SequenceVerbs::search`].
-pub struct SequenceSearchConfig<'config> {
+pub struct SequenceSearchConfig<'config, Stats = &'config mut DenseTraversalStats> {
     /// Matches kept per query.
     pub wanted: usize,
     /// The breadth of the candidates the walk explores; zero derives it.
@@ -887,10 +883,10 @@ pub struct SequenceSearchConfig<'config> {
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
 }
 
-impl From<usize> for SequenceSearchConfig<'_> {
+impl<Stats> From<usize> for SequenceSearchConfig<'_, Stats> {
     fn from(wanted: usize) -> Self {
         SequenceSearchConfig {
             wanted,
@@ -904,9 +900,14 @@ impl From<usize> for SequenceSearchConfig<'_> {
     }
 }
 
-/// How [`SequenceVerbs::refine`] runs; a blocking call takes its plan by reference, a deferred
-/// one owns it.
-pub struct SequenceRefineConfig<'config, Plan = &'config mut SequenceRefinePlan<'config>> {
+/// How [`SequenceVerbs::refine`] runs; a blocking call takes its plan and reports by reference, a
+/// deferred one owns them.
+pub struct SequenceRefineConfig<
+    'config,
+    Plan = &'config mut SequenceRefinePlan<'config>,
+    Stats = &'config mut DenseTraversalStats,
+    Phase = &'config mut PhaseProgress,
+> {
     /// The breadth of any walk beside the round; zero derives it.
     pub expansion_factor: usize,
     /// Bytes a loaded NVMe handle holds for the one part it rewrites; zero derives it.
@@ -916,28 +917,30 @@ pub struct SequenceRefineConfig<'config, Plan = &'config mut SequenceRefinePlan<
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
     /// A plan a stop leaves live and the next call continues, opened when fresh; `None` runs one
     /// round to its end.
     pub plan: Option<Plan>,
     /// Where the call stopped, [`Phase::Done`](crate::Phase::Done) once its round ended.
-    pub phase: Option<&'config mut PhaseProgress>,
+    pub phase: Option<Phase>,
 }
 
-impl<Plan> Default for SequenceRefineConfig<'_, Plan> {
+impl<Plan, Stats, Phase> Default for SequenceRefineConfig<'_, Plan, Stats, Phase> {
     fn default() -> Self {
         SequenceRefineConfig::with_plan(None)
     }
 }
 
-impl<'index> From<SequenceRefinePlan<'index>> for SequenceRefineConfig<'_, SequenceRefinePlan<'index>> {
+impl<'index, Stats, Phase> From<SequenceRefinePlan<'index>>
+    for SequenceRefineConfig<'_, SequenceRefinePlan<'index>, Stats, Phase>
+{
     /// A deferred call owning `plan`, with every other knob derived.
     fn from(plan: SequenceRefinePlan<'index>) -> Self {
         SequenceRefineConfig::with_plan(Some(plan))
     }
 }
 
-impl<Plan> SequenceRefineConfig<'_, Plan> {
+impl<Plan, Stats, Phase> SequenceRefineConfig<'_, Plan, Stats, Phase> {
     fn with_plan(plan: Option<Plan>) -> Self {
         SequenceRefineConfig {
             expansion_factor: 0,
@@ -952,7 +955,12 @@ impl<Plan> SequenceRefineConfig<'_, Plan> {
 }
 
 /// The handles a reshard moves between and its knobs; see [`SequenceVerbs::reshard`].
-pub struct SequenceReshardConfig<'config, Plan = &'config mut SequenceReshardPlan<'config>> {
+pub struct SequenceReshardConfig<
+    'config,
+    Plan = &'config mut SequenceReshardPlan<'config>,
+    Stats = &'config mut DenseTraversalStats,
+    Phase = &'config mut PhaseProgress,
+> {
     /// The handles whose entries move, each named once; a call holding a plan moves the plan's.
     pub sources: &'config [&'config SequenceIndex],
     /// The handles the entries move into, each a source itself or empty; a plan names its own.
@@ -968,28 +976,30 @@ pub struct SequenceReshardConfig<'config, Plan = &'config mut SequenceReshardPla
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
     /// A plan a stop leaves live and the next call continues, opened when fresh; `None` moves and
     /// runs to the end.
     pub plan: Option<Plan>,
     /// Where the call stopped, [`Phase::Done`](crate::Phase::Done) once its rounds ended.
-    pub phase: Option<&'config mut PhaseProgress>,
+    pub phase: Option<Phase>,
 }
 
-impl<Plan> Default for SequenceReshardConfig<'_, Plan> {
+impl<Plan, Stats, Phase> Default for SequenceReshardConfig<'_, Plan, Stats, Phase> {
     fn default() -> Self {
         SequenceReshardConfig::with_plan(None)
     }
 }
 
-impl<'indexes> From<SequenceReshardPlan<'indexes>> for SequenceReshardConfig<'_, SequenceReshardPlan<'indexes>> {
+impl<'indexes, Stats, Phase> From<SequenceReshardPlan<'indexes>>
+    for SequenceReshardConfig<'_, SequenceReshardPlan<'indexes>, Stats, Phase>
+{
     /// A deferred call owning `plan`, naming no handle, since the plan holds its own.
     fn from(plan: SequenceReshardPlan<'indexes>) -> Self {
         SequenceReshardConfig::with_plan(Some(plan))
     }
 }
 
-impl<Plan> SequenceReshardConfig<'_, Plan> {
+impl<Plan, Stats, Phase> SequenceReshardConfig<'_, Plan, Stats, Phase> {
     fn with_plan(plan: Option<Plan>) -> Self {
         SequenceReshardConfig {
             sources: &[],
@@ -1054,10 +1064,13 @@ impl Drop for SequenceReshardPlan<'_> {
     }
 }
 
-impl<Offset: Clone + 'static> Accepts<SequenceInsertConfig<'static, Offset>> for Deferring {}
-impl Accepts<SequenceSearchConfig<'static>> for Deferring {}
-impl Accepts<SequenceRefineConfig<'static, SequenceRefinePlan<'_>>> for Deferring {}
-impl Accepts<SequenceReshardConfig<'static, SequenceReshardPlan<'_>>> for Deferring {}
+impl<Offset: Clone + 'static> Accepts<SequenceInsertConfig<'static, Offset, DenseTraversalStats>> for Deferring {}
+impl Accepts<SequenceSearchConfig<'static, DenseTraversalStats>> for Deferring {}
+impl Accepts<SequenceRefineConfig<'static, SequenceRefinePlan<'_>, DenseTraversalStats, PhaseProgress>> for Deferring {}
+impl Accepts<SequenceReshardConfig<'static, SequenceReshardPlan<'_>, DenseTraversalStats, PhaseProgress>>
+    for Deferring
+{
+}
 
 // endregion: Configs
 
@@ -1070,9 +1083,9 @@ impl Accepts<SequenceReshardConfig<'static, SequenceReshardPlan<'_>>> for Deferr
 /// use usearch::*;
 ///
 /// let index = SequenceIndex::init_ram(&SequenceOptions::default(), &[])?;
-/// index.insert([Key::from(1u64), Key::from(2u64)], Tape::of(["kitten", "sitting"]))?;
+/// index.insert([Key::from(1u64), Key::from(2u64)], TapeView::of(["kitten", "sitting"]))?;
 /// let mut arena = Arena::new()?;
-/// let matches = index.search(Tape::of(["sitten"]), 1, &mut arena)?;
+/// let matches = index.search(TapeView::of(["sitten"]), 1, &mut arena)?;
 /// assert_eq!(matches.query(0)?.keys, [Key::from(1u64)]);
 /// # Ok::<(), usearch::Error>(())
 /// ```
@@ -1156,8 +1169,9 @@ impl SequenceIndex {
         check(outcome).map(|()| index)
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device; empty takes device
-    /// zero.
+    /// Creates an empty, mutable index in device memory, sharded across the GPUs at `devices`,
+    /// their positions in what [`gpu_devices`](crate::gpu_devices) lists, and never replicated;
+    /// naming none fails with [`Status::InvalidArgument`].
     pub fn init_vram(options: &SequenceOptions, devices: &[i32]) -> Result<Self> {
         let mut index = SequenceIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1204,8 +1218,10 @@ impl SequenceIndex {
         check(outcome).map(|()| index)
     }
 
-    /// Uploads a checkpoint into a new index on devices, part by part.
-    pub fn load_vram<'config>(config: impl Into<SequenceLoadVRAMConfig<'config>>) -> Result<Self> {
+    /// Uploads a checkpoint into a new, mutable index in device memory, part `p` loading whole onto
+    /// device `p` modulo the count of `devices`; naming none fails with
+    /// [`Status::InvalidArgument`].
+    pub fn load_vram<'config>(config: impl Into<SequenceLoadVRAMConfig<'config>>, devices: &[i32]) -> Result<Self> {
         let config = config.into();
         let mut index = SequenceIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1217,7 +1233,7 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                vram: vram_options(config.devices),
+                vram: vram_options(devices),
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
@@ -1255,8 +1271,12 @@ impl SequenceIndex {
         check(outcome).map(|()| index)
     }
 
-    /// Uploads a serialized monolith into a new index on devices.
-    pub fn load_vram_buffer<'config>(config: impl Into<SequenceLoadVRAMBufferConfig<'config>>) -> Result<Self> {
+    /// Uploads a monolith from a buffer into a new, mutable index in device memory, whole onto the
+    /// first of `devices`; naming none fails with [`Status::InvalidArgument`].
+    pub fn load_vram_buffer<'config>(
+        config: impl Into<SequenceLoadVRAMBufferConfig<'config>>,
+        devices: &[i32],
+    ) -> Result<Self> {
         let config = config.into();
         let mut index = SequenceIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1268,7 +1288,7 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 buffer: config.buffer.into(),
-                vram: vram_options(config.devices),
+                vram: vram_options(devices),
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
@@ -1352,15 +1372,45 @@ impl SequenceIndex {
     }
 }
 
-/// What a verb answers through `Receiver`: its output, or a [`Deferred`](crate::Deferred).
+/// What a verb answers through `Receiver`: what the call produced, or a
+/// [`Deferred`](crate::Deferred).
 type Deferrable<'index, Receiver, Verb> =
-    <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>;
+    Result<<<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>>;
 
-/// How a verb takes a plan through `Receiver`: by `&mut`, or owned until the call hands it back.
-type HeldRefinePlan<'index, 'plan, Receiver> =
-    <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Held<'plan, SequenceRefinePlan<'index>>;
-type HeldReshardPlan<'index, 'plan, Receiver> =
-    <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Held<'plan, SequenceReshardPlan<'index>>;
+/// How a verb takes a plan or a report through `Receiver`: by `&mut`, or owned until the call
+/// hands it back.
+type Held<'index, 'held, Receiver, Value> =
+    <<Receiver as SequenceVerbs<'index>>::Completion as Completion>::Held<'held, Value>;
+type HeldRefinePlan<'index, 'plan, Receiver> = Held<'index, 'plan, Receiver, SequenceRefinePlan<'index>>;
+type HeldReshardPlan<'index, 'plan, Receiver> = Held<'index, 'plan, Receiver, SequenceReshardPlan<'index>>;
+type HeldStats<'index, 'config, Receiver> = Held<'index, 'config, Receiver, DenseTraversalStats>;
+type HeldPhase<'index, 'config, Receiver> = Held<'index, 'config, Receiver, PhaseProgress>;
+
+/// What `refine` and `reshard` take and run through `Receiver`.
+type HeldRefineConfig<'index, 'config, 'plan, Receiver> = SequenceRefineConfig<
+    'config,
+    HeldRefinePlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
+type HeldRefine<'index, 'config, 'plan, Receiver> = SequenceRefine<
+    'config,
+    HeldRefinePlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
+type HeldReshardConfig<'index, 'config, 'plan, Receiver> = SequenceReshardConfig<
+    'config,
+    HeldReshardPlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
+type HeldReshard<'index, 'config, 'plan, Receiver> = SequenceReshard<
+    'config,
+    HeldReshardPlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
 
 /// Every sequence verb, written once for every receiver: `&SequenceIndex` blocks on the calling
 /// thread, and the [`On`] that [`SequenceIndex::on`] or [`SequenceIndex::deferred`] makes runs on
@@ -1377,13 +1427,13 @@ pub trait SequenceVerbs<'index>: Copy {
 
     /// Reserves room for `entries` entries and `payload_bytes` bytes across them, a hint, since
     /// insertions grow the index on demand.
-    fn reserve(self, entries: usize, payload_bytes: usize) -> Result<Deferrable<'index, Self, SequenceReserve>> {
+    fn reserve(self, entries: usize, payload_bytes: usize) -> Deferrable<'index, Self, SequenceReserve> {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceReserve { handles: Handles::of(index, executor), entries, payload_bytes })
     }
 
     /// Reports the frozen metadata and the current counters in one call.
-    fn describe(self) -> Result<Deferrable<'index, Self, SequenceDescribe>> {
+    fn describe(self) -> Deferrable<'index, Self, SequenceDescribe> {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceDescribe {
             handles: Handles::of(index, executor),
@@ -1392,7 +1442,7 @@ pub trait SequenceVerbs<'index>: Copy {
     }
 
     /// The entries stored under `key`, with their total and largest byte lengths.
-    fn count(self, key: Key) -> Result<Deferrable<'index, Self, SequenceCount>> {
+    fn count(self, key: Key) -> Deferrable<'index, Self, SequenceCount> {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceCount {
             handles: Handles::of(index, executor),
@@ -1413,18 +1463,14 @@ pub trait SequenceVerbs<'index>: Copy {
 
     /// Retrieves every sequence stored under `key` into `arena`, which the result points into; an
     /// absent key yields none.
-    fn get<'arena>(
-        self,
-        key: Key,
-        arena: &'arena mut Arena<'_>,
-    ) -> Result<Deferrable<'index, Self, SequenceGet<'arena>>> {
+    fn get<'arena>(self, key: Key, arena: &'arena mut Arena<'_>) -> Deferrable<'index, Self, SequenceGet<'arena>> {
         let (index, executor) = self.handles();
         let arena = arena.serving(executor)?;
         Self::Completion::answer(SequenceGet {
             handles: Handles::of(index, executor),
             key,
             arena,
-            sequences: TapeEntries::new(arena),
+            sequences: Tape::new(arena),
         })
     }
 
@@ -1432,10 +1478,11 @@ pub trait SequenceVerbs<'index>: Copy {
     fn insert<'config, Keys: AsRef<[Key]>, Offset: TapeOffset>(
         self,
         keys: Keys,
-        config: impl Into<SequenceInsertConfig<'config, Offset>>,
-    ) -> Result<Deferrable<'index, Self, SequenceInsert<'config, Keys, Offset>>>
+        config: impl Into<SequenceInsertConfig<'config, Offset, HeldStats<'index, 'config, Self>>>,
+    ) -> Deferrable<'index, Self, SequenceInsert<'config, Keys, Offset, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<Keys> + Accepts<SequenceInsertConfig<'config, Offset>>,
+        Self::Completion:
+            Accepts<Keys> + Accepts<SequenceInsertConfig<'config, Offset, HeldStats<'index, 'config, Self>>>,
     {
         let (index, executor) = self.handles();
         let config = config.into();
@@ -1449,11 +1496,11 @@ pub trait SequenceVerbs<'index>: Copy {
     /// Runs one refine round over the whole graph, answering a [`RefineReport`].
     fn refine<'config, 'plan>(
         self,
-        config: SequenceRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>,
-    ) -> Result<Deferrable<'index, Self, SequenceRefine<'config, HeldRefinePlan<'index, 'plan, Self>>>>
+        config: HeldRefineConfig<'index, 'config, 'plan, Self>,
+    ) -> Deferrable<'index, Self, HeldRefine<'index, 'config, 'plan, Self>>
     where
         'index: 'plan,
-        Self::Completion: Accepts<SequenceRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>>,
+        Self::Completion: Accepts<HeldRefineConfig<'index, 'config, 'plan, Self>>,
     {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceRefine {
@@ -1468,7 +1515,7 @@ pub trait SequenceVerbs<'index>: Copy {
     fn refine_plan_finish<'plan>(
         self,
         plan: HeldRefinePlan<'index, 'plan, Self>,
-    ) -> Result<Deferrable<'index, Self, SequenceRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>>
+    ) -> Deferrable<'index, Self, SequenceRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>
     where
         'index: 'plan,
     {
@@ -1481,7 +1528,7 @@ pub trait SequenceVerbs<'index>: Copy {
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    fn health(self) -> Result<Deferrable<'index, Self, SequenceHealth>> {
+    fn health(self) -> Deferrable<'index, Self, SequenceHealth> {
         let (index, executor) = self.handles();
         Self::Completion::answer(SequenceHealth {
             handles: Handles::of(index, executor),
@@ -1493,12 +1540,13 @@ pub trait SequenceVerbs<'index>: Copy {
     /// `arena` as [`Matches`].
     fn search<'config, 'arena, Offset: TapeOffset>(
         self,
-        queries: Tape<'config, u8, Offset>,
-        config: impl Into<SequenceSearchConfig<'config>>,
+        queries: TapeView<'config, u8, Offset>,
+        config: impl Into<SequenceSearchConfig<'config, HeldStats<'index, 'config, Self>>>,
         arena: &'arena mut Arena<'_>,
-    ) -> Result<Deferrable<'index, Self, SequenceSearch<'config, 'arena, Offset>>>
+    ) -> Deferrable<'index, Self, SequenceSearch<'config, 'arena, Offset, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<Tape<'config, u8, Offset>> + Accepts<SequenceSearchConfig<'config>>,
+        Self::Completion: Accepts<TapeView<'config, u8, Offset>>
+            + Accepts<SequenceSearchConfig<'config, HeldStats<'index, 'config, Self>>>,
     {
         let (index, executor) = self.handles();
         let arena = arena.serving(executor)?;
@@ -1517,11 +1565,11 @@ pub trait SequenceVerbs<'index>: Copy {
     /// several targets cuts, and one handle as its only source and target recuts in place.
     fn reshard<'config, 'plan>(
         self,
-        config: SequenceReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>,
-    ) -> Result<Deferrable<'index, Self, SequenceReshard<'config, HeldReshardPlan<'index, 'plan, Self>>>>
+        config: HeldReshardConfig<'index, 'config, 'plan, Self>,
+    ) -> Deferrable<'index, Self, HeldReshard<'index, 'config, 'plan, Self>>
     where
         'index: 'plan,
-        Self::Completion: Accepts<SequenceReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>>,
+        Self::Completion: Accepts<HeldReshardConfig<'index, 'config, 'plan, Self>>,
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&SequenceIndex]| named.iter().map(|named| named.handle).collect();
@@ -1546,7 +1594,7 @@ pub trait SequenceVerbs<'index>: Copy {
     fn reshard_plan_finish<'plan>(
         self,
         plan: HeldReshardPlan<'index, 'plan, Self>,
-    ) -> Result<Deferrable<'index, Self, SequenceReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>>
+    ) -> Deferrable<'index, Self, SequenceReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>
     where
         'index: 'plan,
     {
@@ -1564,10 +1612,10 @@ pub trait SequenceVerbs<'index>: Copy {
         self,
         wanted: usize,
         arena: &'arena mut Arena<'_>,
-        config: DenseSampleConfig<'config>,
-    ) -> Result<Deferrable<'index, Self, SequenceSample<'config, 'arena>>>
+        config: DenseSampleConfig<'config, HeldStats<'index, 'config, Self>>,
+    ) -> Deferrable<'index, Self, SequenceSample<'config, 'arena, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<DenseSampleConfig<'config>>,
+        Self::Completion: Accepts<DenseSampleConfig<'config, HeldStats<'index, 'config, Self>>>,
     {
         // Two slices name the shown keys and their places, so only this side sees them disagree.
         if config.shown.len() != config.shown_coordinates.len() {
@@ -1588,21 +1636,21 @@ pub trait SequenceVerbs<'index>: Copy {
     fn save<'config, Location: AsRef<Path>>(
         self,
         config: impl Into<DenseSaveConfig<'config, Location>>,
-    ) -> Result<Deferrable<'index, Self, SequenceSave<'config, Location>>>
+    ) -> Deferrable<'index, Self, SequenceSave<'config, Location>>
     where
         Self::Completion: Accepts<DenseSaveConfig<'config, Location>>,
     {
         let (index, executor) = self.handles();
         let config = config.into();
-        let path = path_view(config.path.as_ref())?;
-        Self::Completion::answer(SequenceSave { handles: Handles::of(index, executor), path, config })
+        path_view(config.path.as_ref())?;
+        Self::Completion::answer(SequenceSave { handles: Handles::of(index, executor), config })
     }
 
     /// Saves the index as one monolith into the arena its config holds.
     fn save_buffer<'config, 'arena, 'executor>(
         self,
         config: impl Into<DenseSaveBufferConfig<'config, 'arena, 'executor>>,
-    ) -> Result<Deferrable<'index, Self, SequenceSaveBuffer<'config, 'arena>>>
+    ) -> Deferrable<'index, Self, SequenceSaveBuffer<'config, 'arena>>
     where
         'executor: 'arena,
         Self::Completion: Accepts<DenseSaveBufferConfig<'config, 'arena, 'executor>>,
@@ -1834,12 +1882,12 @@ pub struct SequenceGet<'arena> {
     handles: Handles,
     key: Key,
     arena: &'arena Arena<'arena>,
-    sequences: TapeEntries<'arena, u8>,
+    sequences: Tape<'arena, u8>,
 }
 
 impl<'arena> Calling for SequenceGet<'arena> {
     type Arguments = usearch_sequence_get_t;
-    type Output = TapeEntries<'arena, u8>;
+    type Output = Tape<'arena, u8>;
     type Inputs = ();
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
@@ -1860,22 +1908,24 @@ impl<'arena> Calling for SequenceGet<'arena> {
         unsafe { usearch_sequence_get(arguments) }
     }
 
-    fn finish(self, status: Result<()>) -> (Result<TapeEntries<'arena, u8>>, ()) {
+    fn finish(self, status: Result<()>) -> (Result<Tape<'arena, u8>>, ()) {
         (status.map(|()| self.sequences), ())
     }
 }
 
 /// What [`SequenceVerbs::insert`] runs: the keys and the config holding their tape.
-pub struct SequenceInsert<'config, Keys, Offset: Clone> {
+pub struct SequenceInsert<'config, Keys, Offset: Clone, Stats> {
     handles: Handles,
     keys: Keys,
-    config: SequenceInsertConfig<'config, Offset>,
+    config: SequenceInsertConfig<'config, Offset, Stats>,
 }
 
-impl<'config, Keys: AsRef<[Key]>, Offset: TapeOffset> Calling for SequenceInsert<'config, Keys, Offset> {
+impl<'config, Keys: AsRef<[Key]>, Offset: TapeOffset, Stats: BorrowMut<DenseTraversalStats>> Calling
+    for SequenceInsert<'config, Keys, Offset, Stats>
+{
     type Arguments = usearch_sequence_insert_t;
     type Output = ();
-    type Inputs = (Keys, SequenceInsertConfig<'config, Offset>);
+    type Inputs = (Keys, SequenceInsertConfig<'config, Offset, Stats>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -1888,7 +1938,7 @@ impl<'config, Keys: AsRef<[Key]>, Offset: TapeOffset> Calling for SequenceInsert
             completion,
             count,
             keys: usearch_keys_view_t::first(self.keys.as_ref(), count),
-            sequences: config.sequences.view(Scalar::U8),
+            sequences: config.sequences.view(DType::U8),
             expansion_factor: config.expansion_factor,
             progress: lower_progress(&config.progress, config.progress_steps),
             stats: output_slot(&mut config.stats),
@@ -1905,16 +1955,23 @@ impl<'config, Keys: AsRef<[Key]>, Offset: TapeOffset> Calling for SequenceInsert
 }
 
 /// What [`SequenceVerbs::refine`] runs: its config, plan included, and the report it fills.
-pub struct SequenceRefine<'config, Plan> {
+pub struct SequenceRefine<'config, Plan, Stats, Phase> {
     handles: Handles,
-    config: SequenceRefineConfig<'config, Plan>,
+    config: SequenceRefineConfig<'config, Plan, Stats, Phase>,
     report: RefineReport,
 }
 
-impl<'config, 'plan, Plan: BorrowMut<SequenceRefinePlan<'plan>>> Calling for SequenceRefine<'config, Plan> {
+impl<
+    'config,
+    'plan,
+    Plan: BorrowMut<SequenceRefinePlan<'plan>>,
+    Stats: BorrowMut<DenseTraversalStats>,
+    Phase: BorrowMut<PhaseProgress>,
+> Calling for SequenceRefine<'config, Plan, Stats, Phase>
+{
     type Arguments = usearch_sequence_refine_t;
     type Output = RefineReport;
-    type Inputs = SequenceRefineConfig<'config, Plan>;
+    type Inputs = SequenceRefineConfig<'config, Plan, Stats, Phase>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2004,17 +2061,19 @@ impl Calling for SequenceHealth {
 }
 
 /// What [`SequenceVerbs::search`] runs: its query tape and config, and the matches it writes.
-pub struct SequenceSearch<'config, 'arena, Offset: Clone> {
+pub struct SequenceSearch<'config, 'arena, Offset: Clone, Stats> {
     handles: Handles,
-    queries: Tape<'config, u8, Offset>,
-    config: SequenceSearchConfig<'config>,
+    queries: TapeView<'config, u8, Offset>,
+    config: SequenceSearchConfig<'config, Stats>,
     matches: Matches<'arena>,
 }
 
-impl<'config, 'arena, Offset: TapeOffset> Calling for SequenceSearch<'config, 'arena, Offset> {
+impl<'config, 'arena, Offset: TapeOffset, Stats: BorrowMut<DenseTraversalStats>> Calling
+    for SequenceSearch<'config, 'arena, Offset, Stats>
+{
     type Arguments = usearch_sequence_search_t;
     type Output = Matches<'arena>;
-    type Inputs = (Tape<'config, u8, Offset>, SequenceSearchConfig<'config>);
+    type Inputs = (TapeView<'config, u8, Offset>, SequenceSearchConfig<'config, Stats>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2025,7 +2084,7 @@ impl<'config, 'arena, Offset: TapeOffset> Calling for SequenceSearch<'config, 'a
             outcome,
             completion,
             count: self.queries.count(),
-            queries: self.queries.view(Scalar::U8),
+            queries: self.queries.view(DType::U8),
             matches: &mut self.matches.view,
             arena: self.matches.arena.handle,
             wanted: config.wanted,
@@ -2049,17 +2108,24 @@ impl<'config, 'arena, Offset: TapeOffset> Calling for SequenceSearch<'config, 'a
 
 /// What [`SequenceVerbs::reshard`] runs: its config, plan included, the handles it passes and the
 /// report it fills.
-pub struct SequenceReshard<'config, Plan> {
+pub struct SequenceReshard<'config, Plan, Stats, Phase> {
     handles: Handles,
-    config: SequenceReshardConfig<'config, Plan>,
+    config: SequenceReshardConfig<'config, Plan, Stats, Phase>,
     lists: ReshardHandles,
     report: RefineReport,
 }
 
-impl<'config, 'indexes, Plan: BorrowMut<SequenceReshardPlan<'indexes>>> Calling for SequenceReshard<'config, Plan> {
+impl<
+    'config,
+    'indexes,
+    Plan: BorrowMut<SequenceReshardPlan<'indexes>>,
+    Stats: BorrowMut<DenseTraversalStats>,
+    Phase: BorrowMut<PhaseProgress>,
+> Calling for SequenceReshard<'config, Plan, Stats, Phase>
+{
     type Arguments = usearch_sequence_reshard_t;
     type Output = RefineReport;
-    type Inputs = SequenceReshardConfig<'config, Plan>;
+    type Inputs = SequenceReshardConfig<'config, Plan, Stats, Phase>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let (config, lists) = (&mut self.config, &self.lists);
@@ -2125,17 +2191,17 @@ impl<'indexes, Plan: BorrowMut<SequenceReshardPlan<'indexes>>> Calling for Seque
 }
 
 /// What [`SequenceVerbs::sample`] runs: its config and the draws it writes.
-pub struct SequenceSample<'config, 'arena> {
+pub struct SequenceSample<'config, 'arena, Stats> {
     handles: Handles,
     wanted: usize,
-    config: DenseSampleConfig<'config>,
+    config: DenseSampleConfig<'config, Stats>,
     sample: Sample<'arena>,
 }
 
-impl<'config, 'arena> Calling for SequenceSample<'config, 'arena> {
+impl<'config, 'arena, Stats: BorrowMut<DenseTraversalStats>> Calling for SequenceSample<'config, 'arena, Stats> {
     type Arguments = usearch_sequence_sample_t;
     type Output = Sample<'arena>;
-    type Inputs = DenseSampleConfig<'config>;
+    type Inputs = DenseSampleConfig<'config, Stats>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2151,7 +2217,7 @@ impl<'config, 'arena> Calling for SequenceSample<'config, 'arena> {
                 data: config.shown_coordinates.as_ptr().cast(),
                 stride: core::mem::size_of::<[f32; 3]>(),
                 columns: 3,
-                scalar: Scalar::F32 as crate::types::usearch_scalar_t,
+                dtype: DType::F32 as crate::types::usearch_dtype_t,
             },
             focus_count: config.focus.len(),
             focus: usearch_keys_view_t::of(config.focus),
@@ -2178,14 +2244,13 @@ impl<'config, 'arena> Calling for SequenceSample<'config, 'arena> {
     }
 }
 
-/// What [`SequenceVerbs::save`] runs: its config and the path view into it.
+/// What [`SequenceVerbs::save`] runs: its config.
 pub struct SequenceSave<'config, Location> {
     handles: Handles,
-    path: usearch_bytes_view_t,
     config: DenseSaveConfig<'config, Location>,
 }
 
-impl<'config, Location> Calling for SequenceSave<'config, Location> {
+impl<'config, Location: AsRef<Path>> Calling for SequenceSave<'config, Location> {
     type Arguments = usearch_sequence_save_t;
     type Output = ();
     type Inputs = DenseSaveConfig<'config, Location>;
@@ -2197,7 +2262,8 @@ impl<'config, Location> Calling for SequenceSave<'config, Location> {
             executor,
             outcome,
             completion,
-            path: self.path,
+            // Viewed once `self` stays in place, as a path may hold its bytes inline.
+            path: path_view(self.config.path.as_ref()).unwrap_or([].as_slice().into()),
             progress: lower_progress(&self.config.progress, self.config.progress_steps),
         }
     }
@@ -2277,7 +2343,7 @@ mod tests {
     fn populated_index(count: usize, first: u64, seed: u64) -> Result<SequenceIndex> {
         let index = SequenceIndex::init_ram(&SequenceOptions::default(), &[])?;
         if count != 0 {
-            index.on(&executor()).insert(keys(first, count), Tape::of(words(count, seed)))?;
+            index.on(&executor()).insert(keys(first, count), TapeView::of(words(count, seed)))?;
         }
         Ok(index)
     }
@@ -2309,7 +2375,7 @@ mod tests {
         assert_eq!(described.size, 0);
         assert_eq!(described.metadata.metric, SequenceMetric::DNAOverlap);
         assert_eq!(described.metadata.classes, 4);
-        assert_eq!(described.gpu_class(), "unknown", "a host index names no GPU class");
+        assert_eq!(described.gpu_class(), None, "a host index names no GPU class");
     }
 
     #[test]
@@ -2333,8 +2399,8 @@ mod tests {
     /// A VRAM index either opens on a GPU or answers the library's own refusal.
     #[test]
     fn init_vram_surfaces_the_library_status() {
-        match SequenceIndex::init_vram(&SequenceOptions::default(), &[]) {
-            Ok(index) => assert_ne!(index.describe().unwrap().gpu_class(), "unknown"),
+        match SequenceIndex::init_vram(&SequenceOptions::default(), &[0]) {
+            Ok(index) => assert_ne!(index.describe().unwrap().gpu_class(), None),
             Err(error) => assert_ne!(error.status, Status::Deferred, "a refusal is final"),
         }
     }
@@ -2352,11 +2418,11 @@ mod tests {
         }
         let options = SequenceOptions { metric: SequenceMetric::UTF8Containment, ..SequenceOptions::default() };
         let index = SequenceIndex::init_ram(&options, &[])?;
-        let words = Tape::of(["The Quick Brown Fox", "jumps over the lazy dog", "a single step"]);
+        let words = TapeView::of(["The Quick Brown Fox", "jumps over the lazy dog", "a single step"]);
         index.insert([Key::from(1u64), Key::from(2u64), Key::from(3u64)], words)?;
 
         let mut arena = Arena::new()?;
-        let matches = index.search(Tape::of(["LAZY DOG"]), 1, &mut arena)?;
+        let matches = index.search(TapeView::of(["LAZY DOG"]), 1, &mut arena)?;
         assert_eq!(matches.query(0)?.keys, [Key::from(2u64)]);
         Ok(())
     }
@@ -2368,11 +2434,11 @@ mod tests {
             return;
         }
         let index = SequenceIndex::init_ram(&SequenceOptions::default(), &[]).unwrap();
-        index.insert(keys(1, 3), Tape::of(["MKTAYIAKQR", "MKSAYIAKQR", "GAVLIMFWPS"])).unwrap();
+        index.insert(keys(1, 3), TapeView::of(["MKTAYIAKQR", "MKSAYIAKQR", "GAVLIMFWPS"])).unwrap();
         assert_eq!(size(&index).unwrap(), 3);
 
         let mut arena = Arena::new().unwrap();
-        let matches = index.search(Tape::of(["MKSAYIAKQR"]), 1, &mut arena).unwrap();
+        let matches = index.search(TapeView::of(["MKSAYIAKQR"]), 1, &mut arena).unwrap();
         let best = matches.query(0).unwrap();
         assert_eq!((best.keys, best.distances[0]), (&[Key::from(2u64)][..], 0.0));
     }
@@ -2398,10 +2464,10 @@ mod tests {
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         let reads =
             ["ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"];
-        index.insert(keys(1, 3), Tape::of(reads)).unwrap();
+        index.insert(keys(1, 3), TapeView::of(reads)).unwrap();
 
         let mut arena = Arena::new().unwrap();
-        let matches = index.search(Tape::of(["TGCTGCAAATCGATCGTAACCGGTTAAGCC"]), 2, &mut arena).unwrap();
+        let matches = index.search(TapeView::of(["TGCTGCAAATCGATCGTAACCGGTTAAGCC"]), 2, &mut arena).unwrap();
         let best = matches.query(0).unwrap();
         assert_eq!((best.keys[0], best.distances[0]), (Key::from(2u64), 0.0));
     }
@@ -2421,10 +2487,10 @@ mod tests {
             ..SequenceOptions::default()
         };
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
-        index.insert(keys(1, 2), Tape::of(["GCGTTGCAACGT", "CCGTTGCAACGT"])).unwrap();
+        index.insert(keys(1, 2), TapeView::of(["GCGTTGCAACGT", "CCGTTGCAACGT"])).unwrap();
 
         let mut arena = Arena::new().unwrap();
-        let matches = index.search(Tape::of(["ACGTTGCAACGT"]), 2, &mut arena).unwrap();
+        let matches = index.search(TapeView::of(["ACGTTGCAACGT"]), 2, &mut arena).unwrap();
         let ranked = matches.query(0).unwrap();
         assert_eq!(ranked.keys, [Key::from(1u64), Key::from(2u64)]);
         assert!(ranked.distances[0] < ranked.distances[1]);
@@ -2441,10 +2507,10 @@ mod tests {
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         let texts =
             ["The Quick Brown Fox jumps over the lazy dog", "a journey of a thousand miles begins with a single step"];
-        index.insert(keys(1, 2), Tape::of(texts)).unwrap();
+        index.insert(keys(1, 2), TapeView::of(texts)).unwrap();
 
         let mut arena = Arena::new().unwrap();
-        let matches = index.search(Tape::of(["BROWN FOX JUMPS"]), 2, &mut arena).unwrap();
+        let matches = index.search(TapeView::of(["BROWN FOX JUMPS"]), 2, &mut arena).unwrap();
         let hits = matches.query(0).unwrap();
         assert_eq!(hits.keys[0], Key::from(1u64));
 
@@ -2461,7 +2527,7 @@ mod tests {
         let options = SequenceOptions { metric: SequenceMetric::UTF8Containment, ..SequenceOptions::default() };
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         let shared = Key::from(7u64);
-        index.insert([shared, shared], Tape::of(["kitten", "sitting"])).unwrap();
+        index.insert([shared, shared], TapeView::of(["kitten", "sitting"])).unwrap();
 
         let stats = index.count(shared).unwrap();
         assert_eq!((stats.entries, stats.total_bytes, stats.largest_bytes), (2, 13, 7));
@@ -2479,7 +2545,7 @@ mod tests {
             return;
         }
         let index = SequenceIndex::init_ram(&SequenceOptions::default(), &[]).unwrap();
-        assert!(refused(index.insert(keys(0, 3), Tape::of(["kitten"])), Status::ShapeMismatch));
+        assert!(refused(index.insert(keys(0, 3), TapeView::of(["kitten"])), Status::ShapeMismatch));
         assert_eq!(size(&index).unwrap(), 0);
     }
 

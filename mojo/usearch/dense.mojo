@@ -11,7 +11,7 @@ their outputs readable, while `index.deferred(executor)` passes deferred complet
 `Deferred` at once. Each verb is one `Call` all three route, so the receivers stay symmetric.
 
 Batches are rows. `RowsView` holds the base pointer, the row count, the column count, the byte
-stride, and the scalar kind as one value, so a single vector is a one-row view. The row count
+stride, and the dtype as one value, so a single vector is a one-row view. The row count
 becomes the verb's `count`, and the column count crosses with the rows, so the engine checks it
 against the geometry the index froze.
 
@@ -389,7 +389,7 @@ struct DenseOptions(ImplicitlyCopyable):
     var metric: DenseMetric
     """The metric kind used for distance calculations between vectors."""
     var quantization: ScalarKind
-    """The scalar type vectors are stored and quantized into."""
+    """The dtype vectors are stored and quantized into."""
     var dimensions: c_size_t
     """Dimensions in the indexed vectors."""
     var connectivity: c_size_t
@@ -410,7 +410,7 @@ struct DenseOptions(ImplicitlyCopyable):
         Args:
             dimensions: Dimensions per vector.
             metric: The metric kind the graph is frozen under.
-            quantization: The scalar type vectors are stored as.
+            quantization: The dtype vectors are stored as.
             connectivity: The connections-per-node bound; zero derives.
             values_per_key: Upper bound on entries sharing one key; zero is unbounded.
         """
@@ -437,7 +437,7 @@ struct DenseMetadata(Defaultable, ImplicitlyCopyable):
     var metric: DenseMetric
     """The metric kind the checkpoint scores with."""
     var quantization: ScalarKind
-    """The scalar type its vectors are stored and quantized into."""
+    """The dtype its vectors are stored and quantized into."""
     var dimensions: c_size_t
     """Scalars per stored vector."""
     var connectivity: c_size_t
@@ -526,12 +526,12 @@ struct DenseVectors[dtype: DType, origin: ImmOrigin](Movable, Sized):
         Returns:
             The row's elements - `columns` of them, or its packed bytes for a sub-byte kind.
         """
-        self.viewing.open("DenseVectors.__getitem__")
+        self.viewing.hold("DenseVectors.__getitem__")
         var viewed = _in_arena[Scalar[Self.dtype], Self.origin](
             self.view.data + row * Int(self.view.stride),
-            self.view.scalar.bytes_for_columns(Int(self.view.columns)) // size_of[Scalar[Self.dtype]](),
+            self.view.dtype.bytes_for_columns(Int(self.view.columns)) // size_of[Scalar[Self.dtype]](),
         )
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def columns(self) -> Int:
@@ -577,9 +577,9 @@ struct DenseBatch[origin: ImmOrigin](Movable, Sized):
         Returns:
             The keys, viewed from the arena this result reads.
         """
-        self.viewing.open("DenseBatch.keys")
+        self.viewing.hold("DenseBatch.keys")
         var viewed = _in_arena[Key, Self.origin](self.keys_address, self.written)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def key(self, entry: Int) raises Error -> Key:
@@ -608,13 +608,13 @@ struct DenseBatch[origin: ImmOrigin](Movable, Sized):
         """
         if not self.linked or entry < 0 or entry >= self.written:
             raise Error(Status.INVALID_ARGUMENT, "DenseBatch.links")
-        self.viewing.open("DenseBatch.links")
+        self.viewing.hold("DenseBatch.links")
         var offsets = _in_arena[c_size_t, Self.origin](self.links_view.offsets, self.written + 1)
         var begin = Int(offsets[entry])
         var viewed = _in_arena[Key, Self.origin](
             self.links_view.keys + begin * size_of[Key](), Int(offsets[entry + 1]) - begin
         )
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
 
@@ -647,9 +647,9 @@ struct DenseDraws[origin: ImmOrigin](Movable, Sized):
         Returns:
             The keys, viewed from the arena this result reads.
         """
-        self.viewing.open("DenseDraws.keys")
+        self.viewing.hold("DenseDraws.keys")
         var viewed = _in_arena[Key, Self.origin](self.outputs.keys, len(self))
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def entry_ordinals(self) raises Error -> Span[c_size_t, Self.origin]:
@@ -658,9 +658,9 @@ struct DenseDraws[origin: ImmOrigin](Movable, Sized):
         Returns:
             The entry ordinals, viewed from the arena this result reads.
         """
-        self.viewing.open("DenseDraws.entry_ordinals")
+        self.viewing.hold("DenseDraws.entry_ordinals")
         var viewed = _in_arena[c_size_t, Self.origin](self.outputs.entry_ordinals, len(self))
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def parents(self) -> Matches[Self.origin]:
@@ -709,9 +709,9 @@ struct DenseProducts[origin: ImmOrigin](Movable):
         Returns:
             The offsets into `keys()` and `scores()`, viewed from the arena this result reads.
         """
-        self.viewing.open("DenseProducts.offsets")
+        self.viewing.hold("DenseProducts.offsets")
         var viewed = _in_arena[c_size_t, Self.origin](self.view.offsets, self.queries + 1)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def keys(self) raises Error -> Span[Key, Self.origin]:
@@ -720,9 +720,9 @@ struct DenseProducts[origin: ImmOrigin](Movable):
         Returns:
             One key per pair.
         """
-        self.viewing.open("DenseProducts.keys")
+        self.viewing.hold("DenseProducts.keys")
         var viewed = _in_arena[Key, Self.origin](self.view.keys, self.pairs)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def scores(self) raises Error -> Span[Distance, Self.origin]:
@@ -731,9 +731,9 @@ struct DenseProducts[origin: ImmOrigin](Movable):
         Returns:
             One score per pair.
         """
-        self.viewing.open("DenseProducts.scores")
+        self.viewing.hold("DenseProducts.scores")
         var viewed = _in_arena[Distance, Self.origin](self.view.scores, self.pairs)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def query_keys(self, query: Int) raises Error -> Span[Key, Self.origin]:
@@ -1502,30 +1502,30 @@ struct DenseGetArguments(ImplicitlyCopyable):
     var vectors: Pointer[RowsViewArguments, MutUntrackedOrigin]
     var written: Pointer[c_size_t, MutUntrackedOrigin]
     var arena: Address
-    var outputs_scalar: ScalarKind
+    var outputs_dtype: ScalarKind
 
 
 @fieldwise_init
 struct DenseCursorInitArguments(ImplicitlyCopyable):
     """`usearch_dense_cursor_init_t`."""
 
+    var cursor: Pointer[Address, MutUntrackedOrigin]
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var index: Address
     var executor: Address
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var starts_count: c_size_t
     var starts: Optional[Pointer[Key, ImmUntrackedOrigin]]
-    var cursor: Pointer[Address, MutUntrackedOrigin]
 
 
 @fieldwise_init
 struct DenseCursorNextArguments(ImplicitlyCopyable):
     """`usearch_dense_cursor_next_t`."""
 
+    var cursor: Address
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var index: Address
     var executor: Address
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
-    var cursor: Address
     var keys: Pointer[Address, MutUntrackedOrigin]
     var links: Optional[Pointer[KeysTapeViewArguments, MutUntrackedOrigin]]
     var written: Pointer[c_size_t, MutUntrackedOrigin]
@@ -1538,8 +1538,8 @@ struct DenseSearchStreamInitArguments(ImplicitlyCopyable):
     """`usearch_dense_search_stream_init_t`."""
 
     var stream: Pointer[Address, MutUntrackedOrigin]
-    var index: Address
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var index: Address
     var query: RowsViewArguments
     var expansion_factor: c_size_t
 
@@ -1548,11 +1548,11 @@ struct DenseSearchStreamInitArguments(ImplicitlyCopyable):
 struct DenseSearchStreamNextArguments(ImplicitlyCopyable):
     """`usearch_dense_search_stream_next_t`."""
 
+    var stream: Address
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var index: Address
     var executor: Address
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var completion: Completion
-    var stream: Address
     var matches: Pointer[MatchesViewArguments, MutUntrackedOrigin]
     var arena: Address
     var wanted: c_size_t
@@ -2408,11 +2408,11 @@ struct _DenseCursorNextCall[origin: ImmOrigin](Call):
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
+            self.cursor,
+            head.outcome,
             head.index,
             head.executor,
-            head.outcome,
             head.completion,
-            self.cursor,
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
@@ -2445,11 +2445,11 @@ struct _DenseSearchStreamNextCall[origin: ImmOrigin](Call):
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
+            self.stream,
+            head.outcome,
             head.index,
             head.executor,
-            head.outcome,
             head.completion,
-            self.stream,
             outputs,
             self.arena.address,
             c_size_t(self.wanted),
@@ -2551,7 +2551,7 @@ struct DenseIndex(DenseVerbs, Movable):
     ](
         library: Library,
         options: DenseOptions,
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -2734,7 +2734,7 @@ struct DenseIndex(DenseVerbs, Movable):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -2780,7 +2780,7 @@ struct DenseIndex(DenseVerbs, Movable):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -3954,12 +3954,12 @@ struct DenseCursor[origin: ImmOrigin]:
         outcome[unsafe_offset=0] = Outcome()
         _cross(
             DenseCursorInitArguments(
+                created.unsafe_origin_cast[MutUntrackedOrigin](),
+                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 index[].address,
                 NULL_ADDRESS,
-                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_size_t(starts_count),
                 starts,
-                created.unsafe_origin_cast[MutUntrackedOrigin](),
             ),
             index[].library.symbols().dense_cursor_init,
         )
@@ -4137,8 +4137,8 @@ struct DenseSearchStream[origin: ImmOrigin]:
         _cross(
             DenseSearchStreamInitArguments(
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
-                index[].address,
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
+                index[].address,
                 query,
                 c_size_t(expansion_factor),
             ),

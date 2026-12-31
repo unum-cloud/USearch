@@ -38,11 +38,8 @@ cp "${CARGO_TARGET_DIR:-target}/doc/usearch.json" "$out/rust/"
 
 swiftc -emit-module -emit-module-path "$scratch/NumKong.swiftmodule" -module-name NumKong -package-name NumKong \
     -parse-as-library -I "$numkong/c" -I "$numkong/include" "$numkong"/swift/*.swift
-# The module map sits beside `usearch/*.h`, as the release's artifact bundle installs them.
-mkdir -p "$scratch/usearch-c"
-cp include/module.modulemap "$scratch/usearch-c/" && cp -r c/usearch "$scratch/usearch-c/"
 swiftc -emit-module -emit-module-path "$scratch/USearch.swiftmodule" -module-name USearch -package-name USearch \
-    -parse-as-library -I "$scratch" -I "$numkong/c" -I "$scratch/usearch-c" \
+    -parse-as-library -I "$scratch" -I "$numkong/c" -I c \
     -emit-symbol-graph -emit-symbol-graph-dir "$out/swift" swift/Types.swift swift/DenseIndex.swift \
     swift/BasicIndexes.swift swift/SequenceIndex.swift swift/ShapesIndex.swift swift/GeospatialIndex.swift
 

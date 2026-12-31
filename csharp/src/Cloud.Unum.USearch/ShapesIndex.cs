@@ -38,7 +38,7 @@ public enum ShapesMetric : int
     /// <summary>Ordered C-alpha backbones superposed by proper rotations, scored like TM-score.</summary>
     ProteinSuperposition = 6,
     /// <summary>Ordered RNA C3' traces, as the protein kind at US-align's RNA scale.</summary>
-    RnaSuperposition = 7,
+    RNASuperposition = 7,
 }
 
 /// <summary>The shapes spellings of <see cref="Names"/>.</summary>
@@ -72,8 +72,8 @@ public readonly struct ShapesOptions
     /// <summary>The scoring kind.</summary>
     public ShapesMetric Metric { get; init; }
 
-    /// <summary>The scalar type points are stored in, <see cref="Scalar.F16"/> or <see cref="Scalar.F32"/>.</summary>
-    public Scalar Quantization { get; init; }
+    /// <summary>The dtype points are stored in, <see cref="DType.F16"/> or <see cref="DType.F32"/>.</summary>
+    public DType Quantization { get; init; }
 
     /// <summary>The points every shape must have; zero admits any count.</summary>
     public ulong Points { get; init; }
@@ -87,8 +87,8 @@ public readonly struct ShapesOptions
     /// <summary>The entries one shard may hold before another opens; zero holds 2^32 - 2.</summary>
     public ulong ShardCapacity { get; init; }
 
-    /// <summary>A Chamfer index over <see cref="Scalar.F32"/> points, with every optional field derived.</summary>
-    public static ShapesOptions Default => new() { Metric = ShapesMetric.Chamfer, Quantization = Scalar.F32 };
+    /// <summary>A Chamfer index over <see cref="DType.F32"/> points, with every optional field derived.</summary>
+    public static ShapesOptions Default => new() { Metric = ShapesMetric.Chamfer, Quantization = DType.F32 };
 }
 
 /// <summary>The scoring kind and geometry a checkpoint froze. Mirrors <c>usearch_shapes_metadata_t</c>.</summary>
@@ -97,8 +97,8 @@ public readonly struct ShapesMetadata
     /// <summary>The scoring kind the checkpoint was built under.</summary>
     public ShapesMetric Metric { get; init; }
 
-    /// <summary>The scalar type its points are stored in.</summary>
-    public Scalar Quantization { get; init; }
+    /// <summary>The dtype its points are stored in.</summary>
+    public DType Quantization { get; init; }
 
     /// <summary>The points every shape has; zero when the count varies.</summary>
     public ulong Points { get; init; }
@@ -132,14 +132,17 @@ public readonly struct ShapesIndexDescription
     /// <summary>The bytes the handle holds, point storage included.</summary>
     public ulong MemoryUsage { get; init; }
 
-    /// <summary>The CPU class dispatch picked on this machine; "unknown" on VRAM.</summary>
-    public string CpuClass { get; init; }
+    /// <summary>The CPU class dispatch picked on this machine; null on VRAM.</summary>
+    public CPUClass? CPUClass { get; init; }
 
-    /// <summary>The GPU class dispatch picked on the index's devices; "unknown" for a host index.</summary>
-    public string GpuClass { get; init; }
+    /// <summary>The GPU class dispatch picked on the index's devices; null for a host index.</summary>
+    public GPUClass? GPUClass { get; init; }
 
     /// <summary>The live shards.</summary>
     public ulong ShardsCount { get; init; }
+
+    /// <summary>How the last load from a path read the parts onto the devices.</summary>
+    public LoadPath LoadPath { get; init; }
 }
 
 /// <summary>What one key holds, enough to size a buffer before retrieving it. Mirrors
@@ -180,23 +183,23 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
     /// machine runs; null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static ShapesIndex InitRam(
+    public static ShapesIndex InitRAM(
         ShapesOptions options, ReadOnlySpan<int> memoryDomains = default, CPUClass? cpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* domains = memoryDomains)
         {
-            NativeShapesInitRam arguments = new()
+            NativeShapesInitRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Metric = options.Metric, Quantization = options.Quantization,
                 Points = (nuint)options.Points, Connectivity = (nuint)options.Connectivity,
                 ValuesPerKey = (nuint)options.ValuesPerKey,
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_shapes_init_ram(&arguments);
@@ -208,26 +211,27 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <summary>Creates an empty, mutable shapes index in device memory. Calls
     /// <c>usearch_shapes_init_vram</c>.</summary>
     /// <param name="options">The scoring kind, the point quantization and the graph's bounds.</param>
-    /// <param name="devices">GPU positions to place one shard on apiece; empty derives one.</param>
+    /// <param name="devices">GPU positions to place one shard on apiece; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The new index.</returns>
-    public static ShapesIndex InitVram(
-        ShapesOptions options, ReadOnlySpan<int> devices = default, GPUClass? gpuClassCeiling = null)
+    public static ShapesIndex InitVRAM(
+        ShapesOptions options, ReadOnlySpan<int> devices, GPUClass? gpuClassCeiling = null)
     {
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* ordinals = devices)
         {
-            NativeShapesInitVram arguments = new()
+            NativeShapesInitVRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Metric = options.Metric, Quantization = options.Quantization,
                 Points = (nuint)options.Points, Connectivity = (nuint)options.Connectivity,
                 ValuesPerKey = (nuint)options.ValuesPerKey,
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_shapes_init_vram(&arguments);
@@ -248,7 +252,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static ShapesIndex LoadRam(
+    public static ShapesIndex LoadRAM(
         string path, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0, Executor? executor = null,
         CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
@@ -259,14 +263,14 @@ public sealed unsafe class ShapesIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* domains = memoryDomains)
         {
-            NativeShapesLoadRam arguments = new()
+            NativeShapesLoadRAM arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -280,7 +284,8 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <summary>Copies a checkpoint into a new, mutable index in device memory. Calls
     /// <c>usearch_shapes_load_vram</c>.</summary>
     /// <param name="path">The checkpoint to read.</param>
-    /// <param name="devices">Where the parts land; empty takes device zero.</param>
+    /// <param name="devices">Where the parts land; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -289,8 +294,8 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static ShapesIndex LoadVram(
-        string path, ReadOnlySpan<int> devices = default, ulong valuesPerKey = 0, Executor? executor = null,
+    public static ShapesIndex LoadVRAM(
+        string path, ReadOnlySpan<int> devices, ulong valuesPerKey = 0, Executor? executor = null,
         GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -300,14 +305,14 @@ public sealed unsafe class ShapesIndex : IDisposable
         fixed (byte* data = encoded)
         fixed (int* ordinals = devices)
         {
-            NativeShapesLoadVram arguments = new()
+            NativeShapesLoadVRAM arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -330,7 +335,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static ShapesIndex LoadRamBuffer(
+    public static ShapesIndex LoadRAMBuffer(
         ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0,
         Executor? executor = null, CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
@@ -340,14 +345,14 @@ public sealed unsafe class ShapesIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* domains = memoryDomains)
         {
-            NativeShapesLoadRamBuffer arguments = new()
+            NativeShapesLoadRAMBuffer arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Buffer = View(source, buffer.Length),
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -361,7 +366,8 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <summary>Copies a checkpoint from a buffer into a new, mutable index in device memory. Calls
     /// <c>usearch_shapes_load_vram_buffer</c>.</summary>
     /// <param name="buffer">The checkpoint's bytes.</param>
-    /// <param name="devices">Where the parts land; empty takes device zero.</param>
+    /// <param name="devices">Where the parts land; an empty list throws
+    /// <see cref="Status.InvalidArgument"/>.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -370,8 +376,8 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
-    public static ShapesIndex LoadVramBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices = default, ulong valuesPerKey = 0,
+    public static ShapesIndex LoadVRAMBuffer(
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices, ulong valuesPerKey = 0,
         Executor? executor = null, GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -380,14 +386,14 @@ public sealed unsafe class ShapesIndex : IDisposable
         fixed (byte* source = buffer)
         fixed (int* ordinals = devices)
         {
-            NativeShapesLoadVramBuffer arguments = new()
+            NativeShapesLoadVRAMBuffer arguments = new()
             {
                 Index = &created, Executor = pool.Pointer, Outcome = &outcome, Buffer = View(source, buffer.Length),
-                Vram = new NativeVramOptions
+                VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
                 },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
                 ValuesPerKey = (nuint)valuesPerKey,
@@ -403,17 +409,17 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="path">The checkpoint to serve.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The read-only index.</returns>
-    public static ShapesIndex ViewRam(string path, CPUClass? cpuClassCeiling = null)
+    public static ShapesIndex ViewRAM(string path, CPUClass? cpuClassCeiling = null)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (byte* data = encoded)
         {
-            NativeShapesViewRam arguments = new()
+            NativeShapesViewRAM arguments = new()
             {
                 Index = &created, Outcome = &outcome, Path = View(data, encoded.Length),
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
             };
             usearch_shapes_view_ram(&arguments);
         }
@@ -432,7 +438,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="keyTableLimit">Bytes of a key table held on the executor's memory domain, which
     /// counts, reads, samples and a cursor's start keys need; zero holds none.</param>
     /// <returns>The read-only index.</returns>
-    public static ShapesIndex ViewNvme(
+    public static ShapesIndex ViewNVME(
         string path, ReadOnlySpan<string> paths = default, Executor? executor = null, CPUClass? cpuClassCeiling = null,
         ulong keyTableLimit = 0)
     {
@@ -445,11 +451,11 @@ public sealed unsafe class ShapesIndex : IDisposable
         {
             fixed (byte* data = encoded)
             {
-                NativeShapesViewNvme arguments = new()
+                NativeShapesViewNVME arguments = new()
                 {
                     Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    NVME = new NativeNVMEOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                     KeyTableLimit = (nuint)keyTableLimit,
                 };
                 usearch_shapes_view_nvme(&arguments);
@@ -539,7 +545,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     public bool Contains(Key key) => new ShapesIndexOn(this, null).Contains(key);
 
     /// <inheritdoc cref="ShapesIndexOn.Get{TScalar}"/>
-    public TapeEntries Get<TScalar>(Key key, Arena arena) where TScalar : IScalar =>
+    public Tape Get<TScalar>(Key key, Arena arena) where TScalar : IScalar =>
         new ShapesIndexOn(this, null).Get<TScalar>(key, arena);
 
     /// <inheritdoc cref="ShapesIndexOn.Insert{TScalar}"/>
@@ -602,10 +608,12 @@ public sealed unsafe class ShapesIndex : IDisposable
 
     /// <summary>Waits out the calls running on the index, then releases its memory and files at once,
     /// so every later call on it and on its cursors, plans and streams fails with
-    /// <see cref="Status.Uninitialized"/>. It never throws and disposing again does nothing; the
-    /// finalizer frees the small handle left once nothing references the index or its cursors.
-    /// Calls <c>usearch_shapes_close</c>.</summary>
-    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_shapes_close);
+    /// <see cref="Status.Uninitialized"/>. Disposing again does nothing; the finalizer frees the small
+    /// handle left once nothing references the index or its cursors. Calls
+    /// <c>usearch_shapes_close</c>.</summary>
+    /// <exception cref="StatusException"><see cref="Status.Device"/>, the index disposed all the same,
+    /// when a GPU did not finish an earlier change, health check or save of it.</exception>
+    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_shapes_close).ThrowIfFailed();
 
     private static NativeBytesView View(byte* data, int length) =>
         new() { Data = (IntPtr)data, Length = (nuint)length };
@@ -664,11 +672,11 @@ public readonly unsafe struct ShapesIndexOn
     /// <summary>Retrieves every shape stored under a key as one tape, in insertion order and pose, its
     /// points converted to the kind asked for. Calls
     /// <c>usearch_shapes_get</c>.</summary>
-    /// <typeparam name="TScalar">The scalar type the points land as.</typeparam>
+    /// <typeparam name="TScalar">The dtype the points land as.</typeparam>
     /// <param name="key">The identity to look for.</param>
     /// <param name="arena">Where the tape lands, rewound by the call.</param>
     /// <returns>The shapes, none when the key is absent, readable until the arena's next call.</returns>
-    public TapeEntries Get<TScalar>(Key key, Arena arena) where TScalar : IScalar =>
+    public Tape Get<TScalar>(Key key, Arena arena) where TScalar : IScalar =>
         Calls.Block(new ShapesGetCall(this.Handles, key, arena, TScalar.Kind)).Result;
 
     /// <summary>Inserts a tape of shapes under their keys - the native batch operation, all or
@@ -817,7 +825,7 @@ public readonly struct ShapesIndexDeferredOn
     public Deferred<ShapesKeyStats> Count(Key key) => Calls.Defer(new ShapesCountCall(this.Handles, key));
 
     /// <inheritdoc cref="ShapesIndexOn.Get{TScalar}"/>
-    public Deferred<TapeEntries> Get<TScalar>(Key key, Arena arena) where TScalar : IScalar =>
+    public Deferred<Tape> Get<TScalar>(Key key, Arena arena) where TScalar : IScalar =>
         Calls.Defer(new ShapesGetCall(this.Handles, key, arena, TScalar.Kind));
 
     /// <inheritdoc cref="ShapesIndexOn.Insert{TScalar}"/>
@@ -1069,9 +1077,10 @@ internal unsafe struct ShapesDescribeCall(CallHandles handles) : ICall<ShapesInd
         {
             Metadata = ShapesMetadata.Lift(lowered->Metadata), Size = lowered->Size, Capacity = lowered->Capacity,
             TotalPoints = lowered->TotalPoints, MemoryUsage = lowered->MemoryUsage,
-            CpuClass = Marshal.PtrToStringUTF8(usearch_cpu_class_name(lowered->CpuClass)) ?? "unknown",
-            GpuClass = Marshal.PtrToStringUTF8(usearch_gpu_class_name(lowered->GpuClass)) ?? "unknown",
+            CPUClass = lowered->CPUClass == 0 ? null : (CPUClass)lowered->CPUClass,
+            GPUClass = lowered->GPUClass == 0 ? null : (GPUClass)lowered->GPUClass,
             ShardsCount = lowered->ShardsCount,
+            LoadPath = lowered->LoadPath,
         };
     }
 }
@@ -1104,10 +1113,10 @@ internal unsafe struct ShapesCountCall(CallHandles handles, Key key) : ICall<Sha
 }
 
 /// <summary>A retrieval; see <see cref="ShapesIndexOn.Get{TScalar}"/>.</summary>
-internal unsafe struct ShapesGetCall(CallHandles handles, Key key, Arena arena, Scalar outputsScalar)
-    : ICall<TapeEntries>
+internal unsafe struct ShapesGetCall(CallHandles handles, Key key, Arena arena, DType outputsDType)
+    : ICall<Tape>
 {
-    public TapeEntries Result { get; private set; }
+    public Tape Result { get; private set; }
 
     public readonly void Submit(CallOutputs* outputs, Completion completion)
     {
@@ -1118,7 +1127,7 @@ internal unsafe struct ShapesGetCall(CallHandles handles, Key key, Arena arena, 
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
             Key = key, Shapes = (NativeTapeView*)outputs->View, Written = &outputs->Written, Arena = passed.Pointer,
-            OutputsScalar = outputsScalar,
+            OutputsDType = outputsDType,
         };
         usearch_shapes_get(&arguments);
     }
@@ -1128,7 +1137,7 @@ internal unsafe struct ShapesGetCall(CallHandles handles, Key key, Arena arena, 
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new TapeEntries(
+        this.Result = new Tape(
             *(NativeTapeView*)outputs->View, (int)outputs->Written, 3, new Stamp(arena, outputs->Generation));
     }
 }
@@ -1149,7 +1158,7 @@ internal unsafe struct ShapesInsertCall<TScalar>(
         // The call has one count, so only this side sees the keys and the shapes disagree.
         if (keys.Length != shapes.Count)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, "the key count does not match the shape count it accompanies");
         }
 
@@ -1454,7 +1463,7 @@ internal unsafe struct ShapesSampleCall(CallHandles handles, int wanted, Arena a
         // The call reads three coordinates per shown key, so only this side sees the two disagree.
         if (shownCoordinates.Length != shown.Length * 3)
         {
-            throw new USearchException(Status.ShapeMismatch, "every shown key needs three coordinates");
+            throw new StatusException(Status.ShapeMismatch, "every shown key needs three coordinates");
         }
 
         nuint bound = Calls.Bound(wanted);
@@ -1473,7 +1482,7 @@ internal unsafe struct ShapesSampleCall(CallHandles handles, int wanted, Arena a
             ShownCoordinates = new NativeRowsView
             {
                 Data = (IntPtr)this._shownCoordinates.Pointer, Stride = (nuint)(3 * sizeof(float)), Columns = 3,
-                Scalar = Scalar.F32,
+                DType = DType.F32,
             },
             FocusCount = (nuint)focus.Length,
             Focus = new NativeKeysView { Data = (IntPtr)this._focus.Pointer, Stride = (nuint)sizeof(Key) },
@@ -1573,7 +1582,7 @@ internal unsafe struct ShapesSaveBufferCall(CallHandles handles, Arena arena, Pr
 internal struct NativeShapesMetadata
 {
     public ShapesMetric Metric;
-    public Scalar Quantization;
+    public DType Quantization;
     public nuint Points;
     public nuint Connectivity;
 }
@@ -1586,10 +1595,10 @@ internal struct NativeShapesDescription
     public nuint Capacity;
     public nuint TotalPoints;
     public nuint MemoryUsage;
-    public int CpuClass;
-    public int GpuClass;
+    public int CPUClass;
+    public int GPUClass;
     public nuint ShardsCount;
-    public int LoadPath;
+    public LoadPath LoadPath;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1601,46 +1610,46 @@ internal struct NativeShapesKeyStats
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesInitRam
+internal unsafe struct NativeShapesInitRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public ShapesMetric Metric;
-    public Scalar Quantization;
+    public DType Quantization;
     public nuint Points;
     public nuint Connectivity;
     public nuint ValuesPerKey;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesInitVram
+internal unsafe struct NativeShapesInitVRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public ShapesMetric Metric;
-    public Scalar Quantization;
+    public DType Quantization;
     public nuint Points;
     public nuint Connectivity;
     public nuint ValuesPerKey;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesLoadRam
+internal unsafe struct NativeShapesLoadRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -1649,15 +1658,15 @@ internal unsafe struct NativeShapesLoadRam
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesLoadRamBuffer
+internal unsafe struct NativeShapesLoadRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
@@ -1666,15 +1675,15 @@ internal unsafe struct NativeShapesLoadRamBuffer
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesLoadVram
+internal unsafe struct NativeShapesLoadVRAM
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint ValuesPerKey;
@@ -1682,15 +1691,15 @@ internal unsafe struct NativeShapesLoadVram
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesLoadVramBuffer
+internal unsafe struct NativeShapesLoadVRAMBuffer
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Buffer;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint ValuesPerKey;
@@ -1698,24 +1707,24 @@ internal unsafe struct NativeShapesLoadVramBuffer
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesViewRam
+internal unsafe struct NativeShapesViewRAM
 {
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeBytesView Path;
-    public int CpuClassCeiling;
+    public int CPUClassCeiling;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeShapesViewNvme
+internal unsafe struct NativeShapesViewNVME
 {
     public IntPtr* Index;
     public IntPtr Executor;
     public NativeOutcome* Outcome;
     public Completion Completion;
     public NativeBytesView Path;
-    public NativeNvmeOptions Nvme;
-    public int CpuClassCeiling;
+    public NativeNVMEOptions NVME;
+    public int CPUClassCeiling;
     public nuint KeyTableLimit;
 }
 
@@ -1832,7 +1841,7 @@ internal unsafe struct NativeShapesGet
     public NativeTapeView* Shapes;
     public nuint* Written;
     public IntPtr Arena;
-    public Scalar OutputsScalar;
+    public DType OutputsDType;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1867,22 +1876,22 @@ internal unsafe struct NativeShapesReshardPlanFinish
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeShapesCursorInit
 {
+    public IntPtr* Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public nuint StartsCount;
     public Key* Starts;
-    public IntPtr* Cursor;
 }
 
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeShapesCursorNext
 {
+    public IntPtr Cursor;
+    public NativeOutcome* Outcome;
     public IntPtr Index;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
     public Completion Completion;
-    public IntPtr Cursor;
     public NativeKeysView* Keys;
     public NativeKeysTapeView* Links;
     public nuint* Written;
@@ -1985,39 +1994,39 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_init_ram(NativeShapesInitRam* arguments);
+    internal static partial void usearch_shapes_init_ram(NativeShapesInitRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_init_vram(NativeShapesInitVram* arguments);
+    internal static partial void usearch_shapes_init_vram(NativeShapesInitVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_load_ram(NativeShapesLoadRam* arguments);
+    internal static partial void usearch_shapes_load_ram(NativeShapesLoadRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_load_ram_buffer(NativeShapesLoadRamBuffer* arguments);
+    internal static partial void usearch_shapes_load_ram_buffer(NativeShapesLoadRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_load_vram(NativeShapesLoadVram* arguments);
+    internal static partial void usearch_shapes_load_vram(NativeShapesLoadVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_load_vram_buffer(NativeShapesLoadVramBuffer* arguments);
+    internal static partial void usearch_shapes_load_vram_buffer(NativeShapesLoadVRAMBuffer* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_view_ram(NativeShapesViewRam* arguments);
+    internal static partial void usearch_shapes_view_ram(NativeShapesViewRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_view_nvme(NativeShapesViewNvme* arguments);
+    internal static partial void usearch_shapes_view_nvme(NativeShapesViewNVME* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_shapes_close(IntPtr index);
+    internal static partial void usearch_shapes_close(NativeClose* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

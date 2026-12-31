@@ -166,7 +166,7 @@ int checkpoints_metadata(world_t& world, int argc, char const* const* argv) {
         if (report_failure(outcome, "reading {}", address)) return EXIT_FAILURE;
         fmt::println("dense: {} metric, {} dimensions of {}, connectivity {}",
                      usearch_dense_metric_name(metadata.metric), metadata.dimensions,
-                     usearch_scalar_name(metadata.quantization), metadata.connectivity);
+                     usearch_dtype_name(metadata.quantization), metadata.connectivity);
         return EXIT_SUCCESS;
     }
     case checkpoints_modality_t::sequence_k: {
@@ -192,7 +192,7 @@ int checkpoints_metadata(world_t& world, int argc, char const* const* argv) {
         else usearch_shapes_metadata_read(&read);
         if (report_failure(outcome, "reading {}", address)) return EXIT_FAILURE;
         fmt::println("shapes: {} points of {}, connectivity {}", metadata.points,
-                     usearch_scalar_name(metadata.quantization), metadata.connectivity);
+                     usearch_dtype_name(metadata.quantization), metadata.connectivity);
         return EXIT_SUCCESS;
     }
     case checkpoints_modality_t::geospatial_k: {

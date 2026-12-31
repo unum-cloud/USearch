@@ -55,34 +55,7 @@ final class Library {
 
     private static final Linker LINKER = Linker.nativeLinker();
 
-    /**
-     * The handle for one C verb.
-     *
-     * <p>
-     * A verb the engine does not export answers with a handle of the right shape that raises when
-     * it is called. Failing at the call rather than at class initialization is what keeps the rest
-     * of the binding usable against an engine that implements only part of the interface - which
-     * every engine does while a modality is still being implemented.
-     *
-     * @param name The exported symbol.
-     * @param descriptor Its argument and return layouts.
-     * @param options Linker options, such as the captured-state or critical annotations.
-     * @return A handle whose {@code invokeExact} matches {@code descriptor} exactly.
-     */
-    @SuppressWarnings("restricted")
-    static MethodHandle downcall(String name, FunctionDescriptor descriptor, Linker.Option... options) {
-        return SYMBOLS.find(name)
-                .map(symbol -> LINKER.downcallHandle(symbol, descriptor, options))
-                .orElseGet(() -> absent(name, descriptor.toMethodType()));
-    }
-
-    /** A handle of @p shape that raises rather than calling, for a verb the engine never defined. */
-    private static MethodHandle absent(String name, MethodType shape) {
-        MethodHandle raises = MethodHandles.throwException(shape.returnType(), UnsatisfiedLinkError.class);
-        raises = MethodHandles.insertArguments(
-                raises, 0, new UnsatisfiedLinkError("usearch: the engine exports no " + name));
-        return MethodHandles.dropArguments(raises, 0, shape.parameterList());
-    }
+    // region: Layouts
 
     /** @c size_t and every count the ABI spells with it. */
     static final ValueLayout.OfLong SIZE = ValueLayout.JAVA_LONG;
@@ -119,7 +92,7 @@ final class Library {
                     POINTER.withName("data"),
                     SIZE.withName("stride"),
                     SIZE.withName("columns"),
-                    ENUM.withName("scalar"),
+                    ENUM.withName("dtype"),
                     padding())
             .withName("usearch_rows_view_t");
 
@@ -137,30 +110,16 @@ final class Library {
             .withName("usearch_matches_tape_view_t");
 
     /** @c usearch_ram_options_t - the memory domains shards go to. */
-    static final StructLayout RAM_OPTIONS = MemoryLayout.structLayout(
-                    POINTER.withName("data"), SIZE.withName("count"))
+    static final StructLayout RAM_OPTIONS = MemoryLayout.structLayout(POINTER.withName("data"), SIZE.withName("count"))
             .withName("usearch_ram_options_t");
 
     /** @c usearch_vram_options_t - the devices shards go to. */
-    static final StructLayout VRAM_OPTIONS = MemoryLayout.structLayout(
-                    POINTER.withName("data"), SIZE.withName("count"))
+    static final StructLayout VRAM_OPTIONS = MemoryLayout.structLayout(POINTER.withName("data"), SIZE.withName("count"))
             .withName("usearch_vram_options_t");
 
     /** @c usearch_nvme_options_t - the paths shards serve from. */
-    static final StructLayout NVME_OPTIONS = MemoryLayout.structLayout(
-                    POINTER.withName("data"), SIZE.withName("count"))
+    static final StructLayout NVME_OPTIONS = MemoryLayout.structLayout(POINTER.withName("data"), SIZE.withName("count"))
             .withName("usearch_nvme_options_t");
-
-    /** The placement layout a residency's verbs take, named @p residency : ram, vram or nvme. */
-    static StructLayout placement(String residency) {
-        StructLayout layout =
-                switch (residency) {
-                    case "ram" -> RAM_OPTIONS;
-                    case "vram" -> VRAM_OPTIONS;
-                    default -> NVME_OPTIONS;
-                };
-        return layout.withName(residency);
-    }
 
     /** @c usearch_keys_tape_view_t - a ragged run of keys a call wrote into its arena. */
     static final StructLayout KEYS_TAPE_VIEW = MemoryLayout.structLayout(
@@ -195,18 +154,12 @@ final class Library {
                     SIZE.withName("total"))
             .withName("usearch_phase_progress_t");
 
-    /**
-     * The fields that open every verb on a handle - the handle, the executor, the outcome, the
-     * completion - then @p rest.
-     */
-    static StructLayout opening(MemoryLayout... rest) {
-        MemoryLayout[] fields = new MemoryLayout[4 + rest.length];
-        fields[0] = POINTER.withName("index");
-        fields[1] = POINTER.withName("executor");
-        fields[2] = POINTER.withName("outcome");
-        fields[3] = ENUM.withName("completion");
-        System.arraycopy(rest, 0, fields, 4, rest.length);
-        return MemoryLayout.structLayout(fields);
+    private static MemoryLayout.PathElement[] elements(String... path) {
+        MemoryLayout.PathElement[] elements = new MemoryLayout.PathElement[path.length];
+        for (int depth = 0; depth != path.length; ++depth) {
+            elements[depth] = MemoryLayout.PathElement.groupElement(path[depth]);
+        }
+        return elements;
     }
 
     /** The offset of one possibly nested field, named by the path of member names leading to it. */
@@ -222,14 +175,6 @@ final class Library {
         return layout.varHandle(elements(path));
     }
 
-    private static MemoryLayout.PathElement[] elements(String... path) {
-        MemoryLayout.PathElement[] elements = new MemoryLayout.PathElement[path.length];
-        for (int depth = 0; depth != path.length; ++depth) {
-            elements[depth] = MemoryLayout.PathElement.groupElement(path[depth]);
-        }
-        return elements;
-    }
-
     static final VarHandle BYTES_DATA = field(BYTES_VIEW, "data");
     static final VarHandle BYTES_LENGTH = field(BYTES_VIEW, "length");
     static final VarHandle KEYS_DATA = field(KEYS_VIEW, "data");
@@ -237,7 +182,7 @@ final class Library {
     static final VarHandle ROWS_DATA = field(ROWS_VIEW, "data");
     static final VarHandle ROWS_STRIDE = field(ROWS_VIEW, "stride");
     static final VarHandle ROWS_COLUMNS = field(ROWS_VIEW, "columns");
-    static final VarHandle ROWS_SCALAR = field(ROWS_VIEW, "scalar");
+    static final VarHandle ROWS_DTYPE = field(ROWS_VIEW, "dtype");
     static final VarHandle MATCHES_KEYS = field(MATCHES_VIEW, "keys");
     static final VarHandle MATCHES_SCORES = field(MATCHES_VIEW, "scores");
     static final VarHandle MATCHES_COUNTS = field(MATCHES_VIEW, "counts");
@@ -261,6 +206,67 @@ final class Library {
     static final VarHandle PHASE_COMPLETED = field(PHASE_PROGRESS, "completed");
     static final VarHandle PHASE_TOTAL = field(PHASE_PROGRESS, "total");
 
+    private static final VarHandle OUTCOME_STATUS = field(OUTCOME, "status");
+    private static final VarHandle OUTCOME_MESSAGE = field(OUTCOME, "message");
+
+    // endregion: Layouts
+
+    // region: Calls
+
+    /** A handle of @p shape that raises rather than calling, for a verb the engine never defined. */
+    private static MethodHandle absent(String name, MethodType shape) {
+        MethodHandle raises = MethodHandles.throwException(shape.returnType(), UnsatisfiedLinkError.class);
+        raises = MethodHandles.insertArguments(
+                raises, 0, new UnsatisfiedLinkError("usearch: the engine exports no " + name));
+        return MethodHandles.dropArguments(raises, 0, shape.parameterList());
+    }
+
+    /**
+     * The handle for one C verb.
+     *
+     * <p>
+     * A verb the engine does not export answers with a handle of the right shape that raises when
+     * it is called. Failing at the call rather than at class initialization is what keeps the rest
+     * of the binding usable against an engine that implements only part of the interface - which
+     * every engine does while a modality is still being implemented.
+     *
+     * @param name The exported symbol.
+     * @param descriptor Its argument and return layouts.
+     * @param options Linker options, such as the captured-state or critical annotations.
+     * @return A handle whose {@code invokeExact} matches {@code descriptor} exactly.
+     */
+    @SuppressWarnings("restricted")
+    static MethodHandle downcall(String name, FunctionDescriptor descriptor, Linker.Option... options) {
+        return SYMBOLS.find(name)
+                .map(symbol -> LINKER.downcallHandle(symbol, descriptor, options))
+                .orElseGet(() -> absent(name, descriptor.toMethodType()));
+    }
+
+    /** The placement layout a residency's verbs take, named @p residency : ram, vram or nvme. */
+    static StructLayout placement(String residency) {
+        StructLayout layout =
+                switch (residency) {
+                    case "ram" -> RAM_OPTIONS;
+                    case "vram" -> VRAM_OPTIONS;
+                    default -> NVME_OPTIONS;
+                };
+        return layout.withName(residency);
+    }
+
+    /**
+     * The fields that open every verb on a handle - the handle, the executor, the outcome, the
+     * completion - then @p rest.
+     */
+    static StructLayout opening(MemoryLayout... rest) {
+        MemoryLayout[] fields = new MemoryLayout[4 + rest.length];
+        fields[0] = POINTER.withName("index");
+        fields[1] = POINTER.withName("executor");
+        fields[2] = POINTER.withName("outcome");
+        fields[3] = ENUM.withName("completion");
+        System.arraycopy(rest, 0, fields, 4, rest.length);
+        return MemoryLayout.structLayout(fields);
+    }
+
     /** A verb taking one argument structure, which is every verb but the name lookups and frees. */
     static MethodHandle verb(String name) {
         return downcall(name, FunctionDescriptor.ofVoid(POINTER));
@@ -280,16 +286,20 @@ final class Library {
         }
     }
 
-    /** Calls a free, which takes one pointer and answers its status, or nothing for a free that cannot fail. */
-    static int release(MethodHandle free, MemorySegment address) {
-        try {
-            if (free.type().returnType() == void.class) {
-                free.invokeExact(address);
-                return 0;
-            }
-            return (int) free.invokeExact(address);
-        } catch (Throwable failure) {
-            throw rethrow(failure);
+    /**
+     * Calls a C close or {@code usearch_arena_hold_outputs}, each of which takes a structure of the
+     * handle and the outcome, final once it returns.
+     *
+     * @throws Types.StatusException when the outcome is a failure.
+     */
+    static void settle(MethodHandle verb, MemorySegment handle) {
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment outcome = scratch.allocate(OUTCOME);
+            MemorySegment arguments = scratch.allocate(POINTER, 2);
+            arguments.setAtIndex(POINTER, 0, handle);
+            arguments.setAtIndex(POINTER, 1, outcome);
+            invoke(verb, arguments);
+            check(outcome);
         }
     }
 
@@ -302,7 +312,7 @@ final class Library {
         }
     }
 
-    /** The Arrow device type {@code usearch_arena_export_device} answers. */
+    /** The Arrow device type {@code usearch_arena_device} answers. */
     static int deviceType(MethodHandle query, MemorySegment arena) {
         try (Arena scratch = Arena.ofConfined()) {
             MemorySegment type = scratch.allocate(ValueLayout.JAVA_INT);
@@ -327,6 +337,18 @@ final class Library {
     static String text(MethodHandle query) {
         try {
             return string((MemorySegment) query.invokeExact());
+        } catch (Throwable failure) {
+            throw rethrow(failure);
+        }
+    }
+
+    /** Reads the list {@code writer} writes, in a buffer grown until it fits. */
+    static String names(MethodHandle writer) {
+        try (Arena scratch = Arena.ofConfined()) {
+            for (long capacity = 64; ; capacity *= 2) {
+                MemorySegment names = scratch.allocate(capacity);
+                if ((long) writer.invokeExact(names, capacity) + 1 < capacity) return names.getString(0);
+            }
         } catch (Throwable failure) {
             throw rethrow(failure);
         }
@@ -361,19 +383,16 @@ final class Library {
     /**
      * Raises whatever a final @p outcome holds, and answers nothing on success.
      *
-     * @throws Types.USearchException when the verb reported a failure.
+     * @throws Types.StatusException when the verb reported a failure.
      */
     static void check(MemorySegment outcome) {
         int status = (int) OUTCOME_STATUS.get(outcome, 0L);
         if (status == 0) {
             return;
         }
-        throw new Types.USearchException(
+        throw new Types.StatusException(
                 Types.Status.of(status), string((MemorySegment) OUTCOME_MESSAGE.get(outcome, 0L)));
     }
-
-    private static final VarHandle OUTCOME_STATUS = field(OUTCOME, "status");
-    private static final VarHandle OUTCOME_MESSAGE = field(OUTCOME, "message");
 
     /**
      * Holds a downcall's failure out unchanged when it is already one of ours, and wraps anything
@@ -389,22 +408,111 @@ final class Library {
         return new IllegalStateException("usearch: the C interface could not be reached", failure);
     }
 
+    // endregion: Calls
+
+    // region: Loading
+
     /**
-     * Loads from the library path, falling back to the copy packaged in the JAR.
+     * The architecture name the packaging writes. A 32-bit Arm runtime reports {@code arm} on Linux
+     * and {@code armv7l} or {@code armv8l} on Android, and all three name the one {@code arm32}
+     * build; a spelling nobody enumerated passes through unchanged.
+     */
+    private static String architecture() {
+        String reported = System.getProperty("os.arch", "").toLowerCase();
+        return switch (reported) {
+            case "amd64", "x86_64" -> "amd64";
+            case "aarch64", "arm64" -> "arm64";
+            case "x86", "i386" -> "x86";
+            case "arm", "armv7l", "armv8l" -> "arm32";
+            default -> reported;
+        };
+    }
+
+    /**
+     * Whether the runtime is Android, whose libraries the JAR names under their own prefix. That
+     * prefix is reachable on API 28 and below only, since from API 29 the platform refuses to link a
+     * shared object out of writable application storage; a modern Android app needs an AAR holding
+     * the library under {@code lib/<abi>/} instead.
+     */
+    private static boolean android() {
+        return System.getProperty("java.vendor", "").toLowerCase().contains("android")
+                || System.getProperty("java.vm.name", "").toLowerCase().contains("dalvik");
+    }
+
+    /**
+     * The directory one platform's libraries sit under inside a multi-platform JAR. The
+     * operating-system probe matches substrings because {@code os.name} holds a version -
+     * {@code Mac OS X}, {@code Windows 11} - while the architecture above does not.
+     */
+    private static String platform() {
+        String operatingSystem = System.getProperty("os.name", "").toLowerCase();
+        if (operatingSystem.contains("mac") || operatingSystem.contains("darwin")) {
+            return "darwin-" + architecture();
+        }
+        if (operatingSystem.contains("windows")) {
+            return "windows-" + architecture();
+        }
+        return (android() ? "android-" : "linux-") + architecture();
+    }
+
+    /** The file name the platform's loader expects. */
+    private static String libraryName() {
+        String operatingSystem = System.getProperty("os.name", "").toLowerCase();
+        if (operatingSystem.contains("mac") || operatingSystem.contains("darwin")) {
+            return "libusearch_shared.dylib";
+        }
+        if (operatingSystem.contains("windows")) {
+            return "libusearch_shared.dll";
+        }
+        return "libusearch_shared.so";
+    }
+
+    /**
+     * Copies one packaged shared object into a temporary directory of its own.
      *
-     * @throws UnsatisfiedLinkError when neither source yields a loadable library.
+     * @throws IOException when the resource is absent from the JAR or cannot be written to disk.
+     */
+    private static File extract(String resource) throws IOException {
+        Path directory = Files.createTempDirectory("usearch");
+        directory.toFile().deleteOnExit();
+        File extracted = new File(directory.toFile(), resource.substring(resource.lastIndexOf('/') + 1));
+        try (InputStream packaged = Library.class.getResourceAsStream(resource)) {
+            if (packaged == null) {
+                throw new FileNotFoundException(resource + " is not packaged in the JAR");
+            }
+            Files.copy(packaged, extracted.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException failure) {
+            extracted.delete();
+            throw failure;
+        }
+        return extracted;
+    }
+
+    /** Whether an open shared object survives the unlinking of the file it was loaded from. */
+    private static boolean posixCompliant() {
+        try {
+            return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+        } catch (FileSystemNotFoundException | ProviderNotFoundException | SecurityException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * Loads an extracted copy and unlinks it. The copy goes immediately on a POSIX filesystem,
+     * where an open shared object survives the removal of the file it came from, and at exit
+     * everywhere else.
+     *
+     * @throws UnsatisfiedLinkError when the platform refuses to link the extracted copy.
      */
     @SuppressWarnings("restricted")
-    private static void load() {
+    private static void loadExtracted(File extracted) {
         try {
-            System.loadLibrary("usearch_shared");
-        } catch (UnsatisfiedLinkError missing) {
-            try {
-                loadFromJar();
-            } catch (IOException absent) {
-                throw new UnsatisfiedLinkError(
-                        "usearch: the native library loaded from neither the library path nor the JAR: "
-                                + absent.getMessage());
+            System.load(extracted.getAbsolutePath());
+        } finally {
+            if (posixCompliant()) {
+                extracted.delete();
+            } else {
+                extracted.deleteOnExit();
             }
         }
     }
@@ -436,107 +544,24 @@ final class Library {
     }
 
     /**
-     * Copies one packaged shared object into a temporary directory of its own.
+     * Loads from the library path, falling back to the copy packaged in the JAR.
      *
-     * @throws IOException when the resource is absent from the JAR or cannot be written to disk.
-     */
-    private static File extract(String resource) throws IOException {
-        Path directory = Files.createTempDirectory("usearch");
-        directory.toFile().deleteOnExit();
-        File extracted = new File(directory.toFile(), resource.substring(resource.lastIndexOf('/') + 1));
-        try (InputStream packaged = Library.class.getResourceAsStream(resource)) {
-            if (packaged == null) {
-                throw new FileNotFoundException(resource + " is not packaged in the JAR");
-            }
-            Files.copy(packaged, extracted.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException failure) {
-            extracted.delete();
-            throw failure;
-        }
-        return extracted;
-    }
-
-    /**
-     * Loads an extracted copy and unlinks it. The copy goes immediately on a POSIX filesystem,
-     * where an open shared object survives the removal of the file it came from, and at exit
-     * everywhere else.
-     *
-     * @throws UnsatisfiedLinkError when the platform refuses to link the extracted copy.
+     * @throws UnsatisfiedLinkError when neither source yields a loadable library.
      */
     @SuppressWarnings("restricted")
-    private static void loadExtracted(File extracted) {
+    private static void load() {
         try {
-            System.load(extracted.getAbsolutePath());
-        } finally {
-            if (posixCompliant()) {
-                extracted.delete();
-            } else {
-                extracted.deleteOnExit();
+            System.loadLibrary("usearch_shared");
+        } catch (UnsatisfiedLinkError missing) {
+            try {
+                loadFromJar();
+            } catch (IOException absent) {
+                throw new UnsatisfiedLinkError(
+                        "usearch: the native library loaded from neither the library path nor the JAR: "
+                                + absent.getMessage());
             }
         }
     }
 
-    /** Whether an open shared object survives the unlinking of the file it was loaded from. */
-    private static boolean posixCompliant() {
-        try {
-            return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
-        } catch (FileSystemNotFoundException | ProviderNotFoundException | SecurityException unreadable) {
-            return false;
-        }
-    }
-
-    /** The file name the platform's loader expects. */
-    private static String libraryName() {
-        String operatingSystem = System.getProperty("os.name", "").toLowerCase();
-        if (operatingSystem.contains("mac") || operatingSystem.contains("darwin")) {
-            return "libusearch_shared.dylib";
-        }
-        if (operatingSystem.contains("windows")) {
-            return "libusearch_shared.dll";
-        }
-        return "libusearch_shared.so";
-    }
-
-    /**
-     * The directory one platform's libraries sit under inside a multi-platform JAR. The
-     * operating-system probe matches substrings because {@code os.name} holds a version -
-     * {@code Mac OS X}, {@code Windows 11} - while the architecture below does not.
-     */
-    private static String platform() {
-        String operatingSystem = System.getProperty("os.name", "").toLowerCase();
-        if (operatingSystem.contains("mac") || operatingSystem.contains("darwin")) {
-            return "darwin-" + architecture();
-        }
-        if (operatingSystem.contains("windows")) {
-            return "windows-" + architecture();
-        }
-        return (android() ? "android-" : "linux-") + architecture();
-    }
-
-    /**
-     * The architecture name the packaging writes. A 32-bit Arm runtime reports {@code arm} on Linux
-     * and {@code armv7l} or {@code armv8l} on Android, and all three name the one {@code arm32}
-     * build; a spelling nobody enumerated passes through unchanged.
-     */
-    private static String architecture() {
-        String reported = System.getProperty("os.arch", "").toLowerCase();
-        return switch (reported) {
-            case "amd64", "x86_64" -> "amd64";
-            case "aarch64", "arm64" -> "arm64";
-            case "x86", "i386" -> "x86";
-            case "arm", "armv7l", "armv8l" -> "arm32";
-            default -> reported;
-        };
-    }
-
-    /**
-     * Whether the runtime is Android, whose libraries the JAR names under their own prefix. That
-     * prefix is reachable on API 28 and below only, since from API 29 the platform refuses to link a
-     * shared object out of writable application storage; a modern Android app needs an AAR holding
-     * the library under {@code lib/<abi>/} instead.
-     */
-    private static boolean android() {
-        return System.getProperty("java.vendor", "").toLowerCase().contains("android")
-                || System.getProperty("java.vm.name", "").toLowerCase().contains("dalvik");
-    }
+    // endregion: Loading
 }

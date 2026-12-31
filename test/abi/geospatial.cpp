@@ -156,6 +156,7 @@ static void test_geospatial_behaviors(sweep_cell_t const& cell, u64_t seed) {
     expect_within(index, queries);
     expect_health(index, geospatial_entries_k);
     expect_cursor(index, geospatial_entries_k);
+    expect_closing_executor(index);
     expect_sample(index, geospatial_entries_k);
     expect_buffer_round_trip(index, queries, recall_samples_k, geospatial_expansion_k, 0.8,
                              usearch_status_unsupported_k);
@@ -233,7 +234,7 @@ void run_geospatial_abi_cases() {
     std::size_t const device = test_run.settings.devices.empty() ? 0 : test_run.settings.devices.front();
     bool const on_apple = device < listed.size() && listed[device].vendor == gpu_vendor_t::apple_k;
     // Each stream keeps the name its cell had before the label spelled the constants.
-    for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
+    for (sweep_cell_t const& cell : diagonal_sweep(usearch_dtype_unknown_k)) {
         std::string const name = fmt::format("geospatial {} near", name_of(cell));
         std::string const label = fmt::format("test_geospatial_behaviors({}, {}, {})", constant_of(cell.residency),
                                               constant_of(cell.cpu_class), cell.shards);

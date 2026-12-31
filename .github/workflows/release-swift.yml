@@ -7,8 +7,12 @@ on:
 permissions:
   contents: read
 
-# The release commit names the Swift artifacts the release holds by checksum, and `mint-release.sh` attaches them
-# as it publishes. This resolves the package as a consumer does, downloading and checking them, while NumKong links
+env:
+  # SwiftPM reads it from its NumKong checkout in .build/checkouts, and takes no absolute path
+  NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
+
+# The release commit names the Swift artifact bundle the release holds by checksum, and `mint-release.sh` attaches it
+# as it publishes. This resolves the package as a consumer does, downloading and checking it, while NumKong links
 # the artifact its own preset builds from the submodule.
 jobs:
   hooks:
@@ -26,14 +30,12 @@ jobs:
     needs: hooks
     runs-on: xcode-27
     timeout-minutes: 30
-    env:
-      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.xcframework
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Build NumKong XCFramework
+      - name: Build NumKong Artifact Bundle
         working-directory: numkong
         run: |
           cmake --preset swift
@@ -84,8 +86,6 @@ jobs:
     strategy:
       matrix:
         arch: [x86_64, arm64]
-    env:
-      NUMKONG_SWIFT_ARTIFACT: ../../../numkong/build_swift/NumKongC.artifactbundle
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7

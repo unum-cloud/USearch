@@ -58,7 +58,7 @@ using hint_waiter_t = fu::standard_yield_t;
  *      results.
  *
  *  The dataset never appears here - the data side lives in @c streamed_dataset, which bridges
- *  the file's scalar into the stored one vector-by-vector.
+ *  the file's dtype into the stored one vector-by-vector.
  */
 template <typename index_type_>
 struct bench_context {
@@ -170,7 +170,7 @@ bool prepare(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& executo
     return true;
 }
 
-/** Inserts the rows past the loaded base, one vector per task: viewed in place when the scalars
+/** Inserts the rows past the loaded base, one vector per task: viewed in place when the dtypes
  *  match, or cast through the thread's staging area, then inserted into the one index. */
 template <typename streamed_dataset_type_>
 bool run_insertion(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& executor) {

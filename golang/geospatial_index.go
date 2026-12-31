@@ -27,6 +27,8 @@ import (
 #cgo noescape usearch_geospatial_cursor_init
 #cgo nocallback usearch_geospatial_cursor_init
 #cgo noescape usearch_geospatial_view_nvme
+#cgo noescape usearch_geospatial_close
+#cgo nocallback usearch_geospatial_close
 #cgo noescape usearch_geospatial_reserve
 #cgo nocallback usearch_geospatial_reserve
 #cgo noescape usearch_geospatial_clear
@@ -130,7 +132,7 @@ const (
 )
 
 // GeospatialOptions holds the construction options of a geospatial index, the fields
-// GeospatialInitRam and GeospatialInitVram share.
+// GeospatialInitRAM and GeospatialInitVRAM share.
 type GeospatialOptions struct {
 	// Connectivity bounds the connections per node in the graph; zero derives.
 	Connectivity uint
@@ -200,7 +202,7 @@ func (observations GeospatialObservations) Observations() ([]GeospatialObservati
 	if err := observations.arena.open(); err != nil {
 		return nil, err
 	}
-	defer observations.arena.close()
+	defer observations.arena.release()
 	return unsafe.Slice((*GeospatialObservation)(unsafe.Pointer(observations.raw)), observations.written), nil
 }
 
@@ -208,8 +210,8 @@ func (observations GeospatialObservations) Observations() ([]GeospatialObservati
 
 // region: Configs
 
-// GeospatialLoadRamConfig carries the optional settings of GeospatialLoadRam.
-type GeospatialLoadRamConfig struct {
+// GeospatialLoadRAMConfig carries the optional settings of GeospatialLoadRAM.
+type GeospatialLoadRAMConfig struct {
 	// Executor is the one the read fans out over; nil reads on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place the parts on, part p loading whole into shard p
@@ -234,13 +236,10 @@ type GeospatialLoadRamConfig struct {
 	ProgressSteps uint
 }
 
-// GeospatialLoadVramConfig carries the optional settings of GeospatialLoadVram.
-type GeospatialLoadVramConfig struct {
+// GeospatialLoadVRAMConfig carries the optional settings of GeospatialLoadVRAM.
+type GeospatialLoadVRAMConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
-	// their count; empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -248,7 +247,7 @@ type GeospatialLoadVramConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
@@ -258,8 +257,8 @@ type GeospatialLoadVramConfig struct {
 	ProgressSteps uint
 }
 
-// GeospatialLoadRamBufferConfig carries the optional settings of GeospatialLoadRamBuffer.
-type GeospatialLoadRamBufferConfig struct {
+// GeospatialLoadRAMBufferConfig carries the optional settings of GeospatialLoadRAMBuffer.
+type GeospatialLoadRAMBufferConfig struct {
 	// Executor is the one the copy fans out over; nil copies on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place shards on, the monolith loading whole into the
@@ -271,23 +270,20 @@ type GeospatialLoadRamBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// GeospatialLoadVramBufferConfig carries the optional settings of GeospatialLoadVramBuffer.
-type GeospatialLoadVramBufferConfig struct {
+// GeospatialLoadVRAMBufferConfig carries the optional settings of GeospatialLoadVRAMBuffer.
+type GeospatialLoadVRAMBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
-	// empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -295,11 +291,11 @@ type GeospatialLoadVramBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
@@ -363,7 +359,7 @@ type GeospatialSaveConfig struct {
 
 // GeospatialSaveBufferConfig carries the optional settings of SaveBuffer.
 type GeospatialSaveBufferConfig struct {
-	// Progress reports the bytes written and stops wherever it says to; a stopped save leaves no
+	// Progress reports the shards written and stops wherever it says to; a stopped save leaves no
 	// monolith.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -411,8 +407,8 @@ type GeospatialWithinConfig struct {
 	Stats *TraversalStats
 }
 
-// GeospatialViewNvmeConfig holds the optional settings of GeospatialViewNvme.
-type GeospatialViewNvmeConfig struct {
+// GeospatialViewNVMEConfig holds the optional settings of GeospatialViewNVME.
+type GeospatialViewNVMEConfig struct {
 	// Executor is the NVMe executor whose rings read the checkpoint's headers; nil reads on the
 	// calling goroutine.
 	Executor *Executor
@@ -511,20 +507,24 @@ func geospatialIndexOf(handle C.usearch_geospatial_index_t, err error) (*Geospat
 
 // Close waits out the calls running on the index, then releases its memory and files at once, so
 // every later call on it and on its cursors, plans and streams fails with StatusUninitialized. It
-// never fails and closing again does nothing; the small handle left is freed by the finalizer
-// once the index and every cursor and plan made from it are unreachable.
+// fails with StatusDevice, the index closed all the same, when a GPU did not finish an earlier
+// change, health check or save of the index. Closing again does nothing; the small handle left is
+// freed by the finalizer once the index and every cursor and plan made from it are unreachable.
 func (index *GeospatialIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
 	defer runtime.KeepAlive(index)
-	C.usearch_geospatial_close(index.handle)
-	return nil
+	var call callWithResult[struct{}]
+	arguments := open[C.usearch_geospatial_close_t](&call)
+	*arguments = C.usearch_geospatial_close_t{index: index.handle, outcome: call.outcome()}
+	C.usearch_geospatial_close(arguments)
+	return call.settle()
 }
 
-// GeospatialInitRam creates an empty, mutable index in host memory, one shard per NUMA node
+// GeospatialInitRAM creates an empty, mutable index in host memory, one shard per NUMA node
 // memoryDomains names; empty derives every node the process may use.
-func GeospatialInitRam(options GeospatialOptions, memoryDomains []int32) (*GeospatialIndex, error) {
+func GeospatialInitRAM(options GeospatialOptions, memoryDomains []int32) (*GeospatialIndex, error) {
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_init_ram_t](&call)
 	*arguments = C.usearch_geospatial_init_ram_t{
@@ -540,9 +540,10 @@ func GeospatialInitRam(options GeospatialOptions, memoryDomains []int32) (*Geosp
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialInitVram creates an empty, mutable index in device memory, sharded across the GPUs
-// devices names and never replicated; empty takes device zero.
-func GeospatialInitVram(options GeospatialOptions, devices []int32) (*GeospatialIndex, error) {
+// GeospatialInitVRAM creates an empty, mutable index in device memory, sharded across the GPUs
+// devices names by their positions in what GPUDevices fills and never replicated; naming none fails
+// with StatusInvalidArgument.
+func GeospatialInitVRAM(options GeospatialOptions, devices []int32) (*GeospatialIndex, error) {
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_init_vram_t](&call)
 	*arguments = C.usearch_geospatial_init_vram_t{
@@ -558,9 +559,9 @@ func GeospatialInitVram(options GeospatialOptions, devices []int32) (*Geospatial
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialLoadRam copies a checkpoint into a new, mutable index in host memory. The path names a
+// GeospatialLoadRAM copies a checkpoint into a new, mutable index in host memory. The path names a
 // manifest of a sharded checkpoint or a single .safegraphs monolith.
-func GeospatialLoadRam(path string, config *GeospatialLoadRamConfig) (*GeospatialIndex, error) {
+func GeospatialLoadRAM(path string, config *GeospatialLoadRAMConfig) (*GeospatialIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_geospatial_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -584,9 +585,9 @@ func GeospatialLoadRam(path string, config *GeospatialLoadRamConfig) (*Geospatia
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialLoadVram copies a checkpoint into a new, mutable index in device memory, with the
-// placement rules of GeospatialLoadRam.
-func GeospatialLoadVram(path string, config *GeospatialLoadVramConfig) (*GeospatialIndex, error) {
+// GeospatialLoadVRAM copies a checkpoint into a new, mutable index in device memory, part p loading
+// whole onto device p modulo the count of devices; naming none fails with StatusInvalidArgument.
+func GeospatialLoadVRAM(path string, devices []int32, config *GeospatialLoadVRAMConfig) (*GeospatialIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_geospatial_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -599,7 +600,7 @@ func GeospatialLoadVram(path string, config *GeospatialLoadVramConfig) (*Geospat
 		executor:          executor,
 		outcome:           call.outcome(),
 		path:              call.text(path),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -610,9 +611,9 @@ func GeospatialLoadVram(path string, config *GeospatialLoadVramConfig) (*Geospat
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialLoadRamBuffer copies a monolith from a buffer into a new, mutable index in host memory,
-// as GeospatialLoadRam does a path.
-func GeospatialLoadRamBuffer(buffer []byte, config *GeospatialLoadRamBufferConfig) (*GeospatialIndex, error) {
+// GeospatialLoadRAMBuffer copies a monolith from a buffer into a new, mutable index in host memory,
+// as GeospatialLoadRAM does a path.
+func GeospatialLoadRAMBuffer(buffer []byte, config *GeospatialLoadRAMBufferConfig) (*GeospatialIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_geospatial_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -636,9 +637,9 @@ func GeospatialLoadRamBuffer(buffer []byte, config *GeospatialLoadRamBufferConfi
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialLoadVramBuffer copies a monolith from a buffer into a new, mutable index in device
-// memory.
-func GeospatialLoadVramBuffer(buffer []byte, config *GeospatialLoadVramBufferConfig) (*GeospatialIndex, error) {
+// GeospatialLoadVRAMBuffer copies a monolith from a buffer into a new, mutable index in device
+// memory, whole onto the first of devices; naming none fails with StatusInvalidArgument.
+func GeospatialLoadVRAMBuffer(buffer []byte, devices []int32, config *GeospatialLoadVRAMBufferConfig) (*GeospatialIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_geospatial_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -651,7 +652,7 @@ func GeospatialLoadVramBuffer(buffer []byte, config *GeospatialLoadVramBufferCon
 		executor:          executor,
 		outcome:           call.outcome(),
 		buffer:            call.bytes(buffer),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -662,9 +663,9 @@ func GeospatialLoadVramBuffer(buffer []byte, config *GeospatialLoadVramBufferCon
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialViewRam serves a checkpoint in place through a memory mapping, as a read-only index
+// GeospatialViewRAM serves a checkpoint in place through a memory mapping, as a read-only index
 // whose mutating verbs report StatusReadOnly; the files must stay unmodified while it lives.
-func GeospatialViewRam(path string) (*GeospatialIndex, error) {
+func GeospatialViewRAM(path string) (*GeospatialIndex, error) {
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_view_ram_t](&call)
 	*arguments = C.usearch_geospatial_view_ram_t{
@@ -676,9 +677,9 @@ func GeospatialViewRam(path string) (*GeospatialIndex, error) {
 	return geospatialIndexOf(block(&call, nil))
 }
 
-// GeospatialViewNvme serves a checkpoint in place from NVMe drives, read through the executor's
+// GeospatialViewNVME serves a checkpoint in place from NVMe drives, read through the executor's
 // submission rings, as a read-only index.
-func GeospatialViewNvme(path string, config *GeospatialViewNvmeConfig) (*GeospatialIndex, error) {
+func GeospatialViewNVME(path string, config *GeospatialViewNVMEConfig) (*GeospatialIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_geospatial_index_t]
 	executor, err := options.Executor.lower(&call.kept)

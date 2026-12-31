@@ -11,7 +11,7 @@ import cloud.unum.usearch.DenseIndex.DenseOptions
 import cloud.unum.usearch.Types.Executor
 import cloud.unum.usearch.Types.Key
 import cloud.unum.usearch.Types.RowsView
-import cloud.unum.usearch.Types.Scalar
+import cloud.unum.usearch.Types.DType
 
 /**
  * The Java surface as a Scala caller meets it.
@@ -24,10 +24,10 @@ class InteropTest {
   /** Scala's `Array[Key]` is a JVM array, so the batch verbs take it with no conversion. */
   @JUnitTest
   def batchesTakeScalaArrays(): Unit = {
-    val options = new DenseOptions().dimensions(2).metric(DenseMetric.EUCLIDEAN).quantization(Scalar.BF16)
+    val options = new DenseOptions().dimensions(2).metric(DenseMetric.EUCLIDEAN).quantization(DType.BF16)
     Using.resources(
-      Executor.forRam(Array.emptyIntArray, null, 2),
-      DenseIndex.initRam(options, Array.emptyIntArray)
+      Executor.forRAM(Array.emptyIntArray, null, 2),
+      DenseIndex.initRAM(options, Array.emptyIntArray)
     ) { (pool, index) =>
       val receiver = index.on(pool)
       receiver.reserve(2)

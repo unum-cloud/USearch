@@ -7,6 +7,25 @@
 const nodeTest = require("node:test");
 const realTest = nodeTest.test; // the original function
 
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const v8 = require("node:v8");
+const vm = require("node:vm");
+const { Worker } = require("node:worker_threads");
+const usearch = require("usearch");
+
+// A full collection on demand, so the tests can drop a handle and watch what survives it.
+v8.setFlagsFromString("--expose-gc");
+const collect = vm.runInNewContext("gc");
+
+const { Arena, DenseIndex, DenseMetric, Executor, Matches, RowsView, DType, Status } = usearch;
+const EXECUTOR = Executor.forRAM({ threads: 2 });
+
+/** The verdicts the library spells. */
+const VERDICTS = ["none", "improved", "converged", "stalled", "stopped"];
+
 function loggedTest(name, options, fn) {
   // The API has two call signatures:
   //   test(name, fn)
@@ -36,53 +55,10 @@ function loggedTest(name, options, fn) {
 global.test = loggedTest;
 module.exports = loggedTest; // for completeness if this file is `require`d
 
-const assert = require("node:assert");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const v8 = require("node:v8");
-const vm = require("node:vm");
-const { Worker } = require("node:worker_threads");
-const usearch = require("usearch");
-
-// A full collection on demand, so the tests can drop a handle and watch what survives it.
-v8.setFlagsFromString("--expose-gc");
-const collect = vm.runInNewContext("gc");
-
-function assertAlmostEqual(actual, expected, tolerance = 1e-6) {
-  const lowerBound = expected - tolerance;
-  const upperBound = expected + tolerance;
-  assert(actual >= lowerBound && actual <= upperBound, `Expected ${actual} to be almost equal to ${expected}`);
-}
-
-// The byte run several integer identities spell, laid end to end.
-function keysFromIntegers(...integers) {
-  const run = new Uint8Array(integers.length * usearch.keyBytes);
-  for (let position = 0; position < integers.length; position++)
-    run.set(usearch.keyFromInteger(integers[position]), position * usearch.keyBytes);
-  return run;
-}
-
-// A packed run of float rows, `columns` wide.
-function rows(columns, ...values) {
-  return usearch.RowsView.of(new Float32Array(values), columns);
-}
-
-// Whether `verb` ran, rather than answering unsupported as the engine does for the verbs it declares before serving.
-function served(verb) {
+/** An index of `options`, or a skipped test when this build left its quantization out. */
+function initRAMOrSkip(t, options) {
   try {
-    verb();
-    return true;
-  } catch (error) {
-    if (error.code !== usearch.Status.Unsupported) throw error;
-    return false;
-  }
-}
-
-// An index of `options`, or a skipped test when this build's USEARCH_DENSE_DTYPES left its quantization out.
-function initRamOrSkip(t, options) {
-  try {
-    return usearch.DenseIndex.initRam(options);
+    return usearch.DenseIndex.initRAM(options);
   } catch (error) {
     if (error.code !== usearch.Status.Unsupported) throw error;
     t.skip(`this build leaves ${options.quantization} out`);
@@ -90,43 +66,44 @@ function initRamOrSkip(t, options) {
   }
 }
 
-// What a ranked run holds, read out of its arena so two runs compare by content.
-function contents(matches) {
-  return { keys: matches.keys, scores: matches.scores, counts: matches.counts, columns: matches.columns };
-}
+test("Every enumerator crosses the C name tables", async (t) => {
+  await t.test("metrics", (t) => {
+    for (const metric of Object.values(DenseMetric)) {
+      const bits = metric === DenseMetric.Hamming || metric === DenseMetric.Jaccard;
+      const index = initRAMOrSkip(t, { metric, dimensions: 8, quantization: bits ? DType.U1x8 : DType.BF16 });
+      if (index) assert.equal(index.describe().metadata.metric, metric);
+    }
+  });
 
-const { Arena, DenseIndex, DenseMetric, Executor, Matches, RowsView, Scalar, Status } = usearch;
-const EXECUTOR = Executor.forRam({ threads: 2 });
+  await t.test("dtypes", () => {
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 16 });
+    index.reserve(1);
+    index.insert(1n, new Float32Array(16).fill(1));
+    for (const dtype of Object.values(DType)) assert.equal(index.get(1n, new Arena(), { dtype }).dtype, dtype);
+  });
 
-test("Residency factories", async (t) => {
-  await t.test("a direct construction is refused", () => {
-    assert.throws(() => new Executor(), {
+  await t.test("moods", () => {
+    const executor = Executor.forRAM({ threads: 1 });
+    for (const mood of Object.values(usearch.Mood)) executor.drain(mood);
+    assert.throws(() => executor.drain("restless"), {
       code: Status.InvalidArgument,
     });
-    assert.throws(() => new DenseIndex(), {
+    executor.free();
+  });
+
+  await t.test("a misspelled metric is refused rather than read as a default", () => {
+    assert.throws(() => DenseIndex.initRAM({ metric: "cosine", dimensions: 8 }), {
       code: Status.InvalidArgument,
     });
   });
+});
 
-  await t.test("a count that is not a whole number at or above zero is refused, never cast", () => {
-    const refusal = { code: Status.InvalidArgument };
-    assert.throws(() => Executor.forRam({ threads: -1 }), refusal);
-    assert.throws(() => Executor.forRam({ threads: 2.5 }), refusal);
-    assert.throws(() => Executor.forRam({ threads: Infinity }), refusal);
-    assert.throws(() => Executor.forRam({ threads: NaN }), refusal);
-    assert.throws(() => Executor.forRam({ threads: "2" }), {
-      code: Status.InvalidArgument,
-    });
-  });
-
-  await t.test("an NVMe executor opens the engine it names", () => {
-    Executor.forNvme({ threads: 1, nvmeClass: "posix" }).free();
-    assert.throws(() => Executor.forNvme({ nvmeClass: "unrecognized" }), { code: Status.InvalidArgument });
-  });
-
-  await t.test("every executor and index is an instance of its class", () => {
-    assert(EXECUTOR instanceof Executor);
-    assert(DenseIndex.initRam({ dimensions: 2 }) instanceof DenseIndex);
+test("A missing addon is reported at the root of a Windows drive", () => {
+  const compiledLibrary = fs.readFileSync(path.join(path.dirname(require.resolve("usearch")), "library.js"), "utf8");
+  const standIns = { path: path.win32, fs: { existsSync: () => false }, "node-gyp-build": () => ({}) };
+  const load = vm.compileFunction(compiledLibrary, ["exports", "require", "__dirname"]);
+  assert.throws(() => load({}, (name) => standIns[name] ?? require(name), "C:\\packages\\usearch\\javascript"), {
+    message: "Could not find native build for usearch",
   });
 });
 
@@ -169,7 +146,7 @@ test("Identities", async (t) => {
   });
 
   await t.test("a 128-bit identity round-trips through the index", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
     const key = usearch.parseKey("f81d4fae-7dec-11d0-a765-00a0c91e6bf6");
     index.reserve(1);
     index.insert(key, new Float32Array([0.2, 0.6, 0.4]));
@@ -185,7 +162,7 @@ test("Identities", async (t) => {
   });
 
   await t.test("an integer key crosses the addon in the ABI's own byte order", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
     index.reserve(1);
     index.insert(new BigUint64Array([42n]), new Float32Array([10, 20]));
 
@@ -204,7 +181,7 @@ test("Identities", async (t) => {
   });
 
   await t.test("a key given as a UUID string matches the same key given as bytes", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
     index.reserve(1);
     index.insert("f81d4fae-7dec-11d0-a765-00a0c91e6bf6", new Float32Array([0.2, 0.6, 0.4]));
 
@@ -213,13 +190,26 @@ test("Identities", async (t) => {
   });
 });
 
+/** The byte run several integer identities spell, laid end to end. */
+function keysFromIntegers(...integers) {
+  const run = new Uint8Array(integers.length * usearch.keyBytes);
+  for (let position = 0; position < integers.length; position++)
+    run.set(usearch.keyFromInteger(integers[position]), position * usearch.keyBytes);
+  return run;
+}
+
+/** A packed run of float rows, `columns` wide. */
+function rows(columns, ...values) {
+  return usearch.RowsView.of(new Float32Array(values), columns);
+}
+
 test("Single-entry operations", async (t) => {
   await t.test("index info", () => {
-    const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean, connectivity: 16 });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean, connectivity: 16 });
 
     assert.deepEqual(index.describe().metadata, {
       metric: DenseMetric.Euclidean,
-      quantization: Scalar.BF16,
+      quantization: DType.BF16,
       dimensions: 2,
       connectivity: 16,
     });
@@ -229,7 +219,7 @@ test("Single-entry operations", async (t) => {
   });
 
   await t.test("insert", () => {
-    const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean });
 
     index.reserve(2);
     index.insert(15n, new Float32Array([10, 20]));
@@ -245,24 +235,30 @@ test("Single-entry operations", async (t) => {
   });
 
   await t.test("get shapes its rows from the width the call reports", () => {
-    const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean });
 
     index.reserve(1);
     index.insert(15n, new Float32Array([10, 20]));
     const stored = index.get(15n, new Arena());
 
     assert.deepEqual(
-      { data: stored.data, rows: stored.rows, columns: stored.columns, stride: stored.stride, scalar: stored.scalar },
-      { data: new Float32Array([10, 20]), rows: 1, columns: 2, stride: 8, scalar: Scalar.F32 },
+      { data: stored.data, rows: stored.rows, columns: stored.columns, stride: stored.stride, dtype: stored.dtype },
+      { data: new Float32Array([10, 20]), rows: 1, columns: 2, stride: 8, dtype: DType.F32 },
     );
     const absent = index.get(16n, new Arena());
     assert.deepEqual({ length: absent.data.length, rows: absent.rows }, { length: 0, rows: 0 });
   });
 });
 
+function assertAlmostEqual(actual, expected, tolerance = 1e-6) {
+  const lowerBound = expected - tolerance;
+  const upperBound = expected + tolerance;
+  assert(actual >= lowerBound && actual <= upperBound, `Expected ${actual} to be almost equal to ${expected}`);
+}
+
 test("Batch operations", async (t) => {
   await t.test("a run of rows inserts under a run of keys", () => {
-    const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean });
 
     index.reserve(2);
     assert.equal(index.insert([15n, 16n], rows(2, 10, 20, 10, 25)), undefined, "an insertion answers with nothing");
@@ -273,14 +269,14 @@ test("Batch operations", async (t) => {
   });
 
   await t.test("a single key broadcasts across every row", () => {
-    const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean, valuesPerKey: 2 });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean, valuesPerKey: 2 });
     index.reserve(2);
     index.insert(7n, rows(2, 1, 2, 3, 4));
     assert.equal(index.count(7n), 2);
   });
 
   await t.test("keys that name neither one key nor one per row are refused", () => {
-    const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean });
     index.reserve(3);
     assert.throws(() => index.insert([1n, 2n, 3n], rows(2, 1, 2, 3, 4)), {
       code: Status.ShapeMismatch,
@@ -288,7 +284,7 @@ test("Batch operations", async (t) => {
   });
 
   await t.test("search over a batch fills one list per query", () => {
-    const index = DenseIndex.initRam({ dimensions: 3, metric: DenseMetric.Euclidean });
+    const index = DenseIndex.initRAM({ dimensions: 3, metric: DenseMetric.Euclidean });
     index.reserve(2);
     index.insert([15n, 16n], rows(3, 10, 20, 30, 10, 25, 35));
 
@@ -307,7 +303,7 @@ test("Batch operations", async (t) => {
 });
 
 test("Ranked runs land in the arena they are handed", async (t) => {
-  const index = DenseIndex.initRam({ dimensions: 2, metric: DenseMetric.Euclidean });
+  const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean });
   index.reserve(2);
   index.insert([1n, 2n], rows(2, 1, 1, 2, 2));
 
@@ -327,177 +323,8 @@ test("Ranked runs land in the arena they are handed", async (t) => {
   });
 });
 
-test("Rows are checked against the array that holds them", async (t) => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 8 });
-  index.reserve(8);
-
-  await t.test("a row narrower than the index is refused, not read past", () => {
-    assert.throws(() => index.insert(42n, new Float32Array([0.2, 0.6, 0.4])), { code: Status.ShapeMismatch });
-    assert.throws(() => index.search(new Float32Array([0.2, 0.6, 0.4]), 1, new Arena()), {
-      code: Status.ShapeMismatch,
-    });
-  });
-
-  await t.test("a run claiming more rows than its array holds is refused before it crosses", () => {
-    const overreaching = new RowsView(new Float32Array(8), 2, 8, 32, Scalar.F32);
-    assert.throws(() => index.insert([1n, 2n], overreaching), {
-      code: Status.ShapeMismatch,
-    });
-  });
-
-  await t.test("an array that splits into no whole rows is refused", () => {
-    assert.throws(() => RowsView.of(new Float32Array(5), 2), {
-      code: Status.ShapeMismatch,
-    });
-  });
-});
-
-test("Receivers choose where a verb runs, and the verb stays the same", async (t) => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
-  index.reserve(2);
-  index.insert([42n, 43n], rows(3, 0.2, 0.6, 0.4, 0.9, 0.1, 0.1));
-  const query = new Float32Array([0.2, 0.6, 0.4]);
-
-  await t.test("the calling thread and two executors return the same matches", () => {
-    const solo = Executor.forRam({ threads: 1 });
-    const here = contents(index.search(query, 2, new Arena()));
-    assert.deepEqual(contents(index.on(solo).search(query, 2, new Arena())), here);
-    assert.deepEqual(contents(index.on(EXECUTOR).search(query, 2, new Arena())), here);
-    solo.free();
-  });
-
-  await t.test("a receiver refuses an executor that is not one", () => {
-    assert.throws(() => index.on({}).count(42n), {
-      code: Status.InvalidArgument,
-    });
-  });
-
-  await t.test("an executor answers where it computes, once closed too", () => {
-    const executor = Executor.forRam({ threads: 1 });
-    assert.equal(executor.residency, usearch.Residency.Ram);
-    executor.close();
-    assert.equal(executor.residency, usearch.Residency.Ram);
-  });
-
-  await t.test("a freed executor is refused rather than read as the calling thread", () => {
-    const executor = Executor.forRam({ threads: 1 });
-    assert.equal(index.on(executor).count(42n), 1, "lookups run on the executor they are handed");
-    executor.free();
-    executor.free(); // freeing twice is a no-op
-    assert.throws(() => index.on(executor).get(42n, new Arena()), {
-      code: Status.Uninitialized,
-    });
-    assert.throws(() => new Arena(executor, usearch.Residency.Ram), { code: Status.Uninitialized });
-  });
-});
-
-test("Deferred calls", async (t) => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
-  index.reserve(2);
-  index.insert([42n, 43n], rows(3, 0.2, 0.6, 0.4, 0.9, 0.1, 0.1));
-  const query = new Float32Array([0.2, 0.6, 0.4]);
-
-  await t.test("a submission is deferred or already final, and awaiting it answers its result", async () => {
-    const executor = Executor.forRam();
-    const call = index.deferred(executor).search(query, 2, new Arena());
-    assert(call instanceof usearch.Deferred);
-    assert([Status.Deferred, Status.Success].includes(call.status), "pool thread 0 may finish it first");
-
-    const matches = await call;
-    assert.equal(call.status, Status.Success);
-    assert.deepEqual(
-      contents(matches),
-      contents(index.search(query, 2, new Arena())),
-      "the same matches the calling thread finds",
-    );
-    assert.equal(call.wait(), matches, "waiting again answers the cached result");
-    assert.equal(await call, matches, "and so does awaiting again");
-    executor.free();
-  });
-
-  await t.test("every verb a deferred receiver offers answers what its blocking twin does", async () => {
-    // An executor runs one call at a time, so each deferred call takes its own.
-    const executors = Array.from({ length: 5 }, () => Executor.forRam());
-    const [counting, describing, auditing, getting, refining] = executors.map((own) => index.deferred(own));
-    const calls = {
-      count: counting.count(42n),
-      describe: describing.describe(),
-      health: auditing.health(),
-      get: getting.get(43n, new Arena()),
-      refine: refining.refine(),
-    };
-    assert.equal(await calls.count, 1);
-    assert.deepEqual(await calls.describe, index.describe());
-    const health = await calls.health;
-    assert.deepEqual([health.audited, health.reachable], [2, 2]);
-    assert(health.depthFromRoot >= 1, "a health check reaches at least one depth");
-    const stored = (await calls.get).data;
-    [0.9, 0.1, 0.1].forEach((expected, column) => assertAlmostEqual(stored[column], expected, 2 ** -7));
-    assert.equal((await calls.refine).changed, 0);
-    executors.forEach((own) => own.free());
-  });
-
-  await t.test("a failure arrives through wait and await alike, as the same error", async () => {
-    const executor = Executor.forRam();
-    const call = index.deferred(executor).insert(44n, new Float32Array([0.2, 0.6]));
-    let thrown;
-    try {
-      call.wait();
-    } catch (error) {
-      thrown = error;
-    }
-    assert.equal(thrown.code, Status.ShapeMismatch);
-    assert.equal(call.status, Status.ShapeMismatch);
-    await assert.rejects(
-      async () => await call,
-      (error) => error === thrown,
-    );
-    executor.free();
-  });
-
-  await t.test("a deferred call uses its arena until final, and the next call reuses it", () => {
-    const executor = Executor.forRam();
-    const arena = new Arena();
-    const call = index.deferred(executor).search(query, 2, arena);
-    // Whether a call meets the held arena depends on timing here; the C suite checks contention.
-    const matches = call.wait();
-    assert.deepEqual(matches.counts, new BigUint64Array([2n]), "the held call lands its matches in the arena");
-    assert.equal(index.search(query, 1, arena).columns, 1, "the arena serves the next call once the first is final");
-    executor.free();
-  });
-
-  await t.test("freeing an arena waits for the deferred call writing it", () => {
-    const executor = Executor.forRam();
-    const arena = new Arena();
-    const call = index.deferred(executor).search(query, 2, arena);
-    arena.free();
-    assert.equal(call.status, Status.Success, "the free waited for the call");
-    executor.free();
-  });
-
-  await t.test("a dropped call keeps its inputs alive until it runs", () => {
-    const executor = Executor.forRam();
-    const target = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 3 });
-    target.reserve(1);
-    (() => target.deferred(executor).insert(7n, new Float32Array([1, 2, 3])))();
-    collect();
-    executor.drain();
-    assert.deepEqual(target.get(7n, new Arena()).data, new Float32Array([1, 2, 3]));
-    executor.free();
-  });
-
-  await t.test("disposing a call waits for it, as `using` does at the end of its block", () => {
-    const executor = Executor.forRam();
-    const call = index.deferred(executor).count(43n);
-    call[Symbol.dispose]();
-    assert.equal(call.status, Status.Success);
-    assert.equal(call.wait(), 1);
-    executor.free();
-  });
-});
-
 test("Several entries under one key", async (t) => {
-  const index = DenseIndex.initRam({
+  const index = DenseIndex.initRAM({
     metric: DenseMetric.Euclidean,
     connectivity: 16,
     dimensions: 3,
@@ -520,7 +347,7 @@ test("Several entries under one key", async (t) => {
 });
 
 test("Capacity and clearing", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
   index.reserve(128);
   assert(index.describe().capacity >= 128, "the reservation must hold");
 
@@ -533,11 +360,8 @@ test("Capacity and clearing", () => {
   assert.equal(index.contains(42n), false);
 });
 
-/** The verdicts the library spells. */
-const VERDICTS = ["none", "improved", "converged", "stalled", "stopped"];
-
 test("Refinement leaves the graph searchable", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 4 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 4 });
   const keys = [];
   const values = [];
   for (let entry = 0; entry < 64; entry++) {
@@ -556,8 +380,8 @@ test("Refinement leaves the graph searchable", () => {
 });
 
 test("A reshard gathers its sources into the target, leaving the rest empty and live", (t) => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
-  const source = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
+  const source = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
   index.reserve(2);
   source.reserve(1);
   index.insert(1n, new Float32Array([1, 1]));
@@ -573,7 +397,7 @@ test("A reshard gathers its sources into the target, leaving the rest empty and 
   });
   assert.throws(() => index.on(EXECUTOR).reshard([index, source, source], [index]), { code: Status.InvalidArgument });
 
-  const other = initRamOrSkip(t, { metric: DenseMetric.Euclidean, dimensions: 2, quantization: Scalar.I8 });
+  const other = initRAMOrSkip(t, { metric: DenseMetric.Euclidean, dimensions: 2, quantization: DType.I8 });
   if (!other) return;
   other.reserve(1);
   other.insert(3n, new Float32Array([3, 3]));
@@ -582,11 +406,11 @@ test("A reshard gathers its sources into the target, leaving the rest empty and 
 });
 
 test("A deferred reshard holds its handles until it is final", () => {
-  const executor = Executor.forRam();
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+  const executor = Executor.forRAM();
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
   index.reserve(1);
   const call = (() => {
-    const source = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+    const source = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
     source.reserve(1);
     source.insert(2n, new Float32Array([2, 2]));
     return index.deferred(executor).reshard([index, source], [index]);
@@ -599,11 +423,11 @@ test("A deferred reshard holds its handles until it is final", () => {
 });
 
 test("A reshard into several targets empties the source into them", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
   index.reserve(4);
   index.insert([1n, 2n, 3n, 4n], rows(2, 1, 0, 0, 1, 1, 1, 2, 2));
   const targets = [0, 1].map(() => {
-    const target = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+    const target = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
     target.reserve(4);
     return target;
   });
@@ -612,8 +436,8 @@ test("A reshard into several targets empties the source into them", () => {
   assert.equal(targets[0].describe().size + targets[1].describe().size, 4, "every entry moved into a target");
 });
 
-test("A reshard in place keeps every entry, and loadNvme wants a manifest", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+test("A reshard in place keeps every entry, and loadNVME wants a manifest", () => {
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
   index.reserve(4);
   index.insert([1n, 2n, 3n, 4n], rows(2, 1, 0, 0, 1, 1, 1, 2, 2));
   index.on(EXECUTOR).reshard([index], [index], { shardCapacity: 8 });
@@ -621,16 +445,16 @@ test("A reshard in place keeps every entry, and loadNvme wants a manifest", () =
 
   const monolithPath = path.join(os.tmpdir(), "usearch.test.reshard.safegraphs");
   index.on(EXECUTOR).save(monolithPath);
-  const drives = Executor.forNvme({ threads: 1 });
+  const drives = Executor.forNVME({ threads: 1 });
   try {
-    assert.throws(() => DenseIndex.loadNvme(monolithPath, { executor: drives }), { code: Status.Unsupported });
+    assert.throws(() => DenseIndex.loadNVME(monolithPath, { executor: drives }), { code: Status.Unsupported });
   } finally {
     fs.unlinkSync(monolithPath);
   }
 });
 
 test("Plans hold refines and reshards across calls until finished", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
   index.reserve(8);
   index.insert([1n, 2n, 3n, 4n], rows(2, 1, 0, 0, 1, 1, 1, 2, 2));
   const pool = index.on(EXECUTOR);
@@ -645,7 +469,7 @@ test("Plans hold refines and reshards across calls until finished", () => {
   assert(VERDICTS.includes(pool.refinePlanFinish(refining).verdict));
   index.insert(5n, new Float32Array([3, 3]));
 
-  const source = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+  const source = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
   source.reserve(1);
   source.insert(6n, new Float32Array([4, 4]));
   const resharding = new usearch.DenseReshardPlan();
@@ -662,8 +486,8 @@ test("Plans hold refines and reshards across calls until finished", () => {
   assert.throws(() => pool.reshardPlanFinish(outliving), { code: Status.Uninitialized }, "a source was freed");
 });
 
-test("A dropped plan reopens its index", async () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+test("A closed or dropped plan reopens its index", async () => {
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
   index.reserve(4);
   index.insert([1n, 2n], rows(2, 1, 0, 0, 1));
   (() => index.on(EXECUTOR).refine({ plan: new usearch.DenseRefinePlan() }))();
@@ -675,19 +499,43 @@ test("A dropped plan reopens its index", async () => {
   const resharding = new usearch.DenseReshardPlan();
   index.on(EXECUTOR).reshard([index], [index], { plan: resharding });
   assert.throws(() => index.on(EXECUTOR).refine({ plan: resharding }), /must be a plan of this verb and modality/);
-  index.on(EXECUTOR).reshardPlanFinish(resharding);
+  resharding.close();
+  resharding.close(); // closing twice is a no-op
+  index.insert(4n, new Float32Array([3, 3]));
+  assert.throws(() => index.on(EXECUTOR).reshardPlanFinish(resharding), { code: Status.Uninitialized });
+});
+
+test("Closing a plan waits for the deferred call naming it", () => {
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 64 });
+  const keys = Array.from({ length: 1000 }, (_, key) => BigInt(key));
+  index.reserve(keys.length + 1);
+  index.on(EXECUTOR).insert(keys, RowsView.of(Float32Array.from({ length: 64 * keys.length }, Math.random), 64));
+  const [pool, calls] = [index.on(EXECUTOR), index.deferred(EXECUTOR)];
+  const naming = {
+    "the call opening it": (plan) => calls.refine({ plan }),
+    "a later round": (plan) => pool.refine({ plan }) && calls.refine({ plan }),
+    "its finish": (plan) => pool.refine({ plan }) && calls.refinePlanFinish(plan),
+  };
+  for (const [name, submit] of Object.entries(naming)) {
+    const plan = new usearch.DenseRefinePlan();
+    const call = submit(plan);
+    plan[Symbol.dispose]();
+    assert.notEqual(call.status, Status.Deferred, `a close waits for ${name}`);
+    assert(VERDICTS.includes(call.wait().verdict));
+  }
+  index.insert(1000n, new Float32Array(64));
 });
 
 test("A worker may exit while a deferred call opens its plan", async () => {
   const leave = (usearch) => {
-    const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Euclidean, dimensions: 64 });
+    const index = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Euclidean, dimensions: 64 });
     const places = Float32Array.from({ length: 64 * 1000 }, Math.random);
     index.reserve(1000);
     index.insert(
       Array.from({ length: 1000 }, (_, key) => BigInt(key)),
       usearch.RowsView.of(places, 64),
     );
-    index.deferred(usearch.Executor.forRam({ threads: 2 })).refine({ plan: new usearch.DenseRefinePlan() });
+    index.deferred(usearch.Executor.forRAM({ threads: 2 })).refine({ plan: new usearch.DenseRefinePlan() });
     process.exit();
   };
   const code = `(${leave})(require(${JSON.stringify(require.resolve("./dist/cjs/usearch.js"))}))`;
@@ -696,7 +544,7 @@ test("A worker may exit while a deferred call opens its plan", async () => {
 });
 
 test("A sample draws held keys, each placed in three dimensions", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
   index.reserve(4);
   index.insert([1n, 2n, 3n, 4n], rows(2, 1, 0, 0, 1, 1, 1, 2, 2));
   const arena = new Arena();
@@ -720,7 +568,7 @@ test("A sample draws held keys, each placed in three dimensions", () => {
 });
 
 test("Late interaction over multi-vector keys", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Inner, dimensions: 4, valuesPerKey: 4 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Inner, dimensions: 4, valuesPerKey: 4 });
   index.reserve(4);
   index.insert([7n, 7n, 8n, 8n], rows(4, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1));
 
@@ -740,7 +588,7 @@ test("Late interaction over multi-vector keys", () => {
 
 test("Sparse products against the indexed vectors", async (t) => {
   const populated = () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Inner, dimensions: 4 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Inner, dimensions: 4 });
     index.reserve(3);
     index.insert([1n, 2n, 3n], rows(4, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0));
     return index;
@@ -773,7 +621,7 @@ test("Sparse products against the indexed vectors", async (t) => {
   });
 
   await t.test("a graph frozen under a distance kind is refused", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 4 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 4 });
     index.reserve(1);
     index.insert(1n, new Float32Array([1, 0, 0, 0]));
     assert.throws(() => index.multiply(new Float32Array([1, 0, 0, 0]), new Arena()), { code: Status.ConfigMismatch });
@@ -782,7 +630,7 @@ test("Sparse products against the indexed vectors", async (t) => {
 
 test("Cursors walk every entry once, and keep their index alive", () => {
   const opened = () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
     index.reserve(3);
     index.insert([1n, 2n, 3n], rows(2, 1, 1, 2, 2, 3, 3));
     return index.cursor();
@@ -798,7 +646,7 @@ test("Cursors walk every entry once, and keep their index alive", () => {
     for (let position = 0; position < batch.entries; position++)
       seen.push(usearch.integerFromKey(usearch.keyAt(batch.keys, position)));
   }
-  cursor.free();
+  cursor.close();
   cursor.free(); // releasing twice is a no-op
   assert.throws(() => cursor.next(2, arena), { code: Status.Uninitialized });
 
@@ -809,8 +657,20 @@ test("Cursors walk every entry once, and keep their index alive", () => {
   assert.deepEqual(seen, [1n, 2n, 3n]);
 });
 
+/** Whether `verb` ran, rather than answering unsupported as the engine does for the verbs it
+ *  declares before serving. */
+function served(verb) {
+  try {
+    verb();
+    return true;
+  } catch (error) {
+    if (error.code !== usearch.Status.Unsupported) throw error;
+    return false;
+  }
+}
+
 test("Search streams pull matches lazily", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 2 });
   index.reserve(3);
   index.insert([1n, 2n, 3n], rows(2, 1, 1, 2, 2, 3, 3));
 
@@ -837,7 +697,7 @@ test("Serialization", async (t) => {
   const indexPath = path.join(os.tmpdir(), "usearch.test.safegraphs");
 
   t.beforeEach(() => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
     index.reserve(1);
     index.insert(42n, new Float32Array([0.2, 0.6, 0.4]));
     index.on(EXECUTOR).save(indexPath);
@@ -847,8 +707,8 @@ test("Serialization", async (t) => {
     fs.unlinkSync(indexPath);
   });
 
-  await t.test("loadRam", () => {
-    const index = DenseIndex.loadRam(indexPath, { executor: EXECUTOR });
+  await t.test("loadRAM", () => {
+    const index = DenseIndex.loadRAM(indexPath, { executor: EXECUTOR });
     const found = index.search(new Float32Array([0.2, 0.6, 0.4]), 10, new Arena()).get(0);
 
     assert.equal(index.describe().size, 1);
@@ -856,9 +716,9 @@ test("Serialization", async (t) => {
     assertAlmostEqual(found.scores[0], 0);
   });
 
-  await t.test("viewRam serves the checkpoint read-only", () => {
+  await t.test("viewRAM serves the checkpoint read-only", () => {
     let index;
-    if (!served(() => (index = DenseIndex.viewRam(indexPath)))) return;
+    if (!served(() => (index = DenseIndex.viewRAM(indexPath)))) return;
 
     assert.deepEqual(
       index.search(new Float32Array([0.2, 0.6, 0.4]), 1, new Arena()).get(0).keys,
@@ -867,18 +727,18 @@ test("Serialization", async (t) => {
     assert.throws(() => index.insert(43n, new Float32Array([0.2, 0.6, 0.4])), { code: Status.ReadOnly });
   });
 
-  await t.test("viewNvme resolves keys only through its key table", () => {
-    const drives = Executor.forNvme({ threads: 1 });
-    const keyed = DenseIndex.viewNvme(indexPath, { executor: drives, keyTableLimit: Number.MAX_SAFE_INTEGER });
+  await t.test("viewNVME resolves keys only through its key table", () => {
+    const drives = Executor.forNVME({ threads: 1 });
+    const keyed = DenseIndex.viewNVME(indexPath, { executor: drives, keyTableLimit: Number.MAX_SAFE_INTEGER });
     assert.equal(keyed.on(drives).count(42n), 1);
-    const keyless = DenseIndex.viewNvme(indexPath, { executor: drives });
+    const keyless = DenseIndex.viewNVME(indexPath, { executor: drives });
     assert.throws(() => keyless.on(drives).count(42n), { code: Status.Unsupported });
   });
 
   await t.test("metadataRead", () => {
     assert.deepEqual(DenseIndex.metadataRead(indexPath), {
       metric: DenseMetric.Euclidean,
-      quantization: Scalar.BF16,
+      quantization: DType.BF16,
       dimensions: 3,
       connectivity: 16,
     });
@@ -886,15 +746,15 @@ test("Serialization", async (t) => {
 });
 
 test("Serialization through memory", async (t) => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
   index.reserve(1);
   index.insert(42n, new Float32Array([0.2, 0.6, 0.4]));
 
   const monolith = index.on(EXECUTOR).saveBuffer(new Arena());
   assert(monolith instanceof usearch.Monolith && monolith.bytes.length > 0, "the monolith uses its arena");
 
-  await t.test("loadRamBuffer", () => {
-    const restored = DenseIndex.loadRamBuffer(monolith, { executor: EXECUTOR });
+  await t.test("loadRAMBuffer", () => {
+    const restored = DenseIndex.loadRAMBuffer(monolith, { executor: EXECUTOR });
 
     assert.equal(restored.describe().size, 1);
     assert.deepEqual(
@@ -906,49 +766,17 @@ test("Serialization through memory", async (t) => {
   await t.test("metadataReadBuffer", () => {
     assert.deepEqual(DenseIndex.metadataReadBuffer(monolith.bytes), {
       metric: DenseMetric.Euclidean,
-      quantization: Scalar.BF16,
+      quantization: DType.BF16,
       dimensions: 3,
       connectivity: 16,
     });
   });
 });
 
-test("Every enumerator crosses the C name tables", async (t) => {
-  await t.test("metrics", (t) => {
-    for (const metric of Object.values(DenseMetric)) {
-      const bits = metric === DenseMetric.Hamming || metric === DenseMetric.Jaccard;
-      const index = initRamOrSkip(t, { metric, dimensions: 8, quantization: bits ? Scalar.U1x8 : Scalar.BF16 });
-      if (index) assert.equal(index.describe().metadata.metric, metric);
-    }
-  });
-
-  await t.test("scalar kinds", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 16 });
-    index.reserve(1);
-    index.insert(1n, new Float32Array(16).fill(1));
-    for (const scalar of Object.values(Scalar)) assert.equal(index.get(1n, new Arena(), { scalar }).scalar, scalar);
-  });
-
-  await t.test("moods", () => {
-    const executor = Executor.forRam({ threads: 1 });
-    for (const mood of Object.values(usearch.Mood)) executor.drain(mood);
-    assert.throws(() => executor.drain("restless"), {
-      code: Status.InvalidArgument,
-    });
-    executor.free();
-  });
-
-  await t.test("a misspelled metric is refused rather than read as a default", () => {
-    assert.throws(() => DenseIndex.initRam({ metric: "cosine", dimensions: 8 }), {
-      code: Status.InvalidArgument,
-    });
-  });
-});
-
 test("Mini-float quantization types", async (t) => {
-  for (const quantization of [Scalar.E5M2, Scalar.E4M3, Scalar.E3M2, Scalar.E2M3]) {
+  for (const quantization of [DType.E5M2, DType.E4M3, DType.E3M2, DType.E2M3]) {
     await t.test(`insert and search with ${quantization}`, (t) => {
-      const index = initRamOrSkip(t, { metric: DenseMetric.Angular, dimensions: 64, quantization });
+      const index = initRAMOrSkip(t, { metric: DenseMetric.Angular, dimensions: 64, quantization });
       if (!index) return;
       const vector = new Float32Array(64);
       for (let position = 0; position < 64; position++) vector[position] = position * 0.1;
@@ -961,7 +789,7 @@ test("Mini-float quantization types", async (t) => {
 });
 
 test("A scan scores every entry exactly, so each query finds itself first", () => {
-  const index = DenseIndex.initRam({ dimensions: 4 });
+  const index = DenseIndex.initRAM({ dimensions: 4 });
   const stored = rows(4, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0);
   index.reserve(3);
   index.insert([1n, 2n, 3n], stored);
@@ -973,36 +801,36 @@ test("A scan scores every entry exactly, so each query finds itself first", () =
   });
 });
 
-test("Input scalar kinds beyond the four a TypedArray spells", async (t) => {
+test("Input dtypes beyond the four a TypedArray spells", async (t) => {
   await t.test("packed bits reach a Hamming index as u1x8", (t) => {
-    const index = initRamOrSkip(t, { metric: DenseMetric.Hamming, dimensions: 64, quantization: Scalar.U1x8 });
+    const index = initRAMOrSkip(t, { metric: DenseMetric.Hamming, dimensions: 64, quantization: DType.U1x8 });
     if (!index) return;
     const packed = new Uint8Array([0b10101010, 0, 0, 0, 0, 0, 0, 0, 0b10101011, 0, 0, 0, 0, 0, 0, 0]);
     index.reserve(2);
-    index.insert([1n, 2n], RowsView.of(packed, 64, Scalar.U1x8));
+    index.insert([1n, 2n], RowsView.of(packed, 64, DType.U1x8));
 
-    const found = index.search(RowsView.of(packed.subarray(0, 8), 64, Scalar.U1x8), 2, new Arena()).get(0);
+    const found = index.search(RowsView.of(packed.subarray(0, 8), 64, DType.U1x8), 2, new Arena()).get(0);
     assert.equal(usearch.integerFromKey(usearch.keyAt(found.keys, 0)), 1n);
     assertAlmostEqual(found.scores[0], 0, 1e-3);
     assertAlmostEqual(found.scores[1], 1, 1e-3);
   });
 
   await t.test("bf16 rows travel as a Uint16Array with their kind named", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Angular, dimensions: 4, quantization: Scalar.BF16 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Angular, dimensions: 4, quantization: DType.BF16 });
     // The bf16 encoding of 1.0 is 0x3f80.
-    const row = RowsView.of(new Uint16Array([0x3f80, 0x3f80, 0x3f80, 0x3f80]), 4, Scalar.BF16);
+    const row = RowsView.of(new Uint16Array([0x3f80, 0x3f80, 0x3f80, 0x3f80]), 4, DType.BF16);
     index.reserve(1);
     index.insert(1n, row);
 
     assert.equal(usearch.integerFromKey(index.search(row, 1, new Arena()).get(0).keys), 1n);
     assert.deepEqual(
-      index.get(1n, new Arena(), { scalar: Scalar.BF16 }).data,
+      index.get(1n, new Arena(), { dtype: DType.BF16 }).data,
       new Uint16Array([0x3f80, 0x3f80, 0x3f80, 0x3f80]),
     );
   });
 
   await t.test("a Uint16Array without a named kind is refused", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 4 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 4 });
     index.reserve(1);
     assert.throws(() => index.insert(1n, new Uint16Array([1, 2, 3, 4])), {
       code: Status.UnknownKind,
@@ -1010,11 +838,11 @@ test("Input scalar kinds beyond the four a TypedArray spells", async (t) => {
   });
 
   await t.test("f64 rows keep their width on the way in, though no index stores them so", () => {
-    for (const quantization of [Scalar.F64, Scalar.F32])
-      assert.throws(() => DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2, quantization }), {
+    for (const quantization of [DType.F64, DType.F32])
+      assert.throws(() => DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2, quantization }), {
         code: Status.UnknownKind,
       });
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
     index.reserve(1);
     index.insert(1n, new Float64Array([10, 20]));
 
@@ -1026,24 +854,93 @@ test("Input scalar kinds beyond the four a TypedArray spells", async (t) => {
     "f16 rows travel as a Float16Array where the runtime has one",
     { skip: typeof Float16Array !== "function" },
     (t) => {
-      const index = initRamOrSkip(t, { metric: DenseMetric.Euclidean, dimensions: 2, quantization: Scalar.F16 });
+      const index = initRAMOrSkip(t, { metric: DenseMetric.Euclidean, dimensions: 2, quantization: DType.F16 });
       if (!index) return;
       index.reserve(1);
       index.insert(2n, new Float16Array([30, 40]));
 
-      assert.deepEqual(index.get(2n, new Arena(), { scalar: Scalar.F16 }).data, new Float16Array([30, 40]));
+      assert.deepEqual(index.get(2n, new Arena(), { dtype: DType.F16 }).data, new Float16Array([30, 40]));
     },
   );
 });
 
+test("Rows are checked against the array that holds them", async (t) => {
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 8 });
+  index.reserve(8);
+
+  await t.test("a row narrower than the index is refused, not read past", () => {
+    assert.throws(() => index.insert(42n, new Float32Array([0.2, 0.6, 0.4])), { code: Status.ShapeMismatch });
+    assert.throws(() => index.search(new Float32Array([0.2, 0.6, 0.4]), 1, new Arena()), {
+      code: Status.ShapeMismatch,
+    });
+  });
+
+  await t.test("a run claiming more rows than its array holds is refused before it crosses", () => {
+    const overreaching = new RowsView(new Float32Array(8), 2, 8, 32, DType.F32);
+    assert.throws(() => index.insert([1n, 2n], overreaching), {
+      code: Status.ShapeMismatch,
+    });
+  });
+
+  await t.test("an array that splits into no whole rows is refused", () => {
+    assert.throws(() => RowsView.of(new Float32Array(5), 2), {
+      code: Status.ShapeMismatch,
+    });
+  });
+});
+
+test("GPUs answer to their names", () => {
+  assert.throws(() => usearch.deviceFromName("cuda:0\0"), { code: Status.InvalidArgument });
+  assert.throws(() => usearch.deviceFromName("cuda"), { code: Status.InvalidArgument });
+  assert.throws(() => usearch.deviceFromName("cuda:4096"), { code: Status.Device });
+  const { GPUVendor, Library } = usearch;
+  const runtimes = { [GPUVendor.NVIDIA]: "cuda", [GPUVendor.AMD]: "rocm", [GPUVendor.Apple]: "metal" };
+  Library.gpuDevices.forEach((device, position) => {
+    assert(device.memoryBytes > 0 && device.name.length > 0);
+    assert.equal(usearch.deviceFromName(`${runtimes[device.vendor]}:${device.vendorOrdinal}`), position);
+  });
+});
+
+test("Residency factories", async (t) => {
+  await t.test("a direct construction is refused", () => {
+    assert.throws(() => new Executor(), {
+      code: Status.InvalidArgument,
+    });
+    assert.throws(() => new DenseIndex(), {
+      code: Status.InvalidArgument,
+    });
+  });
+
+  await t.test("a count that is not a whole number at or above zero is refused, never cast", () => {
+    const refusal = { code: Status.InvalidArgument };
+    assert.throws(() => Executor.forRAM({ threads: -1 }), refusal);
+    assert.throws(() => Executor.forRAM({ threads: 2.5 }), refusal);
+    assert.throws(() => Executor.forRAM({ threads: Infinity }), refusal);
+    assert.throws(() => Executor.forRAM({ threads: NaN }), refusal);
+    assert.throws(() => Executor.forRAM({ threads: "2" }), {
+      code: Status.InvalidArgument,
+    });
+  });
+
+  await t.test("an NVMe executor opens the engine it names", () => {
+    Executor.forNVME({ threads: 1, nvmeClass: "posix" }).free();
+    assert.throws(() => Executor.forNVME({ nvmeClass: "unrecognized" }), { code: Status.InvalidArgument });
+  });
+
+  await t.test("every executor and index is an instance of its class", () => {
+    assert(EXECUTOR instanceof Executor);
+    assert(DenseIndex.initRAM({ dimensions: 2 }) instanceof DenseIndex);
+  });
+});
+
 test("Arenas hold every output whose length scales with the call", async (t) => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Inner, dimensions: 4 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Inner, dimensions: 4 });
   index.reserve(2);
   index.insert([1n, 2n], rows(4, 1, 0, 0, 0, 0, 1, 0, 0));
 
   await t.test("each arena keeps its own call's outputs, past the collector", () => {
     const first = index.get(1n, new Arena());
-    const second = index.on(EXECUTOR).get(2n, new Arena(EXECUTOR, usearch.Residency.Ram));
+    const second = index.on(EXECUTOR).get(2n, new Arena(EXECUTOR, usearch.Residency.RAM));
     collect();
     assert.deepEqual(first.data, new Float32Array([1, 0, 0, 0]));
     assert.deepEqual(second.data, new Float32Array([0, 1, 0, 0]));
@@ -1066,7 +963,8 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     const later = index.get(2n, arena).data;
     assert.equal(earlier.buffer.detached, true, "a rewound view throws rather than reads new rows");
     assert.equal(earlier.length, 0);
-    assert.deepEqual(later, new Float32Array([0, 1, 0, 0]));
+    assert.throws(() => index.search(new Float32Array(3), 1, arena), { code: Status.ShapeMismatch });
+    assert.deepEqual(later, new Float32Array([0, 1, 0, 0]), "a refused call leaves the outputs readable");
     arena.free();
     assert.equal(later.buffer.detached, true, "a freed arena detaches every view still held");
     const closing = new Arena();
@@ -1084,8 +982,8 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
   });
 
   await t.test("an arena outlives the free of its executor", () => {
-    const executor = Executor.forRam({ threads: 1 });
-    const arena = new Arena(executor, usearch.Residency.Ram);
+    const executor = Executor.forRAM({ threads: 1 });
+    const arena = new Arena(executor, usearch.Residency.RAM);
     executor.free();
     arena.free();
     assert.throws(() => index.get(1n, arena), { code: Status.Uninitialized });
@@ -1111,38 +1009,38 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
   });
 
   await t.test("an arena answers the residency it was made with", () => {
-    assert.equal(new Arena().residency, usearch.Residency.Ram);
-    assert.equal(new Arena(EXECUTOR, usearch.Residency.Ram).residency, usearch.Residency.Ram);
+    assert.equal(new Arena().residency, usearch.Residency.RAM);
+    assert.equal(new Arena(EXECUTOR, usearch.Residency.RAM).residency, usearch.Residency.RAM);
     assert.throws(() => new Arena(EXECUTOR), { code: Status.InvalidArgument });
     assert.throws(() => new Arena({}), {
       code: Status.InvalidArgument,
     });
-    assert.throws(() => new Arena(EXECUTOR, usearch.Residency.Vram), { code: Status.Device });
+    assert.throws(() => new Arena(EXECUTOR, usearch.Residency.VRAM), { code: Status.Device });
     assert.throws(() => new Arena(EXECUTOR, "disk"), { code: Status.InvalidArgument });
   });
 
   await t.test("outputs the host may not read are refused rather than viewed", (t) => {
     let gpu, device;
     try {
-      gpu = Executor.forVram({ devices: [0] });
-      device = DenseIndex.initVram({ metric: DenseMetric.Inner, dimensions: 4 }, [0]);
+      gpu = Executor.forVRAM({ devices: [0] });
+      device = DenseIndex.initVRAM({ metric: DenseMetric.Inner, dimensions: 4 }, [0]);
     } catch {
       return t.skip("no GPU device");
     }
     device.on(gpu).reserve(1);
     device.on(gpu).insert(1n, rows(4, 1, 0, 0, 0));
-    const pinned = new Arena(gpu, usearch.Residency.Ram);
-    assert.equal(gpu.residency, usearch.Residency.Vram);
-    assert.equal(pinned.residency, usearch.Residency.Ram);
+    const pinned = new Arena(gpu, usearch.Residency.RAM);
+    assert.equal(gpu.residency, usearch.Residency.VRAM);
+    assert.equal(pinned.residency, usearch.Residency.RAM);
     const landed = device.on(gpu).search(rows(4, 1, 0, 0, 0), 1, pinned);
     assert.deepEqual(landed.get(0).keys, keysFromIntegers(1n));
-    const stranger = device.on(Executor.forVram({ devices: [0] }));
+    const stranger = device.on(Executor.forVRAM({ devices: [0] }));
     assert.throws(() => stranger.search(rows(4, 1, 0, 0, 0), 1, pinned), { code: Status.Device });
     assert.deepEqual(landed.get(0).keys, keysFromIntegers(1n), "a refusal leaves the last call's views");
     pinned.free();
     assert.throws(() => stranger.search(rows(4, 1, 0, 0, 0), 1, pinned), { code: Status.Uninitialized });
-    const arena = new Arena(gpu, usearch.Residency.Vram);
-    assert.equal(arena.residency, usearch.Residency.Vram);
+    const arena = new Arena(gpu, usearch.Residency.VRAM);
+    assert.equal(arena.residency, usearch.Residency.VRAM);
     if (process.platform === "darwin") return t.skip("Apple's memory is host-readable");
     assert.throws(() => device.on(gpu).search(rows(4, 1, 0, 0, 0), 1, arena), {
       code: Status.Device,
@@ -1152,9 +1050,9 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
   });
 
   await t.test("the exported kind decides the element type and the byte count", () => {
-    assert(index.get(1n, new Arena(), { scalar: Scalar.F64 }).data instanceof Float64Array);
+    assert(index.get(1n, new Arena(), { dtype: DType.F64 }).data instanceof Float64Array);
     assert.throws(
-      () => index.get(1n, new Arena(), { scalar: Scalar.U1x8 }),
+      () => index.get(1n, new Arena(), { dtype: DType.U1x8 }),
       { code: Status.ShapeMismatch },
       "four dimensions fill half a byte, which a packed export refuses",
     );
@@ -1162,34 +1060,158 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
   });
 });
 
-test("Library introspection", () => {
-  assert.equal(typeof usearch.capabilitiesCompiled, "string");
-  assert.equal(typeof usearch.default.capabilitiesAvailable, "string");
-  for (const compiled of [
-    usearch.denseDTypesCompiled,
-    usearch.shapesMetricsCompiled,
-    usearch.shapesDTypesCompiled,
-    usearch.sequenceMetricsCompiled,
-    usearch.geospatialRelationsCompiled,
-  ])
-    assert.equal(typeof compiled, "bigint");
+/** What a ranked run holds, read out of its arena so two runs compare by content. */
+function contents(matches) {
+  return { keys: matches.keys, scores: matches.scores, counts: matches.counts, columns: matches.columns };
+}
+
+test("Receivers choose where a verb runs, and the verb stays the same", async (t) => {
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+  index.reserve(2);
+  index.insert([42n, 43n], rows(3, 0.2, 0.6, 0.4, 0.9, 0.1, 0.1));
+  const query = new Float32Array([0.2, 0.6, 0.4]);
+
+  await t.test("the calling thread and two executors return the same matches", () => {
+    const solo = Executor.forRAM({ threads: 1 });
+    const here = contents(index.search(query, 2, new Arena()));
+    assert.deepEqual(contents(index.on(solo).search(query, 2, new Arena())), here);
+    assert.deepEqual(contents(index.on(EXECUTOR).search(query, 2, new Arena())), here);
+    solo.free();
+  });
+
+  await t.test("a receiver refuses an executor that is not one", () => {
+    assert.throws(() => index.on({}).count(42n), {
+      code: Status.InvalidArgument,
+    });
+  });
+
+  await t.test("an executor answers where it computes, once closed too", () => {
+    const executor = Executor.forRAM({ threads: 1 });
+    assert.equal(executor.residency, usearch.Residency.RAM);
+    executor.close();
+    assert.equal(executor.residency, usearch.Residency.RAM);
+  });
+
+  await t.test("a freed executor is refused rather than read as the calling thread", () => {
+    const executor = Executor.forRAM({ threads: 1 });
+    assert.equal(index.on(executor).count(42n), 1, "lookups run on the executor they are handed");
+    executor.free();
+    executor.free(); // freeing twice is a no-op
+    assert.throws(() => index.on(executor).get(42n, new Arena()), {
+      code: Status.Uninitialized,
+    });
+    assert.throws(() => new Arena(executor, usearch.Residency.RAM), { code: Status.Uninitialized });
+  });
 });
 
-test("GPUs answer to their names", () => {
-  assert.throws(() => usearch.deviceFromName("cuda:0\0"), { code: Status.InvalidArgument });
-  assert.throws(() => usearch.deviceFromName("cuda"), { code: Status.InvalidArgument });
-  assert.throws(() => usearch.deviceFromName("cuda:4096"), { code: Status.Device });
-  const { GpuVendor } = usearch;
-  const runtimes = { [GpuVendor.Nvidia]: "cuda", [GpuVendor.Amd]: "rocm", [GpuVendor.Apple]: "metal" };
-  usearch.default.gpuDevices.forEach((device, position) => {
-    assert(device.memoryBytes > 0 && device.name.length > 0);
-    assert.equal(usearch.deviceFromName(`${runtimes[device.vendor]}:${device.vendorOrdinal}`), position);
+test("Deferred calls", async (t) => {
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 3 });
+  index.reserve(2);
+  index.insert([42n, 43n], rows(3, 0.2, 0.6, 0.4, 0.9, 0.1, 0.1));
+  const query = new Float32Array([0.2, 0.6, 0.4]);
+
+  await t.test("a submission is deferred or already final, and awaiting it answers its result", async () => {
+    const executor = Executor.forRAM();
+    const call = index.deferred(executor).search(query, 2, new Arena());
+    assert(call instanceof usearch.Deferred);
+    assert([Status.Deferred, Status.Success].includes(call.status), "pool thread 0 may finish it first");
+
+    const matches = await call;
+    assert.equal(call.status, Status.Success);
+    assert.deepEqual(
+      contents(matches),
+      contents(index.search(query, 2, new Arena())),
+      "the same matches the calling thread finds",
+    );
+    assert.equal(call.wait(), matches, "waiting again answers the cached result");
+    assert.equal(await call, matches, "and so does awaiting again");
+    executor.free();
+  });
+
+  await t.test("every verb a deferred receiver offers answers what its blocking twin does", async () => {
+    // An executor runs one call at a time, so each deferred call takes its own.
+    const executors = Array.from({ length: 5 }, () => Executor.forRAM());
+    const [counting, describing, auditing, getting, refining] = executors.map((own) => index.deferred(own));
+    const calls = {
+      count: counting.count(42n),
+      describe: describing.describe(),
+      health: auditing.health(),
+      get: getting.get(43n, new Arena()),
+      refine: refining.refine(),
+    };
+    assert.equal(await calls.count, 1);
+    assert.deepEqual(await calls.describe, index.describe());
+    const health = await calls.health;
+    assert.deepEqual([health.audited, health.reachable], [2, 2]);
+    assert(health.depthFromRoot >= 1, "a health check reaches at least one depth");
+    const stored = (await calls.get).data;
+    [0.9, 0.1, 0.1].forEach((expected, column) => assertAlmostEqual(stored[column], expected, 2 ** -7));
+    assert.equal((await calls.refine).changed, 0);
+    executors.forEach((own) => own.free());
+  });
+
+  await t.test("a failure arrives through wait and await alike, as the same error", async () => {
+    const executor = Executor.forRAM();
+    const call = index.deferred(executor).insert(44n, new Float32Array([0.2, 0.6]));
+    let thrown;
+    try {
+      call.wait();
+    } catch (error) {
+      thrown = error;
+    }
+    assert.equal(thrown.code, Status.ShapeMismatch);
+    assert.equal(call.status, Status.ShapeMismatch);
+    await assert.rejects(
+      async () => await call,
+      (error) => error === thrown,
+    );
+    executor.free();
+  });
+
+  await t.test("a deferred call uses its arena until final, and the next call reuses it", () => {
+    const executor = Executor.forRAM();
+    const arena = new Arena();
+    const call = index.deferred(executor).search(query, 2, arena);
+    // Whether a call meets the held arena depends on timing here; the C suite checks contention.
+    const matches = call.wait();
+    assert.deepEqual(matches.counts, new BigUint64Array([2n]), "the held call lands its matches in the arena");
+    assert.equal(index.search(query, 1, arena).columns, 1, "the arena serves the next call once the first is final");
+    executor.free();
+  });
+
+  await t.test("freeing an arena waits for the deferred call writing it", () => {
+    const executor = Executor.forRAM();
+    const arena = new Arena();
+    const call = index.deferred(executor).search(query, 2, arena);
+    arena.free();
+    assert.equal(call.status, Status.Success, "the free waited for the call");
+    executor.free();
+  });
+
+  await t.test("a dropped call keeps its inputs alive until it runs", () => {
+    const executor = Executor.forRAM();
+    const target = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 3 });
+    target.reserve(1);
+    (() => target.deferred(executor).insert(7n, new Float32Array([1, 2, 3])))();
+    collect();
+    executor.drain();
+    assert.deepEqual(target.get(7n, new Arena()).data, new Float32Array([1, 2, 3]));
+    executor.free();
+  });
+
+  await t.test("disposing a call waits for it, as `using` does at the end of its block", () => {
+    const executor = Executor.forRAM();
+    const call = index.deferred(executor).count(43n);
+    call[Symbol.dispose]();
+    assert.equal(call.status, Status.Success);
+    assert.equal(call.wait(), 1);
+    executor.free();
   });
 });
 
 test("Traversal telemetry", async (t) => {
   const populated = () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 4 });
+    const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, connectivity: 16, dimensions: 4 });
     const keys = [];
     const values = [];
     for (let entry = 0; entry < 64; entry++) {
@@ -1221,7 +1243,7 @@ test("Traversal telemetry", async (t) => {
   });
 
   await t.test("a deferred call reports into its reading once it settles", async () => {
-    const executor = Executor.forRam();
+    const executor = Executor.forRAM();
     const stats = new usearch.DenseTraversalStats();
     const call = populated()
       .deferred(executor)
@@ -1265,7 +1287,7 @@ test("Traversal telemetry", async (t) => {
 });
 
 test("Reachability audits", () => {
-  const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 2 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Euclidean, dimensions: 2 });
   index.reserve(2);
   index.insert([1n, 2n], rows(2, 1, 1, 2, 2));
   const health = index.on(EXECUTOR).health();
@@ -1278,9 +1300,9 @@ test("Reachability audits", () => {
 
 /** The mask each modality's members are compiled by, beside the CMake list that selects them. */
 const MEMBER_LISTS = new Map([
-  [usearch.ShapesMetric, [usearch.shapesMetricsCompiled, "USEARCH_SHAPES_METRICS"]],
-  [usearch.SequenceMetric, [usearch.sequenceMetricsCompiled, "USEARCH_SEQUENCE_METRICS"]],
-  [usearch.GeospatialRelation, [usearch.geospatialRelationsCompiled, "USEARCH_GEOSPATIAL_RELATIONS"]],
+  [usearch.ShapesMetric, [usearch.Library.shapesMetricsCompiled, "USEARCH_SHAPES_METRICS"]],
+  [usearch.SequenceMetric, [usearch.Library.sequenceMetricsCompiled, "USEARCH_SEQUENCE_METRICS"]],
+  [usearch.GeospatialRelation, [usearch.Library.geospatialRelationsCompiled, "USEARCH_GEOSPATIAL_RELATIONS"]],
 ]);
 
 /** Why this build cannot serve `member` of `members`, or any of them when `member` is absent;
@@ -1307,12 +1329,12 @@ function seeded(seed) {
   return () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 }
 
-/** The three basic modalities, each with why this build cannot serve its bare `initRam()`, its
+/** The three basic modalities, each with why this build cannot serve its bare `initRAM()`, its
  *  plans, and a way to fill a batch of random entries. */
 const MODALITIES = {
   SequenceIndex: {
     type: usearch.SequenceIndex,
-    missing: builtWithout(usearch.SequenceMetric, usearch.SequenceMetric.Utf8Containment),
+    missing: builtWithout(usearch.SequenceMetric, usearch.SequenceMetric.UTF8Containment),
     plans: [usearch.SequenceRefinePlan, usearch.SequenceReshardPlan],
     entries(count, seed) {
       const random = seeded(seed);
@@ -1350,7 +1372,7 @@ const MODALITIES = {
 
 /** A host index of `modality` with `count` random entries under consecutive keys from `first`. */
 function built(modality, count, first = 0, seed = 0) {
-  const index = modality.type.initRam();
+  const index = modality.type.initRAM();
   if (count) {
     const keys = BigUint64Array.from({ length: count }, (_, position) => BigInt(first + position));
     index.on(EXECUTOR).insert(keys, modality.entries(count, seed + 1));
@@ -1365,13 +1387,13 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert.throws(() => new modality.type(), { code: Status.InvalidArgument });
   });
 
-  test(`${name}: initRam without the default member is unsupported`, (t) => {
+  test(`${name}: initRAM without the default member is unsupported`, (t) => {
     if (!modality.missing) return t.skip("built with the default member");
-    assert.throws(() => modality.type.initRam(), { code: Status.Unsupported });
+    assert.throws(() => modality.type.initRAM(), { code: Status.Unsupported });
   });
 
   test(`${name}: a fresh host index starts empty on a CPU class`, { skip }, () => {
-    const described = modality.type.initRam().describe();
+    const described = modality.type.initRAM().describe();
     assert.equal(described.size, 0);
     assert.notEqual(described.cpuClass, "unknown");
     assert.equal(described.gpuClass, "unknown");
@@ -1379,7 +1401,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
 
   test(`${name}: a VRAM index opens or surfaces the library's status`, () => {
     try {
-      assert.notEqual(modality.type.initVram().describe().gpuClass, "unknown");
+      assert.notEqual(modality.type.initVRAM({}, [0]).describe().gpuClass, "unknown");
     } catch (error) {
       assert(Object.values(Status).includes(error.code), "the refusal holds a library status");
       assert.notEqual(error.code, Status.Success);
@@ -1399,13 +1421,13 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     const file = path.join(os.tmpdir(), `usearch.test.${name}.safegraphs`);
     try {
       index.on(EXECUTOR).save(file);
-      const loaded = modality.type.loadRam(file);
+      const loaded = modality.type.loadRAM(file);
       assert.equal(loaded.describe().size, 16);
       assert.equal(loaded.count(5n).entries, 1);
       assert.equal(modality.type.metadataRead(file).connectivity, index.describe().metadata.connectivity);
       // The engine maps no basic checkpoint in place yet, and says so.
-      if (served(() => modality.type.viewRam(file).free())) {
-        const viewed = modality.type.viewRam(file);
+      if (served(() => modality.type.viewRAM(file).free())) {
+        const viewed = modality.type.viewRAM(file);
         assert.equal(viewed.describe().size, 16, "a view serves the same entries");
         assert.throws(() => viewed.clear(), { code: Status.ReadOnly });
       }
@@ -1413,7 +1435,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
       fs.unlinkSync(file);
     }
     const monolith = index.on(EXECUTOR).saveBuffer(new Arena());
-    assert.equal(modality.type.loadRamBuffer(monolith).describe().size, 16);
+    assert.equal(modality.type.loadRAMBuffer(monolith).describe().size, 16);
     assert.equal(modality.type.metadataReadBuffer(monolith).connectivity, index.describe().metadata.connectivity);
   });
 
@@ -1457,7 +1479,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
 
   test(`${name}: a reshard cuts one source into several targets`, { skip }, () => {
     const source = built(modality, 64);
-    const targets = [0, 1].map(() => modality.type.initRam());
+    const targets = [0, 1].map(() => modality.type.initRAM());
     source.on(EXECUTOR).reshard([source], targets, { seed: 7 });
     const sizes = targets.map((target) => target.describe().size);
     assert.equal(sizes[0] + sizes[1], 64);
@@ -1470,7 +1492,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
 
   test(`${name}: a cut runs through a plan and a deferred finish`, { skip }, () => {
     const source = built(modality, 64);
-    const targets = [0, 1].map(() => modality.type.initRam());
+    const targets = [0, 1].map(() => modality.type.initRAM());
     const plan = new modality.plans[1]();
     source.on(EXECUTOR).reshard([source], targets, { plan });
     assert.equal(plan.phase, "done");
@@ -1496,10 +1518,10 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
 }
 
 test("SequenceIndex: each sequence finds itself, and comes back folded", (t) => {
-  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.Utf8Containment)) return;
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.UTF8Containment)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
-  const index = SequenceIndex.initRam({ metric: SequenceMetric.Utf8Containment });
-  assert.equal(index.describe().metadata.metric, SequenceMetric.Utf8Containment);
+  const index = SequenceIndex.initRAM({ metric: SequenceMetric.UTF8Containment });
+  assert.equal(index.describe().metadata.metric, SequenceMetric.UTF8Containment);
   assert.equal(index.describe().metadata.classes, 0);
   assert.deepEqual(Object.values(SequenceMetric), ["protein-alignment", "dna-overlap", "utf8-containment"]);
   index.insert([1n, 2n, 3n], ["kitten", new TextEncoder().encode("sitting"), "mitten"]);
@@ -1525,9 +1547,9 @@ function nucleotideSimilarities(self, similar) {
 }
 
 test("SequenceIndex: a DNA overlap finds the read a query reverse-complements", (t) => {
-  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.DnaOverlap)) return;
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.DNAOverlap)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
-  const index = SequenceIndex.initRam({ metric: SequenceMetric.DnaOverlap });
+  const index = SequenceIndex.initRAM({ metric: SequenceMetric.DNAOverlap });
   index.insert(
     [1n, 2n, 3n],
     ["ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"],
@@ -1541,7 +1563,7 @@ test("SequenceIndex: a DNA overlap finds the read a query reverse-complements", 
 test("SequenceIndex: an alignment under similarities ranks a near substitution above a far one", (t) => {
   if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.ProteinAlignment)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
-  const index = SequenceIndex.initRam({
+  const index = SequenceIndex.initRAM({
     metric: SequenceMetric.ProteinAlignment,
     costs: { similarities: nucleotideSimilarities(4, 3), gap: 4 },
   });
@@ -1553,9 +1575,9 @@ test("SequenceIndex: an alignment under similarities ranks a near substitution a
 });
 
 test("SequenceIndex: a containment finds the text holding a query, whatever its case, and takes no costs", (t) => {
-  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.Utf8Containment)) return;
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.UTF8Containment)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
-  const index = SequenceIndex.initRam({ metric: SequenceMetric.Utf8Containment });
+  const index = SequenceIndex.initRAM({ metric: SequenceMetric.UTF8Containment });
   index.insert(
     [1n, 2n],
     ["The Quick Brown Fox jumps over the lazy dog", "a journey of a thousand miles begins with a single step"],
@@ -1564,8 +1586,8 @@ test("SequenceIndex: a containment finds the text holding a query, whatever its 
   assert.equal(usearch.integerFromKey(usearch.keyAt(matches.get(0).keys, 0)), 1n);
   assert.throws(
     () =>
-      SequenceIndex.initRam({
-        metric: SequenceMetric.Utf8Containment,
+      SequenceIndex.initRAM({
+        metric: SequenceMetric.UTF8Containment,
         costs: { similarities: nucleotideSimilarities(2, 0), gap: 2 },
       }),
     { code: Status.ConfigMismatch },
@@ -1576,7 +1598,7 @@ test("ShapesIndex: shapes of different point counts share a batch, and each find
   if (skippedWithout(t, usearch.ShapesMetric, usearch.ShapesMetric.Hausdorff)) return;
   const random = seeded(42);
   const shapes = [5, 9, 13].map((points) => Float32Array.from({ length: 3 * points }, () => random()));
-  const index = usearch.ShapesIndex.initRam({ metric: usearch.ShapesMetric.Hausdorff });
+  const index = usearch.ShapesIndex.initRAM({ metric: usearch.ShapesMetric.Hausdorff });
   assert.equal(index.describe().metadata.metric, usearch.ShapesMetric.Hausdorff);
   assert.deepEqual(Object.values(usearch.ShapesMetric), [
     "chamfer",
@@ -1605,7 +1627,7 @@ test("GeospatialIndex: an observation finds itself, and the radius holds only th
     { latitudeDegrees: 48.8656, longitudeDegrees: 2.3522 },
     { latitudeDegrees: 52.52, longitudeDegrees: 13.405 },
   ]);
-  const index = GeospatialIndex.initRam();
+  const index = GeospatialIndex.initRAM();
   index.insert([1n, 2n, 3n], places);
   const matches = index.search(places.subarray(22, 33), GeospatialRelation.Near, 1, new Arena());
   const { keys, scores } = matches.get(0);
@@ -1624,3 +1646,18 @@ test("GeospatialIndex: an observation finds itself, and the radius holds only th
 });
 
 // endregion Modalities
+
+test("Library introspection", () => {
+  const { Library } = usearch;
+  assert.equal("default" in usearch, false, "every name is exported by name");
+  assert.equal(typeof Library.capabilitiesCompiled, "string");
+  assert.equal(typeof Library.capabilitiesAvailable, "string");
+  for (const compiled of [
+    Library.denseDTypesCompiled,
+    Library.shapesMetricsCompiled,
+    Library.shapesDTypesCompiled,
+    Library.sequenceMetricsCompiled,
+    Library.geospatialRelationsCompiled,
+  ])
+    assert.equal(typeof compiled, "bigint");
+});

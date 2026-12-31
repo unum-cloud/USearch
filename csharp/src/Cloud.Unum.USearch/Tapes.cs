@@ -23,15 +23,15 @@ namespace Cloud.Unum.USearch;
 /// until final. Offsets count in steps of <see cref="Width"/> elements, one byte of a sequence or the
 /// three coordinates of a point.
 /// </remarks>
-/// <typeparam name="TElement">The element type, which names the scalar kind the library reads.</typeparam>
+/// <typeparam name="TElement">The element type, which names the dtype the library reads.</typeparam>
 public readonly struct TapeView<TElement> where TElement : unmanaged
 {
-    internal TapeView(ReadOnlyMemory<TElement> elements, ReadOnlyMemory<ulong> offsets, int width, Scalar scalar)
+    internal TapeView(ReadOnlyMemory<TElement> elements, ReadOnlyMemory<ulong> offsets, int width, DType dtype)
     {
         this.Elements = elements;
         this.Offsets = offsets;
         this.Width = width;
-        this.Scalar = scalar;
+        this.DType = dtype;
     }
 
     /// <summary>Every entry's elements, end to end.</summary>
@@ -43,8 +43,8 @@ public readonly struct TapeView<TElement> where TElement : unmanaged
     /// <summary>The elements one offset step spans: one for a byte, three for a point.</summary>
     public int Width { get; }
 
-    /// <summary>The scalar kind the elements hold.</summary>
-    public Scalar Scalar { get; }
+    /// <summary>The dtype the elements hold.</summary>
+    public DType DType { get; }
 
     /// <summary>How many entries the tape holds, the call's one count.</summary>
     public int Count => Math.Max(this.Offsets.Length - 1, 0);
@@ -61,16 +61,16 @@ public readonly struct TapeView<TElement> where TElement : unmanaged
     /// <returns>The C struct the library reads.</returns>
     internal unsafe NativeTapeView AsView(void* elements, void* offsets) => new()
     {
-        Data = (IntPtr)elements, Layout = TapeLayout.U64, Offsets = (IntPtr)offsets, Scalar = this.Scalar,
+        Data = (IntPtr)elements, Layout = TapeLayout.U64, Offsets = (IntPtr)offsets, DType = this.DType,
     };
 }
 
 /// <summary>Builds <see cref="TapeView{TElement}"/> batches from the shapes .NET code already holds.</summary>
-public static class Tape
+public static class TapeView
 {
     /// <summary>Views elements and offsets the caller laid out, checking once that the last offset
     /// stays inside the elements, since the library reads as far as it says.</summary>
-    /// <typeparam name="TElement">The element type, which names the scalar kind.</typeparam>
+    /// <typeparam name="TElement">The element type, which names the dtype.</typeparam>
     /// <param name="elements">Every entry's elements, end to end.</param>
     /// <param name="offsets">The entries plus one non-decreasing offsets.</param>
     /// <param name="width">The elements one offset step spans: one for bytes, three for points.</param>
@@ -82,16 +82,16 @@ public static class Tape
         // The call reads the elements up to the last offset, so only this side sees the two disagree.
         if (width <= 0 || (offsets.Length > 0 && offsets.Span[^1] * (ulong)width > (ulong)elements.Length))
         {
-            throw new USearchException(Status.ShapeMismatch, "the last offset runs past the elements it spans");
+            throw new StatusException(Status.ShapeMismatch, "the last offset runs past the elements it spans");
         }
 
-        return new TapeView<TElement>(elements, offsets, width, ScalarKinds.KindOf<TElement>());
+        return new TapeView<TElement>(elements, offsets, width, DTypes.KindOf<TElement>());
     }
 
     /// <summary>Encodes texts as one tape of their UTF-8 bytes.</summary>
     /// <param name="texts">The texts, one entry apiece.</param>
     /// <returns>The tape.</returns>
-    public static TapeView<byte> Utf8(params string[] texts) =>
+    public static TapeView<byte> UTF8(params string[] texts) =>
         Bytes(Array.ConvertAll(texts, text => Encoding.UTF8.GetBytes(text)));
 
     /// <summary>Lays byte strings end to end as one tape.</summary>
@@ -101,7 +101,7 @@ public static class Tape
 
     /// <summary>Lays point clouds end to end as one tape, each cloud <c>x</c>, <c>y</c> and <c>z</c>
     /// interleaved.</summary>
-    /// <typeparam name="TScalar">The coordinate type, which names the scalar kind.</typeparam>
+    /// <typeparam name="TScalar">The coordinate type, which names the dtype.</typeparam>
     /// <param name="shapes">The clouds, one entry apiece, each three coordinates per point.</param>
     /// <returns>The tape, its offsets counting points.</returns>
     public static TapeView<TScalar> Points<TScalar>(params TScalar[][] shapes) where TScalar : unmanaged =>
@@ -116,7 +116,7 @@ public static class Tape
         {
             if (entries[entry].Length % width != 0)
             {
-                throw new USearchException(Status.ShapeMismatch, $"entry {entry} is not a whole number of points");
+                throw new StatusException(Status.ShapeMismatch, $"entry {entry} is not a whole number of points");
             }
 
             total += entries[entry].Length;
@@ -140,12 +140,12 @@ public static class Tape
 /// <see cref="ShapesIndex.Get{TScalar}"/> found. Mirrors <c>usearch_tape_view_t</c> as an output.</summary>
 /// <remarks>A view by value, readable until the arena's next call or disposal, as
 /// <see cref="Matches"/> is.</remarks>
-public readonly unsafe struct TapeEntries
+public readonly unsafe struct Tape
 {
     private readonly NativeTapeView _view;
     private readonly Stamp _stamp;
 
-    internal TapeEntries(NativeTapeView view, int count, int width, Stamp stamp)
+    internal Tape(NativeTapeView view, int count, int width, Stamp stamp)
     {
         this._view = view;
         this.Count = view.Data == IntPtr.Zero ? 0 : count;
@@ -159,14 +159,14 @@ public readonly unsafe struct TapeEntries
     /// <summary>The elements one offset step spans: one for a byte, three for a point.</summary>
     public int Width { get; }
 
-    /// <summary>The scalar kind the elements hold.</summary>
-    public Scalar Scalar => this._view.Scalar;
+    /// <summary>The dtype the elements hold.</summary>
+    public DType DType => this._view.DType;
 
     /// <summary>Reads one entry as values of a managed element type.</summary>
     /// <typeparam name="TElement">The element type, <c>byte</c> for sequences.</typeparam>
     /// <param name="entry">The entry, in the order the call wrote them.</param>
     /// <returns>Its elements, valid until the arena's next call or disposal.</returns>
-    /// <exception cref="USearchException"><see cref="Status.Device"/> over device memory.</exception>
+    /// <exception cref="StatusException"><see cref="Status.Device"/> over device memory.</exception>
     public ReadOnlySpan<TElement> Entry<TElement>(int entry) where TElement : unmanaged
     {
         if ((uint)entry >= (uint)this.Count)
@@ -174,7 +174,7 @@ public readonly unsafe struct TapeEntries
             throw new ArgumentOutOfRangeException(nameof(entry));
         }
 
-        using ArenaExport read = this._stamp.Open();
+        using ArenaHold read = this._stamp.Hold();
         nuint* offsets = (nuint*)this._view.Offsets;
         nuint begin = offsets[entry] * (nuint)this.Width;
         int length = (int)((offsets[entry + 1] * (nuint)this.Width) - begin);
@@ -202,7 +202,7 @@ internal struct NativeTapeView
     public IntPtr Data;
     public TapeLayout Layout;
     public IntPtr Offsets;
-    public Scalar Scalar;
+    public DType DType;
 }
 
 #endregion Native Vocabulary

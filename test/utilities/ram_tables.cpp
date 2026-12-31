@@ -29,11 +29,6 @@
 
 namespace unum::usearch::test::utilities {
 
-/** Sends every key to one bucket, so probe chains reach their worst case. */
-struct colliding_hash_t {
-    static std::size_t operator()(u64_t) noexcept { return 0; }
-};
-
 /** A watermark past every node, so a lookup sees whatever was filed. */
 constexpr u32_t all_visible_k = (std::numeric_limits<u32_t>::max)();
 
@@ -165,6 +160,11 @@ void test_multimap_growth_parity(u64_t seed) noexcept {
     }
     expect_equal(ledger.live_bytes, 0);
 }
+
+/** Sends every key to one bucket, so probe chains reach their worst case. */
+struct colliding_hash_t {
+    static std::size_t operator()(u64_t) noexcept { return 0; }
+};
 
 /** All keys hash into one bucket & the table fills to its ceiling, so this audits the
  *  "load factor at most one half keeps probe chains terminating" claim directly. */

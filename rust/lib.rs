@@ -8,7 +8,7 @@
 //! let options = DenseOptions {
 //!     dimensions: 768,
 //!     metric: DenseMetric::Angular,
-//!     quantization: Scalar::I8,
+//!     quantization: DType::I8,
 //!     ..DenseOptions::default()
 //! };
 //! let index = DenseIndex::init_ram(&options, &[])?;
@@ -78,10 +78,10 @@ pub use shapes_index::{
 };
 pub use types::{
     Admission, Arena, ArrowArray, ArrowColumn, ArrowDeviceArray, ArrowExport, ArrowRows, ArrowSchema, Blocking,
-    CPUClass, Deferred, Deferring, Distance, Element, Error, Executor, ExecutorForNVMEConfig, ExecutorForRAMConfig,
-    ExecutorForVRAMConfig, GPUClass, GPUDevice, GPUVendor, Key, Matches, Mood, NVMEClass, On, Phase, PhaseProgress,
-    Predicate, PredicateCost, Progress, QueryMatches, Residency, Result, Scalar, Status, Tape, TapeEntries, TapeOffset,
-    Traversal, WithInputs, capabilities_available, capabilities_compiled, dense_dtypes_compiled, device_from_name,
-    geospatial_relations_compiled, gpu_devices, keys_from_arrow, rows, sequence_metrics_compiled,
+    CPUClass, DType, Deferred, Deferring, Distance, Element, Error, Executor, ExecutorForNVMEConfig,
+    ExecutorForRAMConfig, ExecutorForVRAMConfig, GPUClass, GPUDevice, GPUVendor, Key, Matches, Mood, NVMEClass, On,
+    Phase, PhaseProgress, Predicate, PredicateCost, Progress, QueryMatches, Residency, Result, Status, Tape,
+    TapeOffset, TapeView, Traversal, WithInputs, capabilities_available, capabilities_compiled, dense_dtypes_compiled,
+    device_from_name, geospatial_relations_compiled, gpu_devices, keys_from_arrow, rows, sequence_metrics_compiled,
     shapes_dtypes_compiled, shapes_metrics_compiled, version,
 };

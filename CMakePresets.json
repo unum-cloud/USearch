@@ -587,13 +587,11 @@
         "base",
         "features_default"
       ],
-      "displayName": "Swift - the XCFramework or artifact bundle SwiftPM links",
-      "description": "The CPU library packed for SwiftPM. An Apple slice names its SDK and architecture, here or with -D, and any other target its Swift triples in USEARCH_SWIFT_TRIPLES.",
+      "displayName": "Swift - the artifact bundle SwiftPM links",
+      "description": "The CPU library packed for SwiftPM. Any target but the host names its Swift triples in USEARCH_SWIFT_TRIPLES.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "USEARCH_BUILD_SWIFT": "ON",
-        "USEARCH_SWIFT_SDK": "macosx",
-        "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "26.0"
       }
     },
@@ -1027,7 +1025,7 @@
       "inherits": "base",
       "configurePreset": "tsan",
       "environment": {
-        "TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1"
+        "TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1 suppressions=${sourceDir}/test/tsan_suppressions.txt"
       }
     },
     {

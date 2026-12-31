@@ -16,7 +16,7 @@ public sealed class DenseIndexTests : IDisposable
     /// <summary>Bounds every wait in these tests; a passing case never reaches it.</summary>
     private const int WaitLimitSeconds = 120;
 
-    private readonly Executor _pool = Executor.ForRam(threads: 1);
+    private readonly Executor _pool = Executor.ForRAM(threads: 1);
     private readonly Arena _arena = new();
 
     /// <summary>Releases the executor every test in this class fans out over, and the arena its
@@ -31,13 +31,13 @@ public sealed class DenseIndexTests : IDisposable
     {
         Dimensions = Dimensions,
         Metric = DenseMetric.Euclidean,
-        Quantization = Scalar.BF16,
+        Quantization = DType.BF16,
         Connectivity = 16,
     };
 
     private static DenseIndex SmallIndex()
     {
-        DenseIndex index = DenseIndex.InitRam(SmallOptions());
+        DenseIndex index = DenseIndex.InitRAM(SmallOptions());
         index.Reserve(64);
         return index;
     }
@@ -47,6 +47,56 @@ public sealed class DenseIndexTests : IDisposable
     private static RowsView Rows(float[] values) => RowsView.RowsOf<float>(values, Dimensions);
 
     private static Key[] KeysOf(params ulong[] identities) => [.. identities.Select(identity => (Key)identity)];
+
+    #region Names
+
+    [Fact]
+    public void ClosedSetsAreSpelledByTheLibraryTables()
+    {
+        Assert.Equal("shape-mismatch", Status.ShapeMismatch.Name());
+        Assert.Equal("deferred", Status.Deferred.Name());
+        Assert.Equal("unrecognized", ((Status)99).Name());
+        Assert.Equal("f32", DType.F32.Name());
+        Assert.Equal("i32", DType.I32.Name());
+        Assert.Equal("spinning", Mood.Spinning.Name());
+        Assert.Equal("inner", DenseMetric.Inner.Name());
+        Assert.Equal("vram", Residency.VRAM.Name());
+        Assert.Equal("scan", Traversal.Scan.Name());
+
+        Assert.True(Names.TryParse("invalid-argument", out Status status));
+        Assert.Equal(Status.InvalidArgument, status);
+        Assert.True(Names.TryParse("parked", out Mood mood));
+        Assert.Equal(Mood.Parked, mood);
+        Assert.True(Names.TryParse("u1x8", out DType dtype));
+        Assert.Equal(DType.U1x8, dtype);
+        Assert.False(Names.TryParse("lukewarm", out Mood _));
+        Assert.False(Names.TryParse("cosine", out DenseMetric _));
+        Assert.Equal("nvme", Residency.NVME.Name());
+        Assert.True(Names.TryParse("walk", out Traversal traversal));
+        Assert.Equal(Traversal.Walk, traversal);
+        Assert.False(Names.TryParse("exact", out Traversal _));
+        Assert.Equal("restitch", Phase.Restitch.Name());
+        Assert.True(Names.TryParse("scatter", out Phase phase));
+        Assert.Equal(Phase.Scatter, phase);
+        Assert.False(Names.TryParse("absent", out Phase _));
+        Assert.Equal("stalled", RefineVerdict.Stalled.Name());
+        Assert.True(Names.TryParse("converged", out RefineVerdict verdict));
+        Assert.Equal(RefineVerdict.Converged, verdict);
+        Assert.False(Names.TryParse("settled", out RefineVerdict _));
+        Assert.Equal("gromov-wasserstein", ShapesMetric.GromovWasserstein.Name());
+        Assert.True(Names.TryParse("wasserstein-procrustes", out ShapesMetric shapesMetric));
+        Assert.Equal(ShapesMetric.WassersteinProcrustes, shapesMetric);
+        Assert.True(Names.TryParse("protein-superposition", out shapesMetric));
+        Assert.Equal(ShapesMetric.ProteinSuperposition, shapesMetric);
+        Assert.True(Names.TryParse("rna-superposition", out shapesMetric));
+        Assert.Equal(ShapesMetric.RNASuperposition, shapesMetric);
+        Assert.False(Names.TryParse("gromov_wasserstein", out ShapesMetric _));
+
+        StatusException failure = new(Status.ReadOnly, "detail");
+        Assert.Equal(Status.ReadOnly, failure.Status);
+    }
+
+    #endregion Names
 
     #region Keys
 
@@ -107,53 +157,259 @@ public sealed class DenseIndexTests : IDisposable
 
     #endregion Keys
 
-    #region Names
+    #region Constructors
 
     [Fact]
-    public void ClosedSetsAreSpelledByTheLibraryTables()
+    public void OptionsReachTheLibraryAsTheyWereWritten()
     {
-        Assert.Equal("shape-mismatch", Status.ShapeMismatch.Name());
-        Assert.Equal("deferred", Status.Deferred.Name());
-        Assert.Equal("unrecognized", ((Status)99).Name());
-        Assert.Equal("f32", Scalar.F32.Name());
-        Assert.Equal("i32", Scalar.I32.Name());
-        Assert.Equal("spinning", Mood.Spinning.Name());
-        Assert.Equal("inner", DenseMetric.Inner.Name());
-        Assert.Equal("vram", Residency.Vram.Name());
-        Assert.Equal("scan", Traversal.Scan.Name());
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { ValuesPerKey = 3 }, memoryDomains: [0]);
+        DenseIndexDescription description = index.Describe();
 
-        Assert.True(Names.TryParse("invalid-argument", out Status status));
-        Assert.Equal(Status.InvalidArgument, status);
-        Assert.True(Names.TryParse("parked", out Mood mood));
-        Assert.Equal(Mood.Parked, mood);
-        Assert.True(Names.TryParse("u1x8", out Scalar scalar));
-        Assert.Equal(Scalar.U1x8, scalar);
-        Assert.False(Names.TryParse("lukewarm", out Mood _));
-        Assert.False(Names.TryParse("cosine", out DenseMetric _));
-        Assert.Equal("nvme", Residency.Nvme.Name());
-        Assert.True(Names.TryParse("walk", out Traversal traversal));
-        Assert.Equal(Traversal.Walk, traversal);
-        Assert.False(Names.TryParse("exact", out Traversal _));
-        Assert.Equal("restitch", Phase.Restitch.Name());
-        Assert.True(Names.TryParse("scatter", out Phase phase));
-        Assert.Equal(Phase.Scatter, phase);
-        Assert.False(Names.TryParse("absent", out Phase _));
-        Assert.Equal("stalled", RefineVerdict.Stalled.Name());
-        Assert.True(Names.TryParse("converged", out RefineVerdict verdict));
-        Assert.Equal(RefineVerdict.Converged, verdict);
-        Assert.False(Names.TryParse("settled", out RefineVerdict _));
-        Assert.Equal("gromov-wasserstein", ShapesMetric.GromovWasserstein.Name());
-        Assert.True(Names.TryParse("wasserstein-procrustes", out ShapesMetric shapesMetric));
-        Assert.Equal(ShapesMetric.WassersteinProcrustes, shapesMetric);
-        Assert.True(Names.TryParse("protein-superposition", out shapesMetric));
-        Assert.Equal(ShapesMetric.ProteinSuperposition, shapesMetric);
-        Assert.True(Names.TryParse("rna-superposition", out shapesMetric));
-        Assert.Equal(ShapesMetric.RnaSuperposition, shapesMetric);
-        Assert.False(Names.TryParse("gromov_wasserstein", out ShapesMetric _));
-
-        USearchException failure = new(Status.ReadOnly, "detail");
-        Assert.Equal(Status.ReadOnly, failure.Status);
+        Assert.Equal((ulong)Dimensions, description.Metadata.Dimensions);
+        Assert.Equal(16UL, description.Metadata.Connectivity);
+        Assert.Equal(DenseMetric.Euclidean, description.Metadata.Metric);
+        Assert.Equal(DType.BF16, description.Metadata.Quantization);
+        Assert.Equal(0UL, description.Size);
+        Assert.NotNull(description.CPUClass);
+        Assert.Null(description.GPUClass);
+        Assert.Equal("none", description.LoadPath.Name());
     }
+
+    [Fact]
+    public void ResidenciesTheBuildLacksAreRefusedByTheirOwnConstructors()
+    {
+        Assert.Equal(
+            Status.InvalidArgument,
+            Assert.Throws<StatusException>(
+                () => DenseIndex.InitRAM(SmallOptions() with { Metric = (DenseMetric)9 })).Status);
+        Assert.Equal(
+            Status.Device,
+            Assert.Throws<StatusException>(() => DenseIndex.InitVRAM(SmallOptions(), devices: [0])).Status);
+        // A build without the NVMe tier refuses the view; one with it fails to open the absent checkpoint.
+        Assert.Contains(
+            Assert.Throws<StatusException>(
+                () => DenseIndex.ViewNVME("checkpoint.safegraphs", paths: ["/mnt/nvme0"])).Status,
+            new[] { Status.Unsupported, Status.IO });
+    }
+
+    #endregion Constructors
+
+    #region DTypes & Rows
+
+    [Fact]
+    public void PackedKindsPitchByTheValuesTheyHoldRatherThanTheDimensions()
+    {
+        Assert.Equal(256UL, DType.F32.RowBytes(64));
+        Assert.Equal(32UL, DType.U4x2.RowBytes(64));
+        Assert.Equal(8UL, DType.U1x8.RowBytes(64));
+        Assert.Equal(8UL, DType.U1x8.RowBytes(60));
+        Assert.Equal(36UL, DType.NVFP4.RowBytes(64));
+
+        byte[] bits = new byte[16];
+        RowsView packed = RowsView.RowsOf<byte>(bits, 64, DType.U1x8);
+        Assert.Equal(2, packed.Rows);
+        Assert.Equal(8, packed.StrideBytes);
+        Assert.Equal(64, packed.Dimensions);
+        Assert.Equal(DType.U1x8, packed.DType);
+        Assert.Equal(2, RowsView.RowsOf<byte>(new byte[72], 64, DType.NVFP4).Rows);
+    }
+
+    [Fact]
+    public void PackedBitSetsReachTheIndexAndComeBack()
+    {
+        DenseOptions options = DenseOptions.Default with
+        {
+            Dimensions = 64,
+            Metric = DenseMetric.Hamming,
+            Quantization = DType.U1x8,
+        };
+        using DenseIndex index = DenseIndex.InitRAM(options);
+        index.Reserve(4);
+
+        byte[] stored = [0b0000_0001, 0, 0, 0, 0, 0, 0, 0b1000_0000];
+        index.On(this._pool).Insert(KeysOf(1), RowsView.RowsOf<byte>(stored, 64, DType.U1x8));
+
+        DenseVectors retrieved = index.On(this._pool).Get<U1x8>(1UL, this._arena);
+        Assert.Equal(1, retrieved.Rows);
+        Assert.Equal(8, retrieved.StrideBytes);
+        Assert.Equal(64, retrieved.Columns);
+        Assert.Equal(stored, retrieved.Row<byte>(0).ToArray());
+    }
+
+    [Fact]
+    public void StridedRowsSkipThePaddingBetweenThem()
+    {
+        using DenseIndex index = SmallIndex();
+        float[] padded = [.. RowOf(10f), 0f, 0f, .. RowOf(20f), 0f, 0f];
+
+        RowsView rows = RowsView.StridedRowsOf<float>(
+            padded, rows: 2, dimensions: Dimensions, strideBytes: 6 * sizeof(float), DType.F32);
+        index.On(this._pool).Insert(KeysOf(1, 2), rows);
+
+        Matches found = index.On(this._pool).Search(Rows(RowOf(20f)), wanted: 1, this._arena);
+        Assert.Equal(Key.FromUInt64(2), found[0].Keys[0]);
+    }
+
+    [Fact]
+    public void RowsViewsRefuseLayoutsNoSlabCouldHold()
+    {
+        float[] slab = new float[8];
+
+        Assert.Equal(
+            Status.UnsupportedLayout,
+            Assert.Throws<StatusException>(
+                () => RowsView.StridedRowsOf<float>(slab, 2, Dimensions, 8, DType.F32)).Status);
+        Assert.Equal(
+            Status.ShapeMismatch,
+            Assert.Throws<StatusException>(
+                () => RowsView.StridedRowsOf<float>(slab, 3, Dimensions, 16, DType.F32)).Status);
+        Assert.Equal(
+            Status.UnsupportedLayout,
+            Assert.Throws<StatusException>(() => RowsView.RowsOf<float>(slab, Dimensions, DType.F64)).Status);
+        Assert.Equal(
+            Status.UnknownKind,
+            Assert.Throws<StatusException>(() => RowsView.RowsOf<short>(new short[4], Dimensions)).Status);
+    }
+
+    #endregion DTypes & Rows
+
+    #region Filtered Search
+
+    [Fact]
+    public void FilteredSearchesAdmitOnlyWhatThePredicateApproves()
+    {
+        using DenseIndex index = SmallIndex();
+        index.On(this._pool).Insert(KeysOf(1, 2, 3, 4), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f), .. RowOf(4f)]));
+
+        Matches found = index.On(this._pool).Search(
+            Rows(RowOf(1f)), wanted: 4, this._arena,
+            predicate: KeyPredicate.Each(key => key.TryGetUInt64(out ulong identity) && identity % 2 == 0));
+
+        Assert.Equal(2, found[0].Count);
+        foreach (Key key in found[0].Keys)
+        {
+            Assert.True(key.TryGetUInt64(out ulong identity));
+            Assert.Equal(0UL, identity % 2);
+        }
+    }
+
+    [Theory]
+    [InlineData(PredicateCost.Expensive)]
+    [InlineData(PredicateCost.Cheap)]
+    public void BatchPredicatesAdmitOnlyWhatTheyApprove(PredicateCost cost)
+    {
+        using DenseIndex index = SmallIndex();
+        index.On(this._pool).Insert(KeysOf(1, 2, 3, 4), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f), .. RowOf(4f)]));
+
+        KeyPredicate even = KeyPredicate.Batch(
+            (keys, admissions) =>
+            {
+                for (int position = 0; position != keys.Length; ++position)
+                {
+                    bool admitted = keys[position].TryGetUInt64(out ulong identity) && identity % 2 == 0;
+                    admissions[position] = admitted ? Admission.Admit : Admission.Reject;
+                }
+            },
+            cost);
+        Matches found = index.On(this._pool).Search(Rows(RowOf(1f)), wanted: 4, this._arena, predicate: even);
+
+        Assert.Equal(cost, even.Cost);
+        Assert.True(new HashSet<Key>(KeysOf(2, 4)).SetEquals(found[0].Keys.ToArray()));
+    }
+
+    [Fact]
+    public void ProductsAdmitOnlyWhatThePredicateApproves()
+    {
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { Metric = DenseMetric.Inner });
+        index.On(this._pool).Insert(KeysOf(1, 2, 3), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
+
+        bool firstRow = true;
+        DenseProducts products = index.On(this._pool).Multiply(
+            Rows([.. RowOf(1f), .. RowOf(2f)]), this._arena, wanted: 1,
+            predicate: KeyPredicate.Each(key => firstRow ? key != Key.FromUInt64(1) : key == Key.FromUInt64(1)),
+            progress: (_, _) =>
+            {
+                firstRow = false;
+                return true;
+            });
+        Key first = Assert.Single(products.Keys(0).ToArray());
+        Assert.Contains(first, KeysOf(2, 3));
+        Assert.Equal(Key.FromUInt64(1), Assert.Single(products.Keys(1).ToArray()));
+        Assert.Equal(3UL, products.Required);
+        Assert.Equal(first == Key.FromUInt64(2) ? 40d : 50d, Assert.Single(products.Scores(0).ToArray()), 6);
+        Assert.Equal(40d, Assert.Single(products.Scores(1).ToArray()), 6);
+
+        DenseProducts none = index.On(this._pool).Multiply(
+            Rows(RowOf(1f)), this._arena, predicate: KeyPredicate.Each(_ => false));
+        Assert.Empty(none.Keys(0).ToArray());
+        Assert.Equal(0UL, none.Required);
+    }
+
+    #endregion Filtered Search
+
+    #region Progress
+
+    [Fact]
+    public void ProgressHearsTheCallAndCancelsItWhenAnsweredFalse()
+    {
+        using DenseIndex index = SmallIndex();
+        ulong heard = 0;
+        index.On(this._pool).Insert(
+            KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]), progress: (completed, total) =>
+            {
+                heard = total;
+                return true;
+            });
+        Assert.Equal(2UL, heard);
+
+        // Reports come after each slice of a batch, so a cancel stops the slices after the first.
+        float[] queries = [.. Enumerable.Range(0, 20).SelectMany(query => RowOf(query))];
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<StatusException>(
+                () => index.On(this._pool).Search(
+                    Rows(queries), wanted: 1, this._arena, progress: (_, _) => false)).Status);
+
+        // The report that closes a call can cancel it too, with nothing left to stop.
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<StatusException>(
+                () => index.On(this._pool).Search(
+                    Rows(RowOf(1f)), wanted: 1, this._arena, progress: (_, _) => false)).Status);
+        using DenseIndex inner = DenseIndex.InitRAM(SmallOptions() with { Metric = DenseMetric.Inner });
+        inner.On(this._pool).Insert(KeysOf(1), Rows(RowOf(1f)));
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<StatusException>(
+                () => inner.On(this._pool).Multiply(Rows(RowOf(1f)), this._arena, progress: (_, _) => false)).Status);
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<StatusException>(
+                () => inner.On(this._pool).Maxsim(
+                    Rows(RowOf(1f)), rowsPerQuery: 1, wanted: 1, this._arena, progress: (_, _) => false)).Status);
+
+        // A checkpoint's closing report comes before it publishes, so a stop there publishes nothing.
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<StatusException>(
+                () => index.On(this._pool).SaveBuffer(this._arena, progress: (_, _) => false)).Status);
+        string path = Path.Combine(Path.GetTempPath(), $"usearch-{Guid.NewGuid():N}.safegraphs");
+        try
+        {
+            Assert.Equal(
+                Status.Cancelled,
+                Assert.Throws<StatusException>(
+                    () => index.On(this._pool).Save(path, progress: (_, _) => false)).Status);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    #endregion Progress
+
+    #region Executors
 
     /// <summary>Reads <paramref name="name"/> back through <paramref name="parse"/>.</summary>
     private static int ReadBack(string name, Func<NativeBytesView, int> parse)
@@ -189,77 +445,46 @@ public sealed class DenseIndexTests : IDisposable
                 if (spelled != "unrecognized") Assert.Equal(code, ReadBack(spelled, parse));
             }
         foreach (CPUClass cpuClass in Enum.GetValues<CPUClass>())
-            Assert.NotEqual("unknown", Marshal.PtrToStringUTF8(NativeMethods.usearch_cpu_class_name((int)cpuClass)));
+            Assert.NotEqual("unknown", cpuClass.Name());
         foreach (GPUClass gpuClass in Enum.GetValues<GPUClass>())
-            Assert.NotEqual("unknown", Marshal.PtrToStringUTF8(NativeMethods.usearch_gpu_class_name((int)gpuClass)));
-        foreach (NVMeClass nvmeClass in Enum.GetValues<NVMeClass>())
+            Assert.NotEqual("unknown", gpuClass.Name());
+        foreach (NVMEClass nvmeClass in Enum.GetValues<NVMEClass>())
             Assert.NotEqual("unknown", Marshal.PtrToStringUTF8(NativeMethods.usearch_nvme_class_name((int)nvmeClass)));
     }
 
     [Fact]
-    public void NvmeExecutorsOpenTheNamedEngine()
+    public void GPUNamesReadAsPositions()
     {
-        using Executor drives = Executor.ForNvme(threads: 1, nvmeClass: NVMeClass.Posix);
+        Assert.Equal(Status.InvalidArgument,
+            Assert.Throws<StatusException>(() => Names.DeviceFromName("cuda")).Status);
+        Assert.Equal(Status.Device,
+            Assert.Throws<StatusException>(() => Names.DeviceFromName("cuda:4096")).Status);
+    }
+
+    [Fact]
+    public void NVMEExecutorsOpenTheNamedEngine()
+    {
+        using Executor drives = Executor.ForNVME(threads: 1, nvmeClass: NVMEClass.POSIX);
         Assert.NotNull(drives);
     }
-
-    #endregion Names
-
-    #region Constructors
-
-    [Fact]
-    public void OptionsReachTheLibraryAsTheyWereWritten()
-    {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { ValuesPerKey = 3 }, memoryDomains: [0]);
-        DenseIndexDescription description = index.Describe();
-
-        Assert.Equal((ulong)Dimensions, description.Metadata.Dimensions);
-        Assert.Equal(16UL, description.Metadata.Connectivity);
-        Assert.Equal(DenseMetric.Euclidean, description.Metadata.Metric);
-        Assert.Equal(Scalar.BF16, description.Metadata.Quantization);
-        Assert.Equal(0UL, description.Size);
-        Assert.NotEmpty(description.CpuClass);
-        Assert.Equal("unknown", description.GpuClass);
-    }
-
-    [Fact]
-    public void ResidenciesTheBuildLacksAreRefusedByTheirOwnConstructors()
-    {
-        Assert.Equal(
-            Status.InvalidArgument,
-            Assert.Throws<USearchException>(
-                () => DenseIndex.InitRam(SmallOptions() with { Metric = (DenseMetric)9 })).Status);
-        Assert.Equal(
-            Status.Device,
-            Assert.Throws<USearchException>(() => DenseIndex.InitVram(SmallOptions(), devices: [0])).Status);
-        // A build without the NVMe tier refuses the view; one with it fails to open the absent checkpoint.
-        Assert.Contains(
-            Assert.Throws<USearchException>(
-                () => DenseIndex.ViewNvme("checkpoint.safegraphs", paths: ["/mnt/nvme0"])).Status,
-            new[] { Status.Unsupported, Status.Io });
-    }
-
-    #endregion Constructors
-
-    #region Executors
 
     [Fact]
     public void ExecutorsDrainAndRefuseEveryVerbOnceDisposed()
     {
-        Executor pool = Executor.ForRam(threads: 1, memoryDomains: [0]);
+        Executor pool = Executor.ForRAM(threads: 1, memoryDomains: [0]);
         pool.Drain(Mood.Spinning);
         pool.Dispose();
         pool.Dispose();
 
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => pool.Drain()).Status);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<StatusException>(() => pool.Drain()).Status);
 
         using DenseIndex index = SmallIndex();
         Assert.Equal(
             Status.Uninitialized,
-            Assert.Throws<USearchException>(() => index.On(pool).Insert(KeysOf(1), Rows(RowOf(1f)))).Status);
+            Assert.Throws<StatusException>(() => index.On(pool).Insert(KeysOf(1), Rows(RowOf(1f)))).Status);
         Assert.Equal(
             Status.Uninitialized,
-            Assert.Throws<USearchException>(() => index.Deferred(pool).Insert(KeysOf(1), Rows(RowOf(1f)))).Status);
+            Assert.Throws<StatusException>(() => index.Deferred(pool).Insert(KeysOf(1), Rows(RowOf(1f)))).Status);
     }
 
     [Fact]
@@ -273,214 +498,24 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(0UL, index.Refine().Changed);
     }
 
-    #endregion Executors
-
-    #region Deferred Calls
-
     [Fact]
-    public void DeferredCallsOnOneThreadRunOnItsWorker()
+    public void AdoptedStreamsPairWithTheDevices()
     {
-        using DenseIndex index = SmallIndex();
-        DenseIndexDeferredOn deferred = index.Deferred(this._pool);
-
-        // Even a single-thread executor hands a deferred call to its worker, which holds the executor until the call is final.
-        using Deferred inserted = deferred.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
-        inserted.Wait();
-        Assert.Equal(Status.Success, inserted.Status);
-
-        using Deferred<Matches> searched = deferred.Search(Rows(RowOf(2f)), wanted: 1, this._arena);
-        Matches found = searched.Wait();
-        Assert.Equal(Status.Success, searched.Status);
-        Assert.Equal(Key.FromUInt64(2), found[0].Keys[0]);
-    }
-
-    [Fact]
-    public async Task DeferredCallsAreAwaitableAsync()
-    {
-        using DenseIndex index = SmallIndex();
-        index.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
-        DenseTraversalStats stats = new();
-
-        Deferred<Matches> searched =
-            index.Deferred(this._pool).Search(Rows(RowOf(1f)), wanted: 2, this._arena, stats: stats);
-
-        Matches found = await searched;
-        // The executor serves one call at a time, so the audit starts once the search is final.
-        DenseReachability reachability = await index.Deferred(this._pool).Health();
-        Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
-        Matches again = await searched;
-        Assert.Equal(Key.FromUInt64(1), again[0].Keys[0]);
-        Assert.True(stats.ComputedDistances > 0);
-        Assert.Equal(2UL, reachability.Reachable);
-    }
-
-    [Fact]
-    public void DeferredFailuresArriveAtTheWait()
-    {
-        using DenseIndex index = SmallIndex();
-        RowsView narrowRows = RowsView.RowsOf<float>(new float[3], 3);
-
-        using Deferred<Matches> mismatched = index.Deferred(this._pool).Search(narrowRows, wanted: 1, this._arena);
-        USearchException failure = Assert.Throws<USearchException>(() => mismatched.Wait());
-        Assert.Equal(Status.ShapeMismatch, failure.Status);
-        Assert.Equal(failure.Status, Assert.Throws<USearchException>(() => mismatched.Wait()).Status);
-        Assert.Equal(Status.ShapeMismatch, mismatched.Status);
-    }
-
-    [Fact]
-    public void ClosingAHandleWaitsForTheDeferredCallsNamingIt()
-    {
-        DenseIndex index = SmallIndex();
-        index.Insert(KeysOf(1), Rows(RowOf(1f)));
-        Arena arena = new();
-
-        using Deferred<DenseVectors> got = index.Deferred(this._pool).Get<F32>(1UL, arena);
-        using Executor other = Executor.ForRam(threads: 1);
-        using Deferred<DenseIndexDescription> described = index.Deferred(other).Describe();
-        arena.Dispose();
-        index.Dispose();
-
-        // The status turns final just after the call lets go of its arena
-        got.Dispose();
-        Assert.Equal(Status.Success, got.Status);
-        Assert.Equal(1UL, described.Wait().Size);
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Describe()).Status);
-    }
-
-    [Fact]
-    public async Task ABusyArenaRefusesOtherCallsUntilItsDeferredCallIsFinalAsync()
-    {
-        using DenseIndex index = SmallIndex();
-        index.Insert(KeysOf(1), Rows(RowOf(1f)));
-        using Arena arena = new();
-
-        // Hold the call until refusals are checked; the stand-in runs it on its submitter.
-        using Executor pool = Executor.ForRam(threads: 2);
-        using SemaphoreSlim entered = new(0), released = new(0);
-        Task<Deferred<Matches>> submission = Task.Run(() => index.Deferred(pool).Search(
-            Rows(RowOf(1f)), wanted: 1, arena, progress: (_, _) =>
-            {
-                entered.Release();
-                released.Wait();
-                return true;
-            }));
-        Matches found;
-        try
-        {
-            Assert.True(
-                await entered.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds)).ConfigureAwait(true),
-                "A deferred call reaches its progress handler");
-            Assert.Equal(Status.Contended, Assert.Throws<USearchException>(() => index.Get<F32>(1UL, arena)).Status);
-            using Deferred<DenseVectors> refused = index.Deferred(this._pool).Get<F32>(1UL, arena);
-            Assert.Equal(Status.Contended, refused.Status);
-        }
-        finally
-        {
-            released.Release(int.MaxValue / 2);
-            // Await the call itself, so the handler finishes before the semaphores dispose.
-            using Deferred<Matches> pending = await submission.ConfigureAwait(true);
-            found = await pending;
-        }
-
-        // A refused call never rewound the arena, so the busy call's matches stay readable.
-        Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
-        Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
-
-        SubmitAndDrop(index, this._pool, arena);
-        Collect();
-        this._pool.Drain();
-        Collect();
-        Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void SubmitAndDrop(DenseIndex index, Executor pool, Arena arena) =>
-        index.Deferred(pool).Get<F32>(1UL, arena);
-
-    private static void Collect()
-    {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-    }
-
-    #endregion Deferred Calls
-
-    #region Scalars & Rows
-
-    [Fact]
-    public void PackedKindsPitchByTheValuesTheyHoldRatherThanTheDimensions()
-    {
-        Assert.Equal(256UL, Scalar.F32.RowBytes(64));
-        Assert.Equal(32UL, Scalar.U4x2.RowBytes(64));
-        Assert.Equal(8UL, Scalar.U1x8.RowBytes(64));
-        Assert.Equal(8UL, Scalar.U1x8.RowBytes(60));
-
-        byte[] bits = new byte[16];
-        RowsView packed = RowsView.RowsOf<byte>(bits, 64, Scalar.U1x8);
-        Assert.Equal(2, packed.Rows);
-        Assert.Equal(8, packed.StrideBytes);
-        Assert.Equal(64, packed.Dimensions);
-        Assert.Equal(Scalar.U1x8, packed.Scalar);
-    }
-
-    [Fact]
-    public void PackedBitSetsReachTheIndexAndComeBack()
-    {
-        DenseOptions options = DenseOptions.Default with
-        {
-            Dimensions = 64,
-            Metric = DenseMetric.Hamming,
-            Quantization = Scalar.U1x8,
-        };
-        using DenseIndex index = DenseIndex.InitRam(options);
-        index.Reserve(4);
-
-        byte[] stored = [0b0000_0001, 0, 0, 0, 0, 0, 0, 0b1000_0000];
-        index.On(this._pool).Insert(KeysOf(1), RowsView.RowsOf<byte>(stored, 64, Scalar.U1x8));
-
-        DenseVectors retrieved = index.On(this._pool).Get<U1x8>(1UL, this._arena);
-        Assert.Equal(1, retrieved.Rows);
-        Assert.Equal(8, retrieved.StrideBytes);
-        Assert.Equal(64, retrieved.Columns);
-        Assert.Equal(stored, retrieved.Row<byte>(0).ToArray());
-    }
-
-    [Fact]
-    public void StridedRowsSkipThePaddingBetweenThem()
-    {
-        using DenseIndex index = SmallIndex();
-        float[] padded = [.. RowOf(10f), 0f, 0f, .. RowOf(20f), 0f, 0f];
-
-        RowsView rows = RowsView.StridedRowsOf<float>(
-            padded, rows: 2, dimensions: Dimensions, strideBytes: 6 * sizeof(float), Scalar.F32);
-        index.On(this._pool).Insert(KeysOf(1, 2), rows);
-
-        Matches found = index.On(this._pool).Search(Rows(RowOf(20f)), wanted: 1, this._arena);
-        Assert.Equal(Key.FromUInt64(2), found[0].Keys[0]);
-    }
-
-    [Fact]
-    public void RowsViewsRefuseLayoutsNoSlabCouldHold()
-    {
-        float[] slab = new float[8];
-
-        Assert.Equal(
-            Status.UnsupportedLayout,
-            Assert.Throws<USearchException>(
-                () => RowsView.StridedRowsOf<float>(slab, 2, Dimensions, 8, Scalar.F32)).Status);
         Assert.Equal(
             Status.ShapeMismatch,
-            Assert.Throws<USearchException>(
-                () => RowsView.StridedRowsOf<float>(slab, 3, Dimensions, 16, Scalar.F32)).Status);
-        Assert.Equal(
-            Status.UnsupportedLayout,
-            Assert.Throws<USearchException>(() => RowsView.RowsOf<float>(slab, Dimensions, Scalar.F64)).Status);
-        Assert.Equal(
-            Status.UnknownKind,
-            Assert.Throws<USearchException>(() => RowsView.RowsOf<short>(new short[4], Dimensions)).Status);
+            Assert.Throws<StatusException>(() => Executor.ForVRAM(devices: [0, 1], streams: [1])).Status);
     }
 
-    #endregion Scalars & Rows
+    [Fact]
+    public void ExecutorsAnswerWhereTheyCompute()
+    {
+        Assert.Equal(Residency.RAM, this._pool.Residency);
+        Executor disposed = Executor.ForRAM(threads: 1);
+        disposed.Dispose();
+        Assert.Equal(Residency.RAM, disposed.Residency);
+    }
+
+    #endregion Executors
 
     #region Geometry
 
@@ -489,13 +524,13 @@ public sealed class DenseIndexTests : IDisposable
     {
         Assert.Equal(
             Status.ConfigMismatch,
-            Assert.Throws<USearchException>(() => DenseIndex.InitRam(DenseOptions.Default)).Status);
+            Assert.Throws<StatusException>(() => DenseIndex.InitRAM(DenseOptions.Default)).Status);
     }
 
     [Fact]
     public void FreshIndexInsertsWithoutAReservation()
     {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions());
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions());
 
         index.On(this._pool).Insert(KeysOf(1), Rows(RowOf(1f)));
         Assert.Equal(1UL, index.Describe().Size);
@@ -510,10 +545,10 @@ public sealed class DenseIndexTests : IDisposable
 
         Assert.Equal(
             Status.ShapeMismatch,
-            Assert.Throws<USearchException>(() => index.On(this._pool).Insert(KeysOf(1), narrow)).Status);
+            Assert.Throws<StatusException>(() => index.On(this._pool).Insert(KeysOf(1), narrow)).Status);
         Assert.Equal(
             Status.ShapeMismatch,
-            Assert.Throws<USearchException>(() => index.On(this._pool).Search(narrow, wanted: 1, this._arena)).Status);
+            Assert.Throws<StatusException>(() => index.On(this._pool).Search(narrow, wanted: 1, this._arena)).Status);
     }
 
     [Fact]
@@ -523,7 +558,7 @@ public sealed class DenseIndexTests : IDisposable
 
         Assert.Equal(
             Status.ShapeMismatch,
-            Assert.Throws<USearchException>(
+            Assert.Throws<StatusException>(
                 () => index.On(this._pool).Insert(KeysOf(1), Rows([.. RowOf(1f), .. RowOf(2f)]))).Status);
     }
 
@@ -534,10 +569,10 @@ public sealed class DenseIndexTests : IDisposable
 
         Assert.Equal(
             Status.InvalidArgument,
-            Assert.Throws<USearchException>(() => index.Search(Rows(RowOf(1f)), wanted: -1, this._arena)).Status);
+            Assert.Throws<StatusException>(() => index.Search(Rows(RowOf(1f)), wanted: -1, this._arena)).Status);
         Assert.Equal(
             Status.Uninitialized,
-            Assert.Throws<USearchException>(() => index.Search(Rows(RowOf(1f)), wanted: 1, null!)).Status);
+            Assert.Throws<StatusException>(() => index.Search(Rows(RowOf(1f)), wanted: 1, null!)).Status);
     }
 
     #endregion Geometry
@@ -585,7 +620,7 @@ public sealed class DenseIndexTests : IDisposable
     [Fact]
     public void ScansScoreEveryRowSoEveryQueryFindsItself()
     {
-        using DenseIndex index = DenseIndex.InitRam(DenseOptions.Default with { Dimensions = Dimensions });
+        using DenseIndex index = DenseIndex.InitRAM(DenseOptions.Default with { Dimensions = Dimensions });
         index.Reserve(4);
         float[] rows = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0.5f, 0.5f, 0.5f, 0.5f];
         index.On(this._pool).Insert(KeysOf(1, 2, 3, 4), Rows(rows));
@@ -616,9 +651,9 @@ public sealed class DenseIndexTests : IDisposable
     }
 
     [Fact]
-    public void ScalarKindsOtherThanFloatCross()
+    public void DTypesOtherThanFloatCross()
     {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { Quantization = Scalar.I8 });
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { Quantization = DType.I8 });
         index.Reserve(4);
 
         index.On(this._pool).Insert(KeysOf(1), RowsView.RowsOf<sbyte>(new sbyte[] { 1, 2, 3, 4 }, Dimensions));
@@ -677,7 +712,7 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Phase.None, plan.Phase.Phase);
         Assert.Equal(
             Status.Cancelled,
-            Assert.Throws<USearchException>(
+            Assert.Throws<StatusException>(
                 () => index.On(this._pool).Refine(progress: (_, _) => false, plan: plan)).Status);
         Assert.NotEqual(Phase.Done, plan.Phase.Phase);
 
@@ -686,8 +721,23 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(RefineVerdict.Converged, index.On(this._pool).RefinePlanFinish(plan).Verdict);
         Assert.Equal(
             Status.InvalidArgument,
-            Assert.Throws<USearchException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
+            Assert.Throws<StatusException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
     }
+
+    private void Stop(DenseIndex index, DenseRefinePlan plan)
+    {
+        Assert.Throws<StatusException>(
+            () => index.On(this._pool).Refine(progress: (_, _) => false, plan: plan));
+        Assert.Equal(
+            Status.Contended,
+            Assert.Throws<StatusException>(
+                () => index.On(this._pool).Insert(KeysOf(6), Rows(RowOf(6f)))).Status);
+    }
+
+    /// <summary>Stops a plan nothing references once this frame returns.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [SuppressMessage("Reliability", "CA2000", Justification = "The finalizer is what frees this plan.")]
+    private void StopDropped(DenseIndex index) => this.Stop(index, new DenseRefinePlan());
 
     [Fact]
     public void RefusedDisposedAndDroppedPlansReopenTheirIndex()
@@ -711,7 +761,7 @@ public sealed class DenseIndexTests : IDisposable
         entered.Wait();
         Assert.Equal(
             Status.Contended,
-            Assert.Throws<USearchException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
+            Assert.Throws<StatusException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
         released.Set();
         holding.Join();
         index.On(this._pool).RefinePlanFinish(plan);
@@ -728,7 +778,7 @@ public sealed class DenseIndexTests : IDisposable
         index.On(this._pool).Insert(KeysOf(5), Rows(RowOf(5f)));
         Assert.Equal(
             Status.Uninitialized,
-            Assert.Throws<USearchException>(() => index.On(this._pool).Refine(plan: disposed)).Status);
+            Assert.Throws<StatusException>(() => index.On(this._pool).Refine(plan: disposed)).Status);
 
         this.StopDropped(index);
         GC.Collect();
@@ -737,23 +787,8 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(6UL, index.Describe().Size);
     }
 
-    /// <summary>Stops a plan nothing references once this frame returns.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    [SuppressMessage("Reliability", "CA2000", Justification = "The finalizer is what frees this plan.")]
-    private void StopDropped(DenseIndex index) => this.Stop(index, new DenseRefinePlan());
-
-    private void Stop(DenseIndex index, DenseRefinePlan plan)
-    {
-        Assert.Throws<USearchException>(
-            () => index.On(this._pool).Refine(progress: (_, _) => false, plan: plan));
-        Assert.Equal(
-            Status.Contended,
-            Assert.Throws<USearchException>(
-                () => index.On(this._pool).Insert(KeysOf(6), Rows(RowOf(6f)))).Status);
-    }
-
     [Fact]
-    public void ReshardKeepsEveryEntryAndLoadNvmeWantsAManifest()
+    public void ReshardKeepsEveryEntryAndLoadNVMEWantsAManifest()
     {
         string path = Path.Combine(Path.GetTempPath(), $"usearch-{Guid.NewGuid():N}.safegraphs");
         try
@@ -765,10 +800,10 @@ public sealed class DenseIndexTests : IDisposable
             Assert.Equal(3UL, index.Describe().Size);
 
             index.On(this._pool).Save(path);
-            using Executor drives = Executor.ForNvme(threads: 1);
+            using Executor drives = Executor.ForNVME(threads: 1);
             Assert.Equal(
                 Status.Unsupported,
-                Assert.Throws<USearchException>(() => DenseIndex.LoadNvme(path, executor: drives)).Status);
+                Assert.Throws<StatusException>(() => DenseIndex.LoadNVME(path, executor: drives)).Status);
         }
         finally
         {
@@ -798,7 +833,7 @@ public sealed class DenseIndexTests : IDisposable
             Metric = DenseMetric.Inner,
             ValuesPerKey = 2,
         };
-        using DenseIndex index = DenseIndex.InitRam(options);
+        using DenseIndex index = DenseIndex.InitRAM(options);
         index.Reserve(8);
 
         float[] tokens = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f];
@@ -814,7 +849,7 @@ public sealed class DenseIndexTests : IDisposable
         Assert.True(index.Maxsim(Rows(query), rowsPerQuery: 2, wanted: 0, this._arena).Keys(0).Length >= bounded);
         Assert.Equal(
             Status.ShapeMismatch,
-            Assert.Throws<USearchException>(
+            Assert.Throws<StatusException>(
                 () => index.Maxsim(
                     Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]), rowsPerQuery: 2, wanted: 1, this._arena)).Status);
     }
@@ -822,7 +857,7 @@ public sealed class DenseIndexTests : IDisposable
     [Fact]
     public void ProductsReportEveryPairTheWalkScored()
     {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { Metric = DenseMetric.Inner });
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { Metric = DenseMetric.Inner });
         index.Reserve(2);
         index.On(this._pool).Insert(KeysOf(1, 2), Rows([1f, 0f, 0f, 0f, 0f, 2f, 0f, 0f]));
 
@@ -847,7 +882,7 @@ public sealed class DenseIndexTests : IDisposable
         using DenseIndex distances = SmallIndex();
         Assert.Equal(
             Status.ConfigMismatch,
-            Assert.Throws<USearchException>(() => distances.Multiply(Rows(RowOf(1f)), this._arena)).Status);
+            Assert.Throws<StatusException>(() => distances.Multiply(Rows(RowOf(1f)), this._arena)).Status);
     }
 
     #endregion Refinement & Linear Algebra
@@ -857,13 +892,13 @@ public sealed class DenseIndexTests : IDisposable
     [Fact]
     public void GetLandsEveryRowSharingTheKey()
     {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { ValuesPerKey = 3 });
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { ValuesPerKey = 3 });
         index.On(this._pool).Reserve(64);
 
         Key shared = 5UL;
         index.On(this._pool).Insert(new[] { shared, shared, shared }, Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
 
-        using Arena other = new(this._pool, Residency.Ram);
+        using Arena other = new(this._pool, Residency.RAM);
         DenseVectors first = index.On(this._pool).Get<F32>(shared, this._arena);
         DenseVectors second = index.Get<F32>(1UL, other);
         Assert.Equal(3, first.Rows);
@@ -871,8 +906,21 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Dimensions * sizeof(float), first.StrideBytes);
         Assert.Equal(RowOf(3f), first.Row<float>(2).ToArray());
         Assert.Equal(0, second.Rows);
-        Assert.Equal(Residency.Ram, other.Residency);
+        Assert.Equal(Residency.RAM, other.Residency);
         Assert.Equal(3UL, index.On(this._pool).Count(shared));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Arena Arena, WeakReference Executor) ArenaOfDroppedExecutor()
+    {
+        Executor pool = Executor.ForRAM(threads: 2, memoryDomains: [0]);
+        return (new Arena(pool, Residency.RAM), new WeakReference(pool.Handle));
+    }
+
+    private static void Collect()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
     }
 
     [Fact]
@@ -886,13 +934,6 @@ public sealed class DenseIndexTests : IDisposable
         index.Insert(KeysOf(1), Rows(RowOf(1f)));
         Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
         arena.Dispose();
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (Arena Arena, WeakReference Executor) ArenaOfDroppedExecutor()
-    {
-        Executor pool = Executor.ForRam(threads: 2, memoryDomains: [0]);
-        return (new Arena(pool, Residency.Ram), new WeakReference(pool.Handle));
     }
 
     [Fact]
@@ -912,8 +953,8 @@ public sealed class DenseIndexTests : IDisposable
         Assert.True(index.SaveBuffer(arena).Length > 0);
 
         arena.Dispose();
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Get<F32>(1UL, arena)).Status);
-        Assert.Equal(Residency.Ram, arena.Residency);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<StatusException>(() => index.Get<F32>(1UL, arena)).Status);
+        Assert.Equal(Residency.RAM, arena.Residency);
     }
 
     [Fact]
@@ -925,9 +966,9 @@ public sealed class DenseIndexTests : IDisposable
         DenseVectors first = index.Get<F32>(1UL, arena);
 
         // One call took the new arena, which is at generation 1
-        using (new Stamp(arena, 1).Open())
+        using (new Stamp(arena, 1).Hold())
         {
-            Assert.Equal(Status.Contended, Assert.Throws<USearchException>(arena.Dispose).Status);
+            Assert.Equal(Status.Contended, Assert.Throws<StatusException>(arena.Dispose).Status);
         }
 
         Assert.Equal(RowOf(1f), first.Row<float>(0).ToArray());
@@ -945,12 +986,12 @@ public sealed class DenseIndexTests : IDisposable
         DenseVectors second = later.Wait();
 
         Assert.Equal(
-            Status.Contended, Assert.Throws<USearchException>(() => first.Row<float>(0).ToArray()).Status);
+            Status.Contended, Assert.Throws<StatusException>(() => first.Row<float>(0).ToArray()).Status);
         Assert.Equal(RowOf(2f), second.Row<float>(0).ToArray());
 
         arena.Dispose();
         Assert.Equal(
-            Status.Uninitialized, Assert.Throws<USearchException>(() => second.Row<float>(0).ToArray()).Status);
+            Status.Uninitialized, Assert.Throws<StatusException>(() => second.Row<float>(0).ToArray()).Status);
     }
 
     [Fact]
@@ -962,213 +1003,183 @@ public sealed class DenseIndexTests : IDisposable
     }
 
     [Fact]
-    public void ExecutorsAnswerWhereTheyCompute()
-    {
-        Assert.Equal(Residency.Ram, this._pool.Residency);
-        Executor disposed = Executor.ForRam(threads: 1);
-        disposed.Dispose();
-        Assert.Equal(Residency.Ram, disposed.Residency);
-    }
-
-    [Fact]
     public void HostReadsRefuseMemoryTheHostMayNotRead()
     {
         // Arrow numbers CUDA's memory 2 and ROCm's 10, CUDA's page-locked memory 3 and Metal's 8.
-        Assert.Equal(Status.Device, Assert.Throws<USearchException>(new ExportDevice(2).Host).Status);
-        Assert.Equal(Status.Device, Assert.Throws<USearchException>(new ExportDevice(10).Host).Status);
-        new ExportDevice(3).Host();
-        new ExportDevice(8).Host();
+        Assert.Equal(Status.Device, Assert.Throws<StatusException>(new ArenaDevice(2).Host).Status);
+        Assert.Equal(Status.Device, Assert.Throws<StatusException>(new ArenaDevice(10).Host).Status);
+        new ArenaDevice(3).Host();
+        new ArenaDevice(8).Host();
         this._arena.Device.Host();
 
         DenseIndex index;
         try
         {
-            index = DenseIndex.InitVram(SmallOptions(), devices: [0]);
+            index = DenseIndex.InitVRAM(SmallOptions(), devices: [0]);
         }
-        catch (USearchException)
+        catch (StatusException)
         {
             return; // no GPU device
         }
 
         using (index)
-        using (Executor gpu = Executor.ForVram(devices: [0]))
-        using (Arena arena = new(gpu, Residency.Vram))
-        using (Arena pinned = new(gpu, Residency.Ram))
+        using (Executor gpu = Executor.ForVRAM(devices: [0]))
+        using (Arena arena = new(gpu, Residency.VRAM))
+        using (Arena pinned = new(gpu, Residency.RAM))
         {
             index.On(gpu).Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
             Matches found = index.On(gpu).Search(Rows(RowOf(1f)), wanted: 1, arena);
             if (arena.Device.Type is 2 or 10)
             {
-                Assert.Equal(Status.Device, Assert.Throws<USearchException>(() => found[0].Count).Status);
+                Assert.Equal(Status.Device, Assert.Throws<StatusException>(() => found[0].Count).Status);
             }
             else
             {
                 Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
             }
 
-            Assert.Equal(Residency.Vram, gpu.Residency);
-            Assert.Equal((Residency.Vram, Residency.Ram), (arena.Residency, pinned.Residency));
+            Assert.Equal(Residency.VRAM, gpu.Residency);
+            Assert.Equal((Residency.VRAM, Residency.RAM), (arena.Residency, pinned.Residency));
             Matches landed = index.On(gpu).Search(Rows(RowOf(2f)), wanted: 1, pinned);
             Assert.Equal(Key.FromUInt64(2), landed[0].Keys[0]);
-            using Executor stranger = Executor.ForVram(devices: [0]);
+            using Executor stranger = Executor.ForVRAM(devices: [0]);
             Assert.Equal(
                 Status.Device,
-                Assert.Throws<USearchException>(
+                Assert.Throws<StatusException>(
                     () => index.On(stranger).Search(Rows(RowOf(2f)), wanted: 1, pinned)).Status);
             pinned.Dispose();
             Assert.Equal(
                 Status.Uninitialized,
-                Assert.Throws<USearchException>(
+                Assert.Throws<StatusException>(
                     () => index.On(stranger).Search(Rows(RowOf(2f)), wanted: 1, pinned)).Status);
         }
     }
 
-    [Fact]
-    public void GpuNamesReadAsPositions()
-    {
-        Assert.Equal(Status.InvalidArgument,
-            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda")).Status);
-        Assert.Equal(Status.Device,
-            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda:4096")).Status);
-    }
-
     #endregion Retrieval & Arenas
 
-    #region Filtered Search
+    #region Deferred Calls
 
     [Fact]
-    public void FilteredSearchesAdmitOnlyWhatThePredicateApproves()
+    public void DeferredCallsOnOneThreadRunOnItsWorker()
     {
         using DenseIndex index = SmallIndex();
-        index.On(this._pool).Insert(KeysOf(1, 2, 3, 4), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f), .. RowOf(4f)]));
+        DenseIndexDeferredOn deferred = index.Deferred(this._pool);
 
-        Matches found = index.On(this._pool).Search(
-            Rows(RowOf(1f)), wanted: 4, this._arena,
-            predicate: KeyPredicate.Each(key => key.TryGetUInt64(out ulong identity) && identity % 2 == 0));
+        // Even a single-thread executor hands a deferred call to its worker, which holds the executor until the call is final.
+        using Deferred inserted = deferred.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
+        inserted.Wait();
+        Assert.Equal(Status.Success, inserted.Status);
 
-        Assert.Equal(2, found[0].Count);
-        foreach (Key key in found[0].Keys)
-        {
-            Assert.True(key.TryGetUInt64(out ulong identity));
-            Assert.Equal(0UL, identity % 2);
-        }
-    }
-
-    [Theory]
-    [InlineData(PredicateCost.Expensive)]
-    [InlineData(PredicateCost.Cheap)]
-    public void BatchPredicatesAdmitOnlyWhatTheyApprove(PredicateCost cost)
-    {
-        using DenseIndex index = SmallIndex();
-        index.On(this._pool).Insert(KeysOf(1, 2, 3, 4), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f), .. RowOf(4f)]));
-
-        KeyPredicate even = KeyPredicate.Batch(
-            (keys, admissions) =>
-            {
-                for (int position = 0; position != keys.Length; ++position)
-                {
-                    bool admitted = keys[position].TryGetUInt64(out ulong identity) && identity % 2 == 0;
-                    admissions[position] = admitted ? Admission.Admit : Admission.Reject;
-                }
-            },
-            cost);
-        Matches found = index.On(this._pool).Search(Rows(RowOf(1f)), wanted: 4, this._arena, predicate: even);
-
-        Assert.Equal(cost, even.Cost);
-        Assert.True(new HashSet<Key>(KeysOf(2, 4)).SetEquals(found[0].Keys.ToArray()));
+        using Deferred<Matches> searched = deferred.Search(Rows(RowOf(2f)), wanted: 1, this._arena);
+        Matches found = searched.Wait();
+        Assert.Equal(Status.Success, searched.Status);
+        Assert.Equal(Key.FromUInt64(2), found[0].Keys[0]);
     }
 
     [Fact]
-    public void ProductsAdmitOnlyWhatThePredicateApproves()
+    public async Task DeferredCallsAreAwaitableAsync()
     {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { Metric = DenseMetric.Inner });
-        index.On(this._pool).Insert(KeysOf(1, 2, 3), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
+        using DenseIndex index = SmallIndex();
+        index.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
+        DenseTraversalStats stats = new();
 
-        bool firstRow = true;
-        DenseProducts products = index.On(this._pool).Multiply(
-            Rows([.. RowOf(1f), .. RowOf(2f)]), this._arena, wanted: 1,
-            predicate: KeyPredicate.Each(key => firstRow ? key != Key.FromUInt64(1) : key == Key.FromUInt64(1)),
-            progress: (_, _) =>
+        Deferred<Matches> searched =
+            index.Deferred(this._pool).Search(Rows(RowOf(1f)), wanted: 2, this._arena, stats: stats);
+
+        Matches found = await searched;
+        // The executor serves one call at a time, so the audit starts once the search is final.
+        DenseReachability reachability = await index.Deferred(this._pool).Health();
+        Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
+        Matches again = await searched;
+        Assert.Equal(Key.FromUInt64(1), again[0].Keys[0]);
+        Assert.True(stats.ComputedDistances > 0);
+        Assert.Equal(2UL, reachability.Reachable);
+    }
+
+    [Fact]
+    public void DeferredFailuresArriveAtTheWait()
+    {
+        using DenseIndex index = SmallIndex();
+        RowsView narrowRows = RowsView.RowsOf<float>(new float[3], 3);
+
+        using Deferred<Matches> mismatched = index.Deferred(this._pool).Search(narrowRows, wanted: 1, this._arena);
+        StatusException failure = Assert.Throws<StatusException>(() => mismatched.Wait());
+        Assert.Equal(Status.ShapeMismatch, failure.Status);
+        Assert.Equal(failure.Status, Assert.Throws<StatusException>(() => mismatched.Wait()).Status);
+        Assert.Equal(Status.ShapeMismatch, mismatched.Status);
+    }
+
+    [Fact]
+    public void ClosingAHandleWaitsForTheDeferredCallsNamingIt()
+    {
+        DenseIndex index = SmallIndex();
+        index.Insert(KeysOf(1), Rows(RowOf(1f)));
+        Arena arena = new();
+
+        using Deferred<DenseVectors> got = index.Deferred(this._pool).Get<F32>(1UL, arena);
+        using Executor other = Executor.ForRAM(threads: 1);
+        using Deferred<DenseIndexDescription> described = index.Deferred(other).Describe();
+        arena.Dispose();
+        index.Dispose();
+
+        // The status turns final just after the call lets go of its arena
+        got.Dispose();
+        Assert.Equal(Status.Success, got.Status);
+        Assert.Equal(1UL, described.Wait().Size);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<StatusException>(() => index.Describe()).Status);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SubmitAndDrop(DenseIndex index, Executor pool, Arena arena) =>
+        index.Deferred(pool).Get<F32>(1UL, arena);
+
+    [Fact]
+    public async Task ABusyArenaRefusesOtherCallsUntilItsDeferredCallIsFinalAsync()
+    {
+        using DenseIndex index = SmallIndex();
+        index.Insert(KeysOf(1), Rows(RowOf(1f)));
+        using Arena arena = new();
+
+        // Hold the call until refusals are checked; the stand-in runs it on its submitter.
+        using Executor pool = Executor.ForRAM(threads: 2);
+        using SemaphoreSlim entered = new(0), released = new(0);
+        Task<Deferred<Matches>> submission = Task.Run(() => index.Deferred(pool).Search(
+            Rows(RowOf(1f)), wanted: 1, arena, progress: (_, _) =>
             {
-                firstRow = false;
+                entered.Release();
+                released.Wait();
                 return true;
-            });
-        Key first = Assert.Single(products.Keys(0).ToArray());
-        Assert.Contains(first, KeysOf(2, 3));
-        Assert.Equal(Key.FromUInt64(1), Assert.Single(products.Keys(1).ToArray()));
-        Assert.Equal(3UL, products.Required);
-        Assert.Equal(first == Key.FromUInt64(2) ? 40d : 50d, Assert.Single(products.Scores(0).ToArray()), 6);
-        Assert.Equal(40d, Assert.Single(products.Scores(1).ToArray()), 6);
-
-        DenseProducts none = index.On(this._pool).Multiply(
-            Rows(RowOf(1f)), this._arena, predicate: KeyPredicate.Each(_ => false));
-        Assert.Empty(none.Keys(0).ToArray());
-        Assert.Equal(0UL, none.Required);
-    }
-
-    #endregion Filtered Search
-
-    #region Progress
-
-    [Fact]
-    public void ProgressHearsTheCallAndCancelsItWhenAnsweredFalse()
-    {
-        using DenseIndex index = SmallIndex();
-        ulong heard = 0;
-        index.On(this._pool).Insert(
-            KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]), progress: (completed, total) =>
-            {
-                heard = total;
-                return true;
-            });
-        Assert.Equal(2UL, heard);
-
-        // Reports come after each slice of a batch, so a cancel stops the slices after the first.
-        float[] queries = [.. Enumerable.Range(0, 20).SelectMany(query => RowOf(query))];
-        Assert.Equal(
-            Status.Cancelled,
-            Assert.Throws<USearchException>(
-                () => index.On(this._pool).Search(
-                    Rows(queries), wanted: 1, this._arena, progress: (_, _) => false)).Status);
-
-        // The report that closes a call can cancel it too, with nothing left to stop.
-        Assert.Equal(
-            Status.Cancelled,
-            Assert.Throws<USearchException>(
-                () => index.On(this._pool).Search(
-                    Rows(RowOf(1f)), wanted: 1, this._arena, progress: (_, _) => false)).Status);
-        using DenseIndex inner = DenseIndex.InitRam(SmallOptions() with { Metric = DenseMetric.Inner });
-        inner.On(this._pool).Insert(KeysOf(1), Rows(RowOf(1f)));
-        Assert.Equal(
-            Status.Cancelled,
-            Assert.Throws<USearchException>(
-                () => inner.On(this._pool).Multiply(Rows(RowOf(1f)), this._arena, progress: (_, _) => false)).Status);
-        Assert.Equal(
-            Status.Cancelled,
-            Assert.Throws<USearchException>(
-                () => inner.On(this._pool).Maxsim(
-                    Rows(RowOf(1f)), rowsPerQuery: 1, wanted: 1, this._arena, progress: (_, _) => false)).Status);
-
-        // A checkpoint's closing report comes before it publishes, so a stop there publishes nothing.
-        Assert.Equal(
-            Status.Cancelled,
-            Assert.Throws<USearchException>(
-                () => index.On(this._pool).SaveBuffer(this._arena, progress: (_, _) => false)).Status);
-        string path = Path.Combine(Path.GetTempPath(), $"usearch-{Guid.NewGuid():N}.safegraphs");
+            }));
+        Matches found;
         try
         {
-            Assert.Equal(
-                Status.Cancelled,
-                Assert.Throws<USearchException>(
-                    () => index.On(this._pool).Save(path, progress: (_, _) => false)).Status);
+            Assert.True(
+                await entered.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds)).ConfigureAwait(true),
+                "A deferred call reaches its progress handler");
+            Assert.Equal(Status.Contended, Assert.Throws<StatusException>(() => index.Get<F32>(1UL, arena)).Status);
+            using Deferred<DenseVectors> refused = index.Deferred(this._pool).Get<F32>(1UL, arena);
+            Assert.Equal(Status.Contended, refused.Status);
         }
         finally
         {
-            File.Delete(path);
+            released.Release(int.MaxValue / 2);
+            // Await the call itself, so the handler finishes before the semaphores dispose.
+            using Deferred<Matches> pending = await submission.ConfigureAwait(true);
+            found = await pending;
         }
+
+        // A refused call never rewound the arena, so the busy call's matches stay readable.
+        Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
+        Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
+
+        SubmitAndDrop(index, this._pool, arena);
+        Collect();
+        this._pool.Drain();
+        Collect();
+        Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
     }
 
-    #endregion Progress
+    #endregion Deferred Calls
 
     #region Handles
 
@@ -1179,8 +1190,8 @@ public sealed class DenseIndexTests : IDisposable
         index.Dispose();
         index.Dispose();
 
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Describe()).Status);
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Count(1UL)).Status);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<StatusException>(() => index.Describe()).Status);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<StatusException>(() => index.Count(1UL)).Status);
     }
 
     [Fact]
@@ -1201,7 +1212,7 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(0, cursor.Next(2, this._arena).Count);
 
         index.Dispose();
-        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => cursor.Next(2, this._arena)).Status);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<StatusException>(() => cursor.Next(2, this._arena)).Status);
     }
 
     [Fact]
@@ -1215,7 +1226,7 @@ public sealed class DenseIndexTests : IDisposable
         {
             stream = index.On(this._pool).SearchStream(Rows(RowOf(1f)));
         }
-        catch (USearchException refused) when (refused.Status == Status.Unsupported)
+        catch (StatusException refused) when (refused.Status == Status.Unsupported)
         {
             return; // A residency that streams no matches yet refuses the stream itself.
         }
@@ -1256,29 +1267,29 @@ public sealed class DenseIndexTests : IDisposable
             Assert.Equal((ulong)Dimensions, metadata.Dimensions);
             Assert.Equal(DenseMetric.Euclidean, metadata.Metric);
 
-            using DenseIndex restored = DenseIndex.LoadRam(path, executor: this._pool);
+            using DenseIndex restored = DenseIndex.LoadRAM(path, executor: this._pool);
             Assert.Equal((ulong)Dimensions, restored.Describe().Metadata.Dimensions);
             Assert.Equal(2UL, restored.Describe().Size);
             Matches nearest = restored.On(this._pool).Search(Rows(RowOf(2f)), wanted: 1, this._arena);
             Assert.Equal(Key.FromUInt64(2), nearest[0].Keys[0]);
 
             // An NVMe view resolves keys only through the key table it was opened with.
-            using (Executor drives = Executor.ForNvme(threads: 1))
-            using (DenseIndex keyed = DenseIndex.ViewNvme(path, executor: drives, keyTableLimit: ulong.MaxValue))
-            using (DenseIndex keyless = DenseIndex.ViewNvme(path, executor: drives))
+            using (Executor drives = Executor.ForNVME(threads: 1))
+            using (DenseIndex keyed = DenseIndex.ViewNVME(path, executor: drives, keyTableLimit: ulong.MaxValue))
+            using (DenseIndex keyless = DenseIndex.ViewNVME(path, executor: drives))
             {
                 Assert.Equal(1UL, keyed.On(drives).Count(1UL));
                 Assert.Equal(
                     Status.Unsupported,
-                    Assert.Throws<USearchException>(() => keyless.On(drives).Count(1UL)).Status);
+                    Assert.Throws<StatusException>(() => keyless.On(drives).Count(1UL)).Status);
             }
 
             DenseIndex viewed;
             try
             {
-                viewed = DenseIndex.ViewRam(path);
+                viewed = DenseIndex.ViewRAM(path);
             }
-            catch (USearchException refused) when (refused.Status == Status.Unsupported)
+            catch (StatusException refused) when (refused.Status == Status.Unsupported)
             {
                 return; // RAM serves no mapping in place yet.
             }
@@ -1288,7 +1299,7 @@ public sealed class DenseIndexTests : IDisposable
                 Assert.True(viewed.Contains(1UL));
                 Assert.Equal(
                     Status.ReadOnly,
-                    Assert.Throws<USearchException>(() => viewed.Insert(KeysOf(3), Rows(RowOf(3f)))).Status);
+                    Assert.Throws<StatusException>(() => viewed.Insert(KeysOf(3), Rows(RowOf(3f)))).Status);
             }
         }
         finally
@@ -1312,36 +1323,32 @@ public sealed class DenseIndexTests : IDisposable
         DenseMetadata metadata = DenseIndex.MetadataReadBuffer(buffer);
         Assert.Equal((ulong)Dimensions, metadata.Dimensions);
 
-        using DenseIndex restored = DenseIndex.LoadRamBuffer(buffer, executor: this._pool);
+        using DenseIndex restored = DenseIndex.LoadRAMBuffer(buffer, executor: this._pool);
         Assert.Equal(1UL, restored.Describe().Size);
         Assert.True(restored.Contains(1UL));
 
         Assert.Equal(
             Status.InvalidArgument,
-            Assert.Throws<USearchException>(() => DenseIndex.LoadRamBuffer(ReadOnlySpan<byte>.Empty)).Status);
+            Assert.Throws<StatusException>(() => DenseIndex.LoadRAMBuffer(ReadOnlySpan<byte>.Empty)).Status);
     }
 
     [Fact]
     public void LibraryFailuresArriveAsStatusesRatherThanMessages()
     {
-        USearchException failure = Assert.Throws<USearchException>(
-            () => DenseIndex.LoadRam(
+        StatusException failure = Assert.Throws<StatusException>(
+            () => DenseIndex.LoadRAM(
                 Path.Combine(Path.GetTempPath(), "usearch-absent-checkpoint.safegraphs"), executor: this._pool));
 
-        Assert.Equal(Status.Io, failure.Status);
+        Assert.Equal(Status.IO, failure.Status);
     }
 
     #endregion Serialization
 
-    #region Introspection
-
     [Fact]
     public void LibraryProbesReportSomething()
     {
-        Assert.NotEmpty(USearchCapabilities.CapabilitiesCompiled);
-        Assert.NotEmpty(USearchCapabilities.CapabilitiesAvailable);
-        Assert.All(USearchCapabilities.GpuDevices, device => Assert.True(device.MemoryBytes > 0 && device.Name.Length > 0));
+        Assert.NotEmpty(Library.CapabilitiesCompiled);
+        Assert.NotEmpty(Library.CapabilitiesAvailable);
+        Assert.All(Library.GPUDevices, device => Assert.True(device.MemoryBytes > 0 && device.Name.Length > 0));
     }
-
-    #endregion Introspection
 }

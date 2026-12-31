@@ -271,7 +271,7 @@ A value that can only be measured, like an empirical wave width, says so in its 
 ### Numeric Precision
 
 Every score, distance and accumulator type comes from NumKong's per-input result types in `numkong/types.hpp`, read off the stored scalar or the kit wrapping it.
-The dense tier stores `bf16`, `u1`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4`, `u4`, `e3m2`, `e2m3` and `nvfp4`, whose inner products answer in `f32`, `i32` or `u32` through `dot_result_t`.
+The dense tier stores `bf16`, `u1`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4`, `u4`, `e3m2`, `e2m3` and `nvfp4`, whose inner products answer in `f32`, `i32` or `u32` through `dot_output_t`.
 A sum over many of those products follows NumKong's reductions through `reduce_moments_sum_t`: `f32` for the floating formats, saturating `i64` and `u64` for the integers.
 No dense computation needs `f64`, and widening to the largest type to be safe moves twice the bytes through every hot buffer.
 The C interface's double-precision `usearch_distance_t` is where scores land, never what they are computed in.
@@ -292,7 +292,7 @@ A `NULL` executor runs the call on the calling thread.
 It creates no pool, thread, ring, SPDK queue pair or stream and probes no topology; its scratch and blocking queues live for that call only.
 Name an executor for calls that allocate nothing once warm.
 Such a call runs on `ram_executor<fu::pool_t>::on_calling_thread()`, whose threads are an empty `fu::pool_t` and whose one arena serves that call alone; NVMe reads go through blocking queues over the files the index already holds, and VRAM work goes on each device's null legacy stream.
-A VRAM executor owns one non-blocking stream per device, opened or adopted at creation; caller streams are checked against their devices before any is adopted, so a refused creation leaves them the caller's.
+A VRAM executor works on one non-blocking stream per device, opened or adopted at creation; caller streams are checked against their devices before any is adopted, and stay the caller's to destroy once the executor closes.
 `ram_executor` templates on its threads type, ForkUnion's serial `fu::dummy_pool_t` by default, and its static `spawn` fills ForkUnion's compiled `fu::pool_t` through a dependent call, so `include/` names only `<forkunion/types.hpp>` and the factory instantiates only in units that include ForkUnion's SDK.
 The library adds only its default thread counts and placement policy in `src/ram_spawn.hpp`.
 Tests and benchmarks spawn their executor in one row, `auto [threads, status] = util::ram_executor<fu::pool_t>::spawn(topology, count);`, and pass it to every call, and nothing outside `include/usearch/utilities/ram_device.hpp` dispatches on a raw `fu_pool_t`.
@@ -332,7 +332,7 @@ One word names one concept in every U* library, and no word hands a thing over: 
 - A `NULL` executor runs the call on the calling thread. It creates no pool, thread, ring, SPDK queue pair or stream and probes no topology; its scratch and blocking queues live for that call only. Name an executor for calls that allocate nothing once warm.
 - No static, global, shared or thread-local pool, executor, queue set, stream or handle exists, stateless ones included: whoever needs one creates it and frees it.
 - A `*_free` waits for the calls naming its handle and releases memory; it reads and writes no drive, and durability comes only from the flush verb.
-- An executor owns its streams, opened or adopted at creation, one per device; a call without one uses the null legacy stream or is refused, and no second origin sits beside the owner.
+- An executor owns the streams it opens at creation and only names the ones it adopts, one per device; a call without one uses the null legacy stream or is refused.
 - An engine creates, synchronizes and frees its own CUDA, HIP and Metal streams and allocates its own device and pinned memory; NumKong and StringZilla only provide kernels, which may still take an `nk_stream_t` or `sz_stream_t` handle.
 - Every arena is freed before its executor; a binding enforces the order by lifetime where its language can and documents it otherwise, never by reference counts.
 - A step by bytes goes through `advance_bytes<value_type_>` in the engine and in MSL, and through the binding's own helper in C, such as `usearch_py_advance_bytes_` and `usearch_py_advance_bytes_const_`, never through a cast of the sum.
@@ -405,7 +405,7 @@ Two bit runs are two `growing_bitset_t` members, never one buffer with an index.
 A call the library cannot run answers one status, picked by what is wrong, in this order: `invalid_argument`, `read_only`, `config_mismatch`, `unsupported_layout`, `unsupported`, `shape_mismatch`, `contended`, `overflow`, `out_of_memory`.
 Outputs strided apart answer `unsupported_layout`, and heads that do not divide the rows answer `shape_mismatch`.
 An empty batch answers `success` only after every refusal, so a refusal never depends on the batch size.
-A `NULL` handle the call operates on answers `uninitialized` before any of them.
+A `NULL` handle the call operates on answers `uninitialized` before any of them, except in a close, which has nothing to do.
 A malformed argument or list, one that is empty, `NULL` or names a handle twice, answers `invalid_argument`.
 A write to a handle opened read-only answers `read_only`.
 Handles of another kind, or of a geometry the call cannot join, answer `config_mismatch`.
@@ -730,6 +730,15 @@ Templates take no `_t` or `_k` suffix, whether class, alias or variable template
 A concept is a singular noun phrase naming what satisfies it, with `an_` before a vowel sound and `a_` otherwise, like `an_io_queue` or `a_vram_quads_kit`.
 A view or span holds `std::size_t` extents unless its name spells a narrower width after the noun, as `vram_bytes_view_u32_t` does.
 
+### Symbol Order
+
+- A file opens with its includes, then its macros, then its type aliases, before the first function.
+- A helper stands directly above its first user, and one that several sections use stands above the first of them.
+- A header declares a type, then the functions that name it, then its verbs, with `close` before `free`.
+- A source defines its functions in the order of its header.
+- Files of shared types go from errors to keys and scalars, views, progress, classes and devices, executors, arenas, deferred calls, version and capabilities, and tests.
+- Where a language or a dependency needs another order, it wins: an alias stays below the type it names, and a table below the functions it lists.
+
 ### Vocabulary
 
 | Concept                                              | Word                       | Refused                                    |
@@ -1042,7 +1051,7 @@ It checks with `expect_(condition)`, or with `expect_at(held, __FILE__, __LINE__
 
 A Python test draws from the `seed` or `rng` fixture, never from a literal seed, passing `seed=seed` to `build_index` and `random_vectors`, and `stream_key(seed, "<family>", index)` where it needs several streams.
 The seed is `stream_key(USEARCH_SEED, name, step)`, where `name` is the test function and its parameters, and `step` is the pytest-repeat step, so other parameters and repeats draw apart.
-Axis names follow one vocabulary: `count` for the rows in a batch, `ndim` for a vector's length, `dtype` for the scalar type a caller hands in, and `quantization` for the one the index stores.
+Axis names follow one vocabulary: `count` for the rows in a batch, `ndim` for a vector's length, `dtype` for the element type a caller hands in, and `quantization` for the one the index stores.
 Parametrizes run top-down from `dtype` to `ndim` to `count` and then the rest, enum parameters are named by their lower-case members, and `MAX_CASES_PER_TEST` in `test/base.py` caps how many cases one test function expands to, so raising it is a decision for review.
 A test that needs an optional dependency says so where it is decided, as `pytest.importorskip("pyarrow", reason="PyArrow is not installed")`, one needing a kernel family takes `@requires_capability("<codename>")`, and `init_ram_or_skip` skips a quantization the build's `USEARCH_DENSE_DTYPES` left out.
 A test checking what a callback reported takes the `unraisable` fixture, which collects what `sys.unraisablehook` receives.
@@ -1144,9 +1153,33 @@ These test files include a header from `src/`, which no public header declares, 
 
 - `test/placement.cpp` includes `src/classes.hpp` for `resolve_placement`, `gpu_placement_t` and `gpu_class_bit`, the placement rules the C interface applies but does not export.
 - `test/dense/vram_nvidia.hpp`, `test/dense/vram_amd.hpp`, `test/shapes/vram_index.cpp` and `test/sequence/vram_index.cpp` include `src/classes.hpp` and their modality's `src/<modality>_kits.hpp` for the class each vendor's cells run and the kit and device code the library declares for it.
+- `test/utilities/ram_buffers.cpp` includes `src/executor.cuh` for the executor and arena handles, whose closes it races and fails over a stand-in for the GPU drivers, as no real driver fails on request.
 - `test/dense/ram_indexes.hpp` includes `src/dense_specializations.cuh` for `quads_kit_of` and its kin, the kits a CPU class runs a dtype on.
 - `test/dense/vram_attend_nvidia_bf16.cu` includes `src/classes.hpp` for `cuda_class_capabilities_k`, the class its fatbin compiles a test sink's attends for.
 - `bench/dense/ram_metric.cpp` and `bench/dense/ram_metric_numkong.cpp` include `src/dense_kits.hpp` for `dense_dtypes_t`, the storage dtypes the library compiles.
+
+## Shared Vocabulary
+
+USearch, UStore, UForm and UCall spell one concept with one name in every SDK, so whoever knows one library can guess the others.
+
+- One concept, one name.
+  It takes each language's casing and has no aliases, and acronyms stay whole, like `ExecutorForRAM` in Go and `initVRAM` in Swift.
+- The module tells names apart.
+  No type repeats the library's name, as `usearch.Error` in Python and `USearch.Error` in Swift show.
+  Checked by `sdk_types_drop_the_library_name`.
+- Views go in and results come out.
+  `RowsView` and `TapeView` refer to what the caller passes, while `Rows`, `Tape` and `Matches` read the arena a call wrote.
+- Failures answer a status.
+  What cannot fail returns a plain value, and a key that is not there answers `not_found`, never an option inside a result.
+  Checked by `results_hold_no_options`.
+- Owners outlive their views.
+  Closing an arena under a live view of its outputs answers `contended`.
+- A handle's own options say where it lives.
+  An index names its GPUs, and nothing is guessed or taken from the executor that calls it.
+- An executor says where calls run.
+  A constructor takes one only to run work on it, to place state beside it or to allocate what it alone can supply, and its documentation says which.
+- Closing releases at once.
+  Later calls answer `uninitialized`, a second close returns once the first is done, and a GPU stream the caller lent is theirs again.
 
 ## Bindings
 
@@ -1155,7 +1188,7 @@ Typed bindings are those whose compiler checks callback signatures, and dynamic 
 
 The C library decides what is valid.
 A binding forwards its status, turns each status into its language's error in one place, re-checks nothing the library refuses, and keeps no copy of state the library already holds.
-Every enum the C interface names has a `usearch_*_name`, and one that callers read from text, such as a metric, a scalar or a class, also has `usearch_*_from_name(view, &out)`.
+Every enum the C interface names has a `usearch_*_name`, and one that callers read from text, such as a metric, a dtype or a class, also has `usearch_*_from_name(view, &out)`.
 Bindings take their name tables from these, never from a switch of their own.
 
 One mechanism reports every outcome: `usearch_outcome_status` reads it without waiting, and `usearch_outcome_wait` parks until it is final.
@@ -1380,7 +1413,7 @@ Mojo has no test discovery, so every check is registered in `main` by hand and o
 USearch provides Swift bindings through the [Swift Package Manager](https://swiftpackageindex.com/unum-cloud/USearch).
 Swift 6.4 or newer is required, as `Package.swift` declares.
 
-SwiftPM links the C library prebuilt, as the `USearchC` XCFramework on Apple platforms and as an SE-0482 artifact bundle elsewhere, which the `swift` preset builds for the host.
+SwiftPM links the C library prebuilt, as the `USearchC` SE-0482 artifact bundle, which the `swift` preset builds for the host.
 `USEARCH_SWIFT_ARTIFACT` points `Package.swift` at it, relative to the package root, and `NUMKONG_SWIFT_ARTIFACT` points NumKong's package at the one the `numkong/` submodule's own `swift` preset builds, relative to SwiftPM's checkout in `.build/checkouts/NumKong`; without them, SwiftPM downloads the releases':
 
 ```sh
@@ -1388,8 +1421,8 @@ SwiftPM links the C library prebuilt, as the `USearchC` XCFramework on Apple pla
 cmake --preset swift
 cmake --build --preset swift
 
-export USEARCH_SWIFT_ARTIFACT=build_swift/USearchC.xcframework # USearchC.artifactbundle off Apple platforms
-export NUMKONG_SWIFT_ARTIFACT=../../../numkong/build_swift/NumKongC.xcframework # NumKongC.artifactbundle off Apple platforms
+export USEARCH_SWIFT_ARTIFACT=build_swift/USearchC.artifactbundle
+export NUMKONG_SWIFT_ARTIFACT=../../../numkong/build_swift/NumKongC.artifactbundle
 swift build
 swift test
 ```
@@ -1575,9 +1608,9 @@ On a pull request, `.github/scripts/check-commits.sh` replays `commit-msg` over 
 ## Releases
 
 `.github/scripts/mint-release.sh X.Y.Z` cuts a release from a clean checkout of the branch it ships.
-It builds the Swift binaries for that version, stamps every version site and the binaries' checksums, and commits `Release: vX.Y.Z`.
+It builds the Swift artifact bundle for that version, stamps every version site and the bundle's checksum, and commits `Release: vX.Y.Z`.
 `.github/scripts/check-release.sh` then checks that commit, even in a clone where `core.hooksPath` is unset, before the script tags it and pushes both.
-Then it publishes the GitHub release with the binaries attached, marking `X.Y.Z-rc.N` candidates as prereleases.
+Then it publishes the GitHub release with the bundle attached, marking `X.Y.Z-rc.N` candidates as prereleases.
 Publishing starts every `release-<binding>.yml` at once, and each runs `check-release.sh` before it builds anything, so each registry trusts only its own binding's file.
 
 ## Continuous Integration

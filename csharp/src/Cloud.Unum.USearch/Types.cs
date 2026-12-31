@@ -20,7 +20,7 @@ namespace Cloud.Unum.USearch;
 
 /// <summary>
 /// What went wrong, in the vocabulary the C interface defines - one enumerator per
-/// <c>usearch_status_*_k</c>, numbered alike. A <see cref="USearchException"/> never holds
+/// <c>usearch_status_*_k</c>, numbered alike. A <see cref="StatusException"/> never holds
 /// <see cref="Success"/> or <see cref="Deferred"/>, which only <see cref="Deferred.Status"/> reads.
 /// </summary>
 public enum Status : int
@@ -35,12 +35,12 @@ public enum Status : int
     ShapeMismatch = 3,
     /// <summary>A stride or packing the engine cannot traverse.</summary>
     UnsupportedLayout = 4,
-    /// <summary>A scalar, metric, or residency tag this build does not know.</summary>
+    /// <summary>A dtype, metric, or residency tag this build does not know.</summary>
     UnknownKind = 5,
     /// <summary>A mutating verb reached a handle that serves its checkpoint in place.</summary>
     ReadOnly = 6,
     /// <summary>A file could not be opened, read, written, or parsed.</summary>
-    Io = 7,
+    IO = 7,
     /// <summary>A device could not be selected, or its memory could not be claimed.</summary>
     Device = 8,
     /// <summary>A caller-supplied representation could not be decoded.</summary>
@@ -71,12 +71,12 @@ public enum Status : int
 /// the status cannot hold. Faults this binding catches before the boundary report the status
 /// the engine would have reported for the same fault.
 /// </summary>
-public class USearchException : Exception
+public class StatusException : Exception
 {
     /// <summary>Initializes a failure holding a status and its detail.</summary>
     /// <param name="status">What went wrong.</param>
     /// <param name="message">The detail the status cannot hold.</param>
-    public USearchException(Status status, string message) : base($"usearch: {status.Name()}: {message}")
+    public StatusException(Status status, string message) : base($"usearch: {status.Name()}: {message}")
     {
         this.Status = status;
     }
@@ -85,7 +85,7 @@ public class USearchException : Exception
     /// <param name="status">What went wrong.</param>
     /// <param name="message">The detail the status cannot hold.</param>
     /// <param name="cause">The exception this failure wraps.</param>
-    public USearchException(Status status, string message, Exception cause)
+    public StatusException(Status status, string message, Exception cause)
         : base($"usearch: {status.Name()}: {message}", cause)
     {
         this.Status = status;
@@ -116,7 +116,7 @@ internal struct NativeOutcome
             return;
         }
 
-        throw new USearchException(
+        throw new StatusException(
             this.Status, Marshal.PtrToStringUTF8(this.Message) ?? "the library reported no detail");
     }
 }
@@ -131,17 +131,20 @@ internal struct NativeOutcome
 /// </summary>
 public static partial class Names
 {
+    /// <summary>Copies a static spelling out of the library.</summary>
+    private static string Spelled(IntPtr spelling) => Marshal.PtrToStringUTF8(spelling) ?? string.Empty;
+
     /// <summary>Spells a status, as <see cref="Status.ShapeMismatch"/> spells "shape-mismatch". Calls
     /// <c>usearch_status_name</c>.</summary>
     /// <param name="status">The status to spell.</param>
     /// <returns>The canonical spelling, or "unrecognized" for a value no status holds.</returns>
     public static string Name(this Status status) => Spelled(usearch_status_name(status));
 
-    /// <summary>Spells a scalar kind, as <see cref="Scalar.F32"/> spells "f32". Calls
-    /// <c>usearch_scalar_name</c>.</summary>
-    /// <param name="scalar">The scalar kind to spell.</param>
+    /// <summary>Spells a dtype, as <see cref="DType.F32"/> spells "f32". Calls
+    /// <c>usearch_dtype_name</c>.</summary>
+    /// <param name="dtype">The dtype to spell.</param>
     /// <returns>The canonical spelling.</returns>
-    public static string Name(this Scalar scalar) => Spelled(usearch_scalar_name(scalar));
+    public static string Name(this DType dtype) => Spelled(usearch_dtype_name(dtype));
 
     /// <summary>Spells a mood, as <see cref="Mood.Parked"/> spells "parked". Calls
     /// <c>usearch_mood_name</c>.</summary>
@@ -149,7 +152,7 @@ public static partial class Names
     /// <returns>The canonical spelling.</returns>
     public static string Name(this Mood mood) => Spelled(usearch_mood_name(mood));
 
-    /// <summary>Spells a residency, as <see cref="Residency.Vram"/> spells "vram". Calls
+    /// <summary>Spells a residency, as <see cref="Residency.VRAM"/> spells "vram". Calls
     /// <c>usearch_residency_name</c>.</summary>
     /// <param name="residency">The residency to spell.</param>
     /// <returns>The canonical spelling.</returns>
@@ -160,6 +163,34 @@ public static partial class Names
     /// <param name="traversal">The traversal to spell.</param>
     /// <returns>The canonical spelling.</returns>
     public static string Name(this Traversal traversal) => Spelled(usearch_traversal_name(traversal));
+
+    /// <summary>Spells a CPU class, as <see cref="CPUClass.IntelHaswell"/> spells "intel-haswell".
+    /// Calls <c>usearch_cpu_class_name</c>.</summary>
+    /// <param name="cpuClass">The class to spell.</param>
+    /// <returns>The canonical spelling.</returns>
+    public static string Name(this CPUClass cpuClass) => Spelled(usearch_cpu_class_name((int)cpuClass));
+
+    /// <summary>Spells a GPU class, as <see cref="GPUClass.NVIDIAHopper"/> spells "nvidia-hopper".
+    /// Calls <c>usearch_gpu_class_name</c>.</summary>
+    /// <param name="gpuClass">The class to spell.</param>
+    /// <returns>The canonical spelling.</returns>
+    public static string Name(this GPUClass gpuClass) => Spelled(usearch_gpu_class_name((int)gpuClass));
+
+    /// <summary>Spells a load path, as <see cref="LoadPath.HostCopy"/> spells "host-copy". Calls
+    /// <c>usearch_load_path_name</c>.</summary>
+    /// <param name="loadPath">The load path to spell.</param>
+    /// <returns>The canonical spelling.</returns>
+    public static string Name(this LoadPath loadPath) => Spelled(usearch_load_path_name(loadPath));
+
+    /// <summary>Passes a spelling to a C parser, which answers what it read.</summary>
+    private static unsafe TValue Read<TValue>(string name, Func<NativeBytesView, TValue> parse)
+    {
+        byte[] encoded = Encoding.UTF8.GetBytes(name);
+        fixed (byte* data = encoded)
+        {
+            return parse(new NativeBytesView { Data = (IntPtr)data, Length = (nuint)encoded.Length });
+        }
+    }
 
     /// <summary>Reads a status back from its spelling. Calls <c>usearch_status_from_name</c>.</summary>
     /// <param name="name">The canonical spelling.</param>
@@ -173,15 +204,15 @@ public static partial class Names
         return read;
     }
 
-    /// <summary>Reads a scalar kind back from its spelling. Calls <c>usearch_scalar_from_name</c>.</summary>
+    /// <summary>Reads a dtype back from its spelling. Calls <c>usearch_dtype_from_name</c>.</summary>
     /// <param name="name">The canonical spelling.</param>
-    /// <param name="scalar">The scalar kind it spells.</param>
-    /// <returns>True when the spelling names a scalar kind, false otherwise.</returns>
-    public static bool TryParse(string name, out Scalar scalar)
+    /// <param name="dtype">The dtype it spells.</param>
+    /// <returns>True when the spelling names a dtype, false otherwise.</returns>
+    public static bool TryParse(string name, out DType dtype)
     {
-        Scalar parsed = default;
-        bool read = Read(name, view => usearch_scalar_from_name(view, out parsed)) == Status.Success;
-        scalar = parsed;
+        DType parsed = default;
+        bool read = Read(name, view => usearch_dtype_from_name(view, out parsed)) == Status.Success;
+        dtype = parsed;
         return read;
     }
 
@@ -209,13 +240,13 @@ public static partial class Names
         return read;
     }
 
-    /// <summary>Reads a GPU's position in <see cref="USearchCapabilities.GpuDevices"/>, which
-    /// <see cref="Executor.ForVram"/> takes, from its vendor's name for it. Calls
+    /// <summary>Reads a GPU's position in <see cref="Library.GPUDevices"/>, which
+    /// <see cref="Executor.ForVRAM"/> takes, from its vendor's name for it. Calls
     /// <c>usearch_device_from_name</c>.</summary>
     /// <param name="name"><c>cuda:N</c>, <c>rocm:N</c> or <c>metal:N</c>, where <c>N</c> is the
     /// device's ordinal in that vendor's runtime.</param>
     /// <returns>The device's position.</returns>
-    /// <exception cref="USearchException"><see cref="Status.InvalidArgument"/> on any other spelling,
+    /// <exception cref="StatusException"><see cref="Status.InvalidArgument"/> on any other spelling,
     /// and <see cref="Status.Device"/> on a device this process cannot drive.</exception>
     public static int DeviceFromName(string name)
     {
@@ -223,21 +254,7 @@ public static partial class Names
         Status status = Read(name, view => usearch_device_from_name(view, out device));
         return status == Status.Success
             ? device
-            : throw new USearchException(status, $"\"{name}\" spells no GPU this process drives");
-    }
-
-    /// <summary>Copies a static spelling out of the library.</summary>
-    private static string Spelled(IntPtr spelling) => Marshal.PtrToStringUTF8(spelling) ?? string.Empty;
-
-    /// <summary>Passes a spelling to a C parser, whose fallbacks the round trip above tells apart from
-    /// a genuine match, since the tables answer a default rather than a failure.</summary>
-    private static unsafe TValue Read<TValue>(string name, Func<NativeBytesView, TValue> parse)
-    {
-        byte[] encoded = Encoding.UTF8.GetBytes(name);
-        fixed (byte* data = encoded)
-        {
-            return parse(new NativeBytesView { Data = (IntPtr)data, Length = (nuint)encoded.Length });
-        }
+            : throw new StatusException(status, $"\"{name}\" spells no GPU this process drives");
     }
 }
 
@@ -366,7 +383,7 @@ public struct Key : IEquatable<Key>
     {
         if (!TryParse(text, out Key key))
         {
-            throw new USearchException(Status.Malformed, "the key is not thirty-two hexadecimal digits");
+            throw new StatusException(Status.Malformed, "the key is not thirty-two hexadecimal digits");
         }
 
         return key;
@@ -464,17 +481,17 @@ public struct Key : IEquatable<Key>
 
 #endregion Keys
 
-#region Scalars
+#region DTypes
 
 /// <summary>
-/// A stored or exchanged scalar type, named by width and encoding. Sub-byte kinds pack several
-/// dimensions per byte, as their <c>xN</c> suffixes spell. Mirrors <c>usearch_scalar_t</c>.
+/// A stored or exchanged dtype, named by width and encoding. Sub-byte kinds pack several
+/// dimensions per byte, as their <c>xN</c> suffixes spell. Mirrors <c>usearch_dtype_t</c>.
 /// </summary>
 /// <remarks>
 /// The enumerators are ordered by shrinking dynamic range, and their values hold the numbering
 /// gaps the C enum reserves for kinds not yet implemented.
 /// </remarks>
-public enum Scalar : int
+public enum DType : int
 {
     /// <summary>A type the library could not name.</summary>
     Unknown = 0,
@@ -506,202 +523,213 @@ public enum Scalar : int
     U4x2 = 21,
     /// <summary>Eight single-bit dimensions per byte.</summary>
     U1x8 = 22,
+    /// <summary>Block-scaled 4-bit floating point, 16 dimensions sharing a scale in nine bytes.</summary>
+    NVFP4 = 30,
 }
 
 /// <summary>
-/// The width arithmetic every scalar kind implies, and the mapping from a managed element type
+/// The width arithmetic every dtype implies, and the mapping from a managed element type
 /// onto the kind the library knows it by.
 /// </summary>
-internal static class ScalarKinds
+internal static class DTypes
 {
     /// <summary>Reports the byte width of one stored value; zero for an unnameable kind.</summary>
-    /// <param name="kind">The scalar kind.</param>
+    /// <param name="kind">The dtype.</param>
     /// <returns>The bytes one value occupies.</returns>
-    internal static int ValueBytes(this Scalar kind) => kind switch
+    internal static int ValueBytes(this DType kind) => kind switch
     {
-        Scalar.F64 => 8,
-        Scalar.F32 => 4,
-        Scalar.BF16 => 2,
-        Scalar.F16 => 2,
-        Scalar.E5M2 => 1,
-        Scalar.E4M3 => 1,
-        Scalar.E3M2 => 1,
-        Scalar.E2M3 => 1,
-        Scalar.I8 => 1,
-        Scalar.I4x2 => 1,
-        Scalar.I32 => 4,
-        Scalar.U8 => 1,
-        Scalar.U4x2 => 1,
-        Scalar.U1x8 => 1,
+        DType.F64 => 8,
+        DType.F32 => 4,
+        DType.BF16 => 2,
+        DType.F16 => 2,
+        DType.E5M2 => 1,
+        DType.E4M3 => 1,
+        DType.E3M2 => 1,
+        DType.E2M3 => 1,
+        DType.I8 => 1,
+        DType.I4x2 => 1,
+        DType.I32 => 4,
+        DType.U8 => 1,
+        DType.U4x2 => 1,
+        DType.U1x8 => 1,
+        DType.NVFP4 => 9,
         _ => 0,
     };
 
     /// <summary>Reports how many logical dimensions one stored value holds.</summary>
-    /// <param name="kind">The scalar kind.</param>
+    /// <param name="kind">The dtype.</param>
     /// <returns>One for the byte-and-wider kinds, more for the packed ones.</returns>
-    internal static int DimensionsPerValue(this Scalar kind) => kind switch
+    internal static int DimensionsPerValue(this DType kind) => kind switch
     {
-        Scalar.I4x2 => 2,
-        Scalar.U4x2 => 2,
-        Scalar.U1x8 => 8,
+        DType.I4x2 => 2,
+        DType.U4x2 => 2,
+        DType.U1x8 => 8,
+        DType.NVFP4 => 16,
         _ => 1,
     };
 
     /// <summary>Reports the bytes one row of the given width occupies, a half-filled trailing value
     /// counting whole.</summary>
-    /// <param name="kind">The scalar kind the row holds.</param>
+    /// <param name="kind">The dtype the row holds.</param>
     /// <param name="dimensions">The row's logical width.</param>
     /// <returns>The bytes between consecutive row starts in a packed matrix.</returns>
-    internal static ulong RowBytes(this Scalar kind, ulong dimensions)
+    internal static ulong RowBytes(this DType kind, ulong dimensions)
     {
         ulong perValue = (ulong)kind.DimensionsPerValue();
         return checked((dimensions + perValue - 1) / perValue * (ulong)kind.ValueBytes());
     }
 
-    /// <summary>Names the scalar kind of a managed element type.</summary>
+    /// <summary>Names the dtype of a managed element type.</summary>
     /// <remarks>Only the kinds .NET has an element type for are nameable this way; the packed and
     /// minifloat kinds are named explicitly when a view is built.</remarks>
     /// <typeparam name="TScalar">The element type of a vector row.</typeparam>
     /// <returns>The kind the library knows it by.</returns>
-    internal static Scalar KindOf<TScalar>() where TScalar : unmanaged
+    internal static DType KindOf<TScalar>() where TScalar : unmanaged
     {
         if (typeof(TScalar) == typeof(double))
         {
-            return Scalar.F64;
+            return DType.F64;
         }
 
         if (typeof(TScalar) == typeof(float))
         {
-            return Scalar.F32;
+            return DType.F32;
         }
 
         if (typeof(TScalar) == typeof(Half))
         {
-            return Scalar.F16;
+            return DType.F16;
         }
 
         if (typeof(TScalar) == typeof(sbyte))
         {
-            return Scalar.I8;
+            return DType.I8;
         }
 
         if (typeof(TScalar) == typeof(byte))
         {
-            return Scalar.U8;
+            return DType.U8;
         }
 
-        throw new USearchException(
-            Status.UnknownKind, $"no scalar kind names the element type {typeof(TScalar).Name}");
+        throw new StatusException(
+            Status.UnknownKind, $"no dtype names the element type {typeof(TScalar).Name}");
     }
 }
 
-/// <summary>A scalar kind named as a type, so a call picks the kind it writes by type parameter, as
+/// <summary>A dtype named as a type, so a call picks the kind it writes by type parameter, as
 /// <c>index.Get&lt;F32&gt;(key, arena)</c> does.</summary>
 public interface IScalar
 {
     /// <summary>The kind the type names.</summary>
-    static abstract Scalar Kind { get; }
+    static abstract DType Kind { get; }
 }
 
-/// <summary>Names <see cref="Scalar.F64"/>.</summary>
+/// <summary>Names <see cref="DType.F64"/>.</summary>
 public readonly struct F64 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.F64;
+    public static DType Kind => DType.F64;
 }
 
-/// <summary>Names <see cref="Scalar.F32"/>.</summary>
+/// <summary>Names <see cref="DType.F32"/>.</summary>
 public readonly struct F32 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.F32;
+    public static DType Kind => DType.F32;
 }
 
-/// <summary>Names <see cref="Scalar.BF16"/>.</summary>
+/// <summary>Names <see cref="DType.BF16"/>.</summary>
 public readonly struct BF16 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.BF16;
+    public static DType Kind => DType.BF16;
 }
 
-/// <summary>Names <see cref="Scalar.F16"/>.</summary>
+/// <summary>Names <see cref="DType.F16"/>.</summary>
 public readonly struct F16 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.F16;
+    public static DType Kind => DType.F16;
 }
 
-/// <summary>Names <see cref="Scalar.E5M2"/>.</summary>
+/// <summary>Names <see cref="DType.E5M2"/>.</summary>
 public readonly struct E5M2 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.E5M2;
+    public static DType Kind => DType.E5M2;
 }
 
-/// <summary>Names <see cref="Scalar.E4M3"/>.</summary>
+/// <summary>Names <see cref="DType.E4M3"/>.</summary>
 public readonly struct E4M3 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.E4M3;
+    public static DType Kind => DType.E4M3;
 }
 
-/// <summary>Names <see cref="Scalar.E3M2"/>.</summary>
+/// <summary>Names <see cref="DType.E3M2"/>.</summary>
 public readonly struct E3M2 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.E3M2;
+    public static DType Kind => DType.E3M2;
 }
 
-/// <summary>Names <see cref="Scalar.E2M3"/>.</summary>
+/// <summary>Names <see cref="DType.E2M3"/>.</summary>
 public readonly struct E2M3 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.E2M3;
+    public static DType Kind => DType.E2M3;
 }
 
-/// <summary>Names <see cref="Scalar.I8"/>.</summary>
+/// <summary>Names <see cref="DType.I8"/>.</summary>
 public readonly struct I8 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.I8;
+    public static DType Kind => DType.I8;
 }
 
-/// <summary>Names <see cref="Scalar.I4x2"/>.</summary>
+/// <summary>Names <see cref="DType.I4x2"/>.</summary>
 public readonly struct I4x2 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.I4x2;
+    public static DType Kind => DType.I4x2;
 }
 
-/// <summary>Names <see cref="Scalar.I32"/>.</summary>
+/// <summary>Names <see cref="DType.I32"/>.</summary>
 public readonly struct I32 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.I32;
+    public static DType Kind => DType.I32;
 }
 
-/// <summary>Names <see cref="Scalar.U8"/>.</summary>
+/// <summary>Names <see cref="DType.U8"/>.</summary>
 public readonly struct U8 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.U8;
+    public static DType Kind => DType.U8;
 }
 
-/// <summary>Names <see cref="Scalar.U4x2"/>.</summary>
+/// <summary>Names <see cref="DType.U4x2"/>.</summary>
 public readonly struct U4x2 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.U4x2;
+    public static DType Kind => DType.U4x2;
 }
 
-/// <summary>Names <see cref="Scalar.U1x8"/>.</summary>
+/// <summary>Names <see cref="DType.U1x8"/>.</summary>
 public readonly struct U1x8 : IScalar
 {
     /// <inheritdoc/>
-    public static Scalar Kind => Scalar.U1x8;
+    public static DType Kind => DType.U1x8;
 }
 
-#endregion Scalars
+/// <summary>Names <see cref="DType.NVFP4"/>.</summary>
+public readonly struct NVFP4 : IScalar
+{
+    /// <inheritdoc/>
+    public static DType Kind => DType.NVFP4;
+}
+
+#endregion DTypes
 
 #region Rows
 
@@ -715,8 +743,8 @@ public readonly struct U1x8 : IScalar
 /// A view only points at memory it never owns: it holds the <see cref="Memory{T}"/> it was built from, so the
 /// slab stays reachable for as long as the view is, and a deferred call pins it until final.
 /// <para>
-/// The scalar kind is held rather than derived, so a slab of bytes reaches the index as packed
-/// <see cref="Scalar.U1x8"/> bit sets or as plain <see cref="Scalar.U8"/> integers, the
+/// The dtype is held rather than derived, so a slab of bytes reaches the index as packed
+/// <see cref="DType.U1x8"/> bit sets or as plain <see cref="DType.U8"/> integers, the
 /// caller having said which.
 /// </para>
 /// </remarks>
@@ -725,13 +753,13 @@ public readonly struct RowsView
     /// <summary>The slab the rows are read from, pinned for the length of a call.</summary>
     private readonly ISlab? _slab;
 
-    private RowsView(ISlab slab, int rows, int dimensions, int strideBytes, Scalar scalar)
+    private RowsView(ISlab slab, int rows, int dimensions, int strideBytes, DType dtype)
     {
         this._slab = slab;
         this.Rows = rows;
         this.Dimensions = dimensions;
         this.StrideBytes = strideBytes;
-        this.Scalar = scalar;
+        this.DType = dtype;
     }
 
     /// <summary>How many rows the view spans.</summary>
@@ -743,8 +771,8 @@ public readonly struct RowsView
     /// <summary>The byte pitch between consecutive row starts.</summary>
     public int StrideBytes { get; }
 
-    /// <summary>The scalar type the rows hold.</summary>
-    public Scalar Scalar { get; }
+    /// <summary>The dtype the rows hold.</summary>
+    public DType DType { get; }
 
     /// <summary>Views a packed slab as rows of the given width, naming the kind its element type implies.</summary>
     /// <typeparam name="TScalar">The element type of the slab.</typeparam>
@@ -752,27 +780,46 @@ public readonly struct RowsView
     /// <param name="dimensions">The logical width of one row.</param>
     /// <returns>The view over that slab.</returns>
     public static RowsView RowsOf<TScalar>(Memory<TScalar> data, int dimensions) where TScalar : unmanaged =>
-        RowsOf(data, dimensions, ScalarKinds.KindOf<TScalar>());
+        RowsOf(data, dimensions, DTypes.KindOf<TScalar>());
+
+    private static unsafe int CheckedRowBytes<TScalar>(int dimensions, DType dtype) where TScalar : unmanaged
+    {
+        // An NVFP4 row lays its codes ahead of its scales, so its slab holds plain bytes
+        int valueBytes = dtype == DType.NVFP4 ? 1 : dtype.ValueBytes();
+        if (valueBytes != sizeof(TScalar))
+        {
+            throw new StatusException(
+                Status.UnsupportedLayout, $"a {dtype.Name()} value is {valueBytes} bytes, not {sizeof(TScalar)}");
+        }
+
+        ulong rowBytes = dtype.RowBytes((ulong)dimensions);
+        if (rowBytes > int.MaxValue)
+        {
+            throw new StatusException(Status.Overflow, "one row exceeds what a span can address");
+        }
+
+        return (int)rowBytes;
+    }
 
     /// <summary>Views a packed slab as rows of the given width, under a kind the caller names.</summary>
     /// <typeparam name="TScalar">The element type of the slab.</typeparam>
     /// <param name="data">The slab, which divides evenly into rows.</param>
     /// <param name="dimensions">The logical width of one row.</param>
-    /// <param name="scalar">The scalar type the values hold.</param>
+    /// <param name="dtype">The dtype the values hold.</param>
     /// <returns>The view over that slab.</returns>
-    public static unsafe RowsView RowsOf<TScalar>(Memory<TScalar> data, int dimensions, Scalar scalar)
+    public static unsafe RowsView RowsOf<TScalar>(Memory<TScalar> data, int dimensions, DType dtype)
         where TScalar : unmanaged
     {
-        int rowBytes = CheckedRowBytes<TScalar>(dimensions, scalar);
+        int rowBytes = CheckedRowBytes<TScalar>(dimensions, dtype);
         long bytes = (long)data.Length * sizeof(TScalar);
         if (rowBytes != 0 && bytes % rowBytes != 0)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, $"{bytes} bytes do not divide into rows of {rowBytes}");
         }
 
         int rows = rowBytes == 0 ? 0 : (int)(bytes / rowBytes);
-        return new RowsView(new Slab<TScalar>(data), rows, dimensions, rowBytes, scalar);
+        return new RowsView(new Slab<TScalar>(data), rows, dimensions, rowBytes, dtype);
     }
 
     /// <summary>
@@ -784,33 +831,33 @@ public readonly struct RowsView
     /// <param name="rows">How many rows the view spans.</param>
     /// <param name="dimensions">The logical width of one row.</param>
     /// <param name="strideBytes">The byte pitch between consecutive row starts.</param>
-    /// <param name="scalar">The scalar type the values hold.</param>
+    /// <param name="dtype">The dtype the values hold.</param>
     /// <returns>The view over that slab.</returns>
     public static unsafe RowsView StridedRowsOf<TScalar>(
-        Memory<TScalar> data, int rows, int dimensions, int strideBytes, Scalar scalar)
+        Memory<TScalar> data, int rows, int dimensions, int strideBytes, DType dtype)
         where TScalar : unmanaged
     {
-        int rowBytes = CheckedRowBytes<TScalar>(dimensions, scalar);
+        int rowBytes = CheckedRowBytes<TScalar>(dimensions, dtype);
         if (strideBytes < rowBytes)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.UnsupportedLayout, $"a stride of {strideBytes} bytes cannot hold a row of {rowBytes}");
         }
 
         if (rows < 0)
         {
-            throw new USearchException(Status.ShapeMismatch, "a view cannot span a negative row count");
+            throw new StatusException(Status.ShapeMismatch, "a view cannot span a negative row count");
         }
 
         long bytes = (long)data.Length * sizeof(TScalar);
         long span = rows == 0 ? 0 : ((long)(rows - 1) * strideBytes) + rowBytes;
         if (span > bytes)
         {
-            throw new USearchException(
+            throw new StatusException(
                 Status.ShapeMismatch, $"{rows} rows of stride {strideBytes} overrun a slab of {bytes} bytes");
         }
 
-        return new RowsView(new Slab<TScalar>(data), rows, dimensions, strideBytes, scalar);
+        return new RowsView(new Slab<TScalar>(data), rows, dimensions, strideBytes, dtype);
     }
 
     /// <summary>The slab's bytes, for a call to fix in place; a default view has none.</summary>
@@ -829,26 +876,8 @@ public readonly struct RowsView
         Data = (IntPtr)data,
         Stride = (nuint)this.StrideBytes,
         Columns = (nuint)this.Dimensions,
-        Scalar = this.Scalar,
+        DType = this.DType,
     };
-
-    private static unsafe int CheckedRowBytes<TScalar>(int dimensions, Scalar scalar) where TScalar : unmanaged
-    {
-        int valueBytes = scalar.ValueBytes();
-        if (valueBytes != sizeof(TScalar))
-        {
-            throw new USearchException(
-                Status.UnsupportedLayout, $"a {scalar.Name()} value is {valueBytes} bytes, not {sizeof(TScalar)}");
-        }
-
-        ulong rowBytes = scalar.RowBytes((ulong)dimensions);
-        if (rowBytes > int.MaxValue)
-        {
-            throw new USearchException(Status.Overflow, "one row exceeds what a span can address");
-        }
-
-        return (int)rowBytes;
-    }
 
     /// <summary>A slab of any element type, pinned without knowing which.</summary>
     private interface ISlab
@@ -940,7 +969,7 @@ public readonly unsafe struct QueryMatches
     {
         get
         {
-            using ArenaExport read = this._stamp.Open();
+            using ArenaHold read = this._stamp.Hold();
             return this._count is null ? 0 : (int)*this._count;
         }
     }
@@ -1058,12 +1087,31 @@ internal unsafe struct Registration
         return GCHandle.ToIntPtr(this._handle);
     }
 
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static Continuation Proceed(nuint completed, nuint total, IntPtr state) =>
+        ((Progress)GCHandle.FromIntPtr(state).Target!)(completed, total) ? Continuation.Continue : Continuation.Cancel;
+
     /// <summary>Lowers a progress handler; null skips every report.</summary>
     /// <param name="progress">The handler, if any.</param>
     /// <returns>The C struct the call names.</returns>
     internal NativeProgress Progress(Progress? progress) => progress is null
         ? default
         : new NativeProgress { Callback = &Proceed, State = this.Reference(progress) };
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void Admit(Key* keys, Admission* admissions, nuint count, IntPtr state)
+    {
+        Func<Key, bool> admits = (Func<Key, bool>)GCHandle.FromIntPtr(state).Target!;
+        for (nuint position = 0; position != count; ++position)
+        {
+            admissions[position] = admits(keys[position]) ? Admission.Admit : Admission.Reject;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void AdmitBatch(Key* keys, Admission* admissions, nuint count, IntPtr state) =>
+        ((BatchPredicate)GCHandle.FromIntPtr(state).Target!)(
+            new ReadOnlySpan<Key>(keys, (int)count), new Span<Admission>(admissions, (int)count));
 
     /// <summary>Lowers an admission predicate; null admits every key.</summary>
     /// <param name="predicate">The handler, if any.</param>
@@ -1085,66 +1133,35 @@ internal unsafe struct Registration
             this._handle.Free();
         }
     }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static Continuation Proceed(nuint completed, nuint total, IntPtr state) =>
-        ((Progress)GCHandle.FromIntPtr(state).Target!)(completed, total) ? Continuation.Continue : Continuation.Cancel;
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void Admit(Key* keys, Admission* admissions, nuint count, IntPtr state)
-    {
-        Func<Key, bool> admits = (Func<Key, bool>)GCHandle.FromIntPtr(state).Target!;
-        for (nuint position = 0; position != count; ++position)
-        {
-            admissions[position] = admits(keys[position]) ? Admission.Admit : Admission.Reject;
-        }
-    }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void AdmitBatch(Key* keys, Admission* admissions, nuint count, IntPtr state) =>
-        ((BatchPredicate)GCHandle.FromIntPtr(state).Target!)(
-            new ReadOnlySpan<Key>(keys, (int)count), new Span<Admission>(admissions, (int)count));
 }
 
 #endregion Callbacks
 
 #region Executors
 
-/// <summary>Where an executor computes, and so where an <see cref="Arena"/> it makes keeps its memory.
-/// Mirrors <c>usearch_residency_t</c>.</summary>
-public enum Residency : int
-{
-    /// <summary>Host memory, traversed by CPU threads.</summary>
-    Ram = 1,
-    /// <summary>Accelerator memory, traversed by GPU warps on a chosen device.</summary>
-    Vram = 2,
-    /// <summary>Persisted storage, traversed through pluggable I/O engines and sized past RAM.</summary>
-    Nvme = 3,
-}
-
 /// <summary>The GPU vendor whose runtime drives a device. Mirrors <c>usearch_gpu_vendor_t</c>.</summary>
-public enum GpuVendor : int
+public enum GPUVendor : int
 {
     /// <summary>No vendor, as host pages report.</summary>
     Unknown = 0,
     /// <summary>NVIDIA, through the CUDA driver.</summary>
-    Nvidia = 1,
+    NVIDIA = 1,
     /// <summary>AMD, through the HIP runtime.</summary>
-    Amd = 2,
+    AMD = 2,
     /// <summary>Apple, through Metal.</summary>
     Apple = 3,
 }
 
 /// <summary>One GPU this process can drive, which every VRAM placement names by its position in
-/// <see cref="USearchCapabilities.GpuDevices"/>. Mirrors <c>usearch_gpu_device_t</c>.</summary>
+/// <see cref="Library.GPUDevices"/>. Mirrors <c>usearch_gpu_device_t</c>.</summary>
 /// <param name="Vendor">The vendor whose runtime drives the device.</param>
 /// <param name="VendorOrdinal">The device's ordinal in its vendor's runtime.</param>
-/// <param name="GpuClass">The class whose kernels run on it; null for one this build has no kernels for.</param>
+/// <param name="GPUClass">The class whose kernels run on it; null for one this build has no kernels for.</param>
 /// <param name="ComputeUnits">Streaming multiprocessors, compute units or GPU cores.</param>
 /// <param name="MemoryBytes">Device memory in bytes, or the working set Metal recommends.</param>
 /// <param name="Name">The vendor's own name for the device.</param>
-public readonly record struct GpuDevice(
-    GpuVendor Vendor, int VendorOrdinal, GPUClass? GpuClass, int ComputeUnits, long MemoryBytes, string Name);
+public readonly record struct GPUDevice(
+    GPUVendor Vendor, int VendorOrdinal, GPUClass? GPUClass, int ComputeUnits, long MemoryBytes, string Name);
 
 /// <summary>How a search reaches the indexed entries it scores. Mirrors <c>usearch_traversal_t</c>.</summary>
 public enum Traversal : int
@@ -1154,16 +1171,6 @@ public enum Traversal : int
     /// <summary>Score every entry published when the query's scan starts - exact, on RAM and NVMe
     /// handles.</summary>
     Scan = 2,
-}
-
-/// <summary>What an executor does with its threads or streams once it goes idle. Mirrors
-/// <c>usearch_mood_t</c>.</summary>
-public enum Mood : int
-{
-    /// <summary>Idle threads sleep; the next call pays a wake-up. The default.</summary>
-    Parked = 0,
-    /// <summary>Idle threads stay hot, trading power for the next call's latency.</summary>
-    Spinning = 1,
 }
 
 /// <summary>A CPU family USearch ships tuned variants for, which a RAM or NVMe placement or executor may pin.</summary>
@@ -1204,9 +1211,9 @@ public enum CPUClass : int
     /// <summary>IBM POWER10-class Power: VSX vectors and MMA accumulators.</summary>
     IBMPower10 = 18,
     /// <summary>WebAssembly with fixed-width simd128.</summary>
-    Wasm32V128 = 19,
+    WASM32V128 = 19,
     /// <summary>WebAssembly with relaxed SIMD, threads and 64-bit addressing.</summary>
-    Wasm64Extended = 20,
+    WASM64Extended = 20,
     /// <summary>Loongson 3A6000-class LoongArch: LSX and LASX vectors.</summary>
     Loongson3A6000 = 21,
 }
@@ -1240,12 +1247,24 @@ public enum GPUClass : int
     AppleMetal10 = 12,
 }
 
+/// <summary>How a load from a path read the parts onto the devices, as a description reports it.
+/// Mirrors <c>usearch_load_path_t</c>.</summary>
+public enum LoadPath : int
+{
+    /// <summary>Never loaded from a path, or an index on RAM or NVMe.</summary>
+    None = 0,
+    /// <summary>Through host memory, since some part's file took no cuFile registration.</summary>
+    HostCopy = 1,
+    /// <summary>Every part straight onto the device through cuFile.</summary>
+    CuFile = 2,
+}
+
 /// <summary>An I/O engine an NVMe executor submits through, newest first; one pinned there tries it
 /// and degrades down the ladder the media admit.</summary>
-public enum NVMeClass : int
+public enum NVMEClass : int
 {
     /// <summary><c>pread</c> or <c>ReadFile</c> on the calling thread.</summary>
-    Posix = 1,
+    POSIX = 1,
     /// <summary>Linux AIO over <c>io_submit</c> and <c>io_getevents</c>, with <c>O_DIRECT</c>.</summary>
     LinuxAIO = 2,
     /// <summary>io_uring reads on files and block devices.</summary>
@@ -1256,6 +1275,45 @@ public enum NVMeClass : int
     LinuxSPDK = 5,
     /// <summary>I/O Rings, on Windows 11 22H2 and newer.</summary>
     WindowsIORing = 6,
+}
+
+/// <summary>What an executor does with its threads or streams once it goes idle. Mirrors
+/// <c>usearch_mood_t</c>.</summary>
+public enum Mood : int
+{
+    /// <summary>Idle threads sleep; the next call pays a wake-up. The default.</summary>
+    Parked = 0,
+    /// <summary>Idle threads stay hot, trading power for the next call's latency.</summary>
+    Spinning = 1,
+}
+
+/// <summary>The UTF-8 runs every path argument crosses as.</summary>
+internal static unsafe class Paths
+{
+    /// <summary>Encodes a list of paths into one native block: the views, then the bytes they name.</summary>
+    /// <param name="paths">The paths to encode.</param>
+    /// <returns>The views, which the caller frees with <see cref="NativeMemory.Free"/>.</returns>
+    internal static NativeBytesView* Encode(ReadOnlySpan<string> paths)
+    {
+        int total = 0;
+        foreach (string path in paths)
+        {
+            total += Encoding.UTF8.GetByteCount(path);
+        }
+
+        nuint header = (nuint)(paths.Length * sizeof(NativeBytesView));
+        NativeBytesView* views = (NativeBytesView*)NativeMemory.Alloc(header + (nuint)total);
+        byte* text = (byte*)views + header;
+        for (int position = 0; position < paths.Length; position++)
+        {
+            int written = Encoding.UTF8.GetBytes(paths[position], new Span<byte>(text, total));
+            views[position] = new NativeBytesView { Data = (IntPtr)text, Length = (nuint)written };
+            text += written;
+            total -= written;
+        }
+
+        return views;
+    }
 }
 
 /// <summary>
@@ -1287,8 +1345,8 @@ public enum NVMeClass : int
 /// </para>
 /// <example>
 /// <code>
-/// using Executor pool = Executor.ForRam(threads: 8);
-/// using DenseIndex index = DenseIndex.InitRam(DenseOptions.Default with { Dimensions = 3 });
+/// using Executor pool = Executor.ForRAM(threads: 8);
+/// using DenseIndex index = DenseIndex.InitRAM(DenseOptions.Default with { Dimensions = 3 });
 /// index.On(pool).Insert(keys, RowsView.RowsOf&lt;float&gt;(vector, 3));
 /// </code>
 /// </example>
@@ -1310,33 +1368,33 @@ public sealed unsafe class Executor : IDisposable
     /// the named memory domains - the very IDs the indexes were initialized with. Calls
     /// <c>usearch_executor_for_ram</c>.
     /// </summary>
-    /// <param name="threads">The worker count; zero takes 7/8 of the cores those domains hold,
-    /// since full occupancy starves the ordered publication path.</param>
     /// <param name="memoryDomains">NUMA node IDs to place shards on; empty derives every node the
     /// process may allocate on.</param>
-    /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
-    /// machine runs, so a class the machine lacks narrows rather than refuses; null means no
-    /// ceiling.</param>
+    /// <param name="cpuClassCeiling">The newest class whose instructions the threads wait with, never a
+    /// limit on an index, whose constructor names its own; a class the machine lacks narrows rather than
+    /// refuses, and null means no ceiling.</param>
+    /// <param name="threads">The worker count; zero takes 7/8 of the cores those domains hold,
+    /// since full occupancy starves the ordered publication path.</param>
     /// <param name="scratchLimit">The ceiling on each thread's scratch bytes, past which a call reports
     /// out of memory; zero takes 1 GiB.</param>
     /// <returns>The spawned executor.</returns>
-    public static Executor ForRam(
-        ulong threads = 0, ReadOnlySpan<int> memoryDomains = default, CPUClass? cpuClassCeiling = null,
+    public static Executor ForRAM(
+        ReadOnlySpan<int> memoryDomains = default, CPUClass? cpuClassCeiling = null, ulong threads = 0,
         ulong scratchLimit = 0)
     {
         IntPtr spawned = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* domains = memoryDomains)
         {
-            NativeExecutorForRam arguments = new()
+            NativeExecutorForRAM arguments = new()
             {
                 Executor = &spawned,
                 Outcome = &outcome,
-                Ram = new NativeRamOptions
+                RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                 },
-                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 Threads = (nuint)threads,
                 ScratchLimit = (nuint)scratchLimit,
             };
@@ -1350,23 +1408,23 @@ public sealed unsafe class Executor : IDisposable
     /// Spawns host workers for NVMe-resident indexes, one submission ring apiece, across the compute
     /// domains local to the devices the paths name. Calls <c>usearch_executor_for_nvme</c>.
     /// </summary>
-    /// <param name="threads">The ring count; zero derives from those devices' queue
-    /// capabilities.</param>
     /// <param name="paths">Devices or directories to place shards on; empty leaves each shard where
     /// its manifest points.</param>
-    /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
-    /// machine runs, so a class the machine lacks narrows rather than refuses; null means no
-    /// ceiling.</param>
-    /// <param name="scratchLimit">The ceiling on each thread's scratch bytes, past which a call reports
-    /// out of memory; zero takes 1 GiB.</param>
-    /// <param name="nvmeClass">The engine every ring submits through, opened exactly or refused; null
-    /// tries io_uring, then AIO, then blocking reads.</param>
     /// <param name="memoryDomains">NUMA node IDs the threads and their scratch sit on, the first
     /// winning over the devices' own; empty takes the devices' node.</param>
+    /// <param name="cpuClassCeiling">The newest class whose instructions the threads wait with, never a
+    /// limit on an index, whose constructor names its own; a class the machine lacks narrows rather than
+    /// refuses, and null means no ceiling.</param>
+    /// <param name="threads">The ring count; zero derives from those devices' queue
+    /// capabilities.</param>
+    /// <param name="nvmeClass">The engine every ring submits through, opened exactly or refused; null
+    /// tries io_uring, then AIO, then blocking reads.</param>
+    /// <param name="scratchLimit">The ceiling on each thread's scratch bytes, past which a call reports
+    /// out of memory; zero takes 1 GiB.</param>
     /// <returns>The spawned executor.</returns>
-    public static Executor ForNvme(
-        ulong threads = 0, ReadOnlySpan<string> paths = default, CPUClass? cpuClassCeiling = null,
-        ulong scratchLimit = 0, NVMeClass? nvmeClass = null, ReadOnlySpan<int> memoryDomains = default)
+    public static Executor ForNVME(
+        ReadOnlySpan<string> paths = default, ReadOnlySpan<int> memoryDomains = default,
+        CPUClass? cpuClassCeiling = null, ulong threads = 0, NVMEClass? nvmeClass = null, ulong scratchLimit = 0)
     {
         IntPtr spawned = IntPtr.Zero;
         NativeOutcome outcome = default;
@@ -1375,18 +1433,18 @@ public sealed unsafe class Executor : IDisposable
         {
             fixed (int* domains = memoryDomains)
             {
-                NativeExecutorForNvme arguments = new()
+                NativeExecutorForNVME arguments = new()
                 {
                     Executor = &spawned,
                     Outcome = &outcome,
-                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
-                    Ram = new NativeRamOptions
+                    NVME = new NativeNVMEOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    RAM = new NativeRAMOptions
                     {
                         MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
                     },
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                     Threads = (nuint)threads,
-                    NvmeClass = (int)(nvmeClass ?? 0),
+                    NVMEClass = (int)(nvmeClass ?? 0),
                     ScratchLimit = (nuint)scratchLimit,
                 };
                 usearch_executor_for_nvme(&arguments);
@@ -1401,41 +1459,47 @@ public sealed unsafe class Executor : IDisposable
     }
 
     /// <summary>
-    /// Opens one non-blocking stream on every named device, created and destroyed with the
-    /// executor, all of them driven by the one host thread that calls the verbs - which is why
-    /// this factory takes no thread count. Calls <c>usearch_executor_for_vram</c>.
+    /// Opens one non-blocking stream on every named device, or adopts the caller's, all of them
+    /// driven by the one host thread that calls the verbs - which is why this factory takes no
+    /// thread count. Calls <c>usearch_executor_for_vram</c>.
     /// </summary>
-    /// <param name="devices">Positions in <see cref="USearchCapabilities.GpuDevices"/>, as
+    /// <param name="devices">Positions in <see cref="Library.GPUDevices"/>, as
     /// <see cref="Names.DeviceFromName"/> reads them; empty drives every listed device of the first
     /// vendor with a known class.</param>
+    /// <param name="gpuClassCeiling">Limits which devices it accepts, all of which must load one class
+    /// at or under it, or it is refused as <see cref="Status.Unsupported"/>; it never limits an index,
+    /// whose constructor names its own, and null means no ceiling.</param>
     /// <param name="streams">The caller's streams to adopt, one per device in that order, an
-    /// <c>id&lt;MTLCommandQueue&gt;</c> on Apple: a CUDA or HIP stream becomes the executor's, which
-    /// destroys it when disposed, and a Metal queue is retained, the executor releasing its own
-    /// reference while the caller keeps theirs. A refused call leaves every stream the caller's;
-    /// empty opens one non-blocking stream per device, destroyed with the executor.</param>
+    /// <c>id&lt;MTLCommandQueue&gt;</c> on Apple. The stream stays yours: the executor waits for it when
+    /// it closes, and you destroy it after. Empty opens one non-blocking stream per device, destroyed
+    /// with the executor.</param>
     /// <param name="scratchLimit">The ceiling on scratch bytes per device; zero lets scratch grow as
     /// geometry asks.</param>
-    /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
-    /// class every named device loads; a ceiling no named device loads is refused as <see
-    /// cref="Status.Unsupported"/>; null means no ceiling.</param>
     /// <returns>The opened executor.</returns>
-    public static Executor ForVram(
+    /// <exception cref="StatusException"><see cref="Status.ShapeMismatch"/> over streams of another
+    /// count than the devices.</exception>
+    public static Executor ForVRAM(
         ReadOnlySpan<int> devices = default,
+        GPUClass? gpuClassCeiling = null,
         ReadOnlySpan<IntPtr> streams = default,
-        ulong scratchLimit = 0,
-        GPUClass? gpuClassCeiling = null)
+        ulong scratchLimit = 0)
     {
+        if (!streams.IsEmpty && streams.Length != devices.Length)
+        {
+            throw new StatusException(Status.ShapeMismatch, "each device adopts one stream");
+        }
+
         IntPtr spawned = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (int* ordinals = devices)
         fixed (IntPtr* streamHandles = streams)
         {
-            NativeExecutorForVram arguments = new()
+            NativeExecutorForVRAM arguments = new()
             {
                 Executor = &spawned,
                 Outcome = &outcome,
-                Vram = new NativeVramOptions { Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length },
-                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                VRAM = new NativeVRAMOptions { Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length },
+                GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 Streams = (IntPtr)streamHandles,
                 ScratchLimit = (nuint)scratchLimit,
             };
@@ -1459,21 +1523,31 @@ public sealed unsafe class Executor : IDisposable
 
     /// <summary>
     /// Closes the executor, so every later call naming it fails with <see cref="Status.Uninitialized"/>,
-    /// waits out the call holding it, and releases its threads, devices and queues, or once the last
-    /// arena made with it is freed. Never call it from a callback of a call it holds. Calls
-    /// <c>usearch_executor_close</c>; the handle's release calls <c>usearch_executor_free</c>.
+    /// waits out the call holding it, and releases its threads, devices and queues at once, open
+    /// arenas or not. Never call it from a callback of the call it holds, which waits forever on any
+    /// thread but the one serving that call. Calls <c>usearch_executor_close</c>; the handle's release
+    /// calls <c>usearch_executor_free</c>.
     /// </summary>
+    /// <exception cref="StatusException"><see cref="Status.Contended"/>, the executor left open, from a
+    /// callback on the thread serving the call it holds; <see cref="Status.Device"/>, the executor
+    /// disposed all the same, when a device could not finish its work, as the memory that device may
+    /// still write stays allocated.</exception>
     public void Dispose()
     {
-        this._handle.CloseReferenced(NativeMethods.usearch_executor_close);
-        this._handle.Dispose();
+        NativeOutcome outcome = this._handle.CloseReferenced(NativeMethods.usearch_executor_close);
+        if (outcome.Status != Status.Contended)
+        {
+            this._handle.Dispose();
+        }
+
+        outcome.ThrowIfFailed();
     }
 
     /// <summary>The engine handle the verbs reference.</summary>
     internal NativeExecutorHandle Handle => this._handle;
 
-    /// <summary>Where the executor's calls compute: <see cref="Residency.Vram"/> when it drives GPUs, else
-    /// <see cref="Residency.Ram"/>, for an NVMe one too, once disposed as well. Calls
+    /// <summary>Where the executor's calls compute: <see cref="Residency.VRAM"/> when it drives GPUs, else
+    /// <see cref="Residency.RAM"/>, for an NVMe one too, once disposed as well. Calls
     /// <c>usearch_executor_residency</c> as the executor is made.</summary>
     public Residency Residency { get; }
 }
@@ -1481,6 +1555,18 @@ public sealed unsafe class Executor : IDisposable
 #endregion Executors
 
 #region Arenas
+
+/// <summary>Where an executor computes, and so where an <see cref="Arena"/> it makes keeps its memory.
+/// Mirrors <c>usearch_residency_t</c>.</summary>
+public enum Residency : int
+{
+    /// <summary>Host memory, traversed by CPU threads.</summary>
+    RAM = 1,
+    /// <summary>Accelerator memory, traversed by GPU warps on a chosen device.</summary>
+    VRAM = 2,
+    /// <summary>Persisted storage, traversed through pluggable I/O engines and sized past RAM.</summary>
+    NVME = 3,
+}
 
 /// <summary>
 /// Memory the library writes every output whose length scales with a call into - the matches of
@@ -1495,11 +1581,10 @@ public sealed unsafe class Executor : IDisposable
 /// that is refused, but a span already read from one then points at reused memory. An arena serves
 /// one call at a time: a blocking call views it until it returns, a deferred one until final, and
 /// a second call naming it meanwhile finishes with <see cref="Status.Contended"/>. A
-/// <see cref="Residency.Vram"/> arena of a CUDA or ROCm executor holds device memory, whose views
+/// <see cref="Residency.VRAM"/> arena of a CUDA or ROCm executor holds device memory, whose views
 /// refuse every host read with <see cref="Status.Device"/>.
-/// It grows, fills and frees on its executor's first stream, so it serves only calls on that executor
-/// and holds it open until disposed, which defers freeing an executor disposed first; dispose every
-/// arena before its executor.
+/// It is filled on its executor's first stream, so it serves only calls on that executor, and it
+/// holds that executor's handle until disposed.
 /// </remarks>
 public sealed unsafe class Arena : IDisposable
 {
@@ -1509,15 +1594,15 @@ public sealed unsafe class Arena : IDisposable
     private readonly Executor? _vramExecutor;
 
     /// <summary>Makes host pages for calls on the caller's thread.</summary>
-    public Arena() : this(null, Residency.Ram) { }
+    public Arena() : this(null, Residency.RAM) { }
 
     /// <summary>Makes an empty arena for the calls of <paramref name="executor"/> in the
     /// <paramref name="residency"/> named. Calls <c>usearch_arena_init</c>.</summary>
     /// <param name="executor">The executor whose calls the arena serves; null makes host pages for
     /// calls on the caller's thread.</param>
-    /// <param name="residency">Where the outputs land. <see cref="Residency.Ram"/> is host memory,
+    /// <param name="residency">Where the outputs land. <see cref="Residency.RAM"/> is host memory,
     /// page-locked for a GPU executor, whose calls copy their outputs there before they are final;
-    /// <see cref="Residency.Vram"/> of any other is refused with <see cref="Status.Device"/>.</param>
+    /// <see cref="Residency.VRAM"/> of any other is refused with <see cref="Status.Device"/>.</param>
     public Arena(Executor? executor, Residency residency)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -1530,10 +1615,10 @@ public sealed unsafe class Arena : IDisposable
         usearch_arena_init(&arguments);
         this._handle = EngineHandle.Created<NativeArenaHandle>(created, outcome);
         this._handle.Executor = HandleReference.Of(executor?.Handle, "executor");
-        usearch_arena_export_device(created, out int deviceType, out long _);
-        this.Device = new ExportDevice(deviceType);
+        usearch_arena_device(created, out int deviceType, out long _);
+        this.Device = new ArenaDevice(deviceType);
         this.Residency = usearch_arena_residency(created);
-        this._vramExecutor = executor?.Residency == Residency.Vram ? executor : null;
+        this._vramExecutor = executor?.Residency == Residency.VRAM ? executor : null;
     }
 
     /// <summary>The residency the arena was made with, once disposed as well. Calls
@@ -1541,29 +1626,24 @@ public sealed unsafe class Arena : IDisposable
     public Residency Residency { get; }
 
     /// <summary>Where Arrow says the outputs live, read once as the arena is made.</summary>
-    internal ExportDevice Device { get; }
+    internal ArenaDevice Device { get; }
 
     /// <summary>Closes the arena, so every later call naming it fails with
     /// <see cref="Status.Uninitialized"/>, waits out the calls naming it, and frees every output in
     /// it. Never call it from a callback of a call naming it. Calls <c>usearch_arena_close</c>; the
     /// handle's release calls <c>usearch_arena_free</c>.</summary>
-    /// <exception cref="USearchException"><see cref="Status.Contended"/>, the arena left as it was,
+    /// <exception cref="StatusException"><see cref="Status.Contended"/>, the arena left as it was,
     /// while a view of it is being read; <see cref="Status.Device"/>, the arena disposed all the same,
     /// when some memory could not be freed and stays allocated.</exception>
     public void Dispose()
     {
-        Status released = Status.Success;
-        this._handle.CloseReferenced(arena => released = NativeMethods.usearch_arena_close(arena));
-        if (released == Status.Contended)
+        NativeOutcome outcome = this._handle.CloseReferenced(NativeMethods.usearch_arena_close);
+        if (outcome.Status != Status.Contended)
         {
-            throw new USearchException(released, "a view of the arena is still open");
+            this._handle.Dispose();
         }
 
-        this._handle.Dispose();
-        if (released != Status.Success)
-        {
-            throw new USearchException(released, "the arena's memory could not be freed and stays allocated");
-        }
+        outcome.ThrowIfFailed();
     }
 
     /// <summary>HandleReferences the arena for the length of one C call, as every handle is referenced,
@@ -1578,19 +1658,19 @@ public sealed unsafe class Arena : IDisposable
         if (arena?._vramExecutor is { } maker && maker != executor)
         {
             reference.Dispose();
-            throw new USearchException(Status.Device, "the arena serves another executor's calls");
+            throw new StatusException(Status.Device, "the arena serves another executor's calls");
         }
 
         generation = usearch_arena_generation(reference.Pointer) + 1;
         return reference;
     }
 
-    /// <summary>Holds an export of the outputs a call left at <paramref name="generation"/>, so no call
-    /// takes the arena until the export is disposed.</summary>
-    /// <exception cref="USearchException"><see cref="Status.Contended"/> once a later call took the
+    /// <summary>Holds the outputs a call left at <paramref name="generation"/>, so no call takes the
+    /// arena until the hold is disposed.</summary>
+    /// <exception cref="StatusException"><see cref="Status.Contended"/> once a later call took the
     /// arena or while one holds it, <see cref="Status.Uninitialized"/> once it is disposed, and
     /// <see cref="Status.Device"/> over memory the host may not read.</exception>
-    internal ArenaExport Export(ulong generation)
+    internal ArenaHold Hold(ulong generation)
     {
         HandleReference reference = HandleReference.Of(this._handle, "arena");
         try
@@ -1603,25 +1683,22 @@ public sealed unsafe class Arena : IDisposable
             throw;
         }
 
-        Status opened = usearch_arena_export_open(reference.Pointer);
-        if (opened == Status.Success)
+        NativeOutcome outcome = default;
+        NativeArenaHoldOutputs arguments = new() { Arena = reference.Pointer, Outcome = &outcome };
+        usearch_arena_hold_outputs(&arguments);
+        if (outcome.Status == Status.Success)
         {
             if (usearch_arena_generation(reference.Pointer) == generation)
             {
-                return new ArenaExport(reference);
+                return new ArenaHold(reference);
             }
 
-            usearch_arena_export_close(reference.Pointer);
+            usearch_arena_release_outputs(reference.Pointer);
         }
 
         reference.Dispose();
-        throw opened switch
-        {
-            Status.Success => new USearchException(
-                Status.Contended, "a later call took the arena since this result was written"),
-            Status.Contended => new USearchException(opened, "a call holds the arena"),
-            _ => new USearchException(opened, "the arena is closed"),
-        };
+        outcome.ThrowIfFailed();
+        throw new StatusException(Status.Contended, "a later call took the arena since this result was written");
     }
 }
 
@@ -1629,36 +1706,36 @@ public sealed unsafe class Arena : IDisposable
 /// a <c>default</c> result reads none.</summary>
 internal readonly record struct Stamp(Arena? Arena, ulong Generation)
 {
-    /// <summary>Opens the result for one host read; see <see cref="Arena.Export"/>.</summary>
-    internal ArenaExport Open() => this.Arena?.Export(this.Generation) ?? default;
+    /// <summary>Holds the result for one host read; see <see cref="Arena.Hold"/>.</summary>
+    internal ArenaHold Hold() => this.Arena?.Hold(this.Generation) ?? default;
 }
 
 /// <summary>One host read of an arena's outputs, which refuses calls and closes until disposed.</summary>
-internal readonly struct ArenaExport(HandleReference arena) : IDisposable
+internal readonly struct ArenaHold(HandleReference arena) : IDisposable
 {
-    /// <summary>Ends the export, then lets the arena be released again.</summary>
+    /// <summary>Releases the outputs, then lets the arena be released again.</summary>
     public void Dispose()
     {
         if (arena.Holds)
         {
-            NativeMethods.usearch_arena_export_close(arena.Pointer);
+            NativeMethods.usearch_arena_release_outputs(arena.Pointer);
         }
 
         arena.Dispose();
     }
 }
 
-/// <summary>The Arrow device type of an arena's exports, which guards every host read of its
-/// outputs.</summary>
-internal readonly record struct ExportDevice(int Type)
+/// <summary>The Arrow device type of an arena's outputs, which guards every host read of
+/// them.</summary>
+internal readonly record struct ArenaDevice(int Type)
 {
     /// <summary>Refuses a host read of CUDA's or ROCm's memory, Arrow's device types 2 and 10.</summary>
-    /// <exception cref="USearchException"><see cref="Status.Device"/> over either.</exception>
+    /// <exception cref="StatusException"><see cref="Status.Device"/> over either.</exception>
     internal void Host()
     {
         if (this.Type is 2 or 10)
         {
-            throw new USearchException(Status.Device, "the outputs are memory the host may not read");
+            throw new StatusException(Status.Device, "the outputs are memory the host may not read");
         }
     }
 }
@@ -1704,27 +1781,46 @@ public class Deferred : IDisposable
     /// <summary>Releases a deferred call nobody waited for, once it is final.</summary>
     ~Deferred() => this.Dispose(false);
 
+    private unsafe CallOutputs* Pinned =>
+        (CallOutputs*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._outputs));
+
     /// <summary><see cref="Status.Deferred"/> until the call is final, then its final status, read
     /// without blocking. Calls <c>usearch_outcome_status</c>.</summary>
-    public unsafe Status Status => usearch_outcome_status(&this.Pinned->Outcome);
+    public unsafe Status Status
+    {
+        get
+        {
+            Status status = usearch_outcome_status(&this.Pinned->Outcome);
+            GC.KeepAlive(this);
+            return status;
+        }
+    }
+
+    /// <summary>Waits until the call is final, then releases what it holds, the first time only.</summary>
+    private unsafe void Settle()
+    {
+        if (this._settled)
+        {
+            return;
+        }
+
+        CallOutputs* outputs = this.Pinned;
+        usearch_outcome_wait(&outputs->Outcome);
+        this._call.Release(outputs);
+        GC.SuppressFinalize(this);
+        this._settled = true;
+    }
 
     /// <summary>Blocks until the call is final, then raises its failure. Calls <c>usearch_outcome_wait</c>.</summary>
     public unsafe void Wait()
     {
         this.Settle();
         this._call.Finish(this.Pinned);
+        GC.KeepAlive(this);
     }
 
-    /// <summary>Polls the status, so <c>await</c> suspends the caller and parks no thread on the call.
-    /// Binding-only.</summary>
-    /// <returns>The awaiter of that poll, which then runs <see cref="Wait()"/>.</returns>
-    public TaskAwaiter GetAwaiter() => this.Finished().GetAwaiter();
-
-    private async Task Finished()
-    {
-        await this.Settled().ConfigureAwait(false);
-        this.Wait();
-    }
+    /// <summary>Yields to the scheduler before the poll falls back to millisecond sleeps.</summary>
+    private const int YieldsBeforeSleeping = 16;
 
     /// <summary>Yields while the call stays deferred, then sleeps a millisecond at a time, since a
     /// timer cannot wait less.</summary>
@@ -1744,8 +1840,16 @@ public class Deferred : IDisposable
         }
     }
 
-    /// <summary>Yields to the scheduler before the poll falls back to millisecond sleeps.</summary>
-    private const int YieldsBeforeSleeping = 16;
+    private async Task Finished()
+    {
+        await this.Settled().ConfigureAwait(false);
+        this.Wait();
+    }
+
+    /// <summary>Polls the status, so <c>await</c> suspends the caller and parks no thread on the call.
+    /// Binding-only.</summary>
+    /// <returns>The awaiter of that poll, which then runs <see cref="Wait()"/>.</returns>
+    public TaskAwaiter GetAwaiter() => this.Finished().GetAwaiter();
 
     /// <summary>Waits for an unfinished call and discards what it produced; a call already waited for
     /// is left as it is. Calls <c>usearch_outcome_wait</c>.</summary>
@@ -1773,25 +1877,8 @@ public class Deferred : IDisposable
         }
 
         this._call.Release(this.Pinned);
+        GC.KeepAlive(this);
     }
-
-    /// <summary>Waits until the call is final, then releases what it holds, the first time only.</summary>
-    private unsafe void Settle()
-    {
-        if (this._settled)
-        {
-            return;
-        }
-
-        CallOutputs* outputs = this.Pinned;
-        usearch_outcome_wait(&outputs->Outcome);
-        this._call.Release(outputs);
-        GC.SuppressFinalize(this);
-        this._settled = true;
-    }
-
-    private unsafe CallOutputs* Pinned =>
-        (CallOutputs*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(this._outputs));
 }
 
 /// <summary>A submitted call that answers a <typeparamref name="TResult"/> once final.</summary>
@@ -1811,16 +1898,16 @@ public sealed class Deferred<TResult> : Deferred
         return this._call.Result;
     }
 
-    /// <summary>Polls the status, so <c>await</c> suspends the caller and parks no thread on the call.
-    /// Binding-only.</summary>
-    /// <returns>The awaiter of that poll, which then answers <see cref="Wait()"/>.</returns>
-    public new TaskAwaiter<TResult> GetAwaiter() => this.Answered().GetAwaiter();
-
     private async Task<TResult> Answered()
     {
         await this.Settled().ConfigureAwait(false);
         return this.Wait();
     }
+
+    /// <summary>Polls the status, so <c>await</c> suspends the caller and parks no thread on the call.
+    /// Binding-only.</summary>
+    /// <returns>The awaiter of that poll, which then answers <see cref="Wait()"/>.</returns>
+    public new TaskAwaiter<TResult> GetAwaiter() => this.Answered().GetAwaiter();
 }
 
 /// <summary>Whether a call returns with its final status, or once submitted to its executor.</summary>
@@ -1917,23 +2004,6 @@ internal static unsafe class Calls
         return call;
     }
 
-    /// <summary>Submits a call that produces nothing.</summary>
-    /// <param name="call">The call, boxed so its pins travel with the handle.</param>
-    /// <returns>The handle that owns the call until final.</returns>
-    internal static Deferred Defer(ICall call) => new(call, Submitted(call));
-
-    /// <summary>Submits a call that produces a result.</summary>
-    /// <param name="call">The call, boxed so its pins travel with the handle.</param>
-    /// <returns>The handle that owns the call until final.</returns>
-    internal static Deferred<TResult> Defer<TResult>(ICall<TResult> call) => new(call, Submitted(call));
-
-    /// <summary>Lowers a bound on matches per query, refusing a negative one, which no <c>size_t</c> spells.</summary>
-    /// <param name="wanted">The bound the caller asked for.</param>
-    /// <returns>The bound the library reads.</returns>
-    internal static nuint Bound(int wanted) => wanted >= 0
-        ? (nuint)wanted
-        : throw new USearchException(Status.InvalidArgument, "the wanted count is negative");
-
     /// <summary>Submits the boxed call with its outputs in a pinned element, which never moves.</summary>
     private static CallOutputs[] Submitted(ICall call)
     {
@@ -1951,6 +2021,23 @@ internal static unsafe class Calls
 
         return outputs;
     }
+
+    /// <summary>Submits a call that produces nothing.</summary>
+    /// <param name="call">The call, boxed so its pins travel with the handle.</param>
+    /// <returns>The handle that owns the call until final.</returns>
+    internal static Deferred Defer(ICall call) => new(call, Submitted(call));
+
+    /// <summary>Submits a call that produces a result.</summary>
+    /// <param name="call">The call, boxed so its pins travel with the handle.</param>
+    /// <returns>The handle that owns the call until final.</returns>
+    internal static Deferred<TResult> Defer<TResult>(ICall<TResult> call) => new(call, Submitted(call));
+
+    /// <summary>Lowers a bound on matches per query, refusing a negative one, which no <c>size_t</c> spells.</summary>
+    /// <param name="wanted">The bound the caller asked for.</param>
+    /// <returns>The bound the library reads.</returns>
+    internal static nuint Bound(int wanted) => wanted >= 0
+        ? (nuint)wanted
+        : throw new StatusException(Status.InvalidArgument, "the wanted count is negative");
 }
 
 #endregion Receivers
@@ -1960,18 +2047,30 @@ internal static unsafe class Calls
 /// <summary>
 /// Library-wide probes, tied to no index instance.
 /// </summary>
-public static class USearchCapabilities
+public static class Library
 {
     /// <summary>The version of the linked library. Calls <c>usearch_version_name</c>.</summary>
     public static string Version => Marshal.PtrToStringUTF8(usearch_version_name()) ?? "unknown";
 
+    /// <summary>The list <paramref name="read"/> writes, in a buffer grown until it fits.</summary>
+    private static unsafe string ReadNames(delegate*<byte*, nuint, nuint> read)
+    {
+        for (byte[] names = new byte[64]; ; names = new byte[2 * names.Length])
+        {
+            fixed (byte* destination = names)
+            {
+                int length = (int)read(destination, (nuint)names.Length);
+                if (length + 1 < names.Length) return Encoding.UTF8.GetString(names, 0, length);
+            }
+        }
+    }
+
     /// <summary>The hardware capabilities the linked binary was compiled with, comma separated.
     /// Calls <c>usearch_capabilities_compiled</c>.</summary>
-    public static string CapabilitiesCompiled =>
-        Marshal.PtrToStringUTF8(usearch_capabilities_compiled()) ?? "serial";
+    public static unsafe string CapabilitiesCompiled => ReadNames(&usearch_capabilities_compiled);
 
-    /// <summary>A mask of the dense storage scalars the linked binary was compiled with, bit <c>n</c> set for
-    /// the <see cref="Scalar"/> of value <c>n</c>; every other scalar is refused as
+    /// <summary>A mask of the dense storage dtypes the linked binary was compiled with, bit <c>n</c> set for
+    /// the <see cref="DType"/> of value <c>n</c>; every other dtype is refused as
     /// <see cref="Status.Unsupported"/>.</summary>
     public static ulong DenseDTypesCompiled => usearch_dense_dtypes_compiled();
 
@@ -1980,7 +2079,7 @@ public static class USearchCapabilities
     public static ulong ShapesMetricsCompiled => usearch_shapes_metrics_compiled();
 
     /// <summary>A mask of the shapes storage widths the linked binary was compiled with, bit <c>n</c> set for
-    /// the <see cref="Scalar"/> of value <c>n</c>; zero when it leaves shapes out.</summary>
+    /// the <see cref="DType"/> of value <c>n</c>; zero when it leaves shapes out.</summary>
     public static ulong ShapesDTypesCompiled => usearch_shapes_dtypes_compiled();
 
     /// <summary>A mask of the sequence metrics the linked binary was compiled with, bit <c>n</c> set for the
@@ -1993,24 +2092,23 @@ public static class USearchCapabilities
 
     /// <summary>The hardware capabilities the current machine offers at runtime, comma separated.
     /// Calls <c>usearch_capabilities_available</c>.</summary>
-    public static string CapabilitiesAvailable =>
-        Marshal.PtrToStringUTF8(usearch_capabilities_available()) ?? "serial";
+    public static unsafe string CapabilitiesAvailable => ReadNames(&usearch_capabilities_available);
 
     /// <summary>Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, each at
     /// the position a VRAM placement names it by; empty on a machine without GPUs. Each read opens
     /// every GPU it lists. Calls <c>usearch_gpu_devices</c>.</summary>
-    /// <exception cref="USearchException">A vendor's runtime is present but refuses the listing.</exception>
-    public static unsafe GpuDevice[] GpuDevices
+    /// <exception cref="StatusException">A vendor's runtime is present but refuses the listing.</exception>
+    public static unsafe GPUDevice[] GPUDevices
     {
         get
         {
             NativeOutcome outcome = default;
             nuint count = 0;
-            NativeGpuDevices arguments = new() { Outcome = &outcome, DevicesCount = &count };
+            NativeGPUDevices arguments = new() { Outcome = &outcome, DevicesCount = &count };
             usearch_gpu_devices(&arguments);
             outcome.ThrowIfFailed();
-            NativeGpuDevice[] listed = new NativeGpuDevice[count];
-            fixed (NativeGpuDevice* devices = listed)
+            NativeGPUDevice[] listed = new NativeGPUDevice[count];
+            fixed (NativeGPUDevice* devices = listed)
             {
                 arguments.Devices = devices;
                 arguments.DevicesCapacity = count;
@@ -2018,10 +2116,10 @@ public static class USearchCapabilities
             }
 
             outcome.ThrowIfFailed();
-            return Array.ConvertAll(listed, device => new GpuDevice(
+            return Array.ConvertAll(listed, device => new GPUDevice(
                 device.Vendor,
                 (int)device.VendorOrdinal,
-                device.GpuClass == 0 ? null : (GPUClass)device.GpuClass,
+                device.GPUClass == 0 ? null : (GPUClass)device.GPUClass,
                 (int)device.ComputeUnits,
                 (long)device.MemoryBytes,
                 Marshal.PtrToStringUTF8((IntPtr)device.Name) ?? string.Empty));
@@ -2030,39 +2128,6 @@ public static class USearchCapabilities
 }
 
 #endregion Introspection
-
-#region Paths
-
-/// <summary>The UTF-8 runs every path argument crosses as.</summary>
-internal static unsafe class Paths
-{
-    /// <summary>Encodes a list of paths into one native block: the views, then the bytes they name.</summary>
-    /// <param name="paths">The paths to encode.</param>
-    /// <returns>The views, which the caller frees with <see cref="NativeMemory.Free"/>.</returns>
-    internal static NativeBytesView* Encode(ReadOnlySpan<string> paths)
-    {
-        int total = 0;
-        foreach (string path in paths)
-        {
-            total += Encoding.UTF8.GetByteCount(path);
-        }
-
-        nuint header = (nuint)(paths.Length * sizeof(NativeBytesView));
-        NativeBytesView* views = (NativeBytesView*)NativeMemory.Alloc(header + (nuint)total);
-        byte* text = (byte*)views + header;
-        for (int position = 0; position < paths.Length; position++)
-        {
-            int written = Encoding.UTF8.GetBytes(paths[position], new Span<byte>(text, total));
-            views[position] = new NativeBytesView { Data = (IntPtr)text, Length = (nuint)written };
-            text += written;
-            total -= written;
-        }
-
-        return views;
-    }
-}
-
-#endregion Paths
 
 #region Native Vocabulary
 
@@ -2107,8 +2172,8 @@ internal struct NativeRowsView
     public nuint Stride;
     /// <summary>The logical width of one row, refused on an input when it disagrees with the geometry.</summary>
     public nuint Columns;
-    /// <summary>The scalar type the rows hold, converted on the way in where it differs.</summary>
-    public Scalar Scalar;
+    /// <summary>The dtype the rows hold, converted on the way in where it differs.</summary>
+    public DType DType;
 }
 
 /// <summary>A ranked run a call wrote into its arena - one list of packed columns per query of the
@@ -2152,7 +2217,7 @@ internal unsafe struct NativeKeysTapeView
 
 /// <summary>The host memory domains a RAM-resident index places its shards in, one shard apiece.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal struct NativeRamOptions
+internal struct NativeRAMOptions
 {
     /// <summary>NUMA node IDs to place shards on; null derives every node the process may use.</summary>
     public IntPtr MemoryDomains;
@@ -2162,18 +2227,18 @@ internal struct NativeRamOptions
 
 /// <summary>The devices a VRAM-resident index places its shards in, sharded and never replicated.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal struct NativeVramOptions
+internal struct NativeVRAMOptions
 {
-    /// <summary>GPU positions to place shards on; null puts an index on device zero and an
-    /// executor on every listed device of the first vendor with a known class.</summary>
+    /// <summary>GPU positions to place shards on; every index refuses null, while an executor takes
+    /// every listed device of the first vendor with a known class.</summary>
     public IntPtr Devices;
-    /// <summary>How many devices the list holds; zero derives.</summary>
+    /// <summary>How many devices the list holds; zero names none, as null does.</summary>
     public nuint DevicesCount;
 }
 
 /// <summary>The devices an NVMe-resident index serves its shards from, one shard per named path.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal struct NativeNvmeOptions
+internal struct NativeNVMEOptions
 {
     /// <summary>Devices or directories to serve shards from; null leaves each shard where its
     /// manifest points.</summary>
@@ -2208,35 +2273,35 @@ internal unsafe struct NativePredicate
 
 /// <summary>The arguments of <c>usearch_executor_for_ram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeExecutorForRam
+internal unsafe struct NativeExecutorForRAM
 {
     public IntPtr* Executor;
     public NativeOutcome* Outcome;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint Threads;
     public nuint ScratchLimit;
 }
 
 /// <summary>The arguments of <c>usearch_executor_for_vram</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeExecutorForVram
+internal unsafe struct NativeExecutorForVRAM
 {
     public IntPtr* Executor;
     public NativeOutcome* Outcome;
-    public NativeVramOptions Vram;
-    public int GpuClassCeiling;
+    public NativeVRAMOptions VRAM;
+    public int GPUClassCeiling;
     public IntPtr Streams;
     public nuint ScratchLimit;
 }
 
 /// <summary>One listed GPU, laid out as <c>usearch_gpu_device_t</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGpuDevice
+internal unsafe struct NativeGPUDevice
 {
-    public GpuVendor Vendor;
+    public GPUVendor Vendor;
     public uint VendorOrdinal;
-    public int GpuClass;
+    public int GPUClass;
     public uint ComputeUnits;
     public ulong MemoryBytes;
     public fixed byte Name[64];
@@ -2244,26 +2309,26 @@ internal unsafe struct NativeGpuDevice
 
 /// <summary>The arguments of <c>usearch_gpu_devices</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeGpuDevices
+internal unsafe struct NativeGPUDevices
 {
     public NativeOutcome* Outcome;
-    public NativeGpuDevice* Devices;
+    public NativeGPUDevice* Devices;
     public nuint DevicesCapacity;
     public nuint* DevicesCount;
 }
 
 /// <summary>The arguments of <c>usearch_executor_for_nvme</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeExecutorForNvme
+internal unsafe struct NativeExecutorForNVME
 {
     public IntPtr* Executor;
     public NativeOutcome* Outcome;
-    public NativeNvmeOptions Nvme;
-    public NativeRamOptions Ram;
-    public int CpuClassCeiling;
+    public NativeNVMEOptions NVME;
+    public NativeRAMOptions RAM;
+    public int CPUClassCeiling;
     public nuint Threads;
     /// <summary>The NVMe class every ring submits through; zero derives the fastest the host admits.</summary>
-    public int NvmeClass;
+    public int NVMEClass;
     public nuint ScratchLimit;
 }
 
@@ -2276,6 +2341,26 @@ internal unsafe struct NativeArenaInit
     public Residency Residency;
     public NativeOutcome* Outcome;
 }
+
+/// <summary>The arguments of <c>usearch_arena_hold_outputs</c>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeArenaHoldOutputs
+{
+    public IntPtr Arena;
+    public NativeOutcome* Outcome;
+}
+
+/// <summary>The arguments of every C close, such as <c>usearch_arena_close</c> and
+/// <c>usearch_dense_close</c>: the handle, then its outcome.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeClose
+{
+    public IntPtr Handle;
+    public NativeOutcome* Outcome;
+}
+
+/// <summary>A C close of one handle kind, as <see cref="EngineHandle.CloseReferenced"/> calls it.</summary>
+internal unsafe delegate void NativeCloseVerb(NativeClose* arguments);
 
 /// <summary>The arguments of <c>usearch_executor_drain</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -2309,7 +2394,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial IntPtr usearch_capabilities_compiled();
+    internal static partial nuint usearch_capabilities_compiled(byte* names, nuint capacity);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2333,7 +2418,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial IntPtr usearch_capabilities_available();
+    internal static partial nuint usearch_capabilities_available(byte* names, nuint capacity);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2357,6 +2442,10 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial IntPtr usearch_load_path_name(LoadPath loadPath);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial Status usearch_nvme_class_from_name(NativeBytesView name, out int nvmeClass);
 
     [LibraryImport(LibraryName)]
@@ -2373,11 +2462,11 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial IntPtr usearch_scalar_name(Scalar scalar);
+    internal static partial IntPtr usearch_dtype_name(DType dtype);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial Status usearch_scalar_from_name(NativeBytesView name, out Scalar scalar);
+    internal static partial Status usearch_dtype_from_name(NativeBytesView name, out DType dtype);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2409,19 +2498,19 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_executor_for_ram(NativeExecutorForRam* arguments);
+    internal static partial void usearch_executor_for_ram(NativeExecutorForRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_executor_for_nvme(NativeExecutorForNvme* arguments);
+    internal static partial void usearch_executor_for_nvme(NativeExecutorForNVME* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_executor_for_vram(NativeExecutorForVram* arguments);
+    internal static partial void usearch_executor_for_vram(NativeExecutorForVRAM* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_gpu_devices(NativeGpuDevices* arguments);
+    internal static partial void usearch_gpu_devices(NativeGPUDevices* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2433,7 +2522,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_executor_close(IntPtr executor);
+    internal static partial void usearch_executor_close(NativeClose* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2449,7 +2538,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial Status usearch_arena_close(IntPtr arena);
+    internal static partial void usearch_arena_close(NativeClose* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2457,15 +2546,15 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_arena_export_device(IntPtr arena, out int deviceType, out long deviceId);
+    internal static partial void usearch_arena_device(IntPtr arena, out int deviceType, out long deviceID);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial Status usearch_arena_export_open(IntPtr arena);
+    internal static partial void usearch_arena_hold_outputs(NativeArenaHoldOutputs* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_arena_export_close(IntPtr arena);
+    internal static partial void usearch_arena_release_outputs(IntPtr arena);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2508,13 +2597,16 @@ internal abstract class EngineHandle : SafeHandle
     /// release running meanwhile never frees it under the close; a released handle was closed by its
     /// free already.</summary>
     /// <param name="close">The C close of the handle's kind.</param>
-    internal void CloseReferenced(Action<IntPtr> close)
+    /// <returns>The outcome of the close, a success for a released handle.</returns>
+    internal unsafe NativeOutcome CloseReferenced(NativeCloseVerb close)
     {
+        NativeOutcome outcome = default;
         bool added = false;
         try
         {
             this.DangerousAddRef(ref added);
-            close(this.DangerousGetHandle());
+            NativeClose arguments = new() { Handle = this.DangerousGetHandle(), Outcome = &outcome };
+            close(&arguments);
         }
         catch (ObjectDisposedException)
         {
@@ -2527,6 +2619,8 @@ internal abstract class EngineHandle : SafeHandle
                 this.DangerousRelease();
             }
         }
+
+        return outcome;
     }
 }
 
@@ -2551,7 +2645,7 @@ internal struct HandleReference : IDisposable
 
         if (owner.IsClosed)
         {
-            throw new USearchException(Status.Uninitialized, $"the {subject} is disposed");
+            throw new StatusException(Status.Uninitialized, $"the {subject} is disposed");
         }
 
         bool added = false;
@@ -2594,7 +2688,7 @@ internal sealed class NativeArenaHandle : EngineHandle
     internal HandleReference Executor;
 
     /// <inheritdoc/>
-    /// <remarks>Every read of the outputs references the arena, so no export outlives it.</remarks>
+    /// <remarks>Every read of the outputs references the arena, so no hold outlives it.</remarks>
     protected override bool ReleaseHandle()
     {
         NativeMethods.usearch_arena_free(this.handle);
@@ -2634,6 +2728,14 @@ internal sealed unsafe class NativePlanHandle : EngineHandle
     /// <summary>Whether no other call may be opening the plan until the caller calls <see cref="LetOpen"/>.</summary>
     internal bool ClaimOpening() => Interlocked.Exchange(ref this._opening, 1) == 0;
 
+    private void LetGo()
+    {
+        for (int position = 0; position < this._openedOver.Length; position++)
+        {
+            this._openedOver[position].Dispose();
+        }
+    }
+
     /// <summary>Ends the claim, letting go of what the plan would open over if no call opened it.</summary>
     internal void LetOpen()
     {
@@ -2662,14 +2764,6 @@ internal sealed unsafe class NativePlanHandle : EngineHandle
         this.LetGo();
         return true;
     }
-
-    private void LetGo()
-    {
-        for (int position = 0; position < this._openedOver.Length; position++)
-        {
-            this._openedOver[position].Dispose();
-        }
-    }
 }
 
 /// <summary>One call's hold on the plan it names, from its submission until it is final.</summary>
@@ -2691,7 +2785,7 @@ internal unsafe struct PlanReference
 
         if (!plan.ClaimOpening())
         {
-            throw new USearchException(Status.Contended, "another call is opening the plan");
+            throw new StatusException(Status.Contended, "another call is opening the plan");
         }
 
         this._plan = plan;

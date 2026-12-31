@@ -623,7 +623,7 @@ struct nvme_composed_queue {
 
     explicit nvme_composed_queue(allocator_t const& allocator = {}) noexcept : queue(allocator) {}
 
-    static constexpr io_transport_t transport() noexcept { return queue_type_::transport(); }
+    static constexpr nvme_class_t nvme_class() noexcept { return queue_type_::nvme_class(); }
     status_t open(config_t const& config) noexcept { return queue.open(config); }
     status_t reserve(std::size_t buffers, std::size_t buffer_bytes) noexcept {
         return queue.reserve(buffers, buffer_bytes);
@@ -839,9 +839,9 @@ void test_nvme_indexes_telemetry(u64_t seed) {
 
         // Filtered products write odd keys alone, read beside their values with none resolved
         // after, and refuse a scan.
-        nk::vector<typename nvme_type_::dot_result_t> products = make_vector<typename nvme_type_::dot_result_t>(
+        nk::vector<typename nvme_type_::dot_output_t> products = make_vector<typename nvme_type_::dot_output_t>(
             queries_count * wanted);
-        products_tape<key_t, typename nvme_type_::dot_result_t> const pairs {
+        products_tape<key_t, typename nvme_type_::dot_output_t> const pairs {
             to_writable_span(keys), to_writable_span(products), to_writable_span(offsets), wanted};
         offsets[0] = 0;
         auto const [multiplied, multiply_status] = viewed.multiply_if(queries, pairs, to_writable_span(scored), {}, odd,
@@ -862,7 +862,7 @@ void test_nvme_indexes_telemetry(u64_t seed) {
     else {
         // Products are dots, so parts of another kernel refuse every algebra verb before any read.
         nk::vector<key_t> keys = make_vector<key_t>(queries_count * wanted);
-        nk::vector<typename nvme_type_::dot_result_t> products = make_vector<typename nvme_type_::dot_result_t>(
+        nk::vector<typename nvme_type_::dot_output_t> products = make_vector<typename nvme_type_::dot_output_t>(
             queries_count * wanted);
         nk::vector<f64_t> scores = make_vector<f64_t>(queries_count * wanted);
         nk::vector<std::size_t> offsets = make_vector<std::size_t>(queries_count + 1),
@@ -870,7 +870,7 @@ void test_nvme_indexes_telemetry(u64_t seed) {
         expect_equal(
             viewed
                 .multiply(queries,
-                          products_tape<key_t, typename nvme_type_::dot_result_t> {
+                          products_tape<key_t, typename nvme_type_::dot_output_t> {
                               to_writable_span(keys), to_writable_span(products), to_writable_span(offsets), wanted},
                           to_writable_span(scored), {}, driver.executor, {})
                 .status,
@@ -887,7 +887,7 @@ void test_nvme_indexes_telemetry(u64_t seed) {
 
 /** Views keep no executor: one executor serves a manifest view and a monolith view of the same rows
  *  in turn, and a second executor serves the first view alike; a claimed executor refuses a second
- *  caller, and one asked for a transport its queue does not drive refuses to spawn. */
+ *  caller, and one asked for an NVMe class its queue does not drive refuses to spawn. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_executors(u64_t seed) {
     using executor_t = typename nvme_type_::executor_t;
@@ -921,8 +921,8 @@ void test_nvme_indexes_executors(u64_t seed) {
 
     io_queue_config_t foreign;
     foreign.queue_depth = nvme_queue_depth_k;
-    foreign.transport = executor_t::queue_t::transport() == io_transport_t::blocking_k ? io_transport_t::linux_aio_k
-                                                                                       : io_transport_t::blocking_k;
+    foreign.nvme_class = executor_t::queue_t::nvme_class() == nvme_class_t::posix_k ? nvme_class_t::linux_aio_k
+                                                                                    : nvme_class_t::posix_k;
     auto [threads, threads_status] = executor_t::threads_t::on_calling_thread();
     expect_equal(threads_status, status_code_t::success_k);
     expect_equal(executor_t::acquire(std::move(threads), foreign).status, status_code_t::unsupported_k);
@@ -1095,7 +1095,7 @@ void test_nvme_indexes_pipelined(u64_t seed) {
 
     // Kernel queues finish a submit's reads over several waits, in any order, so only blocking
     // reads count one round trip per hop.
-    if constexpr (nvme_type_::queue_t::transport() != io_transport_t::blocking_k) return;
+    if constexpr (nvme_type_::queue_t::nvme_class() != nvme_class_t::posix_k) return;
     expect_true(pipelined_trips < hop_by_hop_trips);
 
     nvme_rankings<nvme_type_> hop_by_hop {queries_count, wanted}, full {queries_count, wanted};
@@ -1278,7 +1278,7 @@ void test_nvme_index_search(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
     using distance_t = typename nvme_type_::distance_t;
-    using dot_result_t = typename index_t::dot_result_t;
+    using dot_output_t = typename index_t::dot_output_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 4, wanted = 8;
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
@@ -1385,19 +1385,19 @@ void test_nvme_index_search(u64_t seed) {
         dense_widened_rows(queries, scalar_t::dtype(), widened_queries.span());
         dense_widened_rows(reference.vectors.view(), scalar_t::dtype(), widened_rows.span());
         dense_dots_reference(widened_queries.view(), widened_rows.view(), dots.span());
-        auto expect_exact = [&](std::size_t query, node_id_t node, dot_result_t product) {
+        auto expect_exact = [&](std::size_t query, node_id_t node, dot_output_t product) {
             if (expect_true(node < rows_count))
                 dense_expect_dot(product, dots[query, reference.row_of(placed_keys[node])]);
         };
-        nk::matrix<dot_result_t> products = make_matrix<dot_result_t>(queries_count, wanted);
+        nk::matrix<dot_output_t> products = make_matrix<dot_output_t>(queries_count, wanted);
         auto const [multiplied, multiply_status] = part.multiply(queries, ids.span(), products.span(),
                                                                  std::span {counts}, {}, driver.executor);
         expect_equal(multiply_status, status_code_t::success_k);
         std::size_t scored = 0;
         for (u32_t const count : counts) scored += count;
         expect_equal(multiplied.count, scored);
-        nk::matrix<dot_result_t> row_products = make_matrix<dot_result_t>(1, wanted);
-        std::array<dot_result_t, wanted> nearest_products {};
+        nk::matrix<dot_output_t> row_products = make_matrix<dot_output_t>(1, wanted);
+        std::array<dot_output_t, wanted> nearest_products {};
         for (std::size_t query = 0; query != queries_count; ++query) {
             rows_view_t const row = rows_view_t {queries}.slice(query, 1);
             expect_true(succeeded(
@@ -1426,7 +1426,7 @@ void test_nvme_index_attend(u64_t seed) {
     using index_t = typename nvme_type_::index_t;
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
-    using dot_result_t = typename index_t::dot_result_t;
+    using dot_output_t = typename index_t::dot_output_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, heads_count = 4;
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
@@ -1470,17 +1470,17 @@ void test_nvme_index_attend(u64_t seed) {
     nk::matrix_view<scalar_t> const all_heads = heads.view();
     for (std::size_t const count : {std::size_t {1}, heads_count}) {
         nk::matrix_view<scalar_t> const token = all_heads[nk::range(std::size_t {0}, count), nk::slice];
-        auto const [attended, status] = part.attend(token, records.sink<dot_result_t>(count), exhaustive, context);
+        auto const [attended, status] = part.attend(token, records.sink<dot_output_t>(count), exhaustive, context);
         expect_equal(status, status_code_t::success_k);
         std::size_t const scored = expect_records(token);
         expect_true(scored > 0 && scored <= rows_count);
         expect_equal(attended.computed_distances, scored);
     }
     auto const [batched, batched_status] = part.attend(
-        rows_view_t {all_heads}, heads_count, records.sink<dot_result_t>(heads_count), exhaustive, driver.executor);
+        rows_view_t {all_heads}, heads_count, records.sink<dot_output_t>(heads_count), exhaustive, driver.executor);
     expect_equal(batched_status, status_code_t::success_k);
     expect_equal(batched.computed_distances, expect_records(all_heads));
-    auto const [stopped, stopped_status] = part.attend(all_heads, records.sink<dot_result_t>(heads_count, 1),
+    auto const [stopped, stopped_status] = part.attend(all_heads, records.sink<dot_output_t>(heads_count, 1),
                                                        exhaustive, context);
     expect_equal(stopped_status, status_code_t::success_k);
     std::size_t const sated = expect_records(all_heads);
@@ -1491,7 +1491,7 @@ void test_nvme_index_attend(u64_t seed) {
     dense_indexes_executor<nvme_type_> deep {nvme_deep_queue_depth_k};
     if (!expect_equal(deep.status, status_code_t::success_k)) return;
     auto attend_deep = [&] {
-        expect_equal(part.attend(rows_view_t {all_heads}, heads_count, records.sink<dot_result_t>(heads_count), {},
+        expect_equal(part.attend(rows_view_t {all_heads}, heads_count, records.sink<dot_output_t>(heads_count), {},
                                  deep.executor)
                          .status,
                      status_code_t::success_k);
@@ -1501,9 +1501,9 @@ void test_nvme_index_attend(u64_t seed) {
     for (std::size_t round = 0; round != 8; ++round) expect_true(attend_deep() == folded);
 
     dense_expect_final_ranks(
-        std::span<u32_t const>(records.orders).first(rows_count), records.sink<dot_result_t>(heads_count),
+        std::span<u32_t const>(records.orders).first(rows_count), records.sink<dot_output_t>(heads_count),
         [&](u32_t final_ranks) {
-            return dense_final_ranks_sink<dot_result_t> {records.sink<dot_result_t>(heads_count), final_ranks};
+            return dense_final_ranks_sink<dot_output_t> {records.sink<dot_output_t>(heads_count), final_ranks};
         },
         [&](auto const& sink) {
             auto const [attended, status] = part.attend(all_heads, sink, exhaustive, context);
@@ -1516,13 +1516,13 @@ void test_nvme_index_attend(u64_t seed) {
 
     typename index_t::search_config_t scan = exhaustive;
     scan.traversal = traversal_t::scan_k;
-    expect_equal(part.attend(all_heads, records.sink<dot_result_t>(heads_count), scan, context).status,
+    expect_equal(part.attend(all_heads, records.sink<dot_output_t>(heads_count), scan, context).status,
                  status_code_t::unsupported_k);
     expect_equal(part.attend(all_heads[nk::range(std::size_t {0}, std::size_t {0}), nk::slice],
-                             records.sink<dot_result_t>(0), {}, context)
+                             records.sink<dot_output_t>(0), {}, context)
                      .status,
                  status_code_t::shape_mismatch_k);
-    expect_equal(part.attend(rows_view_t {all_heads}, heads_count - 1, records.sink<dot_result_t>(heads_count - 1), {},
+    expect_equal(part.attend(rows_view_t {all_heads}, heads_count - 1, records.sink<dot_output_t>(heads_count - 1), {},
                              driver.executor)
                      .status,
                  status_code_t::shape_mismatch_k);
@@ -1566,7 +1566,7 @@ void test_nvme_index_attend(u64_t seed) {
                 static_cast<typename index_t::candidates_count_t>(dense_attend_clustered_breadth_k)};
             auto const status = clustered_ptr
                                     ->attend(rows_view_t {pointing.view()}, clusters,
-                                             clustered_records.sink<dot_result_t>(clusters), broad, driver.executor)
+                                             clustered_records.sink<dot_output_t>(clusters), broad, driver.executor)
                                     .status;
             return succeeded(status) ? clustered_records.orders.data() : nullptr;
         });
@@ -2387,7 +2387,7 @@ struct nvme_staged_indexes {
     using viewed_t = nvme_type_;
     using key_t = typename viewed_t::key_t;
     using scalar_t = typename viewed_t::scalar_t;
-    using dot_result_t = typename viewed_t::dot_result_t;
+    using dot_output_t = typename viewed_t::dot_output_t;
     using distance_t = typename viewed_t::distance_t;
     using vector_view_t = typename viewed_t::vector_view_t;
     using vectors_view_t = typename viewed_t::vectors_view_t;

@@ -1,7 +1,7 @@
 # USearch's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "e9313aeb7767c7a0a2aa59158c09b40233966212be837ca761eb79980a15c3f7",
+    shared_sha256 = "ae08dc5d67574c10a3adc98b8ead0675f3a989b1cda9d8a0ada7b84a6a4c711d",
     project_name = "USearch",
     project_namespace = "unum::usearch",
     project_include_prefix = "usearch",
@@ -56,7 +56,7 @@ settings(
     gated_source_directories = ["include", "src", "src_stub"],
     # Test and bench units waived to include a private header or source, each explained under CONTRIBUTING's
     # "Private Surface Waivers"; adding one is a decision for review, so it lands with the include it waives.
-    private_surface_tests = ["bench/dense/ram_metric.cpp", "bench/dense/ram_metric_numkong.cpp", "test/dense/ram_indexes.hpp", "test/dense/vram_amd.hpp", "test/dense/vram_attend_nvidia_bf16.cu", "test/dense/vram_nvidia.hpp", "test/placement.cpp", "test/sequence/vram_index.cpp", "test/shapes/vram_index.cpp"],
+    private_surface_tests = ["bench/dense/ram_metric.cpp", "bench/dense/ram_metric_numkong.cpp", "test/dense/ram_indexes.hpp", "test/dense/vram_amd.hpp", "test/dense/vram_attend_nvidia_bf16.cu", "test/dense/vram_nvidia.hpp", "test/placement.cpp", "test/sequence/vram_index.cpp", "test/shapes/vram_index.cpp", "test/utilities/ram_buffers.cpp"],
     # The Python test files that are scaffolding, the only ones that may skip from inside a function.
     python_test_scaffolding_paths = ["test/conftest.py", "test/base.py"],
     # The GPU vendors whose `<PREFIX>_ARCH_<VENDOR>_` switches one unit may carry together, empty without GPU code.
@@ -473,7 +473,7 @@ def _verb_field_order(c):
                 for field in range(1, count + 1):
                     if output[field] and field < block:
                         misordered.append("line %d: %s.%s lands apart from the outputs before arena" % (opened, name, names[field]))
-                    if field > arena and (output[field] or names[field] == "scalar"):
+                    if field > arena and (output[field] or names[field] == "dtype"):
                         misordered.append("line %d: %s.%s follows arena" % (opened, name, names[field]))
                     if field < arena and names[field].startswith("outputs_"):
                         misordered.append("line %d: %s.%s precedes arena" % (opened, name, names[field]))

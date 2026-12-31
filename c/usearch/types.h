@@ -2,7 +2,7 @@
  *  @file c/usearch/types.h
  *  @author Ash Vardanian
  *  @date August 14, 2026
- *  @brief Shared vocabulary of the USearch C interface: scalar types, keys, distances, shapes,
+ *  @brief Shared vocabulary of the USearch C interface: dtypes, keys, distances, shapes,
  *      outcomes, executors, arenas, and library introspection.
  *
  *  Everything the modality headers have in common - @c dense_index.h, @c sequence_index.h,
@@ -19,6 +19,10 @@
  *  positional. Every structure opens in the same order: the handle, @c executor, @c outcome, then
  *  @c completion. Inputs follow, then outputs and the @c arena they land in, then knobs, and last
  *  @c progress and @c stats.
+ *
+ *  Every closed set has a function spelling its values in lowercase with dashes, as
+ *  @c usearch_dtype_name does, so no binding keeps a table of its own. The text is static, never
+ *  freed, and "unrecognized" for a value the set does not hold.
  *
  *  Structures hold no size or version field, so they grow source-compatibly only: initialize
  *  them by designator, which zeroes every field left out, and expect the major version to change
@@ -90,9 +94,9 @@
  *  - Every output whose length scales with the call is written in an arena: matches, rows,
  *    products, monoliths, offsets, cursor and stream batches. Fixed-size reports, such as stats,
  *    descriptions, metadata and the scalar @c written and @c required, stay caller fields.
- *  - Executors make arenas in the @c residency each call names: RAM on the memory domains of a RAM
- *    executor and page-locked under a VRAM one, or VRAM in its GPU's memory; a @c NULL executor
- *    makes host pages for the calling thread. Every arena is freed before its executor.
+ *  - Executors make arenas in the @c residency each call names: RAM in ordinary host pages, or
+ *    page-locked ones under a VRAM executor, or VRAM in its GPU's memory; a @c NULL executor makes
+ *    ordinary host pages, too. Every arena is freed before its executor.
  *  - A call rewinds the arena it is given, invalidating the previous call's outputs, and writes views
  *    into it. Any verb may reuse any arena of its residency, one call at a time.
  *  - A call holds the arena from its start until just before its final status.
@@ -291,7 +295,7 @@ typedef uint8_t usearch_byte_t;
  *      rendered canonically as a lowercase dashed UUID, matching SafeGraphs' @c uuid key column.
  *
  *  Keys need not be unique: several entries may share one, and count-like functions report how
- *  many. Integer identities sit in the low bytes with the rest zeroed.
+ *  many. Integer identities sit big-endian in the last eight bytes with the rest zeroed.
  */
 typedef struct usearch_key_t {
     usearch_byte_t bytes[16];
@@ -369,7 +373,7 @@ typedef enum usearch_status_t {
     /** A stride or packing the engine cannot traverse. */
     usearch_status_unsupported_layout_k = 4,
 
-    /** A declared scalar, metric, residency, traversal or relation tag, or a pairing of them,
+    /** A declared dtype, metric, residency, traversal or relation tag, or a pairing of them,
      *  this build does not serve; a value no enumerator names is an invalid argument. */
     usearch_status_unknown_kind_k = 5,
 
@@ -405,7 +409,8 @@ typedef enum usearch_status_t {
     usearch_status_config_mismatch_k = 13,
 
     /** The call was refused rather than waited for: another call holds its executor or its arena,
-     *  or a drain came from inside a callback of the call it would wait on. */
+     *  the arena's outputs are held, or the thread serving a call drained or closed its executor
+     *  from a callback. */
     usearch_status_contended_k = 14,
 
     /** A progress handler asked the operation to stop; it unwound and published nothing, so the
@@ -424,6 +429,13 @@ typedef enum usearch_status_t {
     usearch_status_invalid_argument_k = 17,
 } usearch_status_t;
 
+/** The canonical spelling of a status, as @c usearch_status_shape_mismatch_k spells
+ *  "shape-mismatch". */
+USEARCH_EXPORT char const* usearch_status_name(usearch_status_t status);
+
+/** Reads a status back into @p status, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_status_from_name(usearch_bytes_view_t name, usearch_status_t* status);
+
 /** Outcome of one call: the status word a deferred call completes through and every binding
  *  branches on, and a static message naming what broke, a library invariant or a rule of this
  *  call, else the status's own @ref usearch_status_name. Messages are never freed, and are
@@ -437,68 +449,90 @@ typedef struct usearch_outcome_t {
     char const* message;
 } usearch_outcome_t;
 
-/** Scalar types the indexes store and exchange, named by width and encoding.
- *  Sub-byte types pack several dimensions per byte, as their @c xN suffixes spell. */
-typedef enum usearch_scalar_t {
+/**
+ *  @brief Blocks on an atomic wait until @p outcome is final, with acquire ordering.
+ *  @param[in] outcome An outcome passed to a call, read until its status leaves
+ *      @c usearch_status_deferred_k.
+ *  @return The final status.
+ *
+ *  Never wait on a call's own outcome from inside its progress handler or predicate: the call
+ *  finishes only after they return.
+ */
+USEARCH_EXPORT usearch_status_t usearch_outcome_wait(usearch_outcome_t* outcome);
 
-    /** No scalar named - an unset field, or a custom metric owning its own storage. */
-    usearch_scalar_unknown_k = 0,
+/**
+ *  @brief Reads the status of @p outcome without waiting, with the acquire ordering its final
+ *      store pairs with, so a final status also publishes every output of the call.
+ *  @param[in] outcome An outcome passed to a call.
+ *  @return The final status once the call is final.
+ *
+ *  The one way to poll: the status word is atomic only by this contract, so a caller reading the
+ *  field directly needs an atomic load its language may not offer on foreign memory.
+ */
+USEARCH_EXPORT usearch_status_t usearch_outcome_status(usearch_outcome_t* outcome);
+
+/** The dtypes the indexes store and exchange, named by width and encoding.
+ *  Sub-byte types pack several dimensions per byte, as their @c xN suffixes spell. */
+typedef enum usearch_dtype_t {
+
+    /** No dtype named - an unset field, or a custom metric owning its own storage. */
+    usearch_dtype_unknown_k = 0,
 
     // Floating point
     /** IEEE-754 binary64: ±1.80e308, epsilon 2.22e-16, subnormals to 4.94e-324,
      *  with infinities and NaNs. */
-    usearch_scalar_f64_k = 1,
+    usearch_dtype_f64_k = 1,
 
     /** IEEE-754 binary32: ±3.40e38, epsilon 1.19e-7, subnormals to 1.40e-45, with
      *  infinities and NaNs. */
-    usearch_scalar_f32_k = 2,
+    usearch_dtype_f32_k = 2,
 
     /** Truncated f32 - 8-bit exponent, 7-bit mantissa: f32's range at ±3.39e38 and
      *  epsilon 7.81e-3, with infinities and NaNs. */
-    usearch_scalar_bf16_k = 3,
+    usearch_dtype_bf16_k = 3,
 
     /** IEEE-754 binary16: ±65504, epsilon 9.77e-4, subnormals to 5.96e-8, with
      *  infinities and NaNs. */
-    usearch_scalar_f16_k = 4,
+    usearch_dtype_f16_k = 4,
 
     /** FP8 with a 5-bit exponent: ±57344, epsilon 0.25, with infinities and NaNs -
      *  f16's dynamic range held on two mantissa bits. */
-    usearch_scalar_e5m2_k = 5,
+    usearch_dtype_e5m2_k = 5,
 
     /** FP8 with a 4-bit exponent: ±448, epsilon 0.125, no infinities, and two NaN
      *  codes at 0x7F and 0xFF. */
-    usearch_scalar_e4m3_k = 6,
+    usearch_dtype_e4m3_k = 6,
 
     /** FP6 with a 3-bit exponent, byte-aligned with two padding bits: ±28, no
      *  infinities or NaNs, so every one of its 64 codes is a number. */
-    usearch_scalar_e3m2_k = 7,
+    usearch_dtype_e3m2_k = 7,
 
     /** FP6 with a 2-bit exponent, byte-aligned with two padding bits: ±7.5, no
      *  infinities or NaNs, and 72% of its codes outside [-1, 1]. */
-    usearch_scalar_e2m3_k = 8,
+    usearch_dtype_e2m3_k = 8,
 
     // Signed integers
     /** 8-bit signed integer spanning -128 to 127, every code a number. */
-    usearch_scalar_i8_k = 10,
+    usearch_dtype_i8_k = 10,
 
     /** Two signed nibbles per byte spanning -8 to 7, even dimensions in the low
      *  nibble and odd ones in the high. */
-    usearch_scalar_i4x2_k = 11,
+    usearch_dtype_i4x2_k = 11,
 
     /** 32-bit signed integer spanning ±2.15e9, every code a number. */
-    usearch_scalar_i32_k = 12,
+    usearch_dtype_i32_k = 12,
 
     // Unsigned integers
     /** 8-bit unsigned integer spanning 0 to 255, every code a number. */
-    usearch_scalar_u8_k = 20,
+    usearch_dtype_u8_k = 20,
 
     /** Two unsigned nibbles per byte spanning 0 to 15, even dimensions in the low
      *  nibble and odd ones in the high. */
-    usearch_scalar_u4x2_k = 21,
+    usearch_dtype_u4x2_k = 21,
 
     /** Eight single-bit dimensions per byte - the form the Hamming & Jaccard metrics
      *  score, where only the set-bit count of a XOR or AND holds meaning. */
-    usearch_scalar_u1x8_k = 22,
+    usearch_dtype_u1x8_k = 22,
 
     // Block-scaled floating point
 
@@ -506,9 +540,15 @@ typedef enum usearch_scalar_t {
      *  high, each 16 dimensions sharing a UE4M3 scale up to 448. A row holds its codes two per
      *  byte, then its scales one per 16 dimensions, so its width is a multiple of 16. Rows carry
      *  no f32 tensor scale. */
-    usearch_scalar_nvfp4_k = 30,
+    usearch_dtype_nvfp4_k = 30,
 
-} usearch_scalar_t;
+} usearch_dtype_t;
+
+/** The canonical spelling of a dtype, as @c usearch_dtype_f32_k spells "f32". */
+USEARCH_EXPORT char const* usearch_dtype_name(usearch_dtype_t dtype);
+
+/** Reads a dtype back into @p dtype, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_dtype_from_name(usearch_bytes_view_t name, usearch_dtype_t* dtype);
 
 /**
  *  @brief A run of rows along a call's batch axis - the currency of every verb whose rows share one
@@ -517,7 +557,7 @@ typedef enum usearch_scalar_t {
  *  An input's row count is the call's @c count, and the call checks @c columns against the frozen
  *  geometry. A zero @c stride repeats the first row.
  *  An output's rows are packed: the call writes one row's bytes as @c stride, and @c columns and
- *  @c scalar as it wrote them, so neither a repeat nor a geometry check applies.
+ *  @c dtype as it wrote them, so neither a repeat nor a geometry check applies.
  */
 typedef struct usearch_rows_view_t {
 
@@ -531,8 +571,8 @@ typedef struct usearch_rows_view_t {
      *  must fill whole bytes, or they are refused. */
     size_t columns;
 
-    /** The scalar type the rows hold, converted on the way in where it differs. */
-    usearch_scalar_t scalar;
+    /** The dtype the rows hold, converted on the way in where it differs. */
+    usearch_dtype_t dtype;
 } usearch_rows_view_t;
 
 /**
@@ -555,18 +595,18 @@ typedef struct usearch_matrix_view_t {
     /** Bytes between the starts of consecutive rows; zero repeats the first row. */
     size_t stride;
 
-    /** The scalar type the rows hold. */
-    usearch_scalar_t scalar;
+    /** The dtype the rows hold. */
+    usearch_dtype_t dtype;
 } usearch_matrix_view_t;
 
 /** How wide a tape's offsets are, naming the member of its @c offsets union to read. */
 typedef enum usearch_tape_layout_t {
 
     /** Apache Arrow @c Binary or @c List, with 32-bit offsets. */
-    usearch_tape_u32_k = 0,
+    usearch_tape_layout_u32_k = 0,
 
     /** Apache Arrow @c LargeBinary or @c LargeList, the same with 64-bit offsets. */
-    usearch_tape_u64_k = 1,
+    usearch_tape_layout_u64_k = 1,
 } usearch_tape_layout_t;
 
 /**
@@ -589,17 +629,17 @@ typedef struct usearch_tape_view_t {
      *  @c written + 1 for an output. The host reads an input's offsets. */
     union {
 
-        /** The offsets of a @c usearch_tape_u32_k tape. */
+        /** The offsets of a @c usearch_tape_layout_u32_k tape. */
         uint32_t const* u32;
 
-        /** The offsets of a @c usearch_tape_u64_k tape. */
+        /** The offsets of a @c usearch_tape_layout_u64_k tape. */
         uint64_t const* u64;
     } offsets;
 
-    /** The scalar type the elements hold: @c u8 for sequences, @c f64 degrees for geospatial
+    /** The dtype the elements hold: @c u8 for sequences, @c f64 degrees for geospatial
      *  inputs, and any kind for shape points, converted on the way in where it differs from
      *  storage. */
-    usearch_scalar_t scalar;
+    usearch_dtype_t dtype;
 } usearch_tape_view_t;
 
 /**
@@ -662,6 +702,63 @@ typedef struct usearch_keys_tape_view_t {
     /** The call's @c written + 1 non-decreasing offsets into @c keys. */
     size_t const* offsets;
 } usearch_keys_tape_view_t;
+
+/** Whether the operation a handler is watching continues or unwinds. */
+typedef enum usearch_continuation_t {
+
+    /** Carry on to the next unit of work. */
+    usearch_continue_k = 0,
+
+    /** Stop and report @c usearch_status_cancelled_k; whether finished increments stand
+     *  is each verb's own contract. */
+    usearch_cancel_k = 1,
+} usearch_continuation_t;
+
+/**
+ *  @brief Periodic report of a long operation's advance, and the caller's chance to stop it.
+ *      Counts are in whatever units the verb consumes - entries for an insertion, queries for a
+ *      search, shards for a checkpoint - so one handler serves every one of them.
+ *
+ *  Never invoked concurrently, however many threads perform the work, so the handler needs no
+ *  synchronization of its own - and never after the call it was passed to stores its final status.
+ *
+ *  Arguments, in order:
+ *  - @c completed: units finished so far, never decreasing within one phase.
+ *  - @c total: units the call finishes unless cancelled.
+ *  - @c state: the opaque pointer registered alongside the handler, forwarded verbatim.
+ */
+typedef usearch_continuation_t (*usearch_progress_callback_t)( //
+    size_t completed, size_t total, void* state);
+
+/**
+ *  @brief How a long call reports its advance: a handler, its state, and how many reports it hears.
+ *
+ *  A batch verb splits its units into @c steps nearly equal slices, hands each to its engine whole
+ *  and reports after each; a verb whose engine counts its own units, a checkpoint's shards or each
+ *  phase of a round, reports at every barrier its engine reaches, so a long phase stays watchable.
+ *  Without a handler the call runs as one slice and reports nothing.
+ */
+typedef struct usearch_progress_t {
+
+    /** The @b optional handler; @c NULL skips every report. */
+    usearch_progress_callback_t callback;
+
+    /** Opaque pointer forwarded into every @c callback call. */
+    void* state;
+
+    /** Slices a batch verb splits its units into, reporting after each; zero derives to ten. */
+    size_t steps;
+} usearch_progress_t;
+
+/** Whether a call returns with its final status, or once submitted to its executor. */
+typedef enum usearch_completion_t {
+
+    /** Return with the final status stored and every output readable; the default. */
+    usearch_completion_blocking_k = 0,
+
+    /** Return once submitted, the status deferred until final; the caller waits or polls. */
+    usearch_completion_deferred_k = 1,
+} usearch_completion_t;
 
 /** The CPU families USearch ships tuned variants for - dispatch reports its pick in this
  *  vocabulary, and callers may cap it with a ceiling. Each class bundles the compute features, wait
@@ -755,6 +852,12 @@ typedef enum usearch_cpu_class_t {
     usearch_cpu_class_loongson_3a6000_k = 21,
 } usearch_cpu_class_t;
 
+/** The canonical spelling of a CPU class, as the dispatch ladder names its rungs. */
+USEARCH_EXPORT char const* usearch_cpu_class_name(usearch_cpu_class_t cpu_class);
+
+/** Reads a CPU class back into @p cpu_class, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_cpu_class_from_name(usearch_bytes_view_t name, usearch_cpu_class_t* cpu_class);
+
 /** The GPU families USearch ships tuned variants for, the device twin of
  *  @c usearch_cpu_class_t: one class per generation of kernel kits. */
 typedef enum usearch_gpu_class_t {
@@ -804,6 +907,12 @@ typedef enum usearch_gpu_class_t {
     usearch_gpu_class_apple_metal10_k = 12,
 } usearch_gpu_class_t;
 
+/** The canonical spelling of a GPU class, as the dispatch ladder names its rungs. */
+USEARCH_EXPORT char const* usearch_gpu_class_name(usearch_gpu_class_t gpu_class);
+
+/** Reads a GPU class back into @p gpu_class, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_gpu_class_from_name(usearch_bytes_view_t name, usearch_gpu_class_t* gpu_class);
+
 /** The GPU vendors one binary drives at once, each through a runtime loaded on first use. */
 typedef enum usearch_gpu_vendor_t {
     usearch_gpu_vendor_unknown_k = 0,
@@ -817,6 +926,9 @@ typedef enum usearch_gpu_vendor_t {
     /** Apple, through Metal, present on every Apple silicon Mac. */
     usearch_gpu_vendor_apple_k,
 } usearch_gpu_vendor_t;
+
+/** The canonical spelling of a GPU vendor, as @c usearch_gpu_vendor_nvidia_k spells "nvidia". */
+USEARCH_EXPORT char const* usearch_gpu_vendor_name(usearch_gpu_vendor_t vendor);
 
 /** One GPU as its vendor's runtime reports it. Every VRAM call names it by its position in
  *  @c usearch_gpu_devices, read from a name like "cuda:0" by @c usearch_device_from_name. */
@@ -841,6 +953,82 @@ typedef struct usearch_gpu_device_t {
     char name[64];
 } usearch_gpu_device_t;
 
+/** The arguments of @c usearch_gpu_devices. */
+typedef struct usearch_gpu_devices_t {
+
+    /** Output for the outcome, final when the call returns. */
+    usearch_outcome_t* outcome;
+
+    /** Output for up to @c devices_capacity devices, in listing order; may be @c NULL. */
+    usearch_gpu_device_t* devices;
+
+    /** Entries @c devices holds. */
+    size_t devices_capacity;
+
+    /** Output for every device this process can drive, which may exceed @c devices_capacity. */
+    size_t* devices_count;
+} usearch_gpu_devices_t;
+
+/**
+ *  @brief Lists every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, so
+ *      @c usearch_vram_options_t names a device by its position here.
+ *
+ *  Each vendor's runtime loads on first use, and a vendor whose runtime is absent lists no devices,
+ *  so the call succeeds with a zero count on a machine without GPUs. The devices are listed once
+ *  per process. Filling an entry opens its device to ask which classes it runs, asking again while
+ *  none has loaded, so filling in the list opens every GPU, while asking for the count alone opens
+ *  none. An index or an executor on the device @ref usearch_device_from_name reads from a name such
+ *  as "cuda:1" opens only that one.
+ */
+USEARCH_EXPORT void usearch_gpu_devices(usearch_gpu_devices_t* arguments);
+
+/**
+ *  @brief Reads a GPU's position in @c usearch_gpu_devices from its vendor's name for it:
+ *      @c cuda:N , @c rocm:N or @c metal:N , the decimal @c N its ordinal in that runtime.
+ *  @param[in] name The name, whose number is required.
+ *  @param[out] device Receives the position, untouched on failure.
+ *  @return @c usearch_status_success_k ; @c usearch_status_invalid_argument_k for any other
+ *      spelling or a @c NULL output; or @c usearch_status_device_k for an undrivable device.
+ */
+USEARCH_EXPORT usearch_status_t usearch_device_from_name(usearch_bytes_view_t name, int32_t* device);
+
+/** The I/O engines USearch drives external memory through, newest first; an executor pinned to
+ *  one tries it and degrades down the ladder the media admit. */
+typedef enum usearch_nvme_class_t {
+
+    /** Derives the newest engine the host and the media admit: io_uring, then Linux AIO, then
+     *  blocking reads on kernel paths, and SPDK on transport identifiers. */
+    usearch_nvme_class_unknown_k = 0,
+
+    /** @c pread or @c ReadFile on the calling thread. */
+    usearch_nvme_class_posix_k = 1,
+
+    /** Linux AIO over @c io_submit and @c io_getevents, with @c O_DIRECT. */
+    usearch_nvme_class_linux_aio_k = 2,
+
+    /** io_uring reads on files and block devices. */
+    usearch_nvme_class_linux_uring_k = 3,
+
+    /** io_uring NVMe passthrough on namespace character devices, such as @c /dev/ng0n1, over the
+     *  128-byte entries Linux 5.19 introduced. */
+    usearch_nvme_class_linux_uring_passthrough_k = 4,
+
+    /** The SPDK user-space driver, over namespaces named by transport identifiers; the library
+     *  keeps a private copy of SPDK, started on first use and probing only the controllers named,
+     *  so its first SPDK executor or view is made from one thread at a time. */
+    usearch_nvme_class_linux_spdk_k = 5,
+
+    /** I/O Rings, on Windows 11 22H2 and newer. */
+    usearch_nvme_class_windows_ioring_k = 6,
+} usearch_nvme_class_t;
+
+/** The canonical spelling of an NVMe class, as the I/O engine ladder names its rungs. */
+USEARCH_EXPORT char const* usearch_nvme_class_name(usearch_nvme_class_t nvme_class);
+
+/** Reads an NVMe class into @p nvme_class, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_nvme_class_from_name(usearch_bytes_view_t name,
+                                                             usearch_nvme_class_t* nvme_class);
+
 /**
  *  @brief Where an index's payload lives and which engine traverses it - the vocabulary the
  *      lifecycle verbs spell in their names, as @c usearch_dense_init_vram does.
@@ -864,6 +1052,9 @@ typedef enum usearch_residency_t {
     usearch_residency_nvme_k = 3,
 } usearch_residency_t;
 
+/** The canonical spelling of a residency, as @c usearch_residency_ram_k spells "ram". */
+USEARCH_EXPORT char const* usearch_residency_name(usearch_residency_t residency);
+
 /** How a search reaches the indexed entries it scores. */
 typedef enum usearch_traversal_t {
 
@@ -877,6 +1068,12 @@ typedef enum usearch_traversal_t {
      *  approximates. */
     usearch_traversal_scan_k = 2,
 } usearch_traversal_t;
+
+/** The canonical spelling of a traversal, as @c usearch_traversal_scan_k spells "scan". */
+USEARCH_EXPORT char const* usearch_traversal_name(usearch_traversal_t traversal);
+
+/** Reads a traversal back into @p traversal, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_traversal_from_name(usearch_bytes_view_t name, usearch_traversal_t* traversal);
 
 /** Traversal telemetry, shared by every verb that walks a graph in every modality - a pure output,
  *  fully overwritten by the call it is passed to. Passing @c NULL skips reporting. */
@@ -981,6 +1178,12 @@ typedef enum usearch_phase_t {
     usearch_phase_done_k,
 } usearch_phase_t;
 
+/** The canonical spelling of a plan's phase, as @c usearch_phase_restitch_k spells "restitch". */
+USEARCH_EXPORT char const* usearch_phase_name(usearch_phase_t phase);
+
+/** Reads a plan's phase back into @p phase, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_phase_from_name(usearch_bytes_view_t name, usearch_phase_t* phase);
+
 /** Where a plan stands: its phase, that phase's position in the plan, and its own count. */
 typedef struct usearch_phase_progress_t {
 
@@ -1001,20 +1204,28 @@ typedef struct usearch_phase_progress_t {
 typedef enum usearch_refine_verdict_t {
 
     /** No round concluded: a report no round filled yet. */
-    usearch_refine_none_k = 0,
+    usearch_refine_verdict_none_k = 0,
 
     /** The round changed some entry's link set, so another round can help. */
-    usearch_refine_improved_k,
+    usearch_refine_verdict_improved_k,
 
     /** The round changed no entry's link set. */
-    usearch_refine_converged_k,
+    usearch_refine_verdict_converged_k,
 
     /** The round lowered nothing while something stands, as full entries leave no slot. */
-    usearch_refine_stalled_k,
+    usearch_refine_verdict_stalled_k,
 
     /** The caller stopped the round; the phase names where. */
-    usearch_refine_stopped_k,
+    usearch_refine_verdict_stopped_k,
 } usearch_refine_verdict_t;
+
+/** The canonical spelling of a refine verdict, @c usearch_refine_verdict_stalled_k as "stalled". */
+USEARCH_EXPORT char const* usearch_refine_verdict_name(usearch_refine_verdict_t verdict);
+
+/** Reads a refine verdict back into @p verdict, or fails with
+ *  @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_refine_verdict_from_name(usearch_bytes_view_t name,
+                                                                 usearch_refine_verdict_t* verdict);
 
 /**
  *  @brief What one refining call did to the graph, counted alike in every modality and residency:
@@ -1081,6 +1292,22 @@ typedef struct usearch_refine_options_t {
     size_t memory_limit;
 } usearch_refine_options_t;
 
+/** How a load from a path read the parts onto the devices, as @c describe reports. */
+typedef enum usearch_load_path_t {
+
+    /** Never loaded from a path, or an index on RAM or NVMe. */
+    usearch_load_path_none_k = 0,
+
+    /** Through host memory, since some part's file took no cuFile registration. */
+    usearch_load_path_host_copy_k = 1,
+
+    /** Every part straight onto the device through cuFile. */
+    usearch_load_path_cufile_k = 2,
+} usearch_load_path_t;
+
+/** The canonical spelling of a load path, as @c usearch_load_path_cufile_k spells "cufile". */
+USEARCH_EXPORT char const* usearch_load_path_name(usearch_load_path_t load_path);
+
 /**
  *  @brief The host memory domains a RAM-resident index places its shards in - one shard per
  *      named NUMA node, so a dual-socket box names two and gets two graphs whose traversals
@@ -1122,12 +1349,12 @@ typedef struct usearch_ram_options_t {
 typedef struct usearch_vram_options_t {
 
     /** Positions in @c usearch_gpu_devices of the devices to place shards on, never a vendor's own
-     *  ordinals, which @c usearch_device_from_name reads; read only during the call. @c NULL
-     *  places an index on device zero, while an executor takes every listed device of the first
-     *  vendor with a known class, each of a known class itself. */
+     *  ordinals, which @c usearch_device_from_name reads; read only during the call. An index
+     *  refuses @c NULL with @c usearch_status_invalid_argument_k, while an executor takes every
+     *  listed device of the first vendor with a known class, each of a known class itself. */
     int32_t const* devices;
 
-    /** Number of entries in @c devices; zero derives. */
+    /** Number of entries in @c devices; zero names none, as @c NULL does. */
     size_t devices_count;
 } usearch_vram_options_t;
 
@@ -1188,6 +1415,14 @@ typedef enum usearch_predicate_cost_t {
     usearch_predicate_cost_expensive_k = 1,
 } usearch_predicate_cost_t;
 
+/** The canonical spelling of a predicate cost, as @c usearch_predicate_cost_expensive_k spells
+ *  "expensive". */
+USEARCH_EXPORT char const* usearch_predicate_cost_name(usearch_predicate_cost_t cost);
+
+/** Reads a predicate cost back into @p cost, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_predicate_cost_from_name(usearch_bytes_view_t name,
+                                                                 usearch_predicate_cost_t* cost);
+
 /** Which candidate keys a search may report: a handler, the state it is called with, and what a
  *  call costs it. */
 typedef struct usearch_predicate_t {
@@ -1202,84 +1437,6 @@ typedef struct usearch_predicate_t {
     usearch_predicate_cost_t cost;
 } usearch_predicate_t;
 
-/** Whether the operation a handler is watching continues or unwinds. */
-typedef enum usearch_continuation_t {
-
-    /** Carry on to the next unit of work. */
-    usearch_continue_k = 0,
-
-    /** Stop and report @c usearch_status_cancelled_k; whether finished increments stand
-     *  is each verb's own contract. */
-    usearch_cancel_k = 1,
-} usearch_continuation_t;
-
-/**
- *  @brief Periodic report of a long operation's advance, and the caller's chance to stop it.
- *      Counts are in whatever units the verb consumes - entries for an insertion, queries for a
- *      search, shards for a checkpoint - so one handler serves every one of them.
- *
- *  Never invoked concurrently, however many threads perform the work, so the handler needs no
- *  synchronization of its own - and never after the call it was passed to stores its final status.
- *
- *  Arguments, in order:
- *  - @c completed: units finished so far, never decreasing within one phase.
- *  - @c total: units the call finishes unless cancelled.
- *  - @c state: the opaque pointer registered alongside the handler, forwarded verbatim.
- */
-typedef usearch_continuation_t (*usearch_progress_callback_t)( //
-    size_t completed, size_t total, void* state);
-
-/**
- *  @brief How a long call reports its advance: a handler, its state, and how many reports it hears.
- *
- *  A batch verb splits its units into @c steps nearly equal slices, hands each to its engine whole
- *  and reports after each; a verb whose engine counts its own units, a checkpoint's shards or each
- *  phase of a round, reports at every barrier its engine reaches, so a long phase stays watchable.
- *  Without a handler the call runs as one slice and reports nothing.
- */
-typedef struct usearch_progress_t {
-
-    /** The @b optional handler; @c NULL skips every report. */
-    usearch_progress_callback_t callback;
-
-    /** Opaque pointer forwarded into every @c callback call. */
-    void* state;
-
-    /** Slices a batch verb splits its units into, reporting after each; zero derives to ten. */
-    size_t steps;
-} usearch_progress_t;
-
-/**
- *  @brief Blocks on an atomic wait until @p outcome is final, with acquire ordering.
- *  @param[in] outcome An outcome passed to a call, read until its status leaves @c usearch_status_deferred_k.
- *  @return The final status.
- *
- *  Never wait on a call's own outcome from inside its progress handler or predicate: the call
- *  finishes only after they return.
- */
-USEARCH_EXPORT usearch_status_t usearch_outcome_wait(usearch_outcome_t* outcome);
-
-/**
- *  @brief Reads the status of @p outcome without waiting, with the acquire ordering its final
- *      store pairs with, so a final status also publishes every output of the call.
- *  @param[in] outcome An outcome passed to a call.
- *  @return The final status once the call is final.
- *
- *  The one way to poll: the status word is atomic only by this contract, so a caller reading the
- *  field directly needs an atomic load its language may not offer on foreign memory.
- */
-USEARCH_EXPORT usearch_status_t usearch_outcome_status(usearch_outcome_t* outcome);
-
-/** Whether a call returns with its final status, or once submitted to its executor. */
-typedef enum usearch_completion_t {
-
-    /** Return with the final status stored and every output readable; the default. */
-    usearch_completion_blocking_k = 0,
-
-    /** Return once submitted, the status deferred until final; the caller waits or polls. */
-    usearch_completion_deferred_k = 1,
-} usearch_completion_t;
-
 /**
  *  @brief Everything a call needs to run but an index does not own: the host threads or device
  *      streams that advance the work, the traversal scratch each of them walks with, and the
@@ -1290,10 +1447,10 @@ typedef enum usearch_completion_t {
  *  constructor that produced it and must match the residency of every handle it drives; a mismatch
  *  reports @c usearch_status_device_k.
  *
- *  Scratch is carved one slice per thread or stream, sized from geometry rather than
- *  from the scalar type, which is what lets a single executor drive indexes of different
- *  quantizations and metrics. It grows to the widest geometry asked of it, is rewound per call,
- *  and is kept between calls, so a steady workload allocates once.
+ *  Scratch is carved one slice per thread or stream, sized from geometry rather than from the
+ *  dtype, which is what lets a single executor drive indexes of different quantizations and
+ *  metrics. It grows to the widest geometry asked of it, is rewound per call, and is kept between
+ *  calls, so a steady workload allocates once.
  *
  *  One call holds an executor at a time, blocking or deferred, and handles stay freely concurrent -
  *  it is the executor that serializes, never the index. A call submitted while another holds the
@@ -1313,6 +1470,18 @@ typedef enum usearch_completion_t {
  *  index already holds. An index reading through SPDK answers @c usearch_status_invalid_argument_k
  *  to a @c NULL executor, since no blocking read reaches its namespaces. Its outputs land in any
  *  arena of the handle's residency.
+ *
+ *  Every call names what it takes an executor for:
+ *
+ *  @verbatim
+ *  Kind            It is there for                       When busy  When closed
+ *  Placement only  where the new object keeps its state  works      uninitialized
+ *  Allocation      the memory the new object hands out   works      uninitialized
+ *  Scheduled       running the call, now or deferred     contended  uninitialized
+ *  @endverbatim
+ *
+ *  A call given a @c plan refuses a @c NULL executor with @c usearch_status_invalid_argument_k, and
+ *  the verbs on an executor itself, such as its drain, state their own terms.
  *
  *  The library stages only to change layout on the side that computes, or to make pageable memory
  *  DMA-able, and never routes device bytes through the host unless their arena lives there:
@@ -1370,7 +1539,8 @@ typedef struct usearch_executor_for_ram_t {
  *  Interleaving is why a half-size executor takes half of every socket rather than all of one, and
  *  the default stops at 7/8 of the cores because full occupancy starves the ordered publication
  *  path. Threads pin to the first cores the creating thread may run on, so a caller making several
- *  executors narrows its affinity mask before each, giving every executor its own core set.
+ *  executors narrows its affinity mask before each, giving every executor its own core set. They
+ *  sleep until the first call.
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c cpu_class_ceiling no class takes.
@@ -1390,16 +1560,15 @@ typedef struct usearch_executor_for_vram_t {
      *  the call returns. */
     usearch_vram_options_t vram;
 
-    /** The newest class dispatch may pick, capping the best class every named device loads, so a
-     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    /** Limits which devices it accepts, all of which must load one class this build holds at or
+     *  under it; @c usearch_gpu_class_unknown_k sets none. It never limits an index, whose
+     *  constructor names its own ceiling. */
     usearch_gpu_class_t gpu_class_ceiling;
 
     /** The @b optional streams to adopt, one per entry of @c vram.devices and on that device, an
-     *  @c id<MTLCommandQueue> on Apple. On success a CUDA or HIP stream becomes the executor's,
-     *  which synchronizes and destroys it in @c usearch_executor_free; a Metal queue is retained,
-     *  the executor releasing its own reference there while the caller keeps and releases theirs.
-     *  On failure every stream stays the caller's as it was. @c NULL has the executor open its
-     *  own; default streams are refused. */
+     *  @c id<MTLCommandQueue> on Apple. The stream stays yours: the executor waits for it when it
+     *  closes, and you destroy it after. @c NULL has the executor open its own, and default streams
+     *  are always refused. */
     void* const* streams;
 
     /** The @b optional ceiling on each stream's run, which every call's scratch and outputs carve
@@ -1409,20 +1578,20 @@ typedef struct usearch_executor_for_vram_t {
 } usearch_executor_for_vram_t;
 
 /**
- *  @brief Opens or adopts one submission stream on every distinct device @c vram names, which it
- *      destroys when freed, all of them driven by whichever host thread submits.
+ *  @brief Opens or adopts one submission stream on every distinct device @c vram names, all
+ *      driven by whichever host thread submits; freeing the executor destroys the ones it opened.
  *
  *  One stream per device is the whole design: every shard on a device queues on its stream in
  *  order, a single host thread keeps every device fed, and adding host threads would buy nothing,
  *  since the work has already left for the accelerator by the time one of them would return. A
  *  GPU executor never changes process-wide device flags.
  *
- *  Every caller stream is checked against its device before any is adopted, so a refused creation
- *  leaves all of them the caller's. A CUDA stream must sit on its device's primary context, which
- *  the runtime API creates streams on. A stream under CUDA graph capture can't be waited on from
- *  the host, so a call on it fails with @c usearch_status_device_k. No call changes the CUDA
- *  context or the HIP device current on the calling thread, except that a HIP device not yet in
- *  use is not selected again, as selecting one opens it.
+ *  Every caller stream is checked against its device before any is adopted. A CUDA stream must sit
+ *  on its device's primary context, which the runtime API creates streams on. A stream under CUDA
+ *  graph capture can't be waited on from the host, so a call on it fails with
+ *  @c usearch_status_device_k. No call changes the CUDA context or the HIP device current on the
+ *  calling thread, except that a HIP device not yet in use is not selected again, as that would
+ *  open the device.
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes, a null or default
@@ -1435,65 +1604,6 @@ typedef struct usearch_executor_for_vram_t {
  *    @c gpu_class_ceiling.
  */
 USEARCH_EXPORT void usearch_executor_for_vram(usearch_executor_for_vram_t* arguments);
-
-/** The arguments of @c usearch_gpu_devices. */
-typedef struct usearch_gpu_devices_t {
-
-    /** Output for the outcome, final when the call returns. */
-    usearch_outcome_t* outcome;
-
-    /** Output for up to @c devices_capacity devices, in listing order; may be @c NULL. */
-    usearch_gpu_device_t* devices;
-
-    /** Entries @c devices holds. */
-    size_t devices_capacity;
-
-    /** Output for every device this process can drive, which may exceed @c devices_capacity. */
-    size_t* devices_count;
-} usearch_gpu_devices_t;
-
-/**
- *  @brief Lists every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, so
- *      @c usearch_vram_options_t names a device by its position here.
- *
- *  Each vendor's runtime loads on first use, and a vendor whose runtime is absent lists no devices,
- *  so the call succeeds with a zero count on a machine without GPUs. The devices are listed once
- *  per process. Filling an entry opens its device to ask which classes it runs, asking again while
- *  none has loaded, so filling in the list opens every GPU, while asking for the count alone opens
- *  none. An index or an executor on the device @ref usearch_device_from_name reads from a name such
- *  as "cuda:1" opens only that one.
- */
-USEARCH_EXPORT void usearch_gpu_devices(usearch_gpu_devices_t* arguments);
-
-/** The I/O engines USearch drives external memory through, newest first; an executor pinned to
- *  one tries it and degrades down the ladder the media admit. */
-typedef enum usearch_nvme_class_t {
-
-    /** Derives the newest engine the host and the media admit: io_uring, then Linux AIO, then
-     *  blocking reads on kernel paths, and SPDK on transport identifiers. */
-    usearch_nvme_class_unknown_k = 0,
-
-    /** @c pread or @c ReadFile on the calling thread. */
-    usearch_nvme_class_posix_k = 1,
-
-    /** Linux AIO over @c io_submit and @c io_getevents, with @c O_DIRECT. */
-    usearch_nvme_class_linux_aio_k = 2,
-
-    /** io_uring reads on files and block devices. */
-    usearch_nvme_class_linux_uring_k = 3,
-
-    /** io_uring NVMe passthrough on namespace character devices, such as @c /dev/ng0n1, over the
-     *  128-byte entries Linux 5.19 introduced. */
-    usearch_nvme_class_linux_uring_passthrough_k = 4,
-
-    /** The SPDK user-space driver, over namespaces named by transport identifiers; the library
-     *  keeps a private copy of SPDK, started on first use and probing only the controllers named,
-     *  so its first SPDK executor or view is made from one thread at a time. */
-    usearch_nvme_class_linux_spdk_k = 5,
-
-    /** I/O Rings, on Windows 11 22H2 and newer. */
-    usearch_nvme_class_windows_ioring_k = 6,
-} usearch_nvme_class_t;
 
 /** The arguments of @c usearch_executor_for_nvme. */
 typedef struct usearch_executor_for_nvme_t {
@@ -1545,7 +1655,8 @@ typedef struct usearch_executor_for_nvme_t {
  *  needing more depth reopens them once. The same threads serve RAM-resident indexes too.
  *
  *  Threads pin to the first cores the creating thread may run on, so a caller making several
- *  executors narrows its affinity mask before each, giving every executor its own core set.
+ *  executors narrows its affinity mask before each, giving every executor its own core set. They
+ *  sleep until the first call.
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL paths for a nonzero count, or a
@@ -1558,19 +1669,6 @@ typedef struct usearch_executor_for_nvme_t {
  */
 USEARCH_EXPORT void usearch_executor_for_nvme(usearch_executor_for_nvme_t* arguments);
 
-/** How a load from a path read the parts onto the devices, as @c describe reports. */
-typedef enum usearch_load_path_t {
-
-    /** Never loaded from a path, or an index on RAM or NVMe. */
-    usearch_load_path_none_k = 0,
-
-    /** Through host memory, since some part's file took no cuFile registration. */
-    usearch_load_path_host_copy_k = 1,
-
-    /** Every part straight onto the device through cuFile. */
-    usearch_load_path_cufile_k = 2,
-} usearch_load_path_t;
-
 /** What an executor's threads do between a drain and its next call. */
 typedef enum usearch_mood_t {
 
@@ -1580,6 +1678,12 @@ typedef enum usearch_mood_t {
     /** Keep polling, trading the cores for the lowest wake-up latency. */
     usearch_mood_spinning_k = 1,
 } usearch_mood_t;
+
+/** The canonical spelling of a mood, as @c usearch_mood_parked_k spells "parked". */
+USEARCH_EXPORT char const* usearch_mood_name(usearch_mood_t mood);
+
+/** Reads a mood back into @p mood, or fails with @c usearch_status_invalid_argument_k. */
+USEARCH_EXPORT usearch_status_t usearch_mood_from_name(usearch_bytes_view_t name, usearch_mood_t* mood);
 
 /** The arguments of @c usearch_executor_drain. */
 typedef struct usearch_executor_drain_t {
@@ -1598,7 +1702,8 @@ typedef struct usearch_executor_drain_t {
 /** Waits until no call holds the executor and its devices finished their work, then applies the
  *  mood. Holds the executor meanwhile, so a call submitted during a drain finishes
  *  @c usearch_status_contended_k. Reports only executor-level failures, and
- *  @c usearch_status_contended_k from a callback of the call it would wait on. */
+ *  @c usearch_status_contended_k from a callback on the thread serving the call it would wait on;
+ *  from any other callback of that call it waits forever. */
 USEARCH_EXPORT void usearch_executor_drain(usearch_executor_drain_t* arguments);
 
 /** The arguments of @c usearch_executor_stream. */
@@ -1624,7 +1729,7 @@ typedef struct usearch_executor_stream_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_unsupported_k A RAM or NVMe executor.
- *  - @c usearch_status_uninitialized_k A @c NULL executor.
+ *  - @c usearch_status_uninitialized_k A @c NULL or closed executor.
  *  - @c usearch_status_invalid_argument_k A @c NULL output, or a position past every stream
  *    the executor drives.
  */
@@ -1663,7 +1768,7 @@ typedef struct usearch_executor_follow_t {
  *  - @c usearch_status_contended_k A call holds the executor.
  *  - @c usearch_status_config_mismatch_k A foreign stream on another device.
  *  - @c usearch_status_unsupported_k A RAM, NVMe or Metal executor.
- *  - @c usearch_status_uninitialized_k A @c NULL executor.
+ *  - @c usearch_status_uninitialized_k A @c NULL or closed executor.
  *  - @c usearch_status_invalid_argument_k Neither or both of @c event and @c stream, or a position
  *    past the executor's streams.
  *  - @c usearch_status_device_k The driver refused the wait.
@@ -1696,24 +1801,43 @@ typedef struct usearch_executor_accepts_t {
  *  @par Statuses:
  *  - @c usearch_status_config_mismatch_k The foreign stream sits on another device.
  *  - @c usearch_status_unsupported_k A RAM, NVMe or Metal executor.
- *  - @c usearch_status_uninitialized_k A @c NULL executor.
+ *  - @c usearch_status_uninitialized_k A @c NULL or closed executor.
  *  - @c usearch_status_invalid_argument_k A position past the executor's streams.
  *  - @c usearch_status_device_k The driver could not name the foreign stream's device.
  */
 USEARCH_EXPORT void usearch_executor_accepts(usearch_executor_accepts_t* arguments);
 
+/** The arguments of @c usearch_executor_close. */
+typedef struct usearch_executor_close_t {
+
+    /** The executor to be closed; @c NULL and one already closed succeed. */
+    usearch_executor_t executor;
+
+    /** Output for the outcome, final on return. */
+    usearch_outcome_t* outcome;
+} usearch_executor_close_t;
+
 /**
- *  @brief Closes @p executor: every later call on it, and every arena made with it from then on,
+ *  @brief Closes @c executor: every later call on it, and every arena made with it from then on,
  *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
  *      small shell; @c NULL and a second close do nothing.
  *
  *  Waits until the outcome of every call on the executor is final and its devices finished, then
- *  joins its threads and releases its devices, streams, NVMe queues and scratch at once, or, while
- *  an arena made with it is alive, once the last such arena is freed. Never call it from a callback
- *  of a call it holds. Close exists for languages that share references, where the last owner is
- *  unknown; C, C++ and Rust may call @ref usearch_executor_free alone.
+ *  joins its threads and releases its devices, streams, NVMe queues and scratch at once. Arenas
+ *  made with it may still be open, and their outputs stay readable. A caller may destroy an adopted
+ *  stream as soon as this returns, and of several threads closing one executor, none returns while
+ *  another still releases it. Never call it from a callback of the call it holds: the thread
+ *  serving that call is refused, and any other waits forever. Close exists for languages that share
+ *  references, where the last owner is unknown; C, C++ and Rust may call the free alone, as @ref
+ *  usearch_executor_free closes first when no close ran.
+ *
+ *  @par Statuses:
+ *  - @c usearch_status_contended_k The thread serving the call the executor holds closed it from a
+ *    callback. Nothing is closed, so close it again once that call ended.
+ *  - @c usearch_status_device_k A device failed the work queued on it. The executor is closed all
+ *    the same, and the memory that device may still write stays allocated until the process ends.
  */
-USEARCH_EXPORT void usearch_executor_close(usearch_executor_t executor);
+USEARCH_EXPORT void usearch_executor_close(usearch_executor_close_t* arguments);
 
 /** Does the work of @ref usearch_executor_close first unless a close ran, then deletes the shell;
  *  @c NULL is safe, and it cannot fail, so takes no outcome. Free every arena made with it first,
@@ -1725,12 +1849,12 @@ USEARCH_EXPORT void usearch_executor_free(usearch_executor_t executor);
  *  @brief Memory the library writes every output whose length scales with a call into, reused
  *      across calls. @ref types_memory
  *
- *  Made by @c usearch_arena_init in the residency its executor needs named. In RAM it is host
- *  pages, on the memory domains of a RAM executor. Under a VRAM one they are page-locked: the call
- *  still computes on the device, queues the copy on the executor's first stream before it is final,
- *  and writes its host results there, too. In VRAM it is the memory of that executor's first
- *  device, and a GPU that runs out reports @c usearch_status_out_of_memory_k rather than falling
- *  back to the host.
+ *  Made by @c usearch_arena_init in the residency its executor needs named. In RAM it is ordinary
+ *  host pages, on whichever memory domain the system puts them, or page-locked ones under a VRAM
+ *  executor: the call still computes on the device, queues the copy on the executor's first stream
+ *  before it is final, and writes its host results there, too. In VRAM it is the memory of that
+ *  executor's first device, and a GPU that runs out reports @c usearch_status_out_of_memory_k
+ *  rather than falling back to the host.
  *  Each call given the arena rewinds it, which invalidates every output of the previous call, and
  *  refills it, growing only when the new outputs outsize everything it held, so a steady loop
  *  allocates once. To keep one call's outputs alive past the next call, give that call its own
@@ -1748,8 +1872,9 @@ USEARCH_EXPORT void usearch_executor_free(usearch_executor_t executor);
  *  - A call clears its outputs before anything refuses it, so calls running at once each need
  *    outputs of their own.
  *
- *  @note A GPU arena grows, fills and frees on the first stream of the executor that made it, so it
- *      serves only calls on that executor. No call checks that, while every SDK does.
+ *  @note A GPU arena is filled on the first stream of the executor that made it, and its close asks
+ *      that executor whether its devices finished, so it serves only calls on that executor. No
+ *      call checks that, while every SDK does.
  */
 typedef struct usearch_arena_handle_t* usearch_arena_t;
 
@@ -1759,8 +1884,8 @@ typedef struct usearch_arena_init_t {
     /** Output for the new arena. */
     usearch_arena_t* arena;
 
-    /** The executor whose calls the arena serves, which decides where it lives; @c NULL serves calls
-     *  on the calling thread from host pages. */
+    /** Allocation: the executor whose calls the arena serves, busy or not, which decides where it
+     *  lives; @c NULL serves calls on the calling thread from host pages. */
     usearch_executor_t executor;
 
     /** Where the outputs live, which every executor needs named: @c usearch_residency_ram_k is host
@@ -1776,16 +1901,46 @@ typedef struct usearch_arena_init_t {
  *  @brief Creates an empty arena in the @c residency its executor needs named, or in host pages
  *      without one, so its placement is decided once.
  *
- *  Nothing is allocated until a call writes into it. An arena must not outlive the executor that
- *  made it: free every arena before its executor. An arena made with a @c NULL executor has none,
- *  and lives until it is freed.
+ *  Nothing is allocated until a call writes into it. An arena may outlive the close of the executor
+ *  that made it, but not its free: free every arena before its executor. An arena made with a
+ *  @c NULL executor has none, and lives until it is freed.
  *
  *  @par Statuses:
+ *  - @c usearch_status_uninitialized_k A closed executor.
  *  - @c usearch_status_device_k A @c usearch_residency_vram_k arena without a VRAM executor.
  *  - @c usearch_status_invalid_argument_k A @c residency that names no value or
  *    @c usearch_residency_nvme_k , or @c usearch_residency_unknown_k with an executor.
  */
 USEARCH_EXPORT void usearch_arena_init(usearch_arena_init_t* arguments);
+
+/** The arguments of @c usearch_arena_close. */
+typedef struct usearch_arena_close_t {
+
+    /** The arena to be closed; @c NULL and one already closed succeed. */
+    usearch_arena_t arena;
+
+    /** Output for the outcome, final on return. */
+    usearch_outcome_t* outcome;
+} usearch_arena_close_t;
+
+/**
+ *  @brief Closes @c arena: every later call naming it answers @c usearch_status_uninitialized_k,
+ *      and its host and device memory is released, leaving a small shell its free deletes; @c NULL
+ *      and a second close do nothing, and no close returns while another still releases memory.
+ *
+ *  Waits out every call naming the handle; never call it from a callback of a call naming it.
+ *  While its executor is closing, it waits for that close too, so a callback closes or frees only
+ *  arenas of the executor running it, and none that another thread is closing. An arena still needs
+ *  @ref usearch_arena_free after its close, which may come after its executor's.
+ *
+ *  @par Statuses:
+ *  - @c usearch_status_contended_k Its outputs are held. The arena stays open, its outputs and
+ *    later calls on it untouched, so close it again once every hold was released.
+ *  - @c usearch_status_device_k Memory of the arena could not be freed, even an older block a
+ *    successful call outgrew: the driver refused the free, or a device of its executor failed and
+ *    may still write it. The arena is closed all the same.
+ */
+USEARCH_EXPORT void usearch_arena_close(usearch_arena_close_t* arguments);
 
 /**
  *  @brief Frees the arena and every output in it; @c NULL is safe, and it cannot fail, so it
@@ -1793,48 +1948,41 @@ USEARCH_EXPORT void usearch_arena_init(usearch_arena_init_t* arguments);
  *  @param[in,out] arena The arena to be freed; invalid afterwards.
  *
  *  Does the work of @ref usearch_arena_close first unless a close ran, then deletes the shell; it
- *  waits out every executor call naming the handle, so never call it from their callbacks.
- *  Never refusing, it frees outputs an open export reads, so close every export of them with @ref
- *  usearch_arena_export_close first, and free a GPU arena once the caller's own device work on its
- *  outputs has finished, keeping the rule @ref usearch_arena_t notes.
+ *  waits for all that a close waits for, so the same callbacks may not call it.
+ *  Never refusing, it frees outputs a consumer still holds, so release every hold of them with @ref
+ *  usearch_arena_release_outputs first, and free a GPU arena once the caller's own device work on
+ *  its outputs has finished, keeping the rule @ref usearch_arena_t notes.
  */
 USEARCH_EXPORT void usearch_arena_free(usearch_arena_t arena);
 
-/**
- *  @brief Closes @p arena: every later call naming it answers @c usearch_status_uninitialized_k,
- *      and its host and device memory is released, leaving a small shell its free deletes; @c NULL
- *      and a second close do nothing, and no close returns while another still releases memory.
- *
- *  Waits out every call naming the handle; never call it from a callback of a call naming it. An
- *  arena still needs @ref usearch_arena_free after its close, which may come after its executor's.
- *
- *  @par Statuses:
- *  - @c usearch_status_contended_k An export of its outputs is open. The arena stays open, its
- *    outputs and later calls on it untouched, so close it again once the export closed.
- *  - @c usearch_status_device_k Memory of the arena could not be freed, even an older block a
- *    successful call outgrew: the driver refused its device, or failed the wait for a copy that may
- *    still write a page-locked chunk. The arena is closed all the same.
- */
-USEARCH_EXPORT usearch_status_t usearch_arena_close(usearch_arena_t arena);
+/** The arguments of @c usearch_arena_hold_outputs. */
+typedef struct usearch_arena_hold_outputs_t {
+
+    /** The arena whose outputs are held. */
+    usearch_arena_t arena;
+
+    /** Output for the outcome, final on return. */
+    usearch_outcome_t* outcome;
+} usearch_arena_hold_outputs_t;
 
 /**
- *  @brief Counts one more live export of the outputs @p arena holds now, which a binding opens when
- *      it hands a view of them to a consumer, so no call rewinds them.
+ *  @brief Counts one more hold on the outputs @c arena has now, which a binding takes when it hands
+ *      a view of them to a consumer, so no call rewinds them.
  *
- *  While any export is open, every call naming the arena and its close answer
- *  @c usearch_status_contended_k. Close each export once, from the view's deleter or release
- *  callback, and before @ref usearch_arena_free.
+ *  While the outputs are held, every call naming the arena and its close answer
+ *  @c usearch_status_contended_k. Release each hold once with @ref usearch_arena_release_outputs,
+ *  from the view's deleter or release callback, and before @ref usearch_arena_free.
  *
  *  @par Statuses:
  *  - @c usearch_status_contended_k A call or a close holds the arena.
  *  - @c usearch_status_uninitialized_k A @c NULL or closed arena.
- *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX exports.
+ *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX holds.
  */
-USEARCH_EXPORT usearch_status_t usearch_arena_export_open(usearch_arena_t arena);
+USEARCH_EXPORT void usearch_arena_hold_outputs(usearch_arena_hold_outputs_t* arguments);
 
-/** Ends one export @ref usearch_arena_export_open counted, from any thread and in any order; a
+/** Releases one hold @ref usearch_arena_hold_outputs counted, from any thread and in any order; a
  *  @c NULL arena or one counting none is left alone. */
-USEARCH_EXPORT void usearch_arena_export_close(usearch_arena_t arena);
+USEARCH_EXPORT void usearch_arena_release_outputs(usearch_arena_t arena);
 
 /** The arena's generation: every successful call naming the arena advances it exactly once, where
  *  it rewinds the arena, before it writes; a call refused before that leaves it and the outputs the
@@ -1854,98 +2002,7 @@ USEARCH_EXPORT usearch_residency_t usearch_executor_residency(usearch_executor_t
  *  ordinal, with -1 for plain host pages and Apple's RAM. The host reads every type but
  *  @c ARROW_DEVICE_CUDA and @c ARROW_DEVICE_ROCM. Neither a call holding the arena nor its close
  *  changes the answer; @c NULL answers @c ARROW_DEVICE_CPU and -1. */
-USEARCH_EXPORT void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id);
-
-/**
- *  @brief The canonical lowercase, dash-separated spelling of each closed set's enumerators,
- *      and the inverse that reads one back.
- *
- *  Every binding that touches user text otherwise writes these tables itself, against a header
- *  that nothing checks it against. The names are static storage and are never deallocated.
- *  A value no status holds spells "unrecognized".
- */
-USEARCH_EXPORT char const* usearch_status_name(usearch_status_t status);
-
-/** Reads a status back into @p status, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_status_from_name(usearch_bytes_view_t name, usearch_status_t* status);
-
-/** The canonical spelling of a scalar kind, as @c usearch_scalar_f32_k spells "f32". */
-USEARCH_EXPORT char const* usearch_scalar_name(usearch_scalar_t scalar);
-
-/** Reads a scalar kind back into @p scalar, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_scalar_from_name(usearch_bytes_view_t name, usearch_scalar_t* scalar);
-
-/** The canonical spelling of a residency, as @c usearch_residency_ram_k spells "ram". */
-USEARCH_EXPORT char const* usearch_residency_name(usearch_residency_t residency);
-
-/** The canonical spelling of a traversal, as @c usearch_traversal_scan_k spells "scan". */
-USEARCH_EXPORT char const* usearch_traversal_name(usearch_traversal_t traversal);
-
-/** Reads a traversal back into @p traversal, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_traversal_from_name(usearch_bytes_view_t name, usearch_traversal_t* traversal);
-
-/** The canonical spelling of a mood, as @c usearch_mood_parked_k spells "parked". */
-USEARCH_EXPORT char const* usearch_mood_name(usearch_mood_t mood);
-
-/** Reads a mood back into @p mood, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_mood_from_name(usearch_bytes_view_t name, usearch_mood_t* mood);
-
-/** The canonical spelling of a predicate cost, as @c usearch_predicate_cost_expensive_k spells
- *  "expensive". */
-USEARCH_EXPORT char const* usearch_predicate_cost_name(usearch_predicate_cost_t cost);
-
-/** Reads a predicate cost back into @p cost, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_predicate_cost_from_name(usearch_bytes_view_t name,
-                                                                 usearch_predicate_cost_t* cost);
-
-/** The canonical spelling of a refine verdict, as @c usearch_refine_stalled_k spells "stalled". */
-USEARCH_EXPORT char const* usearch_refine_verdict_name(usearch_refine_verdict_t verdict);
-
-/** Reads a refine verdict back into @p verdict, or fails with
- *  @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_refine_verdict_from_name(usearch_bytes_view_t name,
-                                                                 usearch_refine_verdict_t* verdict);
-
-/** The canonical spelling of a plan's phase, as @c usearch_phase_restitch_k spells "restitch". */
-USEARCH_EXPORT char const* usearch_phase_name(usearch_phase_t phase);
-
-/** Reads a plan's phase back into @p phase, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_phase_from_name(usearch_bytes_view_t name, usearch_phase_t* phase);
-
-/** The canonical spelling of a load path, as @c usearch_load_path_cufile_k spells "cufile". */
-USEARCH_EXPORT char const* usearch_load_path_name(usearch_load_path_t load_path);
-
-/** The canonical spelling of a CPU class, as the dispatch ladder names its rungs. */
-USEARCH_EXPORT char const* usearch_cpu_class_name(usearch_cpu_class_t cpu_class);
-
-/** Reads a CPU class back into @p cpu_class, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_cpu_class_from_name(usearch_bytes_view_t name, usearch_cpu_class_t* cpu_class);
-
-/** The canonical spelling of a GPU class, as the dispatch ladder names its rungs. */
-USEARCH_EXPORT char const* usearch_gpu_class_name(usearch_gpu_class_t gpu_class);
-
-/** Reads a GPU class back into @p gpu_class, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_gpu_class_from_name(usearch_bytes_view_t name, usearch_gpu_class_t* gpu_class);
-
-/** The canonical spelling of a GPU vendor, as @c usearch_gpu_vendor_nvidia_k spells "nvidia". */
-USEARCH_EXPORT char const* usearch_gpu_vendor_name(usearch_gpu_vendor_t vendor);
-
-/**
- *  @brief Reads a GPU's position in @c usearch_gpu_devices from its vendor's name for it:
- *      @c cuda:N , @c rocm:N or @c metal:N , the decimal @c N its ordinal in that runtime.
- *  @param[in] name The name, whose number is required.
- *  @param[out] device Receives the position, untouched on failure.
- *  @return @c usearch_status_success_k ; @c usearch_status_invalid_argument_k for any other
- *      spelling or a @c NULL output; or @c usearch_status_device_k for an undrivable device.
- */
-USEARCH_EXPORT usearch_status_t usearch_device_from_name(usearch_bytes_view_t name, int32_t* device);
-
-/** The canonical spelling of an NVMe class, as the I/O engine ladder names its rungs. */
-USEARCH_EXPORT char const* usearch_nvme_class_name(usearch_nvme_class_t nvme_class);
-
-/** Reads an NVMe class into @p nvme_class, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_nvme_class_from_name(usearch_bytes_view_t name,
-                                                             usearch_nvme_class_t* nvme_class);
+USEARCH_EXPORT void usearch_arena_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id);
 
 /**
  *  @brief Reports the version of the library this process linked, which may differ from the
@@ -1963,15 +2020,19 @@ USEARCH_EXPORT void usearch_version(int* major, int* minor, int* patch);
 USEARCH_EXPORT char const* usearch_version_name(void);
 
 /**
- *  @brief Retrieves the kernel families the CPU classes this binary compiled reach.
- *  @return A comma-separated static string with capability names.
+ *  @brief Writes the kernel families the CPU classes this binary compiled reach, like
+ *      "serial,haswell,skylake".
+ *  @param[out] names Destination, always null-terminated; the list is cut to fit.
+ *  @param[in] capacity Bytes in @p names; zero writes nothing.
+ *  @return Bytes written, excluding the null terminator. At @c capacity - 1 the list may be cut, so
+ *      grow @p names and call again.
  */
-USEARCH_EXPORT char const* usearch_capabilities_compiled(void);
+USEARCH_EXPORT size_t usearch_capabilities_compiled(char* names, size_t capacity);
 
 /**
  *  @brief Retrieves the dense storage dtypes this binary compiled, the members of
  *      @c USEARCH_DENSE_DTYPES; every other dtype is refused with @c usearch_status_unsupported_k.
- *  @return A mask with bit @c n set for the @c usearch_scalar_t of value @c n.
+ *  @return A mask with bit @c n set for the @c usearch_dtype_t of value @c n.
  */
 USEARCH_EXPORT uint64_t usearch_dense_dtypes_compiled(void);
 
@@ -1985,7 +2046,7 @@ USEARCH_EXPORT uint64_t usearch_shapes_metrics_compiled(void);
 /**
  *  @brief Retrieves the shapes storage widths this binary compiled, the members of
  *      @c USEARCH_SHAPES_DTYPES; zero where it leaves the modality out.
- *  @return A mask with bit @c n set for the @c usearch_scalar_t of value @c n.
+ *  @return A mask with bit @c n set for the @c usearch_dtype_t of value @c n.
  */
 USEARCH_EXPORT uint64_t usearch_shapes_dtypes_compiled(void);
 
@@ -2004,11 +2065,14 @@ USEARCH_EXPORT uint64_t usearch_sequence_metrics_compiled(void);
 USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void);
 
 /**
- *  @brief Retrieves the kernel families of the newest CPU class the current machine runs.
- *  @return A comma-separated static string with capability names, empty where the machine runs
- *      no class this build compiled, as a monoversioned build on an older CPU.
+ *  @brief Writes the kernel families of the newest CPU class the current machine runs, as
+ *      @c usearch_capabilities_compiled does.
+ *  @param[out] names Destination, always null-terminated; the list is cut to fit. Empty where the
+ *      machine runs no class this build compiled, as a monoversioned build on an older CPU.
+ *  @param[in] capacity Bytes in @p names; zero writes nothing.
+ *  @return Bytes written, excluding the null terminator.
  */
-USEARCH_EXPORT char const* usearch_capabilities_available(void);
+USEARCH_EXPORT size_t usearch_capabilities_available(char* names, size_t capacity);
 
 #ifdef __cplusplus
 }

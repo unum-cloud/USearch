@@ -74,20 +74,20 @@ extension CallState {
     /// Passes optional costs as the pointer both creation verbs take; nil passes none.
     func pass<Value>(
         _ costs: SequenceCosts?,
-        _ body: (UnsafePointer<usearch_sequence_costs_t>?) throws(USearchError) -> Value
-    ) throws(USearchError) -> Value {
+        _ body: (UnsafePointer<usearch_sequence_costs_t>?) throws(Error) -> Value
+    ) throws(Error) -> Value {
         guard let costs else { return try body(nil) }
         // The table crosses as a pointer with no count, so only this side can see one short.
         guard costs.similarities.count == 256 * 256 else {
-            throw USearchError(status: .shapeMismatch, message: "the similarities are not 256×256")
+            throw Error(status: .shapeMismatch, message: "the similarities are not 256×256")
         }
-        return try pass(costs.similarities) { (similarities) throws(USearchError) -> Value in
+        return try pass(costs.similarities) { (similarities) throws(Error) -> Value in
             try body(slots(usearch_sequence_costs_t(similarities: similarities, gap: costs.gap)))
         }
     }
 }
 
-/// The construction options of a sequence index, as `initRam` and `initVram` freeze them.
+/// The construction options of a sequence index, as `initRAM` and `initVRAM` freeze them.
 public struct SequenceOptions: Sendable {
     /// What the sequences are and the score ranking them.
     public var metric: SequenceMetric
@@ -273,18 +273,25 @@ public final class SequenceIndex: @unchecked Sendable {
     /// Waits out the calls running on the index, then releases its memory and files at once, so
     /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
     /// closing again does nothing, and `deinit` frees the small handle left.
-    public func close() { usearch_sequence_close(raw) }
+    /// Throws `.device`, the index closed all the same, when a GPU did not finish an earlier
+    /// change, health check or save of it.
+    public func close() throws(Error) {
+        let callState = CallState()
+        var arguments = usearch_sequence_close_t(index: raw, outcome: callState.outcome)
+        usearch_sequence_close(&arguments)
+        try callState.wait()
+    }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
-    public static func initRam(
+    public static func initRAM(
         _ options: SequenceOptions = SequenceOptions(),
         memoryDomains: [Int32] = []
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
-        try callState.pass(options.costs) { (costs) throws(USearchError) in
-            try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(options.costs) { (costs) throws(Error) in
+            try callState.pass(memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_sequence_init_ram_t(
                     index: index,
                     outcome: callState.outcome,
@@ -304,15 +311,16 @@ public final class SequenceIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Initializes an empty, mutable index in device memory; an empty list takes device zero.
-    public static func initVram(
+    /// Initializes an empty, mutable index in device memory; an empty list of devices fails
+    /// `.invalidArgument`.
+    public static func initVRAM(
         _ options: SequenceOptions = SequenceOptions(),
-        devices: [Int32] = []
-    ) throws(USearchError) -> SequenceIndex {
+        devices: [Int32]
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
-        try callState.pass(options.costs) { (costs) throws(USearchError) in
-            try callState.pass(devices) { (passedDevices) throws(USearchError) in
+        try callState.pass(options.costs) { (costs) throws(Error) in
+            try callState.pass(devices) { (passedDevices) throws(Error) in
                 var arguments = usearch_sequence_init_vram_t(
                     index: index,
                     outcome: callState.outcome,
@@ -333,16 +341,16 @@ public final class SequenceIndex: @unchecked Sendable {
 
     /// Copies a checkpoint into a new, mutable index in host memory; the checkpoint records the
     /// costs. A cancelled or failed load creates no index.
-    public static func loadRam(
+    public static func loadRAM(
         _ path: String,
-        config: DenseLoadRamConfig = DenseLoadRamConfig(),
+        config: DenseLoadRAMConfig = DenseLoadRAMConfig(),
         sketchBytes: Int = 0
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_sequence_load_ram_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -365,16 +373,16 @@ public final class SequenceIndex: @unchecked Sendable {
     }
 
     /// Copies a checkpoint into a new, mutable index in device memory.
-    public static func loadVram(
+    public static func loadVRAM(
         _ path: String,
-        config: DenseLoadVramConfig = DenseLoadVramConfig(),
+        config: DenseLoadVRAMConfig,
         sketchBytes: Int = 0
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
+            try callState.pass(config.devices) { (devices) throws(Error) in
                 var arguments = usearch_sequence_load_vram_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -395,17 +403,17 @@ public final class SequenceIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRam` does a path.
-    public static func loadRamBuffer(
+    /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRAM` does a path.
+    public static func loadRAMBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadRamBufferConfig = DenseLoadRamBufferConfig(),
+        config: DenseLoadRAMBufferConfig = DenseLoadRAMBufferConfig(),
         sketchBytes: Int = 0
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(config.memoryDomains) { (domains) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(config.memoryDomains) { (domains) throws(Error) in
                 var arguments = usearch_sequence_load_ram_buffer_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -427,18 +435,18 @@ public final class SequenceIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Copies a checkpoint from a buffer into a new index in device memory, as `loadVram` does a
+    /// Copies a checkpoint from a buffer into a new index in device memory, as `loadVRAM` does a
     /// path.
-    public static func loadVramBuffer(
+    public static func loadVRAMBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadVramBufferConfig = DenseLoadVramBufferConfig(),
+        config: DenseLoadVRAMBufferConfig,
         sketchBytes: Int = 0
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try buffer.withUnsafeBytes { (bytes) throws(USearchError) in
-            try callState.pass(config.devices) { (devices) throws(USearchError) in
+        try buffer.withUnsafeBytes { (bytes) throws(Error) in
+            try callState.pass(config.devices) { (devices) throws(Error) in
                 var arguments = usearch_sequence_load_vram_buffer_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -460,13 +468,13 @@ public final class SequenceIndex: @unchecked Sendable {
     }
 
     /// Serves a checkpoint in place through a memory mapping, as a read-only index.
-    public static func viewRam(
+    public static func viewRAM(
         _ path: String,
         cpuClassCeiling: CPUClass? = nil
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_sequence_view_ram_t(
                 index: index,
                 outcome: callState.outcome,
@@ -481,14 +489,14 @@ public final class SequenceIndex: @unchecked Sendable {
     /// Serves a checkpoint in place from NVMe drives, read through the executor's submission rings,
     /// as a read-only index; `sketchBytes` sketches each fetched sequence anew, zero keeping the
     /// checkpoint's.
-    public static func viewNvme(
+    public static func viewNVME(
         _ path: String,
-        config: BasicViewNvmeConfig = BasicViewNvmeConfig(),
+        config: BasicViewNVMEConfig = BasicViewNVMEConfig(),
         sketchBytes: Int = 0
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             withPaths(config.paths) { nvme in
                 var arguments = usearch_sequence_view_nvme_t(
                     index: index,
@@ -511,10 +519,10 @@ public final class SequenceIndex: @unchecked Sendable {
     public static func metadataRead(
         _ path: String,
         executor: Executor? = nil
-    ) throws(USearchError) -> SequenceMetadata {
+    ) throws(Error) -> SequenceMetadata {
         let callState = CallState()
         let metadata = callState.slots(SequenceMetadata())
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_sequence_metadata_read_t(
                 executor: executor?.raw,
                 outcome: callState.outcome,
@@ -532,7 +540,7 @@ public final class SequenceIndex: @unchecked Sendable {
     public static func metadataReadBuffer(
         _ buffer: RawSpan,
         executor: Executor? = nil
-    ) throws(USearchError) -> SequenceMetadata {
+    ) throws(Error) -> SequenceMetadata {
         let callState = CallState()
         let metadata = callState.slots(SequenceMetadata())
         buffer.withUnsafeBytes { bytes in
@@ -553,7 +561,7 @@ public final class SequenceIndex: @unchecked Sendable {
     private static func adopted(
         _ index: UnsafeMutablePointer<usearch_sequence_index_t?>,
         _ callState: CallState
-    ) throws(USearchError) -> SequenceIndex {
+    ) throws(Error) -> SequenceIndex {
         try callState.wait()
         return SequenceIndex(raw: try created(index))
     }
@@ -571,22 +579,22 @@ public final class SequenceIndex: @unchecked Sendable {
     private var here: SequenceIndexOn { SequenceIndexOn(index: self, executor: nil) }
 
     /// Reserves room for a total number of entries and payload bytes, the current ones included.
-    public func reserve(entries: Int, payloadBytes: Int = 0) throws(USearchError) {
+    public func reserve(entries: Int, payloadBytes: Int = 0) throws(Error) {
         try here.reserve(entries: entries, payloadBytes: payloadBytes)
     }
 
     /// Erases all entries, keeping the reserved capacity and the frozen metric.
-    public func clear() throws(USearchError) { try here.clear() }
+    public func clear() throws(Error) { try here.clear() }
 
     /// Reports the frozen metadata and the current counters in one call.
-    public func describe() throws(USearchError) -> SequenceIndexDescription { try here.describe() }
+    public func describe() throws(Error) -> SequenceIndexDescription { try here.describe() }
 
     /// The entries stored under a key, with the extent of their bytes.
-    public func count(key: Key) throws(USearchError) -> SequenceKeyStats { try here.count(key: key) }
+    public func count(key: Key) throws(Error) -> SequenceKeyStats { try here.count(key: key) }
 
     /// Retrieves every sequence stored under a key into `arena`, in insertion order; an absent key
     /// yields none.
-    public func get(key: Key, arena: Arena) throws(USearchError) -> TapeEntries<UInt8> {
+    public func get(key: Key, arena: Arena) throws(Error) -> Tape<UInt8> {
         try here.get(key: key, arena: arena)
     }
 
@@ -595,19 +603,18 @@ public final class SequenceIndex: @unchecked Sendable {
         keys: [Key],
         sequences: [[UInt8]],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
+    ) throws(Error) {
         try here.insert(keys: keys, sequences: sequences, config: config)
     }
 
     /// Re-selects the neighbors of every stored entry against the finished graph, healing islands.
     @discardableResult
-    public func refine(config: SequenceRefineConfig = SequenceRefineConfig()) throws(USearchError) -> DenseRefineReport
-    {
+    public func refine(config: SequenceRefineConfig = SequenceRefineConfig()) throws(Error) -> DenseRefineReport {
         try here.refine(config: config)
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability { try here.health() }
+    public func health() throws(Error) -> DenseReachability { try here.health() }
 
     /// Resolves byte-sequence queries into up to `wanted` matches apiece, written in `arena`.
     public func search(
@@ -615,7 +622,7 @@ public final class SequenceIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
+    ) throws(Error) -> Matches {
         try here.search(queries, wanted: wanted, arena: arena, config: config)
     }
 
@@ -627,7 +634,7 @@ public final class SequenceIndex: @unchecked Sendable {
         sources: [SequenceIndex],
         targets: [SequenceIndex],
         config: SequenceReshardConfig = SequenceReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(Error) -> DenseRefineReport {
         try here.reshard(sources: sources, targets: targets, config: config)
     }
 
@@ -636,13 +643,13 @@ public final class SequenceIndex: @unchecked Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
+    ) throws(Error) -> DenseDraws {
         try here.sample(wanted: wanted, arena: arena, config: config)
     }
 
     /// Writes the index under a path: one monolith for a lone shard, or a manifest beside the
     /// parts.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
         try here.save(path: path, config: config)
     }
 
@@ -650,13 +657,13 @@ public final class SequenceIndex: @unchecked Sendable {
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
+    ) throws(Error) -> Monolith {
         try here.saveBuffer(arena: arena, config: config)
     }
 
     /// Opens a snapshot walk over the current contents; with `starts`, from those keys
     /// breadth-first.
-    public func cursor(starts: [Key] = []) throws(USearchError) -> SequenceCursor {
+    public func cursor(starts: [Key] = []) throws(Error) -> SequenceCursor {
         try SequenceCall(index: self, executor: nil, callState: CallState()).cursor(starts: starts)
     }
 }
@@ -672,32 +679,32 @@ public struct SequenceIndexOn: Sendable {
 
     /// Runs one verb, blocking until it is final.
     private func run<Value>(
-        _ verb: (SequenceCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Value {
+        _ verb: (SequenceCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Value {
         try verb(SequenceCall(index: index, executor: executor, callState: CallState())).wait()
     }
 
     /// Reserves room for a total number of entries and payload bytes.
-    public func reserve(entries: Int, payloadBytes: Int = 0) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.reserve(entries, payloadBytes) }
+    public func reserve(entries: Int, payloadBytes: Int = 0) throws(Error) {
+        try run { (call) throws(Error) in try call.reserve(entries, payloadBytes) }
     }
 
     /// Erases all entries.
-    public func clear() throws(USearchError) { try run { (call) throws(USearchError) in try call.clear() } }
+    public func clear() throws(Error) { try run { (call) throws(Error) in try call.clear() } }
 
     /// Reports the frozen metadata and the current counters.
-    public func describe() throws(USearchError) -> SequenceIndexDescription {
-        try run { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> SequenceIndexDescription {
+        try run { (call) throws(Error) in try call.describe() }
     }
 
     /// The entries stored under a key, with the extent of their bytes.
-    public func count(key: Key) throws(USearchError) -> SequenceKeyStats {
-        try run { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> SequenceKeyStats {
+        try run { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every sequence stored under a key into `arena`.
-    public func get(key: Key, arena: Arena) throws(USearchError) -> TapeEntries<UInt8> {
-        try run { (call) throws(USearchError) in try call.get(key, arena: arena) }
+    public func get(key: Key, arena: Arena) throws(Error) -> Tape<UInt8> {
+        try run { (call) throws(Error) in try call.get(key, arena: arena) }
     }
 
     /// Inserts byte sequences under their keys, all or nothing.
@@ -705,20 +712,19 @@ public struct SequenceIndexOn: Sendable {
         keys: [Key],
         sequences: [[UInt8]],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.insert(keys, sequences, config: config) }
+    ) throws(Error) {
+        try run { (call) throws(Error) in try call.insert(keys, sequences, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry, healing islands.
     @discardableResult
-    public func refine(config: SequenceRefineConfig = SequenceRefineConfig()) throws(USearchError) -> DenseRefineReport
-    {
-        try run { (call) throws(USearchError) in try call.refine(config: config) }
+    public func refine(config: SequenceRefineConfig = SequenceRefineConfig()) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> DenseReachability {
-        try run { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> DenseReachability {
+        try run { (call) throws(Error) in try call.health() }
     }
 
     /// Resolves byte-sequence queries into up to `wanted` matches apiece.
@@ -727,8 +733,8 @@ public struct SequenceIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Matches {
-        try run { (call) throws(USearchError) in try call.search(queries, wanted: wanted, arena: arena, config: config)
+    ) throws(Error) -> Matches {
+        try run { (call) throws(Error) in try call.search(queries, wanted: wanted, arena: arena, config: config)
         }
     }
 
@@ -739,20 +745,20 @@ public struct SequenceIndexOn: Sendable {
         sources: [SequenceIndex],
         targets: [SequenceIndex],
         config: SequenceReshardConfig = SequenceReshardConfig()
-    ) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.reshard(sources: sources, targets: targets, config: config) }
+    ) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.reshard(sources: sources, targets: targets, config: config) }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
     @discardableResult
-    public func finish(_ plan: SequenceRefinePlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: SequenceRefinePlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
     @discardableResult
-    public func finish(_ plan: SequenceReshardPlan) throws(USearchError) -> DenseRefineReport {
-        try run { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: SequenceReshardPlan) throws(Error) -> DenseRefineReport {
+        try run { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys into `arena`.
@@ -760,21 +766,21 @@ public struct SequenceIndexOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> DenseDraws {
-        try run { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> DenseDraws {
+        try run { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) {
-        try run { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) {
+        try run { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena`.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Monolith {
-        try run { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Monolith {
+        try run { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 
 }
@@ -789,8 +795,8 @@ public struct SequenceIndexDeferredOn: Sendable {
 
     /// Submits one verb, whose call state its `Deferred` keeps until final.
     private func submit<Value>(
-        _ verb: (SequenceCall) throws(USearchError) -> Submission<Value>
-    ) throws(USearchError) -> Deferred<Value> {
+        _ verb: (SequenceCall) throws(Error) -> Submission<Value>
+    ) throws(Error) -> Deferred<Value> {
         Deferred(
             try verb(
                 SequenceCall(index: index, executor: executor, callState: CallState(usearch_completion_deferred_k))
@@ -799,28 +805,28 @@ public struct SequenceIndexDeferredOn: Sendable {
     }
 
     /// Reserves room for a total number of entries and payload bytes.
-    public func reserve(entries: Int, payloadBytes: Int = 0) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.reserve(entries, payloadBytes) }
+    public func reserve(entries: Int, payloadBytes: Int = 0) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.reserve(entries, payloadBytes) }
     }
 
     /// Erases all entries.
-    public func clear() throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.clear() }
+    public func clear() throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.clear() }
     }
 
     /// Reports the frozen metadata and the current counters.
-    public func describe() throws(USearchError) -> Deferred<SequenceIndexDescription> {
-        try submit { (call) throws(USearchError) in try call.describe() }
+    public func describe() throws(Error) -> Deferred<SequenceIndexDescription> {
+        try submit { (call) throws(Error) in try call.describe() }
     }
 
     /// The entries stored under a key, with the extent of their bytes.
-    public func count(key: Key) throws(USearchError) -> Deferred<SequenceKeyStats> {
-        try submit { (call) throws(USearchError) in try call.count(key) }
+    public func count(key: Key) throws(Error) -> Deferred<SequenceKeyStats> {
+        try submit { (call) throws(Error) in try call.count(key) }
     }
 
     /// Retrieves every sequence stored under a key into `arena`.
-    public func get(key: Key, arena: Arena) throws(USearchError) -> Deferred<TapeEntries<UInt8>> {
-        try submit { (call) throws(USearchError) in try call.get(key, arena: arena) }
+    public func get(key: Key, arena: Arena) throws(Error) -> Deferred<Tape<UInt8>> {
+        try submit { (call) throws(Error) in try call.get(key, arena: arena) }
     }
 
     /// Inserts byte sequences under their keys, all or nothing.
@@ -828,20 +834,20 @@ public struct SequenceIndexDeferredOn: Sendable {
         keys: [Key],
         sequences: [[UInt8]],
         config: DenseInsertConfig = DenseInsertConfig()
-    ) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.insert(keys, sequences, config: config) }
+    ) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.insert(keys, sequences, config: config) }
     }
 
     /// Re-selects the neighbors of every stored entry, healing islands.
     public func refine(
         config: SequenceRefineConfig = SequenceRefineConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.refine(config: config) }
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.refine(config: config) }
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    public func health() throws(USearchError) -> Deferred<DenseReachability> {
-        try submit { (call) throws(USearchError) in try call.health() }
+    public func health() throws(Error) -> Deferred<DenseReachability> {
+        try submit { (call) throws(Error) in try call.health() }
     }
 
     /// Resolves byte-sequence queries into up to `wanted` matches apiece.
@@ -850,8 +856,8 @@ public struct SequenceIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig = DenseSearchConfig()
-    ) throws(USearchError) -> Deferred<Matches> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<Matches> {
+        try submit { (call) throws(Error) in
             try call.search(queries, wanted: wanted, arena: arena, config: config)
         }
     }
@@ -862,20 +868,20 @@ public struct SequenceIndexDeferredOn: Sendable {
         sources: [SequenceIndex],
         targets: [SequenceIndex],
         config: SequenceReshardConfig = SequenceReshardConfig()
-    ) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in
+    ) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in
             try call.reshard(sources: sources, targets: targets, config: config)
         }
     }
 
     /// Closes a live refine plan, or leaves it live when refused.
-    public func finish(_ plan: SequenceRefinePlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: SequenceRefinePlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Closes a live reshard plan, or leaves it live when refused.
-    public func finish(_ plan: SequenceReshardPlan) throws(USearchError) -> Deferred<DenseRefineReport> {
-        try submit { (call) throws(USearchError) in try call.finish(plan) }
+    public func finish(_ plan: SequenceReshardPlan) throws(Error) -> Deferred<DenseRefineReport> {
+        try submit { (call) throws(Error) in try call.finish(plan) }
     }
 
     /// Draws up to `wanted` keys into `arena`.
@@ -883,21 +889,21 @@ public struct SequenceIndexDeferredOn: Sendable {
         wanted: Int,
         arena: Arena,
         config: DenseSampleConfig = DenseSampleConfig()
-    ) throws(USearchError) -> Deferred<DenseDraws> {
-        try submit { (call) throws(USearchError) in try call.sample(wanted: wanted, arena: arena, config: config) }
+    ) throws(Error) -> Deferred<DenseDraws> {
+        try submit { (call) throws(Error) in try call.sample(wanted: wanted, arena: arena, config: config) }
     }
 
     /// Writes the index under a path.
-    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(USearchError) -> Deferred<Void> {
-        try submit { (call) throws(USearchError) in try call.save(path, config: config) }
+    public func save(path: String, config: DenseSaveConfig = DenseSaveConfig()) throws(Error) -> Deferred<Void> {
+        try submit { (call) throws(Error) in try call.save(path, config: config) }
     }
 
     /// Writes the index into `arena`.
     public func saveBuffer(
         arena: Arena,
         config: DenseSaveBufferConfig = DenseSaveBufferConfig()
-    ) throws(USearchError) -> Deferred<Monolith> {
-        try submit { (call) throws(USearchError) in try call.saveBuffer(arena: arena, config: config) }
+    ) throws(Error) -> Deferred<Monolith> {
+        try submit { (call) throws(Error) in try call.saveBuffer(arena: arena, config: config) }
     }
 }
 
@@ -916,7 +922,7 @@ struct SequenceCall {
     /// Whether the call blocks or returns once submitted.
     private var completion: usearch_completion_t { callState.completion }
 
-    func reserve(_ entries: Int, _ payloadBytes: Int) throws(USearchError) -> Submission<Void> {
+    func reserve(_ entries: Int, _ payloadBytes: Int) throws(Error) -> Submission<Void> {
         var arguments = usearch_sequence_reserve_t(
             index: index.raw,
             executor: executor?.raw,
@@ -929,7 +935,7 @@ struct SequenceCall {
         return try callState.submitted()
     }
 
-    func clear() throws(USearchError) -> Submission<Void> {
+    func clear() throws(Error) -> Submission<Void> {
         var arguments = usearch_sequence_clear_t(
             index: index.raw,
             executor: executor?.raw,
@@ -940,7 +946,7 @@ struct SequenceCall {
         return try callState.submitted()
     }
 
-    func describe() throws(USearchError) -> Submission<SequenceIndexDescription> {
+    func describe() throws(Error) -> Submission<SequenceIndexDescription> {
         let description = callState.slots(SequenceIndexDescription())
         var arguments = usearch_sequence_describe_t(
             index: index.raw,
@@ -953,7 +959,7 @@ struct SequenceCall {
         return try callState.submitted(description)
     }
 
-    func count(_ key: Key) throws(USearchError) -> Submission<SequenceKeyStats> {
+    func count(_ key: Key) throws(Error) -> Submission<SequenceKeyStats> {
         let stats = callState.slots(SequenceKeyStats())
         var arguments = usearch_sequence_count_t(
             index: index.raw,
@@ -967,9 +973,9 @@ struct SequenceCall {
         return try callState.submitted(stats)
     }
 
-    func get(_ key: Key, arena: Arena) throws(USearchError) -> Submission<TapeEntries<UInt8>> {
+    func get(_ key: Key, arena: Arena) throws(Error) -> Submission<Tape<UInt8>> {
         try arena.serves(executor)
-        let entries = callState.slots(TapeEntries<UInt8>(arena: ArenaWrite(arena), endIndex: 0, valuesPerElement: 1))
+        let entries = callState.slots(Tape<UInt8>(arena: ArenaWrite(arena), endIndex: 0, valuesPerElement: 1))
         var arguments = usearch_sequence_get_t(
             index: index.raw,
             executor: executor?.raw,
@@ -988,15 +994,15 @@ struct SequenceCall {
         _ keys: [Key],
         _ sequences: [[UInt8]],
         config: DenseInsertConfig
-    ) throws(USearchError) -> Submission<Void> {
+    ) throws(Error) -> Submission<Void> {
         // The key run holds no count of its own, so only this side can see it disagree.
         guard keys.count == sequences.count else {
-            throw USearchError(status: .shapeMismatch, message: "the key count does not match the sequence count")
+            throw Error(status: .shapeMismatch, message: "the key count does not match the sequence count")
         }
         callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(keys) { (keys) throws(USearchError) in
-            try callState.pass(tape: sequences, valuesPerElement: 1) { (tape) throws(USearchError) in
+        try callState.pass(keys) { (keys) throws(Error) in
+            try callState.pass(tape: sequences, valuesPerElement: 1) { (tape) throws(Error) in
                 var arguments = usearch_sequence_insert_t(
                     index: index.raw,
                     executor: executor?.raw,
@@ -1015,7 +1021,7 @@ struct SequenceCall {
         return try callState.submitted()
     }
 
-    func refine(config: SequenceRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
+    func refine(config: SequenceRefineConfig) throws(Error) -> Submission<DenseRefineReport> {
         callState.stats = config.stats
         callState.plan = config.plan
         try CallState.requireFinal(config.plan?.opener)
@@ -1041,7 +1047,7 @@ struct SequenceCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: SequenceRefinePlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: SequenceRefinePlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1057,7 +1063,7 @@ struct SequenceCall {
         return try callState.submitted(report)
     }
 
-    func health() throws(USearchError) -> Submission<DenseReachability> {
+    func health() throws(Error) -> Submission<DenseReachability> {
         let reachability = callState.slots(DenseReachability())
         var arguments = usearch_sequence_health_t(
             index: index.raw,
@@ -1075,11 +1081,11 @@ struct SequenceCall {
         wanted: Int,
         arena: Arena,
         config: DenseSearchConfig
-    ) throws(USearchError) -> Submission<Matches> {
+    ) throws(Error) -> Submission<Matches> {
         callState.stats = config.stats
         try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.count))
-        try callState.pass(tape: queries, valuesPerElement: 1) { (tape) throws(USearchError) in
+        try callState.pass(tape: queries, valuesPerElement: 1) { (tape) throws(Error) in
             var arguments = usearch_sequence_search_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1106,7 +1112,7 @@ struct SequenceCall {
         sources: [SequenceIndex],
         targets: [SequenceIndex],
         config: SequenceReshardConfig
-    ) throws(USearchError) -> Submission<DenseRefineReport> {
+    ) throws(Error) -> Submission<DenseRefineReport> {
         callState.sources = sources
         callState.targets = targets
         callState.stats = config.stats
@@ -1139,7 +1145,7 @@ struct SequenceCall {
         return try callState.submitted(report)
     }
 
-    func finish(_ plan: SequenceReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+    func finish(_ plan: SequenceReshardPlan) throws(Error) -> Submission<DenseRefineReport> {
         callState.plan = plan
         try CallState.requireFinal(plan.opener)
         let report = callState.slots(DenseRefineReport())
@@ -1154,19 +1160,19 @@ struct SequenceCall {
         return try callState.submitted(report)
     }
 
-    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(USearchError) -> Submission<DenseDraws> {
+    func sample(wanted: Int, arena: Arena, config: DenseSampleConfig) throws(Error) -> Submission<DenseDraws> {
         // The call reads one count for both, so only this side can see the keys and places
         // disagree.
         guard config.shownCoordinates.count == 3 * config.shown.count else {
-            throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
+            throw Error(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
         callState.stats = config.stats
         try arena.serves(executor)
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(config.shown) { (shown) throws(USearchError) in
-            try callState.pass(config.focus) { (focus) throws(USearchError) in
-                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(USearchError) in
+        try callState.pass(config.shown) { (shown) throws(Error) in
+            try callState.pass(config.focus) { (focus) throws(Error) in
+                try callState.pass(config.shownCoordinates) { (shownCoordinates) throws(Error) in
                     var arguments = usearch_sequence_sample_t(
                         index: index.raw,
                         executor: executor?.raw,
@@ -1196,9 +1202,9 @@ struct SequenceCall {
         return try callState.submitted(draws)
     }
 
-    func save(_ path: String, config: DenseSaveConfig) throws(USearchError) -> Submission<Void> {
+    func save(_ path: String, config: DenseSaveConfig) throws(Error) -> Submission<Void> {
         let progress = callState.pass(config.progress, steps: config.progressSteps)
-        try callState.pass(path) { (path) throws(USearchError) in
+        try callState.pass(path) { (path) throws(Error) in
             var arguments = usearch_sequence_save_t(
                 index: index.raw,
                 executor: executor?.raw,
@@ -1212,7 +1218,7 @@ struct SequenceCall {
         return try callState.submitted()
     }
 
-    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(USearchError) -> Submission<Monolith> {
+    func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(Error) -> Submission<Monolith> {
         try arena.serves(executor)
         let monolith = callState.slots(Monolith(arena: ArenaWrite(arena)))
         var arguments = usearch_sequence_save_buffer_t(
@@ -1228,16 +1234,16 @@ struct SequenceCall {
         return try callState.submitted(monolith)
     }
 
-    func cursor(starts: [Key]) throws(USearchError) -> SequenceCursor {
+    func cursor(starts: [Key]) throws(Error) -> SequenceCursor {
         let cursor = callState.slots(usearch_sequence_cursor_t?.none)
-        try callState.pass(starts) { (run) throws(USearchError) in
+        try callState.pass(starts) { (run) throws(Error) in
             var arguments = usearch_sequence_cursor_init_t(
+                cursor: cursor,
+                outcome: callState.outcome,
                 index: index.raw,
                 executor: nil,
-                outcome: callState.outcome,
                 starts_count: starts.count,
-                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self),
-                cursor: cursor
+                starts: UnsafeRawPointer(run)?.assumingMemoryBound(to: usearch_key_t.self)
             )
             usearch_sequence_cursor_init(&arguments)
         }
@@ -1263,12 +1269,12 @@ public final class SequenceCursor {
     deinit { usearch_sequence_cursor_free(raw) }
 
     /// Copies up to `wanted` next keys into `arena`; an empty batch means the walk is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try pull(wanted, false, arena, nil).keys
     }
 
     /// Copies up to `wanted` next keys into `arena`, each with the keys it links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try pull(wanted, true, arena, nil)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
@@ -1283,17 +1289,17 @@ public final class SequenceCursor {
         _ linked: Bool,
         _ arena: Arena,
         _ executor: Executor?
-    ) throws(USearchError) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
+    ) throws(Error) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
         let callState = CallState()
         try arena.serves(executor)
         let keys = callState.slots(DenseKeys(arena: ArenaWrite(arena), endIndex: 0))
         let links = callState.slots(usearch_keys_tape_view_t())
         var arguments = usearch_sequence_cursor_next_t(
+            cursor: raw,
+            outcome: callState.outcome,
             index: index.raw,
             executor: executor?.raw,
-            outcome: callState.outcome,
             completion: callState.completion,
-            cursor: raw,
             keys: keys.pointer(to: \.keys)!,
             links: linked ? links : nil,
             written: keys.pointer(to: \.endIndex)!,
@@ -1315,12 +1321,12 @@ public struct SequenceCursorOn {
 
     /// Copies up to `wanted` next keys into `arena` on the executor; an empty batch means the walk
     /// is exhausted.
-    public func next(wanted: Int, arena: Arena) throws(USearchError) -> DenseKeys {
+    public func next(wanted: Int, arena: Arena) throws(Error) -> DenseKeys {
         try cursor.pull(wanted, false, arena, executor).keys
     }
 
     /// Copies up to `wanted` next keys into `arena` on the executor, with the keys each links to.
-    public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
+    public func nextLinks(wanted: Int, arena: Arena) throws(Error) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try cursor.pull(wanted, true, arena, executor)
         return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }

@@ -26,13 +26,13 @@ struct dense_vram_attend_sink_t;
 /** Why the rung cells skip on a device the library lists under another class. */
 inline constexpr char needs_dense_nvidia_class_k[] = "needs cuda_class_k";
 
+/** The ledgered virtual-memory flat-matrix backend every CUDA fixture places its index through. */
+using counting_cuda_allocator_t = counting_device_allocator<cuda_virtual_memory_allocator<byte_t>>;
+
 /** Whether @p device runs the cells of @c cuda_class_k , as the library lists its class. */
 inline bool dense_nvidia_runs(gpu_device_t const& device) noexcept {
     return listed_class(device) == static_cast<usearch_gpu_class_t>(cuda_class_k);
 }
-
-/** The ledgered virtual-memory flat-matrix backend every CUDA fixture places its index through. */
-using counting_cuda_allocator_t = counting_device_allocator<cuda_virtual_memory_allocator<byte_t>>;
 
 static_assert(a_cuda_reservable_allocator<counting_cuda_allocator_t>,
               "The counting wrapper must stay reservable, or the fixtures would test a different allocator");

@@ -11,10 +11,10 @@
 #include <bit>         // `std::bit_cast` - the sign of an integer `1 - dot`
 #include <concepts>    // `std::same_as` - the attend sinks' and the sharded indexes' verb shapes
 #include <limits>      // `std::numeric_limits` - the closing heals' first bound
-#include <memory>      // `std::allocator_traits` - a block-scaled scalar's scales table
+#include <memory>      // `std::allocator_traits` - a block-scaled dtype's scales table
 #include <span>        // `std::span` - the hints, the tapes & the attend sinks
 #include <type_traits> // `std::is_trivially_copyable_v` - an attend sink travels as bytes
-#include <variant>     // `std::monostate` - the scales table of a scalar without block scales
+#include <variant>     // `std::monostate` - the scales table of a dtype without block scales
 
 #include <numkong/tensor.hpp> // `nk::matrix_view` - the indexer heads
 
@@ -44,12 +44,12 @@ static_assert(sizeof(shard_node_t) == 8,
  *  CPU's in @c ram_metric.hpp, NVIDIA's in @c vram_nvidia_metric.cuh - specializes it under a
  *  constraint on @p caps_. Reading order is the priority order; the first kit this build compiled
  *  whose @c capability_k @p caps_ admits wins, else the fallback does. */
-template <nk::a_numeric_dtype scalar_, nk_capability_t caps_>
+template <nk::a_dtype scalar_, nk_capability_t caps_>
 struct quads_ladder;
 
 /** The tiles, values, RMS-cast and visited-set cascades, which @c ram_metric.hpp defines, declared
  *  here so a kit pick can be named without the CPU kits. */
-template <nk::a_numeric_dtype scalar_, nk_capability_t caps_>
+template <nk::a_dtype scalar_, nk_capability_t caps_>
 struct tiles_ladder;
 template <nk_capability_t caps_>
 struct elementwise_ladder;
@@ -92,13 +92,13 @@ enum class vram_dense_kernel_t : u32_t {
     /** Merges the rankings of several shards' walks per query. */
     merge_matches_k,
 
-    /** Casts rows into the stored scalar, scaled to unit RMS. */
+    /** Casts rows into the stored dtype, scaled to unit RMS. */
     rmscast_k,
 
     /** Moves every node's vector, norms and key into its part's target, a split's last pass. */
     split_nodes_k,
 
-    /** Copies listed nodes' rows into a caller's matrix, cast into its scalar. */
+    /** Copies listed nodes' rows into a caller's matrix, cast into its dtype. */
     gather_vectors_k,
 
     /** Resolves one shard's walked products into keys through its device key column. */
@@ -119,6 +119,9 @@ enum class vram_dense_kernel_t : u32_t {
     /** The number of kernels, sizing the tables of loaded kernels. */
     count_k,
 };
+
+/** The breadth every graph engine counts its candidates in. */
+using candidates_count_t = u32_t;
 
 /** The Itanium spelling of @ref vram_dense_kernel_t inside a dense kernel's own scope, @c S1_, as
  *  @c vram_kernel_symbol documents. */
@@ -210,9 +213,6 @@ struct geometry_t {
     connectivity_t connectivity {};
     bool operator==(geometry_t const&) const noexcept = default;
 };
-
-/** The breadth every graph engine counts its candidates in. */
-using candidates_count_t = u32_t;
 
 /** Requested capacity for a @c reserve() call, on every residency that writes. */
 struct reserve_capacity_t {
@@ -516,11 +516,11 @@ concept a_final_ranks_sink = requires(sink_type_ const& sink) {
 /** What a RAM or NVMe @c attend folds into: a sink whose host @c open answers the token's fold
  *  over its scratch, whose fold absorbs every scored batch with each head's dots,
  *  @b [heads,lanes], and whose @c close ends the token. */
-template <typename sink_type_, typename dot_result_type_>
+template <typename sink_type_, typename dot_output_type_>
 concept a_host_attend_sink = an_attend_sink<sink_type_> &&
                              requires(sink_type_ const& sink, std::size_t token, bytes_span_t scratch,
                                       typename sink_type_::fold_t& fold, std::span<scored_node_t const> scored,
-                                      nk::matrix_view<dot_result_type_> dots) {
+                                      nk::matrix_view<dot_output_type_> dots) {
                                  { sink.open(token, scratch) } noexcept -> std::same_as<typename sink_type_::fold_t>;
                                  { fold.absorb(scored, dots) } noexcept -> std::same_as<walk_demand_t>;
                                  { sink.close(fold, token) } noexcept;
@@ -651,9 +651,9 @@ struct indexer_heads {
 /** A stored vector's sum and sum of squares, in the raw values of the scalar's dot and squared-norm
  *  types, which the compensated finalizes subtract and the norms column persists; trivial, so
  *  device kernels keep it in shared memory. */
-template <nk::a_numeric_dtype scalar_type_>
+template <nk::a_dtype scalar_type_>
 struct vector_norms {
-    typename scalar_type_::dot_result_t::raw_t sum;
+    typename scalar_type_::dot_output_t::raw_t sum;
     typename scalar_type_::squared_norm_t::raw_t sumsq;
 };
 
@@ -670,8 +670,8 @@ constexpr distance_t inner_product_distance(dot_type_ dot) noexcept {
 /** One less a floating @p dot, which needs no widening. */
 constexpr distance_t inner_product_distance(f32_t dot) noexcept { return 1.0f - dot; }
 
-/** The table a block-scaled scalar's scales are copied into for one block of rows, through
- *  @p allocator_type_; nothing for other scalars. */
+/** The table a block-scaled dtype's scales are copied into for one block of rows, through
+ *  @p allocator_type_; nothing for other dtypes. */
 template <typename scalar_type_, typename allocator_type_ = std::allocator<byte_t>>
 struct block_scales_of {
     using tensor_t = std::monostate;
@@ -749,7 +749,7 @@ nk::shape_storage_<2> rows_shape_of(std::size_t rows, std::size_t stride, std::s
 
 /** A scalar rows may hold: a NumKong scalar, or a builtin float the engines keep as their own. */
 template <typename scalar_type_>
-concept a_row_scalar = nk::a_numeric_dtype<scalar_type_> || std::is_same_v<scalar_type_, f32_t> ||
+concept a_row_scalar = nk::a_dtype<scalar_type_> || std::is_same_v<scalar_type_, f32_t> ||
                        std::is_same_v<scalar_type_, f64_t>;
 
 /** The NumKong dtype rows of @p scalar_type_ hold. */
@@ -761,11 +761,11 @@ constexpr nk_dtype_t dtype_of() noexcept {
 }
 
 /**
- *  @brief Rows in any scalar NumKong casts, @b [rows,columns] in logical values, @c stride bytes
+ *  @brief Rows in any dtype NumKong casts, @b [rows,columns] in logical values, @c stride bytes
  *      apart; a zero stride repeats the first row.
  *
- *  Every verb takes its input rows this way and imports them into its variant's scalar per
- *  thread, so a typed view converts and passes untouched when it already holds that scalar.
+ *  Every verb takes its input rows this way and imports them into its variant's dtype per
+ *  thread, so a typed view converts and passes untouched when it already holds that dtype.
  *  Sub-byte rows fill whole bytes, as NumKong casts them and sub-byte indexes store them.
  */
 struct rows_view_t {
@@ -806,7 +806,7 @@ struct rows_view_t {
     }
 };
 
-/** Rows a verb writes out in the caller's scalar, the writable twin of @c rows_view_t: packed
+/** Rows a verb writes out in the caller's dtype, the writable twin of @c rows_view_t: packed
  *  within a row, filling whole bytes, @c stride bytes apart. */
 struct rows_span_t {
     byte_t* start = nullptr;
@@ -844,7 +844,7 @@ struct rows_span_t {
 };
 
 /** One candidate a MaxSim query ranks: its position among the plan's candidates and the sum of its
- *  per-query-row maxima, in NumKong's aggregation type for the stored scalar. */
+ *  per-query-row maxima, in NumKong's aggregation type for the stored dtype. */
 template <typename total_type_>
 struct maxsim_ranked {
 

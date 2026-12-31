@@ -5,11 +5,11 @@
  *  @brief Smoke tests for the 1-to-1, 1-to-4, and tiled kernels of @c dense/ram_metric.hpp against
  *      @c distance_reference, summed in @c f64.
  *
- *  Every scalar the library stores runs at the serial floor and at every rung a CPU class ships.
+ *  Every dtype the library stores runs at the serial floor and at every rung a CPU class ships.
  *  USearch's @c distance and @c distances entry points route a kit (per scalar + capability)
  *  through a single trampoline, the metric a runtime argument of its epilogue. The test:
  *
- *  1. Walks every stored scalar in shrinking dynamic range and every @c (kernel,scalar,capability)
+ *  1. Walks every stored dtype in shrinking dynamic range and every @b (kernel,dtype,capability)
  *     tuple inside @c test_ram_metric. The concept @c dense::a_quads_supported_kernel gates each
  *     call, so combinations not yet adapted compile to no-ops and new kits light up their cells.
  *  2. For each supported tuple and three dimensions, computes @c distance_reference from the
@@ -21,7 +21,7 @@
  *  4. Each check counts into the run, so a dtype unit's case reports every tuple that strayed.
  *
  *  The input vectors are populated with cyclic values from {0..7} - representable exactly in every
- *  stored scalar (BF16..E2M1, i8/u8, i4/u4) - at four different cyclic rotations so the four
+ *  stored dtype (BF16..E2M1, i8/u8, i4/u4) - at four different cyclic rotations so the four
  *  candidates differ from the query and from each other.
  */
 #pragma once
@@ -147,14 +147,14 @@ static void check_large_self_product() noexcept {}
  *  squared norm first passes the signed 32-bit range: the squared norm stays exact, and the row
  *  scores one-to-one and one-to-four as the reference does, against itself when unsigned. */
 template <nk_kernel_kind_t kernel_, a_quads_kit quads_kit_type_>
-    requires(nk::is_integral_dtype<typename quads_kit_type_::scalar_t::dot_result_t>() &&
+    requires(nk::is_integral_dtype<typename quads_kit_type_::scalar_t::dot_output_t>() &&
              quads_kit_type_::scalar_t::bits_per_dimension() > 1)
 static void check_large_self_product() noexcept {
     using scalar_t = typename quads_kit_type_::scalar_t;
     constexpr unsigned bits_k = scalar_t::bits_per_dimension();
     constexpr u64_t widest_k = scalar_t::is_signed() ? u64_t {1} << (bits_k - 1) : (u64_t {1} << bits_k) - 1;
     constexpr u64_t dimensions_k = static_cast<u64_t>((std::numeric_limits<i32_t>::max)()) / (widest_k * widest_k) + 1;
-    check_dot_finalizer_boundaries<typename scalar_t::dot_result_t::raw_t>();
+    check_dot_finalizer_boundaries<typename scalar_t::dot_output_t::raw_t>();
 
     f64_t const widest = scalar_t::is_signed() ? -static_cast<f64_t>(widest_k) : static_cast<f64_t>(widest_k);
     auto const fill = [&](nk::vector_span<scalar_t> components, f64_t last) noexcept {
@@ -281,7 +281,7 @@ static void check_tiles() noexcept {
 
     using tiles_kit_t = typename tiles_ladder<scalar_, caps_>::kit_t;
     using quads_kit_t = typename quads_ladder<scalar_, caps_>::kit_t;
-    using dot_result_t = typename scalar_::dot_result_t;
+    using dot_output_t = typename scalar_::dot_output_t;
     constexpr std::size_t queries_k = tiles_kit_t::tile_columns_k + 3, rows_k = 37;
 
     error_stats_t tile_errors;
@@ -292,7 +292,7 @@ static void check_tiles() noexcept {
         std::size_t stride = packed_bytes(scalar_::dtype(), dimensions);
         // Block-scaled rows reach the packed products in place only at whole blocks a stride.
         if constexpr (nk::a_block_scaled_dtype<scalar_>)
-            stride = round_up_to_multiple(stride, nk::scaled_matrix_view<scalar_>::block_bytes);
+            stride = round_up_to_multiple(stride, nk::block_scaled_matrix_view<scalar_>::block_bytes);
         nk::vector<nk::u8_t> bytes = make_vector<nk::u8_t>((queries_k + rows_k) * stride);
         nk::matrix_span<scalar_> const storage {reinterpret_cast<nk::byte_t*>(bytes.data()),
                                                 rows_shape_of<scalar_>(queries_k + rows_k, stride, dimensions)};
@@ -307,34 +307,34 @@ static void check_tiles() noexcept {
         nk_workspace_t pack {};
         expect_true(tiles_kit_t::pack_size(queries_k, dimensions, &pack) == nk_success_k);
         nk::vector<nk::u8_t> packed = make_vector<nk::u8_t>(pack.device.fastest_bytes);
-        nk::matrix<dot_result_t> dots = make_matrix<dot_result_t>(rows_k, queries_k);
+        nk::matrix<dot_output_t> dots = make_matrix<dot_output_t>(rows_k, queries_k);
         if constexpr (nk::a_block_scaled_dtype<scalar_>) {
             nk::matrix<typename scalar_::scale_t> scales = make_matrix<typename scalar_::scale_t>(
-                max_of(queries_k, rows_k), stride / nk::scaled_matrix_view<scalar_>::block_bytes);
-            nk::scaled_matrix_view<scalar_> const scaled_queries = scaled_rows(queries, scales.span());
+                max_of(queries_k, rows_k), stride / nk::block_scaled_matrix_view<scalar_>::block_bytes);
+            nk::block_scaled_matrix_view<scalar_> const scaled_queries = scaled_rows(queries, scales.span());
             expect_true(tiles_kit_t::pack(&scaled_queries.cref(), queries_k, dimensions, stride, packed.data(), 0,
                                           queries_k, nullptr) == nk_success_k);
-            nk::scaled_matrix_view<scalar_> const scaled_stored = scaled_rows(rows, scales.span());
+            nk::block_scaled_matrix_view<scalar_> const scaled_stored = scaled_rows(rows, scales.span());
             expect_true(tiles_kit_t::dots_packed(&scaled_stored.cref(), packed.data(), dots.raw_values_data(), rows_k,
-                                                 queries_k, dimensions, stride, queries_k * sizeof(dot_result_t),
+                                                 queries_k, dimensions, stride, queries_k * sizeof(dot_output_t),
                                                  nullptr, 0, nullptr) == nk_success_k);
         }
         else {
             expect_true(tiles_kit_t::pack(queries.raw_values_data(), queries_k, dimensions, stride, packed.data(), 0,
                                           queries_k, nullptr) == nk_success_k);
             expect_true(tiles_kit_t::dots_packed(rows.raw_values_data(), packed.data(), dots.raw_values_data(), rows_k,
-                                                 queries_k, dimensions, stride, queries_k * sizeof(dot_result_t),
+                                                 queries_k, dimensions, stride, queries_k * sizeof(dot_output_t),
                                                  nullptr, 0, nullptr) == nk_success_k);
         }
 
         for (std::size_t row = 0; row != rows_k; ++row) {
             auto const row_vector = rows.row(row).as_vector();
             auto const row_norms = norms<quads_kit_t>(row_vector);
-            std::span<dot_result_t const> const row_dots = to_span(dots.row(row).as_vector());
+            std::span<dot_output_t const> const row_dots = to_span(dots.row(row).as_vector());
             for (std::size_t first = 0; first < queries_k; first += 4) {
                 std::size_t const lanes = min_of<std::size_t>(4, queries_k - first);
                 typename quads_kit_t::finalized_vec_t lane_dots {}, lane_sumsqs {};
-                std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(dot_result_t));
+                std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(dot_output_t));
                 std::memcpy(&lane_sumsqs, to_span(query_sumsqs).subspan(first, lanes).data(),
                             lanes * sizeof(typename scalar_::squared_norm_t));
                 std::array<f32_t, 4> const tiled = convert_to_distances<quads_kit_t>(kernel_, lane_dots,
@@ -354,7 +354,7 @@ static void check_tiles() noexcept {
 template <nk_kernel_kind_t kernel_, typename scalar_>
 static void check_kernel() noexcept {
     for (std::size_t const requested : dimensions_to_test) {
-        // Packed scalars hold whole bytes of dimensions, so a ragged request rounds up a byte.
+        // Packed dtypes hold whole bytes of dimensions, so a ragged request rounds up a byte.
         std::size_t const dim = round_up_to_multiple<std::size_t>(requested, nk::dimensions_per_value<scalar_>());
         // Every rung a CPU class ships, newest silicon first: x86, then Arm, each by generation,
         // then WebAssembly, then the serial floor.

@@ -55,7 +55,7 @@ namespace unum::usearch::dense {
 
 #pragma region Columns
 
-/** The value column's dtype: the stored scalar's own token, so a packed word's suffix holds the
+/** The value column's dtype: the stored dtype's own token, so a packed word's suffix holds the
  *  packing and the column's shape counts logical dimensions. */
 template <typename shards_type_>
 constexpr dtype_t shard_value_dtype() noexcept {
@@ -66,8 +66,8 @@ constexpr dtype_t shard_value_dtype() noexcept {
  *  @c unknown_k where they keep none, so no column is written and none is read. */
 template <typename shards_type_>
 dtype_t shard_norms_dtype(shards_type_ const& shards) noexcept {
-    using dot_result_t = typename shards_type_::index_t::scalar_t::dot_result_t;
-    return !shards.empty() && shards[0].index->stores_norms() ? dtype_of(dot_result_t::dtype()) : dtype_t::unknown_k;
+    using dot_output_t = typename shards_type_::index_t::scalar_t::dot_output_t;
+    return !shards.empty() && shards[0].index->stores_norms() ? dtype_of(dot_output_t::dtype()) : dtype_t::unknown_k;
 }
 
 /** The shape of a norms column's row: a node's sum, then its sum of squares, both in the dot
@@ -162,7 +162,7 @@ expected<safegraphs_header_t> monolith_header(monolith_layout_t const& layout, s
 }
 
 /** The custom fields every monolith holds: the metric and the caller's provenance; the value
- *  column's own dtype names the stored scalar. */
+ *  column's own dtype names the stored dtype. */
 template <typename shards_type_>
 status_t shard_custom_fields(shards_type_ const& shards, save_config_t const& config,
                              growing_buffer<safegraphs_custom_field_t, forkunion_allocator_t>& fields) noexcept {
@@ -302,7 +302,7 @@ struct [[nodiscard]] shard_save_plan {
      *  @par Statuses:
      *  - @c unsupported_k On WASI, more than one live shard.
      *  - @c uninitialized_k No shard is placed, or on VRAM a shard never grew.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c config_mismatch_k @p config does not validate, a shard's columns cannot hold its rows,
      *    or on VRAM the save is not certified exclusive.
      *  - @c invalid_argument_k A part path does not parse.
@@ -320,14 +320,16 @@ struct [[nodiscard]] shard_save_plan {
         return {std::move(plan), status_code_t::success_k};
     }
 
-    /** Opens a save of @p shards into @p buffer - the in-memory sibling of the path form: a lone
-     *  live shard's monolith, or the manifest leading the buffer and one part per live shard at
-     *  the offsets it lists. Size the bytes by @ref shard_storage_requirements; fewer answer
-     *  @c overflow_k.
+    /**
+     *  @brief Opens a save of @p shards into @p buffer - the in-memory sibling of the path form: a
+     *      lone live shard's monolith, or the manifest leading the buffer and one part per live
+     *      shard at the offsets it lists.
+     *
+     *  Size the bytes by @ref shard_storage_requirements; fewer answer @c overflow_k.
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed, or on VRAM a shard never grew.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c config_mismatch_k @p config does not validate, a shard's columns cannot hold its rows,
      *    or on VRAM the save is not certified exclusive.
      *  - @c overflow_k @p buffer is shorter than the checkpoint.
@@ -406,8 +408,8 @@ struct [[nodiscard]] shard_save_plan {
      *      part beside the rows and keys its tasks wrote, and a save of several parts commits with
      *      its manifest - the commit record, so a failed save leaves parts and no checkpoint.
      *
-     *  @param[in] on_saved Fires per finished shard with its index; answering @c cancel_k stops the
-     *      remaining shards and reports @c cancelled_k.
+     *  @param[in] on_saved Fires per finished shard with how many finished, of how many; answering
+     *      @c cancel_k stops the remaining shards and reports @c cancelled_k.
      *
      *  @par Statuses:
      *  - @c uninitialized_k The plan is empty or spent.
@@ -421,14 +423,13 @@ struct [[nodiscard]] shard_save_plan {
     status_t finish(progress_type_&& on_saved = {}) noexcept {
         if (!shards_) return status_code_t::uninitialized_k;
         std::span<safegraphs_custom_field_t const> const fields = to_span(fields_);
-        std::size_t const retired = shards_->retired_shards();
         for (std::size_t part = 0; part != plans_.size(); ++part) {
             if (status_t const finished = plans_[part].finish(); failed(finished)) return finished;
             // A lone part's header is the commit record, so it is written only once no cancel can
             // follow.
             if (plans_.size() > 1)
                 if (status_t const framed = frame_part_(part, fields); failed(framed)) return framed;
-            if (on_saved(retired + part) == continuation_t::cancel_k) return status_code_t::cancelled_k;
+            if (on_saved(part + 1, plans_.size()) == continuation_t::cancel_k) return status_code_t::cancelled_k;
         }
         if (status_t const committed = plans_.size() > 1 ? write_manifest_() : frame_part_(0, fields);
             failed(committed))
@@ -905,7 +906,8 @@ struct [[nodiscard]] shard_load_plan {
      *  On a device every shard first files the keys its tasks copied, its map's one writer, while
      *  on RAM every run already filed its own.
      *
-     *  @param[in] on_loaded Fires per finished shard; answering @c cancel_k reports @c cancelled_k.
+     *  @param[in] on_loaded Fires per finished shard with how many finished, of how many; answering
+     *      @c cancel_k reports @c cancelled_k.
      *
      *  @par Statuses:
      *  - @c uninitialized_k The plan is empty or spent.
@@ -923,7 +925,7 @@ struct [[nodiscard]] shard_load_plan {
             if (status_t const finished = plans_[shard].finish(); failed(finished)) return finished;
         }
         for (std::size_t shard = 0; shard != plans_.size(); ++shard)
-            if (on_loaded(shard) == continuation_t::cancel_k) return status_code_t::cancelled_k;
+            if (on_loaded(shard + 1, plans_.size()) == continuation_t::cancel_k) return status_code_t::cancelled_k;
         shards_->reset_routing(rows());
         std::exchange(shards_, nullptr)->reopen();
         return status_code_t::success_k;

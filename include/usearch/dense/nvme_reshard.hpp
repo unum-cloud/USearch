@@ -148,7 +148,7 @@ expected<nvme_reshard_plan<indexes_type_>> plan_refine(indexes_type_ const& sour
  *    @p save names an alignment below the floor or not a power of two or a reserved provenance
  *    field.
  *  - @c unsupported_k A transport ID in a build without SPDK, or on WASI, always.
- *  - @c unknown_kind_k A kernel the stored scalar's kits cannot finalize.
+ *  - @c unknown_kind_k A kernel the stored dtype's kits cannot finalize.
  *  - @c overflow_k A target part of zero rows or past the node ID space, or a device ending before
  *    its base plus a part.
  */
@@ -734,7 +734,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     using atomic_ref = typename indexes_t::template atomic_ref<word_type_>;
     using wait_t = typename indexes_t::wait_t;
     using scalar_t = typename indexes_t::scalar_t;
-    using dot_result_t = typename indexes_t::dot_result_t;
+    using dot_output_t = typename indexes_t::dot_output_t;
     using vector_view_t = typename indexes_t::vector_view_t;
     using vectors_view_t = typename indexes_t::vectors_view_t;
     using vector_norms_t = typename indexes_t::vector_norms_t;
@@ -901,7 +901,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         scored_node_t* nearest = nullptr;
         vector_norms_t* row_norms = nullptr;
         std::span<distance_t> thresholds;
-        nk::matrix_span<dot_result_t> dots;
+        nk::matrix_span<dot_output_t> dots;
         nk::matrix_span<f32_t> step_distances;
     };
 
@@ -910,7 +910,7 @@ struct [[nodiscard]] nvme_reshard_plan {
      *  and its picks with the norms the diversity rule compares. */
     struct restitch_share_t {
         std::span<distance_t> thresholds;
-        nk::matrix_span<dot_result_t> dots;
+        nk::matrix_span<dot_output_t> dots;
         nk::matrix_span<f32_t> step_distances;
         scored_node_t* live = nullptr;
         scored_node_t* candidates = nullptr;
@@ -1080,7 +1080,7 @@ struct [[nodiscard]] nvme_reshard_plan {
                                             dimensions_(),
                                             dtype_t::u32_k,
                                             connectivity_(),
-                                            norms_bytes_() ? dtype_of(dot_result_t::dtype()) : dtype_t::unknown_k};
+                                            norms_bytes_() ? dtype_of(dot_output_t::dtype()) : dtype_t::unknown_k};
             targets_.push_back_reserved(
                 target_t {paths_t {allocator_}, seekable_file_t {}, safegraphs_header_t {}, indexes_t {allocator_}});
             target_t& target = targets_.back();
@@ -2109,7 +2109,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         return {carve_share_<scored_node_t>(carver, run_rows),
                 carve_share_<vector_norms_t>(carver, run_rows),
                 {carve_share_<distance_t>(carver, hubs), hubs},
-                {carve_share_<dot_result_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
+                {carve_share_<dot_output_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
                 {carve_share_<f32_t>(carver, step_rows * hubs), step_rows, hubs}};
     }
 
@@ -2118,7 +2118,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         std::size_t const step_rows = scan_scorer_t::step_rows_k, dots_columns = scan_scorer_t::dots_columns_k;
         std::size_t const columns = block_columns_(width), connectivity = connectivity_();
         return {{carve_share_<distance_t>(carver, columns), columns},
-                {carve_share_<dot_result_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
+                {carve_share_<dot_output_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
                 {carve_share_<f32_t>(carver, step_rows * columns), step_rows, columns},
                 carve_share_<scored_node_t>(carver, connectivity),
                 carve_share_<scored_node_t>(carver, 2 * connectivity),
@@ -3079,7 +3079,7 @@ expected<reshard_report_t> refine(indexes_type_ const& source, iota_view<std::si
  *    field, a part rebuilt in RAM disagrees with its rows, a medium the queues cannot read, or a
  *    part header does not fit before its data.
  *  - @c unsupported_k A transport ID in a build without SPDK, or on WASI, always.
- *  - @c unknown_kind_k A kernel the stored scalar's kits cannot finalize, or a part rebuilt in RAM
+ *  - @c unknown_kind_k A kernel the stored dtype's kits cannot finalize, or a part rebuilt in RAM
  *    cannot finalize its kernel.
  *  - @c overflow_k A target part of zero rows or past the node ID space, a part rebuilt in RAM
  *    passing a bound, a staging region's byte count, or a write past a device's end.

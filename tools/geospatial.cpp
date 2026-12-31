@@ -35,7 +35,7 @@ static usearch_geospatial_observation_t const* geospatial_open_observations(std:
     auto [mapped, status] = mapped_rows_t::open(path);
     file = std::move(mapped);
     void const* const observations = file.view(0, file.rows()).data;
-    if (failed(status) || file.scalar() != usearch_scalar_f64_k || file.columns() != geospatial_columns_k ||
+    if (failed(status) || file.dtype() != usearch_dtype_f64_k || file.columns() != geospatial_columns_k ||
         !observations) {
         fmt::println(stderr, "{} must be an .f64bin of {} columns per observation", path, geospatial_columns_k);
         return nullptr;

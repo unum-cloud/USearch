@@ -1,4 +1,4 @@
-"""The vocabulary every modality shares: keys, scalars, rows, residencies, and the one error type.
+"""The vocabulary every modality shares: keys, dtypes, rows, residencies, and the one error type.
 
 Nothing dense-specific lives here - the metric kinds, the result shapes only a dense index answers,
 and the index itself belong to @c dense.mojo, so a second modality adds a module rather than
@@ -48,6 +48,7 @@ from std.ffi import c_int, c_size_t
 from std.builtin._coroutine import AnyCoroutine, _suspend_async
 from std.memory import ArcPointer, stack_allocation
 from std.os import abort
+from std.reflection import reflect
 from std.runtime._asyncrt import _async_execute
 from std.sys.info import size_of
 from std.utils import StaticTuple
@@ -70,6 +71,11 @@ class on both x86-64 and AArch64, so it lands in the same register a pointer wou
 comptime NULL_ADDRESS = 0
 """The null pointer, as `Address` spells it."""
 
+comptime ARROW_DEVICE_CUDA = Int32(2)
+"""Arrow's device type of CUDA memory, which the host may not read."""
+comptime ARROW_DEVICE_ROCM = Int32(10)
+"""Arrow's device type of ROCm memory, which the host may not read."""
+
 
 def _anchor[origin: Origin]() -> ref[origin] NoneType:
     """A reference of the given origin, read only inside `origin_of` to union parameter origins. A loop
@@ -79,6 +85,191 @@ def _anchor[origin: Origin]() -> ref[origin] NoneType:
 
 
 # endregion Pointers
+
+# region Signatures
+
+comptime ProgressCallback = def(c_size_t, c_size_t, Address) thin abi("C") -> c_int
+"""`usearch_progress_callback_t`: the units completed, the units in total, and the state."""
+
+comptime PredicateCallback = def(
+    Pointer[Key, ImmUntrackedOrigin], Pointer[Admission, MutUntrackedOrigin], c_size_t, Address
+) thin abi("C") -> None
+"""`usearch_predicate_callback_t`: the candidate keys, one admission slot apiece, their count, and the state."""
+
+
+@fieldwise_init
+struct RowsViewArguments(ImplicitlyCopyable, TrivialRegisterPassable):
+    """`usearch_rows_view_t`, laid out as the ABI declares it: the call's `count` is its row count."""
+
+    var data: Address
+    var stride: c_size_t
+    var columns: c_size_t
+    var dtype: ScalarKind
+
+
+@fieldwise_init
+struct MatchesViewArguments(Defaultable, ImplicitlyCopyable):
+    """`usearch_matches_view_t`, laid out as the ABI declares it: `count x columns` keys and scores
+    inside the arena, and one count per query."""
+
+    var keys: Address
+    var scores: Address
+    var counts: Address
+    var columns: c_size_t
+
+    def __init__(out self):
+        """Nothing written, which is what a failed call leaves."""
+        self.keys = NULL_ADDRESS
+        self.scores = NULL_ADDRESS
+        self.counts = NULL_ADDRESS
+        self.columns = c_size_t(0)
+
+
+@fieldwise_init
+struct MatchesTapeViewArguments(Defaultable, ImplicitlyCopyable):
+    """`usearch_matches_tape_view_t`, laid out as the ABI declares it: keys and scores end to end
+    inside the arena, and one more offset than queries."""
+
+    var keys: Address
+    var scores: Address
+    var offsets: Address
+
+    def __init__(out self):
+        """Nothing written, which is what a failed call leaves."""
+        self.keys = NULL_ADDRESS
+        self.scores = NULL_ADDRESS
+        self.offsets = NULL_ADDRESS
+
+
+@fieldwise_init
+struct KeysTapeViewArguments(Defaultable, ImplicitlyCopyable):
+    """`usearch_keys_tape_view_t`, laid out as the ABI declares it: every entry's keys end to end
+    inside the arena, and one more offset than entries."""
+
+    var keys: Address
+    var offsets: Address
+
+    def __init__(out self):
+        """Nothing written, which is what a failed call leaves."""
+        self.keys = NULL_ADDRESS
+        self.offsets = NULL_ADDRESS
+
+
+comptime Verb[Arguments: AnyType] = def(Pointer[Arguments, MutAnyOrigin]) thin abi("C") -> None
+"""Every struct verb: one argument structure named after it, its outputs written through its pointers."""
+
+comptime Release = def(Address) thin abi("C") -> None
+"""The positional `_free` family - executors, arenas, indexes, cursors, streams; `NULL` is safe."""
+
+comptime ArenaGeneration = def(Address) thin abi("C") -> UInt64
+"""`usearch_arena_generation`: the calls that rewound an arena, advanced once by each."""
+
+comptime OutcomeStatus = def(Pointer[Outcome, MutAnyOrigin]) thin abi("C") -> c_int
+"""`usearch_outcome_wait` and `usearch_outcome_status`: an outcome's status, the first once it is final."""
+
+comptime NameOf = def(c_int) thin abi("C") -> Optional[CString]
+"""The `_name` family: an enumerator's static spelling."""
+
+comptime FromName = def(BytesView[ImmUntrackedOrigin], Pointer[c_int, MutAnyOrigin]) thin abi("C") -> c_int
+"""The `_from_name` family: reads a spelling back through its pointer, answering a status."""
+
+comptime GPUDevices = Verb[GPUDevicesArguments]
+"""`usearch_gpu_devices`."""
+comptime ExecutorForRAM = Verb[ExecutorForRAMArguments]
+"""`usearch_executor_for_ram`."""
+comptime ExecutorForVRAM = Verb[ExecutorForVRAMArguments]
+"""`usearch_executor_for_vram`."""
+comptime ExecutorForNVME = Verb[ExecutorForNVMEArguments]
+"""`usearch_executor_for_nvme`."""
+comptime ExecutorDrain = Verb[ExecutorDrainArguments]
+"""`usearch_executor_drain`."""
+comptime ArenaInit = Verb[ArenaInitArguments]
+"""`usearch_arena_init`."""
+comptime ArenaHoldOutputs = Verb[ArenaHoldOutputsArguments]
+"""`usearch_arena_hold_outputs`."""
+
+comptime ResidencyOf = def(Address) thin abi("C") -> c_int
+"""`usearch_arena_residency` and `usearch_executor_residency`: where an arena's outputs live or an executor computes."""
+comptime ArenaDevice = def(Address, Pointer[Int32, MutAnyOrigin], Pointer[Int64, MutAnyOrigin]) thin abi("C") -> None
+"""`usearch_arena_device`: the Arrow device type and the vendor's ordinal of an arena's outputs."""
+
+
+@fieldwise_init
+struct ExecutorForRAMArguments(ImplicitlyCopyable):
+    """`usearch_executor_for_ram_t`, laid out as the ABI declares it."""
+
+    var executor: Pointer[Address, MutUntrackedOrigin]
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var threads: c_size_t
+    var scratch_limit: c_size_t
+
+
+@fieldwise_init
+struct ExecutorForVRAMArguments(ImplicitlyCopyable):
+    """`usearch_executor_for_vram_t`, laid out as the ABI declares it."""
+
+    var executor: Pointer[Address, MutUntrackedOrigin]
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var vram: VRAMOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var streams: Address
+    var scratch_limit: c_size_t
+
+
+@fieldwise_init
+struct ExecutorForNVMEArguments(ImplicitlyCopyable):
+    """`usearch_executor_for_nvme_t`, laid out as the ABI declares it."""
+
+    var executor: Pointer[Address, MutUntrackedOrigin]
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var nvme: NVMEOptions[ImmUntrackedOrigin]
+    var ram: RAMOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var threads: c_size_t
+    var nvme_class: NVMEClass
+    var scratch_limit: c_size_t
+
+
+@fieldwise_init
+struct ExecutorDrainArguments(ImplicitlyCopyable):
+    """`usearch_executor_drain_t`, laid out as the ABI declares it."""
+
+    var executor: Address
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var mood: Mood
+
+
+@fieldwise_init
+struct ArenaInitArguments(ImplicitlyCopyable):
+    """`usearch_arena_init_t`, laid out as the ABI declares it."""
+
+    var arena: Pointer[Address, MutUntrackedOrigin]
+    var executor: Address
+    var residency: Residency
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+
+
+@fieldwise_init
+struct ArenaHoldOutputsArguments(ImplicitlyCopyable):
+    """`usearch_arena_hold_outputs_t`, laid out as the ABI declares it."""
+
+    var arena: Address
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+
+
+@fieldwise_init
+struct GPUDevicesArguments(ImplicitlyCopyable):
+    """`usearch_gpu_devices_t`, laid out as the ABI declares it."""
+
+    var outcome: Pointer[Outcome, MutUntrackedOrigin]
+    var devices: Optional[Pointer[GPUDevice, MutUntrackedOrigin]]
+    var devices_capacity: c_size_t
+    var devices_count: Pointer[c_size_t, MutUntrackedOrigin]
+
+
+# endregion Signatures
 
 # region Errors
 
@@ -104,7 +295,7 @@ struct Status(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     comptime UNSUPPORTED_LAYOUT = Self(4)
     """A stride or packing the engine cannot traverse."""
     comptime UNKNOWN_KIND = Self(5)
-    """A scalar, metric, or residency tag this build does not know."""
+    """A dtype, metric, or residency tag this build does not know."""
     comptime READ_ONLY = Self(6)
     """A mutating verb on a handle that serves its checkpoint in place."""
     comptime IO = Self(7)
@@ -218,11 +409,25 @@ struct Error(Copyable, ImplicitlyCopyable, Writable):
                     writer.write("symbol-missing")
                 case == Status.VERSION_MISMATCH:
                     writer.write("version-mismatch")
+                case == Status.SHAPE_MISMATCH:
+                    writer.write("shape-mismatch")
+                case == Status.INVALID_ARGUMENT:
+                    writer.write("invalid-argument")
+                case == Status.CONTENDED:
+                    writer.write("contended")
+                case == Status.UNINITIALIZED:
+                    writer.write("uninitialized")
+                case == Status.OVERFLOW:
+                    writer.write("overflow")
+                case == Status.DEVICE:
+                    writer.write("device")
                 case _:
                     writer.write("status ", self.status.code)
         writer.write(" [", self.detail, "]")
         if case .some(message) = self.message:
-            writer.write(": ", text_at(message))
+            var text = text_at(message)
+            if not self.name or text != text_at(self.name.value()):
+                writer.write(": ", text)
 
 
 def written_in[T: ImplicitlyCopyable, origin: MutOrigin, //](slot: Pointer[T, origin]) -> T:
@@ -312,22 +517,22 @@ comptime Distance = Float64
 
 # endregion Keys
 
-# region Scalars
+# region DTypes
 
 
 @fieldwise_init
 struct ScalarKind(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """The scalar types the indexes store and exchange - `usearch_scalar_t`, named by width.
+    """The dtypes the indexes store and exchange - `usearch_dtype_t`, named by width.
 
     Ordered by shrinking dynamic range, floats first, then signed and unsigned integers. The `xN`
-    suffixes spell how many logical dimensions share one byte. `Library.scalar_name` spells each one
+    suffixes spell how many logical dimensions share one byte. `Library.dtype_name` spells each one
     as the engine does.
     """
 
     var code: c_int
-    """The raw `usearch_scalar_t` value the ABI exchanges."""
+    """The raw `usearch_dtype_t` value the ABI exchanges."""
     comptime UNKNOWN = Self(0)
-    """No scalar named - an unset field, or a custom metric owning its own storage."""
+    """No dtype named - an unset field, or a custom metric owning its own storage."""
     comptime F64 = Self(1)
     """IEEE-754 binary64."""
     comptime F32 = Self(2)
@@ -445,407 +650,7 @@ struct ScalarKind(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
         return size_of[dtype]() * 8 == bits
 
 
-# endregion Scalars
-
-# region Residency & Execution
-
-
-@fieldwise_init
-struct Residency(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """Where an index's payload lives and which engine traverses it - `usearch_residency_t`.
-
-    Each lifecycle verb names its residency, as `DenseIndex.init_vram` does, so this tag only travels
-    to its spelling, `Library.residency_name`, into `Arena`, and back from `Arena.residency`.
-    """
-
-    var code: c_int
-    """The raw `usearch_residency_t` value the ABI exchanges."""
-    comptime UNKNOWN = Self(0)
-    """Names no side, which only an arena made without an executor accepts."""
-    comptime RAM = Self(1)
-    """Volatile memory traversed by CPU threads - the concurrent baseline."""
-    comptime VRAM = Self(2)
-    """Accelerator memory traversed by GPU warps on the chosen devices."""
-    comptime NVME = Self(3)
-    """Persisted storage traversed through pluggable I/O engines, sized past RAM."""
-
-
-@fieldwise_init
-struct Traversal(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """How a search reaches the indexed entries it scores - `usearch_traversal_t`."""
-
-    var code: c_int
-    """The raw `usearch_traversal_t` value the ABI exchanges."""
-    comptime WALK = Self(1)
-    """Walk the graph, scoring the entries the expansion reaches - approximate, the default."""
-    comptime SCAN = Self(2)
-    """Score every entry published when the query's scan starts - exact, on RAM and NVMe handles."""
-
-
-@fieldwise_init
-struct Mood(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """What an executor does with its threads or streams once it goes idle - `usearch_mood_t`."""
-
-    var code: c_int
-    """The raw `usearch_mood_t` value the ABI exchanges."""
-    comptime PARKED = Self(0)
-    """Idle threads sleep; the next call pays a wake-up. The default."""
-    comptime SPINNING = Self(1)
-    """Idle threads stay hot, trading power for the next call's latency."""
-
-
-@fieldwise_init
-struct CPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """The CPU family dispatch picks, or a placement caps - `usearch_cpu_class_t`."""
-
-    var code: c_int
-    """The raw `usearch_cpu_class_t` value the ABI exchanges."""
-    comptime UNKNOWN = Self(0)
-    """Derives the CPU's own class."""
-    comptime SERIAL = Self(1)
-    """The portable floor: no SIMD assumptions."""
-    comptime MONOVERSIONED = Self(2)
-    """The one class of a monoversioned build."""
-    comptime INTEL_HASWELL = Self(3)
-    """Haswell-class x86: AVX2 and FMA."""
-    comptime INTEL_SIERRA = Self(4)
-    """Sierra Forest-class x86: AVX-VNNI without AVX-512."""
-    comptime INTEL_SKYLAKE = Self(5)
-    """Skylake-class x86: the AVX-512 foundation tier."""
-    comptime INTEL_ICELAKE = Self(6)
-    """Icelake-class x86: AVX-512 VNNI and VPOPCNT."""
-    comptime AMD_GENOA = Self(7)
-    """Genoa-class x86: native bf16 dot products over AVX-512."""
-    comptime INTEL_SAPPHIRE = Self(8)
-    """Sapphire Rapids-class x86: AVX-512 FP16 and the AMX-BF16 and AMX-INT8 tiles."""
-    comptime INTEL_GRANITE = Self(9)
-    """Granite Rapids-class x86: the Sapphire Rapids bundle plus the AMX-FP16 tiles."""
-    comptime INTEL_DIAMOND = Self(10)
-    """Diamond Rapids-class x86: the Granite Rapids bundle plus AVX10.2's FP8 conversions."""
-    comptime AWS_G2 = Self(12)
-    """Graviton2-class Arm, the bare NEON floor."""
-    comptime APPLE_M2 = Self(13)
-    """Armv8.6+ NEON: dot products, bf16 and f16 fused multiplies."""
-    comptime APPLE_M4 = Self(14)
-    """Apple M4-class Arm: the Armv8.6 NEON bundle plus the SME outer-product tiles."""
-    comptime AWS_G5 = Self(15)
-    """Graviton5-class Arm, Neoverse V3."""
-    comptime NVIDIA_VERA = Self(16)
-    """Vera-class Arm with FP8 dot products."""
-    comptime ALIBABA_C930 = Self(17)
-    """Alibaba C930-class RISC-V with RVA23 vectors."""
-    comptime IBM_POWER10 = Self(18)
-    """IBM POWER10-class Power: VSX vectors and MMA accumulators."""
-    comptime WASM32_V128 = Self(19)
-    """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
-    comptime WASM64_EXTENDED = Self(20)
-    """WebAssembly with relaxed SIMD, shared memory, and 64-bit addressing."""
-    comptime LOONGSON_3A6000 = Self(21)
-    """Loongson 3A6000-class LoongArch: LSX and LASX vectors."""
-
-
-@fieldwise_init
-struct GPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """The GPU family dispatch picks, or a placement caps - `usearch_gpu_class_t`."""
-
-    var code: c_int
-    """The raw `usearch_gpu_class_t` value the ABI exchanges."""
-    comptime UNKNOWN = Self(0)
-    """Derives the devices' own class."""
-    comptime NVIDIA_AMPERE = Self(1)
-    """Ampere-class NVIDIA, and newer GPUs whose driver compiles its PTX."""
-    comptime NVIDIA_ADA = Self(2)
-    """Ada-class NVIDIA: the fp8 conversions."""
-    comptime NVIDIA_HOPPER = Self(3)
-    """Hopper-class NVIDIA."""
-    comptime NVIDIA_BLACKWELL = Self(4)
-    """Blackwell-class NVIDIA datacenter parts."""
-    comptime NVIDIA_BLACKWELLRTX = Self(5)
-    """Consumer Blackwell NVIDIA."""
-    comptime NVIDIA_RUBIN = Self(6)
-    """Rubin-class NVIDIA."""
-    comptime AMD_CDNA3 = Self(7)
-    """CDNA3 AMD: gfx942, FNUZ fp8."""
-    comptime AMD_CDNA4 = Self(8)
-    """CDNA4 AMD: gfx950, OCP fp8."""
-    comptime AMD_CDNA5 = Self(9)
-    """CDNA5 AMD: gfx1250."""
-    comptime APPLE_METAL7 = Self(10)
-    """Apple7-family GPUs and every Apple GPU without a class of its own."""
-    comptime APPLE_METAL9 = Self(11)
-    """Apple9-family GPUs."""
-    comptime APPLE_METAL10 = Self(12)
-    """Apple10-family GPUs."""
-
-
-@fieldwise_init
-struct NVMEClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """The NVMe I/O engine family an executor drives - `usearch_nvme_class_t`."""
-
-    var code: c_int
-    """The raw `usearch_nvme_class_t` value the ABI exchanges."""
-    comptime UNKNOWN = Self(0)
-    """Derives the newest engine the host and the media admit."""
-    comptime POSIX = Self(1)
-    """Blocking reads on the calling thread."""
-    comptime LINUX_AIO = Self(2)
-    """Linux AIO with direct I/O."""
-    comptime LINUX_URING = Self(3)
-    """Reads through io_uring on files and block devices."""
-    comptime LINUX_URING_PASSTHROUGH = Self(4)
-    """NVMe passthrough over io_uring on namespace character devices, such as `/dev/ng0n1`."""
-    comptime LINUX_SPDK = Self(5)
-    """The SPDK user-space driver, over namespaces named by transport identifiers."""
-    comptime WINDOWS_IORING = Self(6)
-    """I/O Rings, on Windows 11 22H2 and newer."""
-
-
-@fieldwise_init
-struct LoadPath(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """How a load from a path read the parts onto the devices - `usearch_load_path_t`."""
-
-    var code: c_int
-    """The raw `usearch_load_path_t` value the ABI exchanges."""
-    comptime NONE = Self(0)
-    """Never loaded from a path, or an index on RAM or NVMe."""
-    comptime HOST_COPY = Self(1)
-    """Through host memory, since some part's file took no cuFile registration."""
-    comptime CUFILE = Self(2)
-    """Every part straight onto the device through cuFile."""
-
-
-@fieldwise_init
-struct Completion(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """Whether a verb returns with its final status or once submitted - `usearch_completion_t`.
-
-    The receiver picks it: the index and `index.on(executor)` pass `BLOCKING`, and
-    `index.deferred(executor)` passes `DEFERRED`, so no verb takes it as an argument.
-    """
-
-    var code: c_int
-    """The raw `usearch_completion_t` value the ABI exchanges."""
-    comptime BLOCKING = Self(0)
-    """Return with the final status stored and every output readable."""
-    comptime DEFERRED = Self(1)
-    """Return once submitted; the status reads `DEFERRED` until final."""
-
-
-@fieldwise_init
-struct ProgressArguments[origin: MutOrigin = MutUntrackedOrigin](Defaultable, ImplicitlyCopyable):
-    """`usearch_progress_t`: how a long call reports its advance - a handler, its state, and how
-    many reports it hears.
-
-    Parameters:
-        origin: The handler's state, which this keeps alive; untracked for a handler compiled in C.
-    """
-
-    var callback: Address
-    """The optional handler; `NULL_ADDRESS` skips every report."""
-    var state: Address
-    """Forwarded into every `callback` call."""
-    var steps: c_size_t
-    """Reports a call makes at most, the last at completion; zero derives to ten."""
-
-    def __init__(out self):
-        """No handler, so the call runs as one slice and reports nothing."""
-        self.callback = NULL_ADDRESS
-        self.state = NULL_ADDRESS
-        self.steps = c_size_t(0)
-
-    @staticmethod
-    def of[
-        State: AnyType,
-        state_origin: MutOrigin,
-        //,
-        handler: def(Int, Int, Pointer[State, MutAnyOrigin]) thin -> Continuation,
-    ](state: Pointer[State, state_origin], steps: Int = 0) -> ProgressArguments[state_origin]:
-        """Installs a Mojo handler, never called concurrently, that may stop the call. Binding-only.
-
-        Parameters:
-            State: The handler's state, inferred from the argument.
-            state_origin: The state's origin, inferred with it.
-            handler: Called with the units completed, the units in total, and the state.
-
-        Args:
-            state: What the handler reads and writes, kept alive until the call is final.
-            steps: Reports the call makes at most, the last at completion; zero derives to ten.
-
-        Returns:
-            The progress slot every config with a `progress` knob takes.
-        """
-        var callback: ProgressCallback = _progress_trampoline[State, handler]
-        var address = Pointer(to=callback).unsafe_bitcast[Address]()
-        return {address[], Int(state), c_size_t(steps)}
-
-    def arguments(self) -> ProgressArguments[MutUntrackedOrigin]:
-        """The same slot with its origin erased, for the argument structure a call passes. Binding-only.
-
-        Returns:
-            A copy, valid while this one is.
-        """
-        return {self.callback, self.state, self.steps}
-
-
-@fieldwise_init
-struct Continuation(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """Whether the call a progress handler watches continues or unwinds - `usearch_continuation_t`."""
-
-    var code: c_int
-    """The raw `usearch_continuation_t` value the ABI exchanges."""
-    comptime CONTINUE = Self(0)
-    """Carry on to the next unit of work."""
-    comptime CANCEL = Self(1)
-    """Stop with `CANCELLED`; whether finished units stand is each verb's own contract."""
-
-
-comptime ProgressCallback = def(c_size_t, c_size_t, Address) thin abi("C") -> c_int
-"""`usearch_progress_callback_t`: the units completed, the units in total, and the state."""
-
-
-def _progress_trampoline[
-    State: AnyType, handler: def(Int, Int, Pointer[State, MutAnyOrigin]) thin -> Continuation
-](completed: c_size_t, total: c_size_t, state: Address) abi("C") -> c_int:
-    """The C handler one Mojo handler compiles into, its state typed again."""
-    return handler(Int(completed), Int(total), Pointer[State, MutAnyOrigin](unsafe_from_address=state)).code
-
-
-@fieldwise_init
-struct PredicateCost(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """How costly one predicate call is, which decides how many keys each call holds."""
-
-    var code: c_int
-    """The raw value the ABI exchanges."""
-    comptime CHEAP = Self(0)
-    """Asked as candidates arrive, at most four keys a call, with nothing buffered."""
-    comptime EXPENSIVE = Self(1)
-    """Asked once per traversal round or scan run about every candidate it gathered."""
-
-
-@fieldwise_init
-struct PredicateArguments[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
-    """`usearch_predicate_t`: which candidate keys a filtered search may report - a handler and the
-    state it is called with.
-
-    Parameters:
-        origin: The handler's state, which this keeps alive; untracked for a handler compiled in C.
-    """
-
-    var callback: Address
-    """The handler, compiled in Mojo by `each` or `batch`, or in C; `NULL_ADDRESS` admits every key."""
-    var state: Address
-    """Forwarded into every `callback` call."""
-    var cost: PredicateCost
-    """How many keys each `callback` call holds."""
-
-    def __init__(out self):
-        """No handler, which admits every key."""
-        self.callback = NULL_ADDRESS
-        self.state = NULL_ADDRESS
-        self.cost = PredicateCost.CHEAP
-
-    @staticmethod
-    def each[
-        State: AnyType, state_origin: Origin, //, judge: def(Key, Pointer[State, ImmAnyOrigin]) thin -> Bool
-    ](state: Pointer[State, state_origin]) -> PredicateArguments[ImmOrigin(state_origin)]:
-        """Installs a cheap Mojo handler answering one key at a time, asked as candidates are scored and
-        called concurrently from the executor's threads. Binding-only.
-
-        Parameters:
-            State: The handler's state, inferred from the argument.
-            state_origin: The state's origin, inferred with it.
-            judge: Whether one candidate key may be reported, reading the state.
-
-        Args:
-            state: What the handler reads, kept alive until the call is final.
-
-        Returns:
-            The predicate a filtered search takes.
-        """
-        var callback: PredicateCallback = _each_trampoline[State, judge]
-        var address = Pointer(to=callback).unsafe_bitcast[Address]()
-        return {address[], Int(state), PredicateCost.CHEAP}
-
-    @staticmethod
-    def batch[
-        State: AnyType,
-        state_origin: Origin,
-        //,
-        judge: def(
-            Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, ImmAnyOrigin]
-        ) thin -> None,
-    ](state: Pointer[State, state_origin], cost: PredicateCost = PredicateCost.EXPENSIVE) -> PredicateArguments[
-        ImmOrigin(state_origin)
-    ]:
-        """Installs a Mojo handler answering a batch at a time, asked once per round unless told it is
-        cheap, and called concurrently from the executor's threads. Binding-only.
-
-        Parameters:
-            State: The handler's state, inferred from the argument.
-            state_origin: The state's origin, inferred with it.
-            judge: Writes one admission per candidate key, reading the state.
-
-        Args:
-            state: What the handler reads, kept alive until the call is final.
-            cost: How many keys each call holds.
-
-        Returns:
-            The predicate a filtered search takes.
-        """
-        var callback: PredicateCallback = _batch_trampoline[State, judge]
-        var address = Pointer(to=callback).unsafe_bitcast[Address]()
-        return {address[], Int(state), cost}
-
-    def arguments(self) -> PredicateArguments[ImmUntrackedOrigin]:
-        """The same predicate with its origin erased, for the argument structure a call passes. Binding-only.
-
-        Returns:
-            A copy, valid while this one is.
-        """
-        return {self.callback, self.state, self.cost}
-
-
-comptime PredicateCallback = def(
-    Pointer[Key, ImmUntrackedOrigin], Pointer[Admission, MutUntrackedOrigin], c_size_t, Address
-) thin abi("C") -> None
-"""`usearch_predicate_callback_t`: the candidate keys, one admission slot apiece, their count, and the state."""
-
-
-def _each_trampoline[
-    State: AnyType, judge: def(Key, Pointer[State, ImmAnyOrigin]) thin -> Bool
-](
-    keys: Pointer[Key, ImmUntrackedOrigin],
-    admissions: Pointer[Admission, MutUntrackedOrigin],
-    count: c_size_t,
-    state: Address,
-) abi("C"):
-    """The C handler one per-key Mojo predicate compiles into, asking it about every key in turn."""
-    var typed = Pointer[State, ImmAnyOrigin](unsafe_from_address=state)
-    var written = admissions.unsafe_origin_cast[MutAnyOrigin]()
-    for position in range(Int(count)):
-        var admitted = judge(keys[unsafe_offset=position], typed)
-        written[unsafe_offset=position] = Admission.ADMIT if admitted else Admission.REJECT
-
-
-def _batch_trampoline[
-    State: AnyType,
-    judge: def(
-        Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, ImmAnyOrigin]
-    ) thin -> None,
-](
-    keys: Pointer[Key, ImmUntrackedOrigin],
-    admissions: Pointer[Admission, MutUntrackedOrigin],
-    count: c_size_t,
-    state: Address,
-) abi("C"):
-    """The C handler one batch Mojo predicate compiles into, its keys and admissions spanned again."""
-    judge(
-        Span[Key, ImmUntrackedOrigin](unsafe_ptr=keys, length=Int(count)),
-        Span[Admission, MutUntrackedOrigin](unsafe_ptr=admissions, length=Int(count)),
-        Pointer[State, ImmAnyOrigin](unsafe_from_address=state),
-    )
-
-
-# endregion Residency & Execution
+# endregion DTypes
 
 # region Byte Runs
 
@@ -988,16 +793,6 @@ struct KeyBytes(ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct RowsViewArguments(ImplicitlyCopyable, TrivialRegisterPassable):
-    """`usearch_rows_view_t`, laid out as the ABI declares it: the call's `count` is its row count."""
-
-    var data: Address
-    var stride: c_size_t
-    var columns: c_size_t
-    var scalar: ScalarKind
-
-
-@fieldwise_init
 struct RowsView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """A viewed run of rows of one width - `usearch_rows_view_t`, the batch currency every verb reads.
 
@@ -1018,8 +813,8 @@ struct RowsView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """Logical scalars per row, as the caller counts them."""
     var stride: c_size_t
     """Bytes between the starts of consecutive rows; zero repeats the first row."""
-    var scalar: ScalarKind
-    """The scalar type the rows hold, converted on the way in where it differs."""
+    var dtype: ScalarKind
+    """The dtype the rows hold, converted on the way in where it differs."""
 
     @staticmethod
     def of[
@@ -1068,9 +863,9 @@ struct RowsView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         """The batch-axis form the verbs take, its row count moved into the call's `count`.
 
         Returns:
-            The same base, stride, width, and scalar kind.
+            The same base, stride, width, and dtype.
         """
-        return RowsViewArguments(Int(self.data), self.stride, self.columns, self.scalar)
+        return RowsViewArguments(Int(self.data), self.stride, self.columns, self.dtype)
 
 
 # endregion Rows
@@ -1078,52 +873,11 @@ struct RowsView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
 # region Matches
 
 
-@fieldwise_init
-struct MatchesViewArguments(Defaultable, ImplicitlyCopyable):
-    """`usearch_matches_view_t`, laid out as the ABI declares it: `count x columns` keys and scores
-    inside the arena, and one count per query."""
-
-    var keys: Address
-    var scores: Address
-    var counts: Address
-    var columns: c_size_t
-
-    def __init__(out self):
-        """Nothing written, which is what a failed call leaves."""
-        self.keys = NULL_ADDRESS
-        self.scores = NULL_ADDRESS
-        self.counts = NULL_ADDRESS
-        self.columns = c_size_t(0)
-
-
-@fieldwise_init
-struct MatchesTapeViewArguments(Defaultable, ImplicitlyCopyable):
-    """`usearch_matches_tape_view_t`, laid out as the ABI declares it: keys and scores end to end
-    inside the arena, and one more offset than queries."""
-
-    var keys: Address
-    var scores: Address
-    var offsets: Address
-
-    def __init__(out self):
-        """Nothing written, which is what a failed call leaves."""
-        self.keys = NULL_ADDRESS
-        self.scores = NULL_ADDRESS
-        self.offsets = NULL_ADDRESS
-
-
-@fieldwise_init
-struct KeysTapeViewArguments(Defaultable, ImplicitlyCopyable):
-    """`usearch_keys_tape_view_t`, laid out as the ABI declares it: every entry's keys end to end
-    inside the arena, and one more offset than entries."""
-
-    var keys: Address
-    var offsets: Address
-
-    def __init__(out self):
-        """Nothing written, which is what a failed call leaves."""
-        self.keys = NULL_ADDRESS
-        self.offsets = NULL_ADDRESS
+def _in_arena[T: Copyable, origin: Origin](address: Address, length: Int) -> Span[T, origin]:
+    """`length` values a call wrote into an arena; a failed or empty call left `address` null."""
+    if length == 0:
+        return Span[T, origin]()
+    return Span[T, origin](unsafe_ptr=Pointer[T, origin](unsafe_from_address=address), length=length)
 
 
 @fieldwise_init
@@ -1153,6 +907,13 @@ struct Matches[origin: ImmOrigin](Movable, Sized):
         """
         return self.queries
 
+    def _found(self, query: Int) -> Int:
+        """The matches written for one query; a pull with nothing to report left the counts null."""
+        if self.view.counts == NULL_ADDRESS:
+            return 0
+        var counts = Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.counts)
+        return Int(counts[unsafe_offset=query])
+
     def query_keys(self, query: Int) raises Error -> Span[Key, Self.origin]:
         """One query's keys, nearest first, trimmed to the matches that query found.
 
@@ -1162,10 +923,10 @@ struct Matches[origin: ImmOrigin](Movable, Sized):
         Returns:
             The keys, viewed from the arena this result reads.
         """
-        self.viewing.open("Matches.query_keys")
+        self.viewing.hold("Matches.query_keys")
         var start = self.view.keys + query * Int(self.view.columns) * size_of[Key]()
         var viewed = _in_arena[Key, Self.origin](start, self._found(query))
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def query_distances(self, query: Int) raises Error -> Span[Distance, Self.origin]:
@@ -1177,10 +938,10 @@ struct Matches[origin: ImmOrigin](Movable, Sized):
         Returns:
             The scores, viewed from the arena this result reads.
         """
-        self.viewing.open("Matches.query_distances")
+        self.viewing.hold("Matches.query_distances")
         var start = self.view.scores + query * Int(self.view.columns) * size_of[Distance]()
         var viewed = _in_arena[Distance, Self.origin](start, self._found(query))
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def key(self, query: Int, rank: Int) raises Error -> Key:
@@ -1209,12 +970,243 @@ struct Matches[origin: ImmOrigin](Movable, Sized):
         var distances = self.query_distances(query)
         return distances[rank]
 
-    def _found(self, query: Int) -> Int:
-        """The matches written for one query; a pull with nothing to report left the counts null."""
-        if self.view.counts == NULL_ADDRESS:
-            return 0
-        var counts = Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.counts)
-        return Int(counts[unsafe_offset=query])
+
+@fieldwise_init
+struct Monolith[origin: ImmOrigin](Movable):
+    """The serialized index `save_buffer` lands in its arena, read in place.
+
+    Parameters:
+        origin: The arena the bytes live in, held by this result.
+    """
+
+    var data: Address
+    """The first byte, inside the arena."""
+    var length: Int
+    """Bytes the monolith spans."""
+
+    var viewing: ArenaRead
+    """The arena the result reads and the generation the call that wrote it brought it to."""
+
+    def bytes(self) raises Error -> Span[UInt8, Self.origin]:
+        """The monolith, viewed from the arena this result reads.
+
+        Returns:
+            The bytes, valid until the arena's next call.
+        """
+        self.viewing.hold("Monolith.bytes")
+        var viewed = _in_arena[UInt8, Self.origin](self.data, self.length)
+        self.viewing.release()
+        return viewed
+
+
+# endregion Matches
+
+# region Progress and Classes
+
+
+def _progress_trampoline[
+    State: AnyType, handler: def(Int, Int, Pointer[State, MutAnyOrigin]) thin -> Continuation
+](completed: c_size_t, total: c_size_t, state: Address) abi("C") -> c_int:
+    """The C handler one Mojo handler compiles into, its state typed again."""
+    return handler(Int(completed), Int(total), Pointer[State, MutAnyOrigin](unsafe_from_address=state)).code
+
+
+@fieldwise_init
+struct ProgressArguments[origin: MutOrigin = MutUntrackedOrigin](Defaultable, ImplicitlyCopyable):
+    """`usearch_progress_t`: how a long call reports its advance - a handler, its state, and how
+    many reports it hears.
+
+    Parameters:
+        origin: The handler's state, which this keeps alive; untracked for a handler compiled in C.
+    """
+
+    var callback: Address
+    """The optional handler; `NULL_ADDRESS` skips every report."""
+    var state: Address
+    """Forwarded into every `callback` call."""
+    var steps: c_size_t
+    """Reports a call makes at most, the last at completion; zero derives to ten."""
+
+    def __init__(out self):
+        """No handler, so the call runs as one slice and reports nothing."""
+        self.callback = NULL_ADDRESS
+        self.state = NULL_ADDRESS
+        self.steps = c_size_t(0)
+
+    @staticmethod
+    def of[
+        State: AnyType,
+        state_origin: MutOrigin,
+        //,
+        handler: def(Int, Int, Pointer[State, MutAnyOrigin]) thin -> Continuation,
+    ](state: Pointer[State, state_origin], steps: Int = 0) -> ProgressArguments[state_origin]:
+        """Installs a Mojo handler, never called concurrently, that may stop the call. Binding-only.
+
+        Parameters:
+            State: The handler's state, inferred from the argument.
+            state_origin: The state's origin, inferred with it.
+            handler: Called with the units completed, the units in total, and the state.
+
+        Args:
+            state: What the handler reads and writes, kept alive until the call is final.
+            steps: Reports the call makes at most, the last at completion; zero derives to ten.
+
+        Returns:
+            The progress slot every config with a `progress` knob takes.
+        """
+        var callback: ProgressCallback = _progress_trampoline[State, handler]
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        return {address[], Int(state), c_size_t(steps)}
+
+    def arguments(self) -> ProgressArguments[MutUntrackedOrigin]:
+        """The same slot with its origin erased, for the argument structure a call passes. Binding-only.
+
+        Returns:
+            A copy, valid while this one is.
+        """
+        return {self.callback, self.state, self.steps}
+
+
+@fieldwise_init
+struct Continuation(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """Whether the call a progress handler watches continues or unwinds - `usearch_continuation_t`."""
+
+    var code: c_int
+    """The raw `usearch_continuation_t` value the ABI exchanges."""
+    comptime CONTINUE = Self(0)
+    """Carry on to the next unit of work."""
+    comptime CANCEL = Self(1)
+    """Stop with `CANCELLED`; whether finished units stand is each verb's own contract."""
+
+
+@fieldwise_init
+struct PredicateCost(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """How costly one predicate call is, which decides how many keys each call holds."""
+
+    var code: c_int
+    """The raw value the ABI exchanges."""
+    comptime CHEAP = Self(0)
+    """Asked as candidates arrive, at most four keys a call, with nothing buffered."""
+    comptime EXPENSIVE = Self(1)
+    """Asked once per traversal round or scan run about every candidate it gathered."""
+
+
+def _each_trampoline[
+    State: AnyType, judge: def(Key, Pointer[State, ImmAnyOrigin]) thin -> Bool
+](
+    keys: Pointer[Key, ImmUntrackedOrigin],
+    admissions: Pointer[Admission, MutUntrackedOrigin],
+    count: c_size_t,
+    state: Address,
+) abi("C"):
+    """The C handler one per-key Mojo predicate compiles into, asking it about every key in turn."""
+    var typed = Pointer[State, ImmAnyOrigin](unsafe_from_address=state)
+    var written = admissions.unsafe_origin_cast[MutAnyOrigin]()
+    for position in range(Int(count)):
+        var admitted = judge(keys[unsafe_offset=position], typed)
+        written[unsafe_offset=position] = Admission.ADMIT if admitted else Admission.REJECT
+
+
+def _batch_trampoline[
+    State: AnyType,
+    judge: def(
+        Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, ImmAnyOrigin]
+    ) thin -> None,
+](
+    keys: Pointer[Key, ImmUntrackedOrigin],
+    admissions: Pointer[Admission, MutUntrackedOrigin],
+    count: c_size_t,
+    state: Address,
+) abi("C"):
+    """The C handler one batch Mojo predicate compiles into, its keys and admissions spanned again."""
+    judge(
+        Span[Key, ImmUntrackedOrigin](unsafe_ptr=keys, length=Int(count)),
+        Span[Admission, MutUntrackedOrigin](unsafe_ptr=admissions, length=Int(count)),
+        Pointer[State, ImmAnyOrigin](unsafe_from_address=state),
+    )
+
+
+@fieldwise_init
+struct PredicateArguments[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
+    """`usearch_predicate_t`: which candidate keys a filtered search may report - a handler and the
+    state it is called with.
+
+    Parameters:
+        origin: The handler's state, which this keeps alive; untracked for a handler compiled in C.
+    """
+
+    var callback: Address
+    """The handler, compiled in Mojo by `each` or `batch`, or in C; `NULL_ADDRESS` admits every key."""
+    var state: Address
+    """Forwarded into every `callback` call."""
+    var cost: PredicateCost
+    """How many keys each `callback` call holds."""
+
+    def __init__(out self):
+        """No handler, which admits every key."""
+        self.callback = NULL_ADDRESS
+        self.state = NULL_ADDRESS
+        self.cost = PredicateCost.CHEAP
+
+    @staticmethod
+    def each[
+        State: AnyType, state_origin: Origin, //, judge: def(Key, Pointer[State, ImmAnyOrigin]) thin -> Bool
+    ](state: Pointer[State, state_origin]) -> PredicateArguments[ImmOrigin(state_origin)]:
+        """Installs a cheap Mojo handler answering one key at a time, asked as candidates are scored and
+        called concurrently from the executor's threads. Binding-only.
+
+        Parameters:
+            State: The handler's state, inferred from the argument.
+            state_origin: The state's origin, inferred with it.
+            judge: Whether one candidate key may be reported, reading the state.
+
+        Args:
+            state: What the handler reads, kept alive until the call is final.
+
+        Returns:
+            The predicate a filtered search takes.
+        """
+        var callback: PredicateCallback = _each_trampoline[State, judge]
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        return {address[], Int(state), PredicateCost.CHEAP}
+
+    @staticmethod
+    def batch[
+        State: AnyType,
+        state_origin: Origin,
+        //,
+        judge: def(
+            Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, ImmAnyOrigin]
+        ) thin -> None,
+    ](state: Pointer[State, state_origin], cost: PredicateCost = PredicateCost.EXPENSIVE) -> PredicateArguments[
+        ImmOrigin(state_origin)
+    ]:
+        """Installs a Mojo handler answering a batch at a time, asked once per round unless told it is
+        cheap, and called concurrently from the executor's threads. Binding-only.
+
+        Parameters:
+            State: The handler's state, inferred from the argument.
+            state_origin: The state's origin, inferred with it.
+            judge: Writes one admission per candidate key, reading the state.
+
+        Args:
+            state: What the handler reads, kept alive until the call is final.
+            cost: How many keys each call holds.
+
+        Returns:
+            The predicate a filtered search takes.
+        """
+        var callback: PredicateCallback = _batch_trampoline[State, judge]
+        var address = Pointer(to=callback).unsafe_bitcast[Address]()
+        return {address[], Int(state), cost}
+
+    def arguments(self) -> PredicateArguments[ImmUntrackedOrigin]:
+        """The same predicate with its origin erased, for the argument structure a call passes. Binding-only.
+
+        Returns:
+            A copy, valid while this one is.
+        """
+        return {self.callback, self.state, self.cost}
 
 
 @fieldwise_init
@@ -1229,54 +1221,200 @@ struct Admission(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """Report the key among the matches."""
 
 
-# endregion Matches
+@fieldwise_init
+struct CPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """The CPU family dispatch picks, or a placement caps - `usearch_cpu_class_t`."""
 
-# region Signatures
+    var code: c_int
+    """The raw `usearch_cpu_class_t` value the ABI exchanges."""
+    comptime UNKNOWN = Self(0)
+    """Derives the CPU's own class."""
+    comptime SERIAL = Self(1)
+    """The portable floor: no SIMD assumptions."""
+    comptime MONOVERSIONED = Self(2)
+    """The one class of a monoversioned build."""
+    comptime INTEL_HASWELL = Self(3)
+    """Haswell-class x86: AVX2 and FMA."""
+    comptime INTEL_SIERRA = Self(4)
+    """Sierra Forest-class x86: AVX-VNNI without AVX-512."""
+    comptime INTEL_SKYLAKE = Self(5)
+    """Skylake-class x86: the AVX-512 foundation tier."""
+    comptime INTEL_ICELAKE = Self(6)
+    """Icelake-class x86: AVX-512 VNNI and VPOPCNT."""
+    comptime AMD_GENOA = Self(7)
+    """Genoa-class x86: native bf16 dot products over AVX-512."""
+    comptime INTEL_SAPPHIRE = Self(8)
+    """Sapphire Rapids-class x86: AVX-512 FP16 and the AMX-BF16 and AMX-INT8 tiles."""
+    comptime INTEL_GRANITE = Self(9)
+    """Granite Rapids-class x86: the Sapphire Rapids bundle plus the AMX-FP16 tiles."""
+    comptime INTEL_DIAMOND = Self(10)
+    """Diamond Rapids-class x86: the Granite Rapids bundle plus AVX10.2's FP8 conversions."""
+    comptime AWS_G2 = Self(12)
+    """Graviton2-class Arm, the bare NEON floor."""
+    comptime APPLE_M2 = Self(13)
+    """Armv8.6+ NEON: dot products, bf16 and f16 fused multiplies."""
+    comptime APPLE_M4 = Self(14)
+    """Apple M4-class Arm: the Armv8.6 NEON bundle plus the SME outer-product tiles."""
+    comptime AWS_G5 = Self(15)
+    """Graviton5-class Arm, Neoverse V3."""
+    comptime NVIDIA_VERA = Self(16)
+    """Vera-class Arm with FP8 dot products."""
+    comptime ALIBABA_C930 = Self(17)
+    """Alibaba C930-class RISC-V with RVA23 vectors."""
+    comptime IBM_POWER10 = Self(18)
+    """IBM POWER10-class Power: VSX vectors and MMA accumulators."""
+    comptime WASM32_V128 = Self(19)
+    """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
+    comptime WASM64_EXTENDED = Self(20)
+    """WebAssembly with relaxed SIMD, shared memory, and 64-bit addressing."""
+    comptime LOONGSON_3A6000 = Self(21)
+    """Loongson 3A6000-class LoongArch: LSX and LASX vectors."""
 
-comptime Verb[Arguments: AnyType] = def(Pointer[Arguments, MutAnyOrigin]) thin abi("C") -> None
-"""Every struct verb: one argument structure named after it, its outputs written through its pointers."""
 
-comptime Release = def(Address) thin abi("C") -> None
-"""The positional `_free` family - executors, arenas, indexes, cursors, streams; `NULL` is safe."""
+@fieldwise_init
+struct GPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """The GPU family dispatch picks, or a placement caps - `usearch_gpu_class_t`."""
 
-comptime StatusRelease = def(Address) thin abi("C") -> c_int
-"""The positional verbs answering a status: `usearch_arena_export_open`."""
+    var code: c_int
+    """The raw `usearch_gpu_class_t` value the ABI exchanges."""
+    comptime UNKNOWN = Self(0)
+    """Derives the devices' own class."""
+    comptime NVIDIA_AMPERE = Self(1)
+    """Ampere-class NVIDIA, and newer GPUs whose driver compiles its PTX."""
+    comptime NVIDIA_ADA = Self(2)
+    """Ada-class NVIDIA: the fp8 conversions."""
+    comptime NVIDIA_HOPPER = Self(3)
+    """Hopper-class NVIDIA."""
+    comptime NVIDIA_BLACKWELL = Self(4)
+    """Blackwell-class NVIDIA datacenter parts."""
+    comptime NVIDIA_BLACKWELLRTX = Self(5)
+    """Consumer Blackwell NVIDIA."""
+    comptime NVIDIA_RUBIN = Self(6)
+    """Rubin-class NVIDIA."""
+    comptime AMD_CDNA3 = Self(7)
+    """CDNA3 AMD: gfx942, FNUZ fp8."""
+    comptime AMD_CDNA4 = Self(8)
+    """CDNA4 AMD: gfx950, OCP fp8."""
+    comptime AMD_CDNA5 = Self(9)
+    """CDNA5 AMD: gfx1250."""
+    comptime APPLE_METAL7 = Self(10)
+    """Apple7-family GPUs and every Apple GPU without a class of its own."""
+    comptime APPLE_METAL9 = Self(11)
+    """Apple9-family GPUs."""
+    comptime APPLE_METAL10 = Self(12)
+    """Apple10-family GPUs."""
 
-comptime ArenaGeneration = def(Address) thin abi("C") -> UInt64
-"""`usearch_arena_generation`: the calls that rewound an arena, advanced once by each."""
 
-comptime OutcomeStatus = def(Pointer[Outcome, MutAnyOrigin]) thin abi("C") -> c_int
-"""`usearch_outcome_wait` and `usearch_outcome_status`: an outcome's status, the first once it is final."""
+@fieldwise_init
+struct NVMEClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """The NVMe I/O engine family an executor drives - `usearch_nvme_class_t`."""
 
-comptime NameOf = def(c_int) thin abi("C") -> Optional[CString]
-"""The `_name` family: an enumerator's static spelling."""
+    var code: c_int
+    """The raw `usearch_nvme_class_t` value the ABI exchanges."""
+    comptime UNKNOWN = Self(0)
+    """Derives the newest engine the host and the media admit."""
+    comptime POSIX = Self(1)
+    """Blocking reads on the calling thread."""
+    comptime LINUX_AIO = Self(2)
+    """Linux AIO with direct I/O."""
+    comptime LINUX_URING = Self(3)
+    """Reads through io_uring on files and block devices."""
+    comptime LINUX_URING_PASSTHROUGH = Self(4)
+    """NVMe passthrough over io_uring on namespace character devices, such as `/dev/ng0n1`."""
+    comptime LINUX_SPDK = Self(5)
+    """The SPDK user-space driver, over namespaces named by transport identifiers."""
+    comptime WINDOWS_IORING = Self(6)
+    """I/O Rings, on Windows 11 22H2 and newer."""
 
-comptime FromName = def(BytesView[ImmUntrackedOrigin], Pointer[c_int, MutAnyOrigin]) thin abi("C") -> c_int
-"""The `_from_name` family: reads a spelling back through its pointer, answering a status."""
 
-comptime GPUDevices = Verb[GPUDevicesArguments]
-"""`usearch_gpu_devices`."""
-comptime ExecutorForRAM = Verb[ExecutorForRAMArguments]
-"""`usearch_executor_for_ram`."""
-comptime ExecutorForVRAM = Verb[ExecutorForVRAMArguments]
-"""`usearch_executor_for_vram`."""
-comptime ExecutorForNVME = Verb[ExecutorForNVMEArguments]
-"""`usearch_executor_for_nvme`."""
-comptime ExecutorDrain = Verb[ExecutorDrainArguments]
-"""`usearch_executor_drain`."""
-comptime ArenaInit = Verb[ArenaInitArguments]
-"""`usearch_arena_init`."""
+@fieldwise_init
+struct GPUVendor(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """The vendor whose runtime drives a GPU - `usearch_gpu_vendor_t`."""
 
-comptime ResidencyOf = def(Address) thin abi("C") -> c_int
-"""`usearch_arena_residency` and `usearch_executor_residency`: where an arena's outputs live or an executor computes."""
-comptime ArenaExportDevice = def(Address, Pointer[Int32, MutAnyOrigin], Pointer[Int64, MutAnyOrigin]) thin abi(
-    "C"
-) -> None
-"""`usearch_arena_export_device`: the Arrow device type and the vendor's ordinal of an arena's exports."""
+    var code: c_int
+    """The raw `usearch_gpu_vendor_t` value the ABI exchanges."""
+    comptime UNKNOWN = Self(0)
+    """No vendor."""
+    comptime NVIDIA = Self(1)
+    """NVIDIA, through the CUDA driver."""
+    comptime AMD = Self(2)
+    """AMD, through the HIP runtime."""
+    comptime APPLE = Self(3)
+    """Apple, through Metal."""
 
-# endregion Signatures
 
-# region Placement
+struct GPUDevice(Copyable, Defaultable, Movable):
+    """One GPU this process can drive, `usearch_gpu_device_t`, which every VRAM placement names by its
+    position in `Library.gpu_devices`."""
+
+    var vendor: GPUVendor
+    """The vendor whose runtime drives the device."""
+    var vendor_ordinal: UInt32
+    """The device's ordinal in its vendor's runtime."""
+    var gpu_class: GPUClass
+    """The class whose kernels run on it; `UNKNOWN` for one this build has no kernels for."""
+    var compute_units: UInt32
+    """Streaming multiprocessors, compute units or GPU cores."""
+    var memory_bytes: UInt64
+    """Device memory in bytes, or the working set Metal recommends for unified memory."""
+    var _name: StaticTuple[UInt8, 64]
+    """The vendor's own name for the device, NUL-terminated and truncated to fit."""
+
+    def __init__(out self):
+        """An empty entry for the listing to fill."""
+        self.vendor = GPUVendor.UNKNOWN
+        self.vendor_ordinal = 0
+        self.gpu_class = GPUClass.UNKNOWN
+        self.compute_units = 0
+        self.memory_bytes = 0
+        self._name = StaticTuple[UInt8, 64](fill=0)
+
+    def name(self) -> String:
+        """The vendor's own name for the device."""
+        return text_at(Pointer(to=self._name).unsafe_bitcast[Int8]().unsafe_origin_cast[ImmUntrackedOrigin]())
+
+
+@fieldwise_init
+struct Traversal(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """How a search reaches the indexed entries it scores - `usearch_traversal_t`."""
+
+    var code: c_int
+    """The raw `usearch_traversal_t` value the ABI exchanges."""
+    comptime WALK = Self(1)
+    """Walk the graph, scoring the entries the expansion reaches - approximate, the default."""
+    comptime SCAN = Self(2)
+    """Score every entry published when the query's scan starts - exact, on RAM and NVMe handles."""
+
+
+@fieldwise_init
+struct LoadPath(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """How a load from a path read the parts onto the devices - `usearch_load_path_t`."""
+
+    var code: c_int
+    """The raw `usearch_load_path_t` value the ABI exchanges."""
+    comptime NONE = Self(0)
+    """Never loaded from a path, or an index on RAM or NVMe."""
+    comptime HOST_COPY = Self(1)
+    """Through host memory, since some part's file took no cuFile registration."""
+    comptime CUFILE = Self(2)
+    """Every part straight onto the device through cuFile."""
+
+
+# endregion Progress and Classes
+
+# region Executors
+
+
+@fieldwise_init
+struct Mood(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """What an executor does with its threads or streams once it goes idle - `usearch_mood_t`."""
+
+    var code: c_int
+    """The raw `usearch_mood_t` value the ABI exchanges."""
+    comptime PARKED = Self(0)
+    """Idle threads sleep; the next call pays a wake-up. The default."""
+    comptime SPINNING = Self(1)
+    """Idle threads stay hot, trading power for the next call's latency."""
 
 
 @fieldwise_init
@@ -1345,18 +1483,15 @@ struct VRAMOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     var devices: Optional[Pointer[Int32, Self.origin]]
     """The positions in `Library.gpu_devices` to place shards on.
 
-    `None` puts an index on device zero and an executor on every listed device of the first vendor
-    with a known class.
+    `None` puts an executor on every listed device of the first vendor with a known class, and an
+    index refuses it.
     """
     var devices_count: c_size_t
-    """How many devices the array holds; zero derives."""
+    """How many devices the array holds."""
 
     def __init__(out self):
-        """Names no device.
-
-        An index then takes device zero, and an executor every listed device of the first vendor with a
-        known class.
-        """
+        """Names no device, which an executor alone takes, driving every listed device of the first
+        vendor with a known class."""
         self.devices = None
         self.devices_count = c_size_t(0)
 
@@ -1443,58 +1578,6 @@ struct NVMEOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         return NVMEOptions[ImmUntrackedOrigin](paths, self.paths_count)
 
 
-# endregion Placement
-
-# region Executors
-
-
-@fieldwise_init
-struct ExecutorForRAMArguments(ImplicitlyCopyable):
-    """`usearch_executor_for_ram_t`, laid out as the ABI declares it."""
-
-    var executor: Pointer[Address, MutUntrackedOrigin]
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var ram: RAMOptions[ImmUntrackedOrigin]
-    var cpu_class_ceiling: CPUClass
-    var threads: c_size_t
-    var scratch_limit: c_size_t
-
-
-@fieldwise_init
-struct ExecutorForVRAMArguments(ImplicitlyCopyable):
-    """`usearch_executor_for_vram_t`, laid out as the ABI declares it."""
-
-    var executor: Pointer[Address, MutUntrackedOrigin]
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var vram: VRAMOptions[ImmUntrackedOrigin]
-    var gpu_class_ceiling: GPUClass
-    var streams: Address
-    var scratch_limit: c_size_t
-
-
-@fieldwise_init
-struct ExecutorForNVMEArguments(ImplicitlyCopyable):
-    """`usearch_executor_for_nvme_t`, laid out as the ABI declares it."""
-
-    var executor: Pointer[Address, MutUntrackedOrigin]
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var nvme: NVMEOptions[ImmUntrackedOrigin]
-    var ram: RAMOptions[ImmUntrackedOrigin]
-    var cpu_class_ceiling: CPUClass
-    var threads: c_size_t
-    var nvme_class: NVMEClass
-    var scratch_limit: c_size_t
-
-
-@fieldwise_init
-struct ExecutorDrainArguments(ImplicitlyCopyable):
-    """`usearch_executor_drain_t`, laid out as the ABI declares it."""
-
-    var executor: Address
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var mood: Mood
-
-
 struct _Spawned:
     """An executor's handle and the engine that frees it, kept together so neither outlives the other."""
 
@@ -1542,6 +1625,36 @@ struct _Opened:
         _ = self.library^
 
 
+def _holds_negative_count[Arguments: AnyType, //](arguments: Arguments) -> Bool:
+    """Whether a `size_t` of the structure, or of one nested in it, was a negative `Int` before its conversion."""
+    comptime fields = reflect[Arguments].field_types()
+    comptime for position in range(reflect[Arguments].field_count()):
+        comptime Field = fields[position]
+        ref field = reflect[Arguments].field_ref[position](arguments)
+        comptime if Field == c_size_t:
+            if Int(rebind[c_size_t](field)) < 0:
+                return True
+        elif not conforms_to(Field, TrivialRegisterPassable):  # Handles, enums and views hold no caller's count
+            if _holds_negative_count(field):
+                return True
+    return False
+
+
+def _cross[Arguments: ImplicitlyCopyable & Deinitable, //](arguments: Arguments, verb: Verb[Arguments]):
+    """Materializes one argument structure in a stack slot and hands its address to `verb`, or finishes the call
+    as `INVALID_ARGUMENT` for a negative count, which C would read as a huge one."""
+    if _holds_negative_count(arguments):
+        ref outcome = reflect[Arguments].field_ref[reflect[Arguments].field_index["outcome"]()](arguments)
+        var reason = StaticString("Counts and limits must not be negative\0").unsafe_ptr().unsafe_bitcast[Int8]()
+        rebind[Pointer[Outcome, MutUntrackedOrigin]](outcome)[] = Outcome(
+            c_int(Status.INVALID_ARGUMENT.code), reason.unsafe_origin_cast[ImmUntrackedOrigin]()
+        )
+        return
+    var slot = stack_allocation[1, Arguments]()
+    slot[unsafe_offset=0] = arguments
+    verb(slot.unsafe_origin_cast[MutAnyOrigin]())
+
+
 struct Executor:
     """The threads or streams a verb runs on, freed once it, every arena and every plan made with it are gone.
 
@@ -1586,9 +1699,9 @@ struct Executor:
     ](
         library: Library,
         ram: RAMOptions[ram_origin] = RAMOptions(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         threads: Int = 0,
         scratch_limit: Int = 0,
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Spawns host workers for RAM-resident indexes. Calls `usearch_executor_for_ram`.
 
@@ -1601,9 +1714,9 @@ struct Executor:
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
             ram: The same options the indexes were initialized with; copied, not viewed.
+            cpu_class_ceiling: The newest class the threads wait with, never limiting an index; `UNKNOWN` sets no ceiling.
             threads: Worker threads; zero takes 7/8 of the cores those domains hold.
             scratch_limit: The ceiling on each thread's scratch bytes; zero takes 1 GiB.
-            cpu_class_ceiling: The newest class the threads dispatch as; `UNKNOWN` means no ceiling.
 
         Returns:
             An executor that may drive RAM-resident handles and no others.
@@ -1638,11 +1751,11 @@ struct Executor:
     ](
         library: Library,
         nvme: NVMEOptions[nvme_origin] = NVMEOptions(),
+        ram: RAMOptions[ram_origin] = RAMOptions(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         threads: Int = 0,
         nvme_class: NVMEClass = NVMEClass.UNKNOWN,
         scratch_limit: Int = 0,
-        ram: RAMOptions[ram_origin] = RAMOptions(),
-        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Spawns host workers for NVMe-resident indexes, one submission ring apiece.
         Calls `usearch_executor_for_nvme`.
@@ -1657,16 +1770,16 @@ struct Executor:
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
             nvme: The same options the indexes were initialized with; copied, not viewed.
+            ram: The memory domains the threads, their scratch and the key tables of views opened on
+                the executor sit on.
+            cpu_class_ceiling: The newest class the threads wait with, never limiting an index; `UNKNOWN` sets no ceiling.
             threads: Worker threads; zero derives from the devices' queue capabilities.
             nvme_class: The I/O engine every ring submits through, opened exactly or refused;
                 `UNKNOWN` tries io_uring, then AIO, then blocking reads.
             scratch_limit: The ceiling on each thread's scratch bytes; zero takes 1 GiB.
-            ram: The memory domains the threads, their scratch and the key tables of views opened on
-                the executor sit on.
-            cpu_class_ceiling: The newest class the threads dispatch as; `UNKNOWN` means no ceiling.
 
         Returns:
-            An executor that may drive NVMe-resident handles and no others.
+            An executor that may drive NVMe-resident and RAM-resident handles.
 
         Raises:
             `Error` if a path cannot be opened or the OS refuses the threads.
@@ -1700,9 +1813,9 @@ struct Executor:
     ](
         library: Library,
         vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         streams: Span[Address, streams_origin] = Span[Address, ImmUntrackedOrigin](),
         scratch_limit: Int = 0,
-        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Orders work on one stream on every named device, all driven by the calling thread.
         Calls `usearch_executor_for_vram`.
@@ -1717,13 +1830,12 @@ struct Executor:
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
             vram: The same options the indexes were initialized with; copied, not viewed.
+            gpu_class_ceiling: Limits which devices it accepts, all of which must load one class at or under
+                it, while an index names its own; `UNKNOWN` means no ceiling.
             streams: The caller's streams to adopt, one per device in `vram` order, an
-                `id<MTLCommandQueue>` on Apple: a CUDA or HIP stream becomes the executor's, which
-                destroys it when freed, and a Metal queue is retained, the executor releasing its own
-                reference while the caller keeps theirs. A refused call leaves every stream the
-                caller's; none opens one non-blocking stream per device.
+                `id<MTLCommandQueue>` on Apple. The stream stays yours: the executor waits for it
+                when it closes, and you destroy it after. None opens one non-blocking stream per device.
             scratch_limit: Ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
-            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             An executor that may drive VRAM-resident handles and no others.
@@ -1783,70 +1895,23 @@ struct Executor:
 
 
 @fieldwise_init
-struct ArenaInitArguments(ImplicitlyCopyable):
-    """`usearch_arena_init_t`, laid out as the ABI declares it."""
+struct Residency(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """Where an index's payload lives and which engine traverses it - `usearch_residency_t`.
 
-    var arena: Pointer[Address, MutUntrackedOrigin]
-    var executor: Address
-    var residency: Residency
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-
-
-@fieldwise_init
-struct GPUVendor(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """The vendor whose runtime drives a GPU - `usearch_gpu_vendor_t`."""
+    Each lifecycle verb names its residency, as `DenseIndex.init_vram` does, so this tag only travels
+    to its spelling, `Library.residency_name`, into `Arena`, and back from `Arena.residency`.
+    """
 
     var code: c_int
-    """The raw `usearch_gpu_vendor_t` value the ABI exchanges."""
+    """The raw `usearch_residency_t` value the ABI exchanges."""
     comptime UNKNOWN = Self(0)
-    """No vendor."""
-    comptime NVIDIA = Self(1)
-    """NVIDIA, through the CUDA driver."""
-    comptime AMD = Self(2)
-    """AMD, through the HIP runtime."""
-    comptime APPLE = Self(3)
-    """Apple, through Metal."""
-
-
-struct GPUDevice(Copyable, Defaultable, Movable):
-    """One GPU this process can drive, `usearch_gpu_device_t`, which every VRAM placement names by its
-    position in `Library.gpu_devices`."""
-
-    var vendor: GPUVendor
-    """The vendor whose runtime drives the device."""
-    var vendor_ordinal: UInt32
-    """The device's ordinal in its vendor's runtime."""
-    var gpu_class: GPUClass
-    """The class whose kernels run on it; `UNKNOWN` for one this build has no kernels for."""
-    var compute_units: UInt32
-    """Streaming multiprocessors, compute units or GPU cores."""
-    var memory_bytes: UInt64
-    """Device memory in bytes, or the working set Metal recommends for unified memory."""
-    var _name: StaticTuple[UInt8, 64]
-    """The vendor's own name for the device, NUL-terminated and truncated to fit."""
-
-    def __init__(out self):
-        """An empty entry for the listing to fill."""
-        self.vendor = GPUVendor.UNKNOWN
-        self.vendor_ordinal = 0
-        self.gpu_class = GPUClass.UNKNOWN
-        self.compute_units = 0
-        self.memory_bytes = 0
-        self._name = StaticTuple[UInt8, 64](fill=0)
-
-    def name(self) -> String:
-        """The vendor's own name for the device."""
-        return text_at(Pointer(to=self._name).unsafe_bitcast[Int8]().unsafe_origin_cast[ImmUntrackedOrigin]())
-
-
-@fieldwise_init
-struct GPUDevicesArguments(ImplicitlyCopyable):
-    """`usearch_gpu_devices_t`, laid out as the ABI declares it."""
-
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var devices: Optional[Pointer[GPUDevice, MutUntrackedOrigin]]
-    var devices_capacity: c_size_t
-    var devices_count: Pointer[c_size_t, MutUntrackedOrigin]
+    """Names no side, which only an arena made without an executor accepts."""
+    comptime RAM = Self(1)
+    """Volatile memory traversed by CPU threads - the concurrent baseline."""
+    comptime VRAM = Self(2)
+    """Accelerator memory traversed by GPU warps on the chosen devices."""
+    comptime NVME = Self(3)
+    """Persisted storage traversed through pluggable I/O engines, sized past RAM."""
 
 
 def _arena_init(library: Library, executor: Address, residency: Residency) raises Error -> Address:
@@ -1866,25 +1931,6 @@ def _arena_init(library: Library, executor: Address, residency: Residency) raise
     )
     library._check(written_in(outcome), "usearch_arena_init")
     return written_in(created)
-
-
-comptime ARROW_DEVICE_CUDA = Int32(2)
-"""Arrow's device type of CUDA memory, which the host may not read."""
-comptime ARROW_DEVICE_ROCM = Int32(10)
-"""Arrow's device type of ROCm memory, which the host may not read."""
-
-
-def _host_reads(library: Library, arena: Address) -> Bool:
-    """Whether the host may read an arena's outputs. Calls `usearch_arena_export_device`."""
-    var device_type = stack_allocation[1, Int32]()
-    device_type[unsafe_offset=0] = 0
-    var device_id = stack_allocation[1, Int64]()
-    device_id[unsafe_offset=0] = 0
-    library.symbols().arena_export_device(
-        arena, device_type.unsafe_origin_cast[MutAnyOrigin](), device_id.unsafe_origin_cast[MutAnyOrigin]()
-    )
-    var exported = written_in(device_type)
-    return exported != ARROW_DEVICE_CUDA and exported != ARROW_DEVICE_ROCM
 
 
 @fieldwise_init
@@ -2022,44 +2068,25 @@ struct Arena:
         return Residency(self._executor[].library.symbols().arena_residency(self._handle.address))
 
 
-def _in_arena[T: Copyable, origin: Origin](address: Address, length: Int) -> Span[T, origin]:
-    """`length` values a call wrote into an arena; a failed or empty call left `address` null."""
-    if length == 0:
-        return Span[T, origin]()
-    return Span[T, origin](unsafe_ptr=Pointer[T, origin](unsafe_from_address=address), length=length)
-
-
-@fieldwise_init
-struct Monolith[origin: ImmOrigin](Movable):
-    """The serialized index `save_buffer` lands in its arena, read in place.
-
-    Parameters:
-        origin: The arena the bytes live in, held by this result.
-    """
-
-    var data: Address
-    """The first byte, inside the arena."""
-    var length: Int
-    """Bytes the monolith spans."""
-
-    var viewing: ArenaRead
-    """The arena the result reads and the generation the call that wrote it brought it to."""
-
-    def bytes(self) raises Error -> Span[UInt8, Self.origin]:
-        """The monolith, viewed from the arena this result reads.
-
-        Returns:
-            The bytes, valid until the arena's next call.
-        """
-        self.viewing.open("Monolith.bytes")
-        var viewed = _in_arena[UInt8, Self.origin](self.data, self.length)
-        self.viewing.close()
-        return viewed
-
-
 # endregion Arenas
 
 # region Deferred Calls
+
+
+@fieldwise_init
+struct Completion(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
+    """Whether a verb returns with its final status or once submitted - `usearch_completion_t`.
+
+    The receiver picks it: the index and `index.on(executor)` pass `BLOCKING`, and
+    `index.deferred(executor)` passes `DEFERRED`, so no verb takes it as an argument.
+    """
+
+    var code: c_int
+    """The raw `usearch_completion_t` value the ABI exchanges."""
+    comptime BLOCKING = Self(0)
+    """Return with the final status stored and every output readable."""
+    comptime DEFERRED = Self(1)
+    """Return once submitted; the status reads `DEFERRED` until final."""
 
 
 struct Unwritten(Defaultable, ImplicitlyCopyable):
@@ -2094,12 +2121,25 @@ struct CallHead(ImplicitlyCopyable):
     var completion: Completion
 
 
+def _host_reads(library: Library, arena: Address) -> Bool:
+    """Whether the host may read an arena's outputs. Calls `usearch_arena_device`."""
+    var device_type = stack_allocation[1, Int32]()
+    device_type[unsafe_offset=0] = 0
+    var device_id = stack_allocation[1, Int64]()
+    device_id[unsafe_offset=0] = 0
+    library.symbols().arena_device(
+        arena, device_type.unsafe_origin_cast[MutAnyOrigin](), device_id.unsafe_origin_cast[MutAnyOrigin]()
+    )
+    var device = written_in(device_type)
+    return device != ARROW_DEVICE_CUDA and device != ARROW_DEVICE_ROCM
+
+
 @fieldwise_init
 struct ArenaRead(ImplicitlyCopyable):
     """The arena a result reads, and the generation the call that wrote it brought the arena to."""
 
     var library: Library
-    """The loaded engine, held so a read can still reach the arena's export count."""
+    """The loaded engine, held so a read can still hold the arena's outputs."""
     var address: Address
     """The `usearch_arena_t` the call wrote into; null for a call that named none."""
     var generation: Int
@@ -2112,25 +2152,31 @@ struct ArenaRead(ImplicitlyCopyable):
             return Self(library, address, 0)
         return Self(library, address, Int(library.symbols().arena_generation(address)) + 1)
 
-    def open(self, detail: StaticString) raises Error:
-        """Opens an export on the arena, so no call takes it until `close`, raising the status the engine refused it
+    def hold(self, detail: StaticString) raises Error:
+        """Holds the arena's outputs, so no call takes it until `release`, raising the status the engine refused it
         with, `CONTENDED` for a result a later call rewound, and `DEVICE` for memory the host may not read."""
         if self.address == NULL_ADDRESS:
             return
-        var opened = Status(self.library.symbols().arena_export_open(self.address))
-        if opened != Status.SUCCESS:
-            raise Error(opened, detail)
+        var outcome = stack_allocation[1, Outcome]()
+        outcome[unsafe_offset=0] = Outcome()
+        _cross(
+            ArenaHoldOutputsArguments(self.address, outcome.unsafe_origin_cast[MutUntrackedOrigin]()),
+            self.library.symbols().arena_hold_outputs,
+        )
+        var held = Status(written_in(outcome).status)
+        if held != Status.SUCCESS:
+            raise Error(held, detail)
         if Int(self.library.symbols().arena_generation(self.address)) != self.generation:
-            self.library.symbols().arena_export_close(self.address)
+            self.library.symbols().arena_release_outputs(self.address)
             raise Error(Status.CONTENDED, detail)
         if not _host_reads(self.library, self.address):
-            self.library.symbols().arena_export_close(self.address)
+            self.library.symbols().arena_release_outputs(self.address)
             raise Error(Status.DEVICE, "the outputs are memory the host may not read")
 
-    def close(self):
-        """Closes the export `open` opened."""
+    def release(self):
+        """Releases what `hold` took."""
         if self.address != NULL_ADDRESS:
-            self.library.symbols().arena_export_close(self.address)
+            self.library.symbols().arena_release_outputs(self.address)
 
 
 trait Call(Deinitable, Movable):
@@ -2175,13 +2221,6 @@ trait Call(Deinitable, Movable):
     def conclude(deinit self, outputs: Self.Outputs, viewing: ArenaRead) -> Self.Result:
         """Adopts what the final call wrote, success or not, and builds the result around its arena."""
         ...
-
-
-def _cross[Arguments: ImplicitlyCopyable & Deinitable, //](arguments: Arguments, verb: Verb[Arguments]):
-    """Materializes one argument structure in a stack slot and hands its address to `verb`."""
-    var slot = stack_allocation[1, Arguments]()
-    slot[unsafe_offset=0] = arguments
-    verb(slot.unsafe_origin_cast[MutAnyOrigin]())
 
 
 def _submit[C: Call, //](library: Library, call: C, head: CallHead, outputs: Pointer[C.Outputs, MutUntrackedOrigin]):
@@ -2263,6 +2302,10 @@ struct Deferred[C: Call, origin: ImmOrigin]:
     var viewing: ArenaRead
     """The arena the call took and the generation it brought it to, which its result reads."""
 
+    def _slots(mut self) -> Pointer[CallSlots[Self.C.Outputs], MutAnyOrigin]:
+        """The slots, through the origin the engine's writes need."""
+        return Pointer(to=self.slots).unsafe_origin_cast[MutAnyOrigin]()
+
     def __init__(out self, library: Library, var call: Self.C, index: Address, executor: Address):
         """Submits `call` deferred, on the receiver's executor."""
         self.library = library
@@ -2293,10 +2336,6 @@ struct Deferred[C: Call, origin: ImmOrigin]:
             _ = pending.take().conclude(slots[].outputs, self.viewing)
         _ = self.library^
 
-    def _slots(mut self) -> Pointer[CallSlots[Self.C.Outputs], MutAnyOrigin]:
-        """The slots, through the origin the engine's writes need."""
-        return Pointer(to=self.slots).unsafe_origin_cast[MutAnyOrigin]()
-
     def _outcome(self) -> Pointer[Outcome, MutAnyOrigin]:
         """The status word and detail shared with the engine."""
         return Pointer(to=self.slots.outcome).unsafe_mut_cast[True]().unsafe_origin_cast[MutAnyOrigin]()
@@ -2306,20 +2345,6 @@ struct Deferred[C: Call, origin: ImmOrigin]:
         if case .pending(_) = self.state:
             return Status(self.library.symbols().outcome_status(self._outcome()))
         return Status(self.slots.outcome.status)
-
-    def wait(mut self) raises Error -> ref[self] Self.C.Result:
-        """Blocks until the call is final, then answers its result or raises its failure, every time it
-        is asked. Calls `usearch_outcome_wait`.
-
-        Returns:
-            The result, owned by this `Deferred` and viewed for as long as it is.
-
-        Raises:
-            `Error` holding the call's failure, whether the engine or the binding refused it.
-        """
-        if case .pending(_) = self.state:
-            _ = self.library.symbols().outcome_wait(self._outcome())
-        return self._finish()
 
     def _finish(mut self) raises Error -> ref[self] Self.C.Result:
         """Concludes the call once a wait or a final status has published its outputs."""
@@ -2339,6 +2364,20 @@ struct Deferred[C: Call, origin: ImmOrigin]:
                 raise error
             case .pending(_):
                 abort()
+
+    def wait(mut self) raises Error -> ref[self] Self.C.Result:
+        """Blocks until the call is final, then answers its result or raises its failure, every time it
+        is asked. Calls `usearch_outcome_wait`.
+
+        Returns:
+            The result, owned by this `Deferred` and viewed for as long as it is.
+
+        Raises:
+            `Error` holding the call's failure, whether the engine or the binding refused it.
+        """
+        if case .pending(_) = self.state:
+            _ = self.library.symbols().outcome_wait(self._outcome())
+        return self._finish()
 
     @always_inline
     def __await__(mut self) raises Error -> ref[self] Self.C.Result:

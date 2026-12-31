@@ -78,6 +78,7 @@ from usearch.types import (
     RAMOptions,
     RowsViewArguments,
     ScalarKind,
+    Status,
     Traversal,
     Unwritten,
     Verb,
@@ -262,7 +263,7 @@ struct GeospatialTerrain[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopya
         row_step_degrees: Float64,
         column_step_degrees: Float64,
         heights: Span[Float32, heights_origin],
-    ) -> GeospatialTerrain[heights_origin]:
+    ) raises Error -> GeospatialTerrain[heights_origin]:
         """Views a whole grid, row-major and packed. Binding-only.
 
         Parameters:
@@ -279,7 +280,12 @@ struct GeospatialTerrain[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopya
 
         Returns:
             The terrain every init, load and view takes.
+
+        Raises:
+            `Error` with `SHAPE_MISMATCH` unless there is one height per cell.
         """
+        if len(heights) != rows * columns:
+            raise Error(Status.SHAPE_MISMATCH, "GeospatialTerrain.of")
         var lowered = GeospatialTerrainArguments()
         lowered.rows = c_size_t(rows)
         lowered.columns = c_size_t(columns)
@@ -461,9 +467,9 @@ struct GeospatialObservations[origin: ImmOrigin](Movable, Sized):
         Returns:
             The observations, viewed from the arena this result reads.
         """
-        self.viewing.open("GeospatialObservations.view")
+        self.viewing.hold("GeospatialObservations.view")
         var viewed = _in_arena[GeospatialObservation, Self.origin](self.address, self.written)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
 
@@ -492,9 +498,9 @@ struct GeospatialMatches[origin: ImmOrigin](Movable):
         Returns:
             The offsets into `keys()` and `distances()`, viewed from the arena this result reads.
         """
-        self.viewing.open("GeospatialMatches.offsets")
+        self.viewing.hold("GeospatialMatches.offsets")
         var viewed = _in_arena[c_size_t, Self.origin](self.view.offsets, self.queries + 1)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def keys(self) raises Error -> Span[Key, Self.origin]:
@@ -503,9 +509,9 @@ struct GeospatialMatches[origin: ImmOrigin](Movable):
         Returns:
             One key per match.
         """
-        self.viewing.open("GeospatialMatches.keys")
+        self.viewing.hold("GeospatialMatches.keys")
         var viewed = _in_arena[Key, Self.origin](self.view.keys, self.written)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def distances(self) raises Error -> Span[Distance, Self.origin]:
@@ -514,9 +520,9 @@ struct GeospatialMatches[origin: ImmOrigin](Movable):
         Returns:
             One distance per match.
         """
-        self.viewing.open("GeospatialMatches.distances")
+        self.viewing.hold("GeospatialMatches.distances")
         var viewed = _in_arena[Distance, Self.origin](self.view.scores, self.written)
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def query_keys(self, query: Int) raises Error -> Span[Key, Self.origin]:
@@ -528,12 +534,12 @@ struct GeospatialMatches[origin: ImmOrigin](Movable):
         Returns:
             The keys, viewed from the arena this result reads.
         """
-        self.viewing.open("GeospatialMatches.query_keys")
+        self.viewing.hold("GeospatialMatches.query_keys")
         var begin = self._offset(query)
         var viewed = _in_arena[Key, Self.origin](
             self.view.keys + begin * size_of[Key](), self._offset(query + 1) - begin
         )
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def query_distances(self, query: Int) raises Error -> Span[Distance, Self.origin]:
@@ -545,12 +551,12 @@ struct GeospatialMatches[origin: ImmOrigin](Movable):
         Returns:
             The distances, viewed from the arena this result reads.
         """
-        self.viewing.open("GeospatialMatches.query_distances")
+        self.viewing.hold("GeospatialMatches.query_distances")
         var begin = self._offset(query)
         var viewed = _in_arena[Distance, Self.origin](
             self.view.scores + begin * size_of[Distance](), self._offset(query + 1) - begin
         )
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def key(self, query: Int, rank: Int) raises Error -> Key:
@@ -1802,11 +1808,11 @@ struct _GeospatialCursorNextCall[origin: ImmOrigin](Call):
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
+            self.cursor,
+            head.outcome,
             head.index,
             head.executor,
-            head.outcome,
             head.completion,
-            self.cursor,
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
@@ -1904,8 +1910,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         terrain_origin: ImmOrigin, vram_origin: ImmOrigin, //
     ](
         library: Library,
-        options: GeospatialOptions[terrain_origin] = GeospatialOptions(),
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        options: GeospatialOptions[terrain_origin],
+        vram: VRAMOptions[vram_origin],
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
     ) raises Error -> Self:
@@ -2093,7 +2099,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         path: StringSpan[path_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
@@ -2142,7 +2148,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
     ](
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
-        vram: VRAMOptions[vram_origin] = VRAMOptions(),
+        vram: VRAMOptions[vram_origin],
         values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
@@ -3110,12 +3116,12 @@ struct GeospatialCursor[origin: ImmOrigin]:
         outcome[unsafe_offset=0] = Outcome()
         _cross(
             DenseCursorInitArguments(
+                created.unsafe_origin_cast[MutUntrackedOrigin](),
+                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 index[].address,
                 NULL_ADDRESS,
-                outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 c_size_t(starts_count),
                 starts,
-                created.unsafe_origin_cast[MutUntrackedOrigin](),
             ),
             index[].library.symbols().geospatial_cursor_init,
         )

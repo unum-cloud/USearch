@@ -40,7 +40,7 @@ PrependTo[$LibraryPath, "build_release"];
 Get["wolfram/USearch.wl"];
 
 (* Create an index: metric, quantization, dimensions *)
-index = DenseInitRam["inner", "bf16", 3];
+index = DenseInitRAM["inner", "bf16", 3];
 DenseReserve[index, 10];
 
 (* Insert a batch, one key per vector row *)
@@ -54,7 +54,7 @@ matches["Keys"]       (* {{key, key}, {key, key}}, nearest first *)
 matches["Scores"]
 
 (* Spawn the workers the same verbs run on, and an arena for their calls *)
-executor = ExecutorForRam[];
+executor = ExecutorForRAM[];
 arena = ArenaInit["Executor"->executor, "Residency"->"ram"];
 matches = DenseSearch[DenseIndexOn[index, executor], rows, 5, arena];
 
@@ -67,13 +67,13 @@ DenseDescribe[index]
 
 (* Save, load as a new index; handles are freed once nothing refers to them *)
 DenseSave[DenseIndexOn[index, executor], "index.safegraphs"];
-loaded = DenseLoadRam["index.safegraphs", "Executor"->executor];
+loaded = DenseLoadRAM["index.safegraphs", "Executor"->executor];
 ClearAll[loaded, index, arena, local, executor];
 ```
 
 ## Dense Indexes
 
-### Rows & Scalars
+### Rows & DTypes
 
 Packed real lists cross as `f64`; `NumericArray` inputs keep their `Real32` or `Real64` storage.
 LibraryLink passes both as `"Shared"` arguments, which the kernel keeps until the call is final, so an existing packed list or typed array needs no input copy at this boundary on any receiver.
@@ -186,7 +186,7 @@ A `SequenceIndex` searches proteins under alignment, DNA and RNA under shifted o
 Each sequence is a string, read as its UTF-8 bytes, a `ByteArray` or a list of byte values, and a batch crosses as one tape, the Apache Arrow `Binary` layout of bytes end to end beside one more offset than entries:
 
 ```wolfram
-index = SequenceInitRam["utf8-containment"];
+index = SequenceInitRAM["utf8-containment"];
 SequenceInsert[index, {1, 2, 3}, {"The quick brown fox", "A lazy dog", "Pack my box"}];
 matches = SequenceSearch[index, {"BROWN FOX"}, 1, ArenaInit[]];
 matches["Keys"]      (* {{1}} *)
@@ -199,7 +199,7 @@ Each stores a sequence folded, so `SequenceGet` returns the stored form rather t
 
 ```wolfram
 dna = Normal[SparseArray[Thread[({#, #} & /@ (ToCharacterCode["ACGT"] + 1)) -> 2], {256, 256}]];
-reads = SequenceInitRam["dna-overlap", "Similarities" -> dna, "Gap" -> 2];
+reads = SequenceInitRAM["dna-overlap", "Similarities" -> dna, "Gap" -> 2];
 ```
 
 A checkpoint records the costs, so loads and views take none, and `SequenceDescribe` answers the `"Classes"` they folded bytes into.
@@ -216,7 +216,7 @@ A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers
 Each shape is a real matrix of `{x, y, z}` rows, and a batch crosses as one tape of points end to end, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```wolfram
-index = ShapesInitRam[];                                             (* Chamfer over f32 points *)
+index = ShapesInitRAM[];                                             (* Chamfer over f32 points *)
 pair = {{0., 0., 0.}, {1.1, 0., 0.}};
 triple = {{0., 0., 0.}, {1.5, 0., 0.}, {0., 1.5, 0.}};
 ShapesInsert[index, {1, 2}, {pair, triple}];
@@ -237,7 +237,7 @@ A field no device recorded is any non-numeric value, such as `Missing[]`, and re
 
 ```wolfram
 at[latitude_, longitude_] := Join[{latitude, longitude}, ConstantArray[Missing[], 9]];
-index = GeospatialInitRam[];
+index = GeospatialInitRAM[];
 stops = {at[51.5308, -0.1238], at[51.5320, -0.1233], at[51.5033, -0.1196]};
 GeospatialInsert[index, {1, 2, 3}, stops];
 nearby = GeospatialWithin[index, {First[stops]}, 500., ArenaInit[]];
@@ -267,17 +267,17 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
 
 ```wolfram
-DenseInitRam["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0, "ValuesPerKey"->0]
-DenseInitVram["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
-DenseLoadRam["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
-DenseLoadVram["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
-DenseViewRam["index.safegraphs"]                                   (* read-only, served from the mapping *)
-DenseViewNvme["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]
+DenseInitRAM["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0, "ValuesPerKey"->0]
+DenseInitVRAM["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
+DenseLoadRAM["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
+DenseLoadVRAM["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
+DenseViewRAM["index.safegraphs"]                                   (* read-only, served from the mapping *)
+DenseViewNVME["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]
 ```
 
-`DenseInitRam[dimensions]` makes an angular index of bf16 vectors.
+`DenseInitRAM[dimensions]` makes an angular index of bf16 vectors.
 A nonzero `"KeyTableLimit"` holds a key table of up to that many bytes beside an NVMe view; without one, `DenseCount`, `DenseGet`, `DenseMaxsim` and hinted searches fail as `unsupported`.
-`DenseLoadNvme[path]` takes the options of `DenseViewNvme` and opens a manifest writable for `DenseRefine` and `DenseReshard`.
+`DenseLoadNVME[path]` takes the options of `DenseViewNVME` and opens a manifest writable for `DenseRefine` and `DenseReshard`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization
@@ -288,11 +288,11 @@ In-memory buffers hold single monoliths only, as `UnsignedInteger8` numeric arra
 
 ```wolfram
 monolith = DenseSaveBuffer[index, arena];
-restored = DenseLoadRamBuffer[monolith];
+restored = DenseLoadRAMBuffer[monolith];
 DenseMetadataReadBuffer[monolith]
 ```
 
-`DenseLoadVramBuffer` takes the same options as `DenseLoadVram`.
+`DenseLoadVRAMBuffer` takes the same options as `DenseLoadVRAM`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls
@@ -323,17 +323,18 @@ An executor owns the host threads or device streams, and an index owns the entri
 There is a constructor per C one, each taking every argument its own hardware has as an option, where zero and an empty list derive:
 
 ```wolfram
-ExecutorForRam["MemoryDomains"->{0, 1}, "Threads"->0]
-ExecutorForVram["Devices"->{0}, "Streams"->{}, "ScratchLimit"->0]
-ExecutorForNvme["Paths"->{"/dev/nvme0n1"}, "Threads"->0, "NVMeClass"->"linux-uring"]
+ExecutorForRAM["MemoryDomains"->{0, 1}, "Threads"->0]
+ExecutorForVRAM["Devices"->{0}, "Streams"->{}, "ScratchLimit"->0]
+ExecutorForNVME["Paths"->{"/dev/nvme0n1"}, "Threads"->0, "NVMEClass"->"linux-uring"]
 ExecutorDrain[executor, "parked"]                                    (* or "spinning" *)
 ```
 
-`ExecutorForNvme` submits through its `"NVMeClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class its workers dispatch as.
+`ExecutorForNVME` submits through its `"NVMEClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class whose instructions its workers wait with.
 `ExecutorDrain` takes `parked` when the mood is left out.
 `ExecutorClose[executor]` and `ArenaClose[arena]` release what each holds at once, so later calls naming it fail as `uninitialized`, while the kernel frees the small handle left once nothing references it.
 `"Devices"` lists positions in `GPUDevices[]`, and `DeviceFromName["rocm:0"]` reads one position from its vendor's name for the device.
 `"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas
@@ -379,7 +380,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 - Traversal telemetry and search streams, which the C interface has and this package does not bind yet.
 - Cursors and sampling, on any index.
 - The Arrow converters of `c/usearch/arrow.h`, which view an Arrow column as an input and export an arena's output as one.
-- Geospatial terrain: `GeospatialInitRam` and `GeospatialInitVram` build a handle without one, which refuses the `visible` relation.
+- Geospatial terrain: `GeospatialInitRAM` and `GeospatialInitVRAM` build a handle without one, which refuses the `visible` relation.
 
 ## Design
 
@@ -398,4 +399,4 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
   A blocking receiver returns once the call is final and a deferred one answers a `DeferredCall` at once, through the one outcome C publishes, and there is one verb per operation rather than a twin per completion or output style.
 - __Handles are managed expressions.__
   The kernel frees an index, executor, arena, plan or deferred call once its last reference dies, and an integer a caller typed never reaches the library as a pointer.
-  A call holds every handle it names until it returns, so `DenseSearch[DenseIndexOn[index, ExecutorForRam[]], queries, 10, ArenaInit[]]` is safe.
+  A call holds every handle it names until it returns, so `DenseSearch[DenseIndexOn[index, ExecutorForRAM[]], queries, 10, ArenaInit[]]` is safe.

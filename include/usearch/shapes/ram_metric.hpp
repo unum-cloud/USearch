@@ -15,7 +15,7 @@
  *  A kit binds one ISA's five kernels, Chamfer, Hausdorff, Wasserstein-Procrustes,
  *  Gromov-Wasserstein and Warping-Procrustes, with their four workspace sizes, its pack kernel, the
  *  unpack and pack-reading kernels, which every ISA shares, the superposition the ordered kinds fit
- *  with, and the cast that brings a caller's coordinates into the stored scalar and back out.
+ *  with, and the cast that brings a caller's coordinates into the stored dtype and back out.
  *  @c shapes_ladder picks the widest kit this build compiled in under the requested capability
  *  mask, at compile time, so no capability is tested at run time.
  *
@@ -59,6 +59,11 @@
 namespace unum::usearch::shapes {
 using namespace unum::usearch::utilities;
 
+/** What one stored cloud's pack opens with: its points, centroid and principal frame. */
+template <nk::a_shapes_dtype scalar_type_>
+using cloud_pose_t = std::conditional_t<std::is_same_v<scalar_type_, nk::f16_t>, nk_shapes_packed_header_f32_t,
+                                        nk_shapes_packed_header_f64_t>;
+
 /**
  *  @brief The USearch status of a NumKong one.
  *
@@ -94,11 +99,6 @@ inline status_t status_of(nk_status_t status) noexcept {
  */
 inline status_t status_of(nk::status_t status) noexcept { return status_of(static_cast<nk_status_t>(status)); }
 
-/** What one stored cloud's pack opens with: its points, centroid and principal frame. */
-template <nk::a_shapes_dtype scalar_type_>
-using cloud_pose_t = std::conditional_t<std::is_same_v<scalar_type_, nk::f16_t>, nk_shapes_packed_header_f32_t,
-                                        nk_shapes_packed_header_f64_t>;
-
 template <nk::a_shapes_dtype scalar_type_>
 cloud_pose_t<scalar_type_> const& cloud_pose(void const* pack) noexcept {
     return *static_cast<cloud_pose_t<scalar_type_> const*>(pack);
@@ -116,21 +116,21 @@ struct f32_shapes_steps_t {
 
     using mutual_t = nk_shapes_mutual_f32_t;
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
-    static constexpr auto open_mutual = nk_shapes_mutual_begin_f32_serial_;
+    static constexpr auto open_mutual = nk_shapes_mutual_init_f32_serial_;
 
     using transport_t = nk_shapes_workspace_f64_serial_t;
     using transport_pair_t = nk_shapes_pair_f64_serial_t;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
     static constexpr auto carve_transport = nk_shapes_workspace_f64_serial_;
-    static constexpr auto open_transport = nk_shapes_pair_open_f32_serial_;
+    static constexpr auto open_transport = nk_shapes_pair_init_f32_serial_;
 
     using warping_t = nk_warpingprocrustes_views_f64_serial_t;
     using warping_pair_t = nk_warpingprocrustes_pair_f64_serial_t;
     static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto carve_warping = nk_warpingprocrustes_views_f64_serial_;
-    static constexpr auto open_warping = nk_warpingprocrustes_pair_open_f32_serial_;
-    static constexpr auto close_warping = nk_warpingprocrustes_pair_close_f64_serial_;
+    static constexpr auto open_warping = nk_warpingprocrustes_pair_init_f32_serial_;
+    static constexpr auto close_warping = nk_warpingprocrustes_pair_finalize_f64_serial_;
 
     /** The loss @p kernel reaches for an opened pair, from both clouds' distance matrices. */
     template <typename kernel_type_>
@@ -153,21 +153,21 @@ struct f16_shapes_steps_t {
 
     using mutual_t = nk_shapes_mutual_f16_t;
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
-    static constexpr auto open_mutual = nk_shapes_mutual_begin_f16_serial_;
+    static constexpr auto open_mutual = nk_shapes_mutual_init_f16_serial_;
 
     using transport_t = nk_shapes_workspace_f16_serial_t;
     using transport_pair_t = nk_shapes_pair_f16_serial_t;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
     static constexpr auto carve_transport = nk_shapes_workspace_f16_serial_;
-    static constexpr auto open_transport = nk_shapes_pair_open_f16_serial_;
+    static constexpr auto open_transport = nk_shapes_pair_init_f16_serial_;
 
     using warping_t = nk_warpingprocrustes_views_f32_serial_t;
     using warping_pair_t = nk_warpingprocrustes_pair_f32_serial_t;
     static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto carve_warping = nk_warpingprocrustes_views_f32_serial_;
-    static constexpr auto open_warping = nk_warpingprocrustes_pair_open_f16_serial_;
-    static constexpr auto close_warping = nk_warpingprocrustes_pair_close_f32_serial_;
+    static constexpr auto open_warping = nk_warpingprocrustes_pair_init_f16_serial_;
+    static constexpr auto close_warping = nk_warpingprocrustes_pair_finalize_f32_serial_;
 
     /** The loss @p kernel reaches for an opened pair, in fixed point scaled by both radii. */
     template <typename kernel_type_>
@@ -221,6 +221,29 @@ using f32_neon_shapes_kit_t = uncompiled_kit_t;
 
 #if NUMKONG_TARGET_HASWELL
 
+/** Runs @p kernel_ from a function under Haswell's target, as the units compile at the floor and
+ *  Clang 22 crashes on a kernel forced inline there. */
+template <auto kernel_>
+struct haswell_entry_;
+
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx2,f16c,fma,bmi,bmi2"))), apply_to = function)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("avx2", "f16c", "fma", "bmi", "bmi2")
+#endif
+
+template <typename result_type_, typename... arguments_types_, result_type_ (*kernel_)(arguments_types_...)>
+struct haswell_entry_<kernel_> {
+    static result_type_ invoke(arguments_types_... arguments) noexcept { return kernel_(arguments...); }
+};
+
+#if defined(__clang__)
+#pragma clang attribute pop
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
+
 /** The f32 shape kernels for Intel Haswell AVX2. */
 struct f32_haswell_shapes_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
@@ -229,13 +252,14 @@ struct f32_haswell_shapes_kit_t {
     using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_haswell;
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
-    static constexpr auto pack = nk_shapes_pack_cloud_f32_haswell_;
+    static constexpr auto pack = haswell_entry_<nk_shapes_pack_cloud_f32_haswell_>::invoke;
     static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_haswell_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_haswell_;
-    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_haswell_;
-    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_haswell_;
-    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_haswell_;
+    static constexpr auto chamfer_flips = haswell_entry_<nk_shapes_chamfer_flips_f32_haswell_>::invoke;
+    static constexpr auto hausdorff_flips = haswell_entry_<nk_shapes_hausdorff_flips_f32_haswell_>::invoke;
+    static constexpr auto wasserstein_procrustes =
+        haswell_entry_<nk_shapes_wasserstein_procrustes_f32_haswell_>::invoke;
+    static constexpr auto gromov_wasserstein = haswell_entry_<nk_shapes_gromov_wasserstein_f32_haswell_>::invoke;
+    static constexpr auto warping_search = haswell_entry_<nk_warpingprocrustes_search_f64_haswell_>::invoke;
     static constexpr auto superposition = nk_superposition_f64_haswell;
 };
 #else
@@ -243,6 +267,30 @@ using f32_haswell_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
+
+/** Runs @p kernel_ from a function under Skylake's target, as the units compile at the floor and
+ *  Clang 22 crashes on a kernel forced inline there. */
+template <auto kernel_>
+struct skylake_entry_;
+
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx2,avx512f,avx512vl,avx512bw,avx512dq,f16c,fma,bmi,bmi2"))), \
+                             apply_to = function)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("avx2", "avx512f", "avx512vl", "avx512bw", "avx512dq", "f16c", "fma", "bmi", "bmi2")
+#endif
+
+template <typename result_type_, typename... arguments_types_, result_type_ (*kernel_)(arguments_types_...)>
+struct skylake_entry_<kernel_> {
+    static result_type_ invoke(arguments_types_... arguments) noexcept { return kernel_(arguments...); }
+};
+
+#if defined(__clang__)
+#pragma clang attribute pop
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
 
 /** The f32 shape kernels for Intel Skylake-X AVX-512. */
 struct f32_skylake_shapes_kit_t {
@@ -252,13 +300,14 @@ struct f32_skylake_shapes_kit_t {
     using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_skylake;
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
-    static constexpr auto pack = nk_shapes_pack_cloud_f32_skylake_;
+    static constexpr auto pack = skylake_entry_<nk_shapes_pack_cloud_f32_skylake_>::invoke;
     static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_skylake_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_skylake_;
-    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_skylake_;
-    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_skylake_;
-    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_skylake_;
+    static constexpr auto chamfer_flips = skylake_entry_<nk_shapes_chamfer_flips_f32_skylake_>::invoke;
+    static constexpr auto hausdorff_flips = skylake_entry_<nk_shapes_hausdorff_flips_f32_skylake_>::invoke;
+    static constexpr auto wasserstein_procrustes =
+        skylake_entry_<nk_shapes_wasserstein_procrustes_f32_skylake_>::invoke;
+    static constexpr auto gromov_wasserstein = skylake_entry_<nk_shapes_gromov_wasserstein_f32_skylake_>::invoke;
+    static constexpr auto warping_search = skylake_entry_<nk_warpingprocrustes_search_f64_skylake_>::invoke;
     static constexpr auto superposition = nk_superposition_f64_skylake;
 };
 #else
@@ -266,6 +315,29 @@ using f32_skylake_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_RVV
+
+/** Runs @p kernel_ from a function under RVV's target, as the units compile at the floor and
+ *  Clang 22 crashes on a kernel forced inline there. */
+template <auto kernel_>
+struct rvv_entry_;
+
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("arch=+v"))), apply_to = function)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("arch=+v")
+#endif
+
+template <typename result_type_, typename... arguments_types_, result_type_ (*kernel_)(arguments_types_...)>
+struct rvv_entry_<kernel_> {
+    static result_type_ invoke(arguments_types_... arguments) noexcept { return kernel_(arguments...); }
+};
+
+#if defined(__clang__)
+#pragma clang attribute pop
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
 
 /** The f32 shape kernels for the RISC-V Vector extension. */
 struct f32_rvv_shapes_kit_t {
@@ -275,13 +347,13 @@ struct f32_rvv_shapes_kit_t {
     using steps_t = f32_shapes_steps_t;
     static constexpr auto cast = nk_cast_rvv;
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f32_serial_;
-    static constexpr auto pack = nk_shapes_pack_cloud_f32_rvv_;
+    static constexpr auto pack = rvv_entry_<nk_shapes_pack_cloud_f32_rvv_>::invoke;
     static constexpr auto unpack = nk_shapes_unpack_f32_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f32_rvv_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f32_rvv_;
-    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f32_rvv_;
-    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f32_rvv_;
-    static constexpr auto warping_search = nk_warpingprocrustes_search_f64_rvv_;
+    static constexpr auto chamfer_flips = rvv_entry_<nk_shapes_chamfer_flips_f32_rvv_>::invoke;
+    static constexpr auto hausdorff_flips = rvv_entry_<nk_shapes_hausdorff_flips_f32_rvv_>::invoke;
+    static constexpr auto wasserstein_procrustes = rvv_entry_<nk_shapes_wasserstein_procrustes_f32_rvv_>::invoke;
+    static constexpr auto gromov_wasserstein = rvv_entry_<nk_shapes_gromov_wasserstein_f32_rvv_>::invoke;
+    static constexpr auto warping_search = rvv_entry_<nk_warpingprocrustes_search_f64_rvv_>::invoke;
     static constexpr auto superposition = nk_superposition_f64_rvv;
 };
 #else
@@ -377,6 +449,29 @@ using f16_neon_shapes_kit_t = uncompiled_kit_t;
 
 #if NUMKONG_TARGET_NEONFHM && NUMKONG_TARGET_NEON
 
+/** Runs @p kernel_ from a function under NEON FHM's target, as the units compile at the floor and
+ *  Clang 22 crashes on a kernel forced inline there. */
+template <auto kernel_>
+struct neonfhm_entry_;
+
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("arch=armv8.2-a+simd+fp16+fp16fml"))), apply_to = function)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("arch=armv8.2-a+simd+fp16+fp16fml")
+#endif
+
+template <typename result_type_, typename... arguments_types_, result_type_ (*kernel_)(arguments_types_...)>
+struct neonfhm_entry_<kernel_> {
+    static result_type_ invoke(arguments_types_... arguments) noexcept { return kernel_(arguments...); }
+};
+
+#if defined(__clang__)
+#pragma clang attribute pop
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
+
 /** The f16 shape kernels for Arm NEON with FP16 multiply-accumulate: its own nearest-point kinds
  *  beside NEON's transport kinds. */
 struct f16_neonfhm_shapes_kit_t {
@@ -388,8 +483,8 @@ struct f16_neonfhm_shapes_kit_t {
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
     static constexpr auto pack = nk_shapes_pack_cloud_f16_neon_;
     static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_neonfhm_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_neonfhm_;
+    static constexpr auto chamfer_flips = neonfhm_entry_<nk_shapes_chamfer_flips_f16_neonfhm_>::invoke;
+    static constexpr auto hausdorff_flips = neonfhm_entry_<nk_shapes_hausdorff_flips_f16_neonfhm_>::invoke;
     static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_neon_;
     static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_neon_;
     static constexpr auto warping_search = nk_warpingprocrustes_search_f32_neon_;
@@ -409,13 +504,14 @@ struct f16_haswell_shapes_kit_t {
     using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_haswell;
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
-    static constexpr auto pack = nk_shapes_pack_cloud_f16_haswell_;
+    static constexpr auto pack = haswell_entry_<nk_shapes_pack_cloud_f16_haswell_>::invoke;
     static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_haswell_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_haswell_;
-    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_haswell_;
-    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_haswell_;
-    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_haswell_;
+    static constexpr auto chamfer_flips = haswell_entry_<nk_shapes_chamfer_flips_f16_haswell_>::invoke;
+    static constexpr auto hausdorff_flips = haswell_entry_<nk_shapes_hausdorff_flips_f16_haswell_>::invoke;
+    static constexpr auto wasserstein_procrustes =
+        haswell_entry_<nk_shapes_wasserstein_procrustes_f16_haswell_>::invoke;
+    static constexpr auto gromov_wasserstein = haswell_entry_<nk_shapes_gromov_wasserstein_f16_haswell_>::invoke;
+    static constexpr auto warping_search = haswell_entry_<nk_warpingprocrustes_search_f32_haswell_>::invoke;
     static constexpr auto superposition = nk_superposition_f32_haswell;
 };
 #else
@@ -432,13 +528,14 @@ struct f16_skylake_shapes_kit_t {
     using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_skylake;
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
-    static constexpr auto pack = nk_shapes_pack_cloud_f16_skylake_;
+    static constexpr auto pack = skylake_entry_<nk_shapes_pack_cloud_f16_skylake_>::invoke;
     static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_skylake_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_skylake_;
-    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_skylake_;
-    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_skylake_;
-    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_skylake_;
+    static constexpr auto chamfer_flips = skylake_entry_<nk_shapes_chamfer_flips_f16_skylake_>::invoke;
+    static constexpr auto hausdorff_flips = skylake_entry_<nk_shapes_hausdorff_flips_f16_skylake_>::invoke;
+    static constexpr auto wasserstein_procrustes =
+        skylake_entry_<nk_shapes_wasserstein_procrustes_f16_skylake_>::invoke;
+    static constexpr auto gromov_wasserstein = skylake_entry_<nk_shapes_gromov_wasserstein_f16_skylake_>::invoke;
+    static constexpr auto warping_search = skylake_entry_<nk_warpingprocrustes_search_f32_skylake_>::invoke;
     static constexpr auto superposition = nk_superposition_f32_skylake;
 };
 #else
@@ -455,13 +552,13 @@ struct f16_rvv_shapes_kit_t {
     using steps_t = f16_shapes_steps_t;
     static constexpr auto cast = nk_cast_rvv;
     static constexpr auto pack_size = nk_shapes_cloud_bytes_f16_serial_;
-    static constexpr auto pack = nk_shapes_pack_cloud_f16_rvv_;
+    static constexpr auto pack = rvv_entry_<nk_shapes_pack_cloud_f16_rvv_>::invoke;
     static constexpr auto unpack = nk_shapes_unpack_f16_serial_;
-    static constexpr auto chamfer_flips = nk_shapes_chamfer_flips_f16_rvv_;
-    static constexpr auto hausdorff_flips = nk_shapes_hausdorff_flips_f16_rvv_;
-    static constexpr auto wasserstein_procrustes = nk_shapes_wasserstein_procrustes_f16_rvv_;
-    static constexpr auto gromov_wasserstein = nk_shapes_gromov_wasserstein_f16_rvv_;
-    static constexpr auto warping_search = nk_warpingprocrustes_search_f32_rvv_;
+    static constexpr auto chamfer_flips = rvv_entry_<nk_shapes_chamfer_flips_f16_rvv_>::invoke;
+    static constexpr auto hausdorff_flips = rvv_entry_<nk_shapes_hausdorff_flips_f16_rvv_>::invoke;
+    static constexpr auto wasserstein_procrustes = rvv_entry_<nk_shapes_wasserstein_procrustes_f16_rvv_>::invoke;
+    static constexpr auto gromov_wasserstein = rvv_entry_<nk_shapes_gromov_wasserstein_f16_rvv_>::invoke;
+    static constexpr auto warping_search = rvv_entry_<nk_warpingprocrustes_search_f32_rvv_>::invoke;
     static constexpr auto superposition = nk_superposition_f32_rvv;
 };
 #else

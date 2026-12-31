@@ -39,7 +39,9 @@ USEARCH_EXPORT void usearch_sequence_view_ram(usearch_sequence_view_ram_t* argum
 USEARCH_EXPORT void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments) {
     route<&serve_basic_view_nvme<usearch_sequence_view_nvme_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_sequence_close(usearch_sequence_index_t index) { close_index(index); }
+USEARCH_EXPORT void usearch_sequence_close(usearch_sequence_close_t* arguments) {
+    propagate_error(close_index(arguments->index), arguments->outcome);
+}
 USEARCH_EXPORT void usearch_sequence_free(usearch_sequence_index_t index) { free_index(index); }
 USEARCH_EXPORT void usearch_sequence_reserve(usearch_sequence_reserve_t* arguments) {
     route<&serve_basic_reserve<usearch_sequence_reserve_t>>(arguments);
@@ -47,27 +49,46 @@ USEARCH_EXPORT void usearch_sequence_reserve(usearch_sequence_reserve_t* argumen
 USEARCH_EXPORT void usearch_sequence_clear(usearch_sequence_clear_t* arguments) {
     route<&serve_basic_clear<usearch_sequence_clear_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_sequence_describe(usearch_sequence_describe_t* arguments) {
-    route<&serve_basic_describe<usearch_sequence_describe_t>>(arguments);
-}
-USEARCH_EXPORT void usearch_sequence_count(usearch_sequence_count_t* arguments) {
-    route<&serve_basic_count<usearch_sequence_count_t>>(arguments);
-}
 USEARCH_EXPORT void usearch_sequence_insert(usearch_sequence_insert_t* arguments) {
     route<&serve_basic_insert<usearch_sequence_insert_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_refine(usearch_sequence_refine_t* arguments) {
     route<&serve_basic_refine<usearch_sequence_refine_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_sequence_refine_plan_finish(usearch_sequence_refine_plan_finish_t* arguments) {
+    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_sequence_refine_plan_handle_t,
+                                usearch_sequence_refine_plan_finish_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_sequence_refine_plan_free(usearch_sequence_refine_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_sequence_health(usearch_sequence_health_t* arguments) {
     route<&serve_basic_health<usearch_sequence_health_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_search(usearch_sequence_search_t* arguments) {
     route<&serve_basic_search<usearch_sequence_search_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_sequence_count(usearch_sequence_count_t* arguments) {
+    route<&serve_basic_count<usearch_sequence_count_t>>(arguments);
+}
+
 USEARCH_EXPORT void usearch_sequence_get(usearch_sequence_get_t* arguments) {
     route<&serve_basic_get<usearch_sequence_get_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_sequence_reshard(usearch_sequence_reshard_t* arguments) {
+    route<&serve_basic_reshard<usearch_sequence_index_handle_t, usearch_sequence_reshard_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t* arguments) {
+    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_sequence_reshard_plan_handle_t,
+                                usearch_sequence_reshard_plan_finish_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_sequence_reshard_plan_free(usearch_sequence_reshard_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments) {
     run_alone<&serve_basic_cursor_init<usearch_sequence_cursor_init_t>>(arguments);
 }
@@ -78,21 +99,6 @@ USEARCH_EXPORT void usearch_sequence_cursor_free(usearch_sequence_cursor_t curso
 USEARCH_EXPORT void usearch_sequence_sample(usearch_sequence_sample_t* arguments) {
     route<&serve_basic_sample<usearch_sequence_sample_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_sequence_reshard(usearch_sequence_reshard_t* arguments) {
-    route<&serve_basic_reshard<usearch_sequence_index_handle_t, usearch_sequence_reshard_t>>(arguments);
-}
-USEARCH_EXPORT void usearch_sequence_refine_plan_finish(usearch_sequence_refine_plan_finish_t* arguments) {
-    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_sequence_refine_plan_handle_t,
-                                usearch_sequence_refine_plan_finish_t>>(arguments);
-}
-
-USEARCH_EXPORT void usearch_sequence_refine_plan_free(usearch_sequence_refine_plan_t plan) { free_plan(plan); }
-USEARCH_EXPORT void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t* arguments) {
-    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_sequence_reshard_plan_handle_t,
-                                usearch_sequence_reshard_plan_finish_t>>(arguments);
-}
-
-USEARCH_EXPORT void usearch_sequence_reshard_plan_free(usearch_sequence_reshard_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_sequence_save(usearch_sequence_save_t* arguments) {
     route<&serve_basic_save<usearch_sequence_save_t>>(arguments);
 }
@@ -105,6 +111,10 @@ USEARCH_EXPORT void usearch_sequence_metadata_read(usearch_sequence_metadata_rea
 USEARCH_EXPORT void usearch_sequence_metadata_read_buffer(usearch_sequence_metadata_read_buffer_t* arguments) {
     route<&serve_basic_metadata_read<sequence_traits_t, usearch_sequence_metadata_read_buffer_t, util::bytes_view_t>>(
         arguments);
+}
+
+USEARCH_EXPORT void usearch_sequence_describe(usearch_sequence_describe_t* arguments) {
+    route<&serve_basic_describe<usearch_sequence_describe_t>>(arguments);
 }
 
 } // extern "C"

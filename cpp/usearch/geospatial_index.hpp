@@ -439,11 +439,11 @@ class geospatial_index {
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
-                usearch_geospatial_cursor_next_t arguments {receiver_.handle(),
-                                                            receiver_.executor(),
+                usearch_geospatial_cursor_next_t arguments {cursor.handle(),
                                                             outcome,
+                                                            receiver_.handle(),
+                                                            receiver_.executor(),
                                                             completion_k,
-                                                            cursor.handle(),
                                                             &written->value.keys,
                                                             links ? &written->value.links : nullptr,
                                                             &written->value.written,
@@ -550,7 +550,7 @@ class geospatial_index {
     expected<geospatial_cursor_t> cursor_init(std::span<usearch_key_t const> starts = {}) const noexcept
         requires a_handle_owner<receiver_type_>
     {
-        usearch_geospatial_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
+        usearch_geospatial_cursor_init_t arguments {nullptr, nullptr, handle(), nullptr, starts.size(), starts.data()};
         auto opened = opened_<geospatial_cursor_t>(usearch_geospatial_cursor_init, arguments,
                                                    &usearch_geospatial_cursor_init_t::cursor);
         opened.value.open_(handle());

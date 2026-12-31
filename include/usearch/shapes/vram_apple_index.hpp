@@ -9,10 +9,10 @@
  *  at its first @c reserve from NumKong's Metal shapes source and the kit, so the host members
  *  reading it live here. Each walk family's kits compile into a library of their own, Chamfer's
  *  serving Hausdorff too and superposition's one per distance scale, so an index compiles only its
- *  family's walks. Shapes are NumKong packs end to end, as @c nk::shapes_pack lays them out, in the
- *  caller's tape and in the index; a load packs its saved clouds on the host, straight into the
- *  unified tape. f16 packs score in f32 math; NumKong ships no f32 Metal body meeting CUDA's f32
- *  guarantee, so a face over f32 clouds refuses its first @c reserve with @c unsupported_k.
+ *  family's walks. Shapes are NumKong packs end to end, as @c nk::shapes_packed_matrix lays them
+ *  out, in the caller's tape and in the index; a load packs its saved clouds on the host, straight
+ *  into the unified tape. f16 packs score in f32 math; NumKong ships no f32 Metal body meeting
+ *  CUDA's f32 guarantee, so a face of f32 clouds answers @c unsupported_k to its first @c reserve.
  */
 #pragma once
 
@@ -261,7 +261,7 @@ struct vram_apple_index {
     }
 
     /**
-     *  @brief Reserves the graph, refusing clouds of any scalar but f16.
+     *  @brief Reserves the graph, refusing clouds of any dtype but f16.
      *
      *  @par Statuses:
      *  - @c unsupported_k The clouds are f32, which no Metal body scores to CUDA's f32 guarantee.

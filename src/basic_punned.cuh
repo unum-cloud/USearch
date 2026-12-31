@@ -41,27 +41,6 @@ inline usearch_key_t key_at(usearch_keys_view_t keys, std::size_t offset) noexce
     return key;
 }
 
-/** Whether @p count + 1 offsets never fall; they may start anywhere, as an Arrow slice's do. */
-template <typename offset_type_>
-bool monotone_offsets(offset_type_ const* offsets, std::size_t count) noexcept {
-    if (!offsets) return false;
-    for (std::size_t entry = 0; entry != count; ++entry)
-        if (offsets[entry + 1] < offsets[entry]) return false;
-    return true;
-}
-
-/** Whether a tape's @p count + 1 offsets never fall, in the width they arrive in. */
-inline bool monotone_offsets(usearch_tape_view_t const& tape, std::size_t count) noexcept {
-    return tape.layout == usearch_tape_u64_k ? monotone_offsets(tape.offsets.u64, count)
-                                             : monotone_offsets(tape.offsets.u32, count);
-}
-
-/** Whether @p layout names a width of offsets. */
-inline bool known_layout(usearch_tape_layout_t const& layout) noexcept {
-    std::underlying_type_t<usearch_tape_layout_t> const stored_layout = util::stored_enum_value(layout);
-    return stored_layout == usearch_tape_u32_k || stored_layout == usearch_tape_u64_k;
-}
-
 /** Copies the offsets at @p source into @p widened, refusing one past what @c std::size_t holds. */
 template <typename offset_type_>
 util::status_t widen_offsets(offset_type_ const* source, std::span<std::size_t> widened) noexcept {
@@ -78,40 +57,15 @@ inline util::expected<std::span<std::size_t const>> offsets_of(
     usearch_tape_view_t const& tape, std::size_t count,
     util::growing_arena<util::forkunion_allocator_t>& pages) noexcept {
     if constexpr (sizeof(std::size_t) == sizeof(util::u64_t))
-        if (tape.layout == usearch_tape_u64_k)
+        if (tape.layout == usearch_tape_layout_u64_k)
             return {{reinterpret_cast<std::size_t const*>(tape.offsets.u64), count + 1},
                     util::status_code_t::success_k};
     std::size_t* const widened = carve<std::size_t>(pages, count + 1);
     if (!widened) return {{}, util::status_code_t::out_of_memory_k};
     std::span<std::size_t> const offsets {widened, count + 1};
-    util::status_t const status = tape.layout == usearch_tape_u64_k ? widen_offsets(tape.offsets.u64, offsets)
-                                                                    : widen_offsets(tape.offsets.u32, offsets);
+    util::status_t const status = tape.layout == usearch_tape_layout_u64_k ? widen_offsets(tape.offsets.u64, offsets)
+                                                                           : widen_offsets(tape.offsets.u32, offsets);
     return {offsets, status};
-}
-
-/** Lays the @p offsets a get wrote out as @p tape 's over @p data of @p scalar, in place, as wide
- *  as @c std::size_t. */
-inline void write_output_tape(void const* data, std::size_t const* offsets, usearch_scalar_t scalar,
-                              usearch_tape_view_t& tape) noexcept {
-    tape = {data, usearch_tape_u64_k, {}, scalar};
-    if constexpr (sizeof(std::size_t) == sizeof(util::u64_t))
-        tape.offsets.u64 = reinterpret_cast<util::u64_t const*>(offsets);
-    else tape.layout = usearch_tape_u32_k, tape.offsets.u32 = reinterpret_cast<util::u32_t const*>(offsets);
-}
-
-/** Publishes the @p count entries of the @p tape a get wrote on @p arena 's host pages where the
- *  arena hands outputs out, @p value_bytes per value its offsets count. */
-inline util::status_t publish_tape(usearch_arena_handle_t& arena, usearch_tape_view_t& tape, std::size_t count,
-                                   std::size_t value_bytes) noexcept {
-    if (!arena.device_memory || !count) return util::status_code_t::success_k;
-    std::size_t const* const offsets = tape.layout == usearch_tape_u64_k
-                                           ? reinterpret_cast<std::size_t const*>(tape.offsets.u64)
-                                           : reinterpret_cast<std::size_t const*>(tape.offsets.u32);
-    auto const [data, data_status] = publish(arena, static_cast<util::byte_t const*>(tape.data),
-                                             offsets[count] * value_bytes);
-    auto const [published, offsets_status] = publish(arena, offsets, count + 1);
-    write_output_tape(data, published, tape.scalar, tape);
-    return uploaded(arena, first_failure({data_status, offsets_status}));
 }
 
 /** Raises @p word to @p value, if it is larger, from any thread, through the CPU class's reference;
@@ -128,13 +82,6 @@ inline std::string_view decimal_of(std::size_t value, std::span<char> text) noex
     return {text.data(), static_cast<std::size_t>(printed.ptr - text.data())};
 }
 
-/** The number a checkpoint's metadata spells in @p text, or zero when it spells none. */
-inline std::size_t decimal_in(std::string_view text) noexcept {
-    std::size_t value = 0;
-    std::from_chars(text.data(), text.data() + text.size(), value);
-    return value;
-}
-
 /** The value of the hexadecimal @p digit a checkpoint's metadata spells, or minus one for any
  *  other character. */
 constexpr int hexadecimal_in(char digit) noexcept {
@@ -143,16 +90,73 @@ constexpr int hexadecimal_in(char digit) noexcept {
     return -1;
 }
 
+/** Whether @p count + 1 offsets never fall; they may start anywhere, as an Arrow slice's do. */
+template <typename offset_type_>
+bool monotone_offsets(offset_type_ const* offsets, std::size_t count) noexcept {
+    if (!offsets) return false;
+    for (std::size_t entry = 0; entry != count; ++entry)
+        if (offsets[entry + 1] < offsets[entry]) return false;
+    return true;
+}
+
+/** Whether a tape's @p count + 1 offsets never fall, in the width they arrive in. */
+inline bool monotone_offsets(usearch_tape_view_t const& tape, std::size_t count) noexcept {
+    return tape.layout == usearch_tape_layout_u64_k ? monotone_offsets(tape.offsets.u64, count)
+                                                    : monotone_offsets(tape.offsets.u32, count);
+}
+
+/** Whether @p layout names a width of offsets. */
+inline bool known_layout(usearch_tape_layout_t const& layout) noexcept {
+    std::underlying_type_t<usearch_tape_layout_t> const stored_layout = util::stored_enum_value(layout);
+    return stored_layout == usearch_tape_layout_u32_k || stored_layout == usearch_tape_layout_u64_k;
+}
+
+/** Lays the @p offsets a get wrote out as @p tape 's over @p data of @p dtype, in place, as wide
+ *  as @c std::size_t. */
+inline void write_output_tape(void const* data, std::size_t const* offsets, usearch_dtype_t dtype,
+                              usearch_tape_view_t& tape) noexcept {
+    tape = {data, usearch_tape_layout_u64_k, {}, dtype};
+    if constexpr (sizeof(std::size_t) == sizeof(util::u64_t))
+        tape.offsets.u64 = reinterpret_cast<util::u64_t const*>(offsets);
+    else tape.layout = usearch_tape_layout_u32_k, tape.offsets.u32 = reinterpret_cast<util::u32_t const*>(offsets);
+}
+
+/** Publishes the @p count entries of the @p tape a get wrote on @p arena 's host pages where the
+ *  arena hands outputs out, @p value_bytes per value its offsets count. */
+inline util::status_t publish_tape(usearch_arena_handle_t& arena, usearch_tape_view_t& tape, std::size_t count,
+                                   std::size_t value_bytes) noexcept {
+    if (!arena.device_memory || !count) return util::status_code_t::success_k;
+    std::size_t const* const offsets = tape.layout == usearch_tape_layout_u64_k
+                                           ? reinterpret_cast<std::size_t const*>(tape.offsets.u64)
+                                           : reinterpret_cast<std::size_t const*>(tape.offsets.u32);
+    auto const [data, data_status] = publish(arena, static_cast<util::byte_t const*>(tape.data),
+                                             offsets[count] * value_bytes);
+    auto const [published, offsets_status] = publish(arena, offsets, count + 1);
+    write_output_tape(data, published, tape.dtype, tape);
+    return uploaded(arena, first_failure({data_status, offsets_status}));
+}
+
+/** The number a checkpoint's metadata spells in @p text, or zero when it spells none. */
+inline std::size_t decimal_in(std::string_view text) noexcept {
+    std::size_t value = 0;
+    std::from_chars(text.data(), text.data() + text.size(), value);
+    return value;
+}
+
 #pragma endregion Crossings
 
 #pragma region Variant Tables
 
-/** A caller's tape as every variant reads it, bytes or points in its scalar around the offsets
+/** What a basic SAMPLE reads and writes, in the keys every basic index stores. */
+using basic_sample_inputs_t = util::sample_inputs<util::uuid128_t>;
+using basic_sample_outputs_t = util::sample_outputs<util::uuid128_t>;
+
+/** A caller's tape as every variant reads it, bytes or points in its dtype around the offsets
  *  @ref offsets_of lowered once. */
 struct counted_tape_t {
     void const* elements = nullptr;
     std::span<std::size_t const> offsets;
-    usearch_scalar_t scalar = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
 
     /** Entries the tape holds, one fewer than its offsets. */
     std::size_t count() const noexcept { return offsets.size() - 1; }
@@ -165,11 +169,11 @@ struct caller_tape_t {
     std::size_t count = 0;
 };
 
-/** The elements a caller's @p tape spans, from its first offset to its last. */
-inline std::size_t elements_in(caller_tape_t const& tape) noexcept {
-    return tape.tape.layout == usearch_tape_u64_k
-               ? static_cast<std::size_t>(tape.tape.offsets.u64[tape.count] - tape.tape.offsets.u64[0])
-               : tape.tape.offsets.u32[tape.count] - tape.tape.offsets.u32[0];
+/** The elements the tape of @p caller spans, from its first offset to its last. */
+inline std::size_t elements_in(caller_tape_t const& caller) noexcept {
+    return caller.tape.layout == usearch_tape_layout_u64_k
+               ? static_cast<std::size_t>(caller.tape.offsets.u64[caller.count] - caller.tape.offsets.u64[0])
+               : caller.tape.offsets.u32[caller.count] - caller.tape.offsets.u32[0];
 }
 
 /** Lowers the @p count entries of the caller's @p tape, widening its offsets onto @p pages. */
@@ -177,7 +181,7 @@ inline util::expected<counted_tape_t> counted_tape_of(
     usearch_tape_view_t const& tape, std::size_t count,
     util::growing_arena<util::forkunion_allocator_t>& pages) noexcept {
     auto const [offsets, status] = offsets_of(tape, count, pages);
-    return {{tape.data, offsets, tape.scalar}, status};
+    return {{tape.data, offsets, tape.dtype}, status};
 }
 
 /** Folds the case of every text of @p texts back to back on @p memory, on @p threads where there
@@ -211,10 +215,6 @@ struct reserve_capacity_t {
     std::size_t points = 0;
 };
 
-/** What a basic SAMPLE reads and writes, in the keys every basic index stores. */
-using basic_sample_inputs_t = util::sample_inputs<util::uuid128_t>;
-using basic_sample_outputs_t = util::sample_outputs<util::uuid128_t>;
-
 /** What a modality's verbs do to one variant beyond its index: adopting a geometry, describing it,
  *  and writing, keeping and tallying its values; each modality's specializations define it
  *  alongside their own variants. */
@@ -241,7 +241,7 @@ struct basic_verbs {
     using within_queries_t = typename traits_type_::within_queries_t;
     using get_outputs_t = typename traits_type_::get_outputs_t;
 
-    /** The scalar the variant stores values in, or unknown where it stores any. */
+    /** The dtype the variant stores values in, or unknown where it stores any. */
     nk_dtype_t dtype;
 
     /** The metric the variant fixes, as the modality's enumerator, or zero where it scores by
@@ -254,7 +254,9 @@ struct basic_verbs {
      *  tables through @p tables, a device one on @p residency 's device. */
     util::expected<void*> (*create)(geometry_t geometry, typename traits_type_::geometry_extras_t const& adopted,
                                     arena_residency_t residency, util::forkunion_allocator_t tables) noexcept;
-    void (*destroy)(void* variant) noexcept;
+
+    /** Destroys the variant, answering whether its devices finished what its calls queued. */
+    util::status_t (*destroy)(void* variant) noexcept;
     void (*bound_shards)(void* variant, std::size_t nodes) noexcept;
 
     /** Appends one shard on a device, or on RAM on @p memory_domain. */
@@ -369,7 +371,7 @@ struct basic_verbs {
 };
 
 /** The variants one modality's class unit compiles for one residency: @c find answers the verb
- *  table of the first variant whose scalar and kind the geometry names, or null where none of the
+ *  table of the first variant whose dtype and kind the geometry names, or null where none of the
  *  class's variants does. */
 template <typename traits_type_, vendored_residency_t residency_, auto class_>
 struct basic_class_tables {
@@ -468,7 +470,7 @@ inline bool accepts_sequences(usearch_tape_view_t const& sequences, std::size_t 
     if (!sequences.data || !monotone_offsets(sequences, count))
         return propagate_error(usearch_status_invalid_argument_k, outcome,
                                "The sequences need data and non-decreasing offsets");
-    if (util::stored_enum_value(sequences.scalar) != usearch_scalar_u8_k)
+    if (util::stored_enum_value(sequences.dtype) != usearch_dtype_u8_k)
         return propagate_error(usearch_status_unsupported_k, outcome, "Sequences arrive as u8 bytes");
     return true;
 }
@@ -686,13 +688,13 @@ inline usearch_shapes_metric_t shapes_metric_of(std::string_view token) noexcept
     return usearch_shapes_metric_unknown_k;
 }
 
-/** The kind, scalar, point count and connectivity a shapes handle freezes, as an init or a
+/** The kind, dtype, point count and connectivity a shapes handle freezes, as an init or a
  *  checkpoint states them; every variant holds one. */
 struct shapes_geometry_t {
     usearch_shapes_metric_t metric = usearch_shapes_metric_unknown_k;
 
-    /** The scalar every point is stored in. */
-    usearch_scalar_t quantization = usearch_scalar_unknown_k;
+    /** The dtype every point is stored in. */
+    usearch_dtype_t quantization = usearch_dtype_unknown_k;
 
     /** The frozen point count, or zero for any count. */
     std::size_t points = 0;
@@ -701,24 +703,10 @@ struct shapes_geometry_t {
     std::size_t connectivity = 0;
 };
 
-/** Whether @p shapes holds @p count entries of points in a scalar the variants cast from, its
- *  offsets counting points; false once @p outcome records why not. */
-inline bool accepts_shapes(usearch_tape_view_t const& shapes, std::size_t count, usearch_outcome_t* outcome) noexcept {
-    if (!known_layout(shapes.layout))
-        return propagate_error(usearch_status_unsupported_layout_k, outcome, "Unknown width of a tape's offsets");
-    if (!shapes.data || !monotone_offsets(shapes, count))
-        return propagate_error(usearch_status_invalid_argument_k, outcome,
-                               "The shapes need data and non-decreasing offsets");
-    nk_dtype_t const dtype = nk_dtype_of(shapes.scalar);
-    if (dtype == nk_dtype_unknown_k || nk_dtype_bits(dtype) % 8)
-        return propagate_error(usearch_status_unsupported_k, outcome, "Points arrive in a whole-byte scalar");
-    return true;
-}
-
-/** Where a get writes its clouds, and the scalar it exports their points in. */
+/** Where a get writes its clouds, and the dtype it exports their points in. */
 struct shapes_get_outputs_t {
     usearch_tape_view_t* shapes = nullptr;
-    usearch_scalar_t scalar = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
 };
 
 /** The shapes variants one class unit compiles in each residency, which
@@ -728,7 +716,21 @@ struct shapes_variants_of {
     using type = type_list<>;
 };
 
-/** What the shapes verbs differ in: clouds of 3D points stored in one scalar, crossing in any. */
+/** Whether @p shapes holds @p count entries of points in a dtype the variants cast from, its
+ *  offsets counting points; false once @p outcome records why not. */
+inline bool accepts_shapes(usearch_tape_view_t const& shapes, std::size_t count, usearch_outcome_t* outcome) noexcept {
+    if (!known_layout(shapes.layout))
+        return propagate_error(usearch_status_unsupported_layout_k, outcome, "Unknown width of a tape's offsets");
+    if (!shapes.data || !monotone_offsets(shapes, count))
+        return propagate_error(usearch_status_invalid_argument_k, outcome,
+                               "The shapes need data and non-decreasing offsets");
+    nk_dtype_t const dtype = nk_dtype_of(shapes.dtype);
+    if (dtype == nk_dtype_unknown_k || nk_dtype_bits(dtype) % 8)
+        return propagate_error(usearch_status_unsupported_k, outcome, "Points arrive in a whole-byte dtype");
+    return true;
+}
+
+/** What the shapes verbs differ in: clouds of 3D points stored in one dtype, crossing in any. */
 struct shapes_traits_t {
     using geometry_t = shapes_geometry_t;
     using description_t = usearch_shapes_index_description_t;
@@ -766,7 +768,7 @@ struct shapes_traits_t {
         return true;
     }
 
-    /** Reads the kind, scalar, point count and connectivity @p checkpoint recorded, at a path or in
+    /** Reads the kind, dtype, point count and connectivity @p checkpoint recorded, at a path or in
      *  a buffer. */
     template <typename checkpoint_type_>
     static util::status_t recall(checkpoint_type_ checkpoint, geometry_t& geometry) noexcept {
@@ -777,13 +779,13 @@ struct shapes_traits_t {
         auto const [metadata, status] = util::safegraphs_read_index_metadata(
             checkpoint, std::allocator<util::byte_t> {}, per_field);
         geometry.metric = shapes_metric_of(metadata.metric.view());
-        geometry.quantization = metadata.value_dtype == util::dtype_t::f16_k   ? usearch_scalar_f16_k
-                                : metadata.value_dtype == util::dtype_t::f32_k ? usearch_scalar_f32_k
-                                                                               : usearch_scalar_unknown_k;
+        geometry.quantization = metadata.value_dtype == util::dtype_t::f16_k   ? usearch_dtype_f16_k
+                                : metadata.value_dtype == util::dtype_t::f32_k ? usearch_dtype_f32_k
+                                                                               : usearch_dtype_unknown_k;
         return status;
     }
 
-    /** Refuses the kinds the build leaves out and the kinds and scalars no variant serves. */
+    /** Refuses the kinds the build leaves out and the kinds and dtypes no variant serves. */
     template <typename arguments_type_>
     static bool admits(geometry_t const& geometry, arguments_type_ const&, usearch_outcome_t* outcome) noexcept {
         if (token_of(geometry.metric).empty())
@@ -826,16 +828,16 @@ struct shapes_traits_t {
         return {arguments.entries, 0, arguments.points};
     }
     static get_outputs_t get_outputs_of(usearch_shapes_get_t const& arguments) noexcept {
-        return {arguments.shapes, arguments.outputs_scalar};
+        return {arguments.shapes, arguments.outputs_dtype};
     }
 
-    /** Whether the points a get asks for export to a whole-byte scalar; false once
+    /** Whether the points a get asks for export to a whole-byte dtype; false once
      *  @p outcome records why not. */
     template <typename arguments_type_>
     static bool exports(arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
-        nk_dtype_t const exported = nk_dtype_of(arguments.outputs_scalar);
+        nk_dtype_t const exported = nk_dtype_of(arguments.outputs_dtype);
         if (!arguments.shapes || (exported != nk_dtype_unknown_k && nk_dtype_bits(exported) % 8 == 0)) return true;
-        return propagate_error(usearch_status_unsupported_k, outcome, "Points export to a whole-byte scalar");
+        return propagate_error(usearch_status_unsupported_k, outcome, "Points export to a whole-byte dtype");
     }
 
     /** Where a get hands its clouds out. */
@@ -849,13 +851,16 @@ struct shapes_traits_t {
     static util::status_t publish_values(usearch_arena_handle_t& arena, arguments_type_ const& arguments,
                                          std::size_t written) noexcept {
         return publish_tape(arena, *arguments.shapes, written,
-                            3 * nk_dtype_bits(nk_dtype_of(arguments.outputs_scalar)) / 8);
+                            3 * nk_dtype_bits(nk_dtype_of(arguments.outputs_dtype)) / 8);
     }
 };
 
 #pragma endregion Shapes Traits
 
 #pragma region Geospatial Traits
+
+/** The caller's observations, as an insertion writes them or a query batch asks with them. */
+using observations_view_t = std::span<usearch_geospatial_observation_t const>;
 
 /** The connectivity a geospatial handle freezes, as an init or a checkpoint states it; every
  *  variant holds one. */
@@ -868,6 +873,14 @@ struct geospatial_geometry_t {
 
 /** The checkpoint token of the one geospatial kind, the squared chord. */
 inline std::string_view token_of(geospatial_geometry_t const&) noexcept { return "chord"; }
+
+/** What a geospatial search or containment walk asks of each query observation: the relation and
+ *  the tolerance it admits entries under. */
+struct geospatial_queries_t {
+    observations_view_t observations;
+    usearch_geospatial_relation_t relation = usearch_geospatial_relation_near_k;
+    usearch_geospatial_tolerance_t tolerance {};
+};
 
 /** Whether @p terrain names exactly one source and none a handle cannot serve yet; false once
  *  @p outcome records why not. */
@@ -896,17 +909,6 @@ inline bool accepts_observations(usearch_geospatial_observation_t const* observa
     }
     return true;
 }
-
-/** The caller's observations, as an insertion writes them or a query batch asks with them. */
-using observations_view_t = std::span<usearch_geospatial_observation_t const>;
-
-/** What a geospatial search or containment walk asks of each query observation: the relation and
- *  the tolerance it admits entries under. */
-struct geospatial_queries_t {
-    observations_view_t observations;
-    usearch_geospatial_relation_t relation = usearch_geospatial_relation_near_k;
-    usearch_geospatial_tolerance_t tolerance {};
-};
 
 /** Whether @p relation is one the geospatial kind knows and the build keeps; false once @p outcome
  *  records why not. */

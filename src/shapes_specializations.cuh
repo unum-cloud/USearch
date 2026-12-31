@@ -187,7 +187,7 @@ struct shapes_ram_variant {
                                                  util::sample_config_t config, executor_t& executor) noexcept;
 };
 
-/** Packs entry @p entry of @p tape into @p packed under @p allocator, casting the caller's scalar
+/** Packs entry @p entry of @p tape into @p packed under @p allocator, casting the caller's dtype
  *  into @p scalar_type_ with @p kit_type_ through @p scratch where they differ; refuses a count
  *  other than a frozen nonzero @p points. */
 template <nk::a_shapes_dtype scalar_type_, typename kit_type_, typename packed_type_, typename allocator_type_>
@@ -196,7 +196,7 @@ util::status_t pack_entry(counted_tape_t const& tape, std::size_t entry, std::si
     constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
     std::size_t const count = tape.offsets[entry + 1] - tape.offsets[entry];
     if (points && count != points) return util::status_code_t::shape_mismatch_k;
-    nk_dtype_t const from = nk_dtype_of(tape.scalar);
+    nk_dtype_t const from = nk_dtype_of(tape.dtype);
     std::size_t const from_bytes = nk_dtype_bits(from) / 8;
     std::size_t const elements = count * 3;
     util::bytes_view_t const coordinates = util::bytes_of(
@@ -272,20 +272,6 @@ util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::drive(plan
     return drive_refinement(plan, scratch, basic::keep_diverse_t {geometry.connectivity}, ticks, executor);
 }
 
-template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::export_points(
-    value_t const& value, nk_dtype_t dtype, void* output, thread_allocator_t const& scratch) const noexcept {
-    if (value.empty()) return util::status_code_t::success_k;
-    std::size_t const elements = value.max_points() * 3;
-    if (dtype == dtype_k)
-        return kit_t::unpack(value[0], static_cast<typename scalar_type_::raw_t*>(output)),
-               util::status_code_t::success_k;
-    util::growing_buffer<typename scalar_type_::raw_t, thread_allocator_t> unpacked {scratch};
-    if (failed(unpacked.resize_uninitialized(elements))) return util::status_code_t::out_of_memory_k;
-    kit_t::unpack(value[0], unpacked.data());
-    return us::shapes::status_of(kit_t::cast(unpacked.data(), dtype_k, output, dtype, elements, nullptr));
-}
-
 /** Hands @p write, as <tt>write(config) → status_t</tt>, the save configuration recording what
  *  @p geometry froze, the connectivity and the point count, as every residency's checkpoint
  *  records them. */
@@ -337,6 +323,20 @@ util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::load(check
         for (std::size_t node = 0; node != one.size(); ++node)
             total_points += one.published_value_of(static_cast<typename shard_t::node_id_t>(node)).max_points();
     return util::status_code_t::success_k;
+}
+
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::export_points(
+    value_t const& value, nk_dtype_t dtype, void* output, thread_allocator_t const& scratch) const noexcept {
+    if (value.empty()) return util::status_code_t::success_k;
+    std::size_t const elements = value.max_points() * 3;
+    if (dtype == dtype_k)
+        return kit_t::unpack(value[0], static_cast<typename scalar_type_::raw_t*>(output)),
+               util::status_code_t::success_k;
+    util::growing_buffer<typename scalar_type_::raw_t, thread_allocator_t> unpacked {scratch};
+    if (failed(unpacked.resize_uninitialized(elements))) return util::status_code_t::out_of_memory_k;
+    kit_t::unpack(value[0], unpacked.data());
+    return us::shapes::status_of(kit_t::cast(unpacked.data(), dtype_k, output, dtype, elements, nullptr));
 }
 
 /** One shapes alternative on block storage: the basic NVMe index over the clouds of @p scalar_type_
@@ -420,7 +420,7 @@ util::expected<traversal_stats_t> shapes_nvme_variant<metric_, scalar_type_, cpu
 }
 
 /** Packs each stored cloud into a query as a search packs a tape entry, its points already in the
- *  stored scalar. */
+ *  stored dtype. */
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 util::expected<util::sample_result_t> shapes_nvme_variant<metric_, scalar_type_, cpu_class_>::sample(
     basic_sample_inputs_t inputs, basic_sample_outputs_t outputs, util::sample_config_t config,
@@ -429,7 +429,7 @@ util::expected<util::sample_result_t> shapes_nvme_variant<metric_, scalar_type_,
         scalar_type_, typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
     auto query_of = [&](typename codec_t::view_t stored, thread_allocator_t const& scratch) noexcept {
         std::array<std::size_t, 2> const offsets {0, stored.extent(0)};
-        counted_tape_t const cloud {stored.data(), offsets, usearch_scalar_of(dtype_k)};
+        counted_tape_t const cloud {stored.data(), offsets, usearch_dtype_of(dtype_k)};
         query_t query {scratch};
         util::status_t const packed = pack_entry<scalar_type_, kit_t>(cloud, 0, geometry.points, query, scratch,
                                                                       scratch);
@@ -564,7 +564,7 @@ struct shapes_vram_nvidia_variant {
     /** The wire format every residency's checkpoints share: each cloud's points, unpacked. */
     using codec_t = us::shapes::codec<pack_kit_t>;
 
-    /** The clouds of @p tape packed end to end on @p pages, cast to the stored scalar where the
+    /** The clouds of @p tape packed end to end on @p pages, cast to the stored dtype where the
      *  caller's differs; refuses a count other than a frozen one. */
     util::expected<util::tape_view<util::byte_t const>> pack_(
         counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept;
@@ -576,7 +576,7 @@ shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::pack_(
     counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept {
     using raw_t = typename scalar_type_::raw_t;
     std::size_t const count = tape.count();
-    nk_dtype_t const from = nk_dtype_of(tape.scalar);
+    nk_dtype_t const from = nk_dtype_of(tape.dtype);
     std::size_t const from_bytes = nk_dtype_bits(from) / 8;
     std::size_t* const offsets = carve<std::size_t>(pages, count + 1);
     if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
@@ -810,13 +810,13 @@ struct shapes_vram_apple_variant {
     /** The wire format every residency's checkpoints share: each cloud's points, unpacked. */
     using codec_t = us::shapes::codec<pack_kit_t>;
 
-    /** The clouds of @p tape packed end to end on @p pages, cast to the stored scalar where the
+    /** The clouds of @p tape packed end to end on @p pages, cast to the stored dtype where the
      *  caller's differs; refuses a count other than a frozen one. */
     util::expected<util::tape_view<util::byte_t const>> pack_(
         counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept {
         using raw_t = typename scalar_type_::raw_t;
         std::size_t const count = tape.count();
-        nk_dtype_t const from = nk_dtype_of(tape.scalar);
+        nk_dtype_t const from = nk_dtype_of(tape.dtype);
         std::size_t const from_bytes = nk_dtype_bits(from) / 8;
         std::size_t* const offsets = carve<std::size_t>(pages, count + 1);
         if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
@@ -969,7 +969,7 @@ struct shapes_vram_amd_variant {
     /** The wire format every residency's checkpoints share: each cloud's points, unpacked. */
     using codec_t = us::shapes::codec<pack_kit_t>;
 
-    /** The clouds of @p tape packed end to end on @p pages, cast to the stored scalar where the
+    /** The clouds of @p tape packed end to end on @p pages, cast to the stored dtype where the
      *  caller's differs; refuses a count other than a frozen one. */
     util::expected<util::tape_view<util::byte_t const>> pack_(
         counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept;
@@ -980,7 +980,7 @@ util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<metr
     counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept {
     using raw_t = typename scalar_type_::raw_t;
     std::size_t const count = tape.count();
-    nk_dtype_t const from = nk_dtype_of(tape.scalar);
+    nk_dtype_t const from = nk_dtype_of(tape.dtype);
     std::size_t const from_bytes = nk_dtype_bits(from) / 8;
     std::size_t* const offsets = carve<std::size_t>(pages, count + 1);
     if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
@@ -1087,7 +1087,7 @@ struct kept_shapes_variants {
     template <usearch_shapes_metric_t metric_>
     using kept = std::conditional_t<member_compiled(mask_, metric_),
                                     typename joined_type_lists<std::conditional_t<
-                                        shapes_dtype_compiled(usearch_scalar_of(scalars_::dtype())),
+                                        shapes_dtype_compiled(usearch_dtype_of(scalars_::dtype())),
                                         type_list<variant_template_<metric_, scalars_, class_>>, type_list<>>...>::type,
                                     type_list<>>;
     using type = typename joined_type_lists<
@@ -1097,10 +1097,10 @@ struct kept_shapes_variants {
         kept<usearch_shapes_metric_rna_superposition_k>>::type;
 };
 
-/** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
- *  the host and on storage, one per kept kind and stored scalar an NVIDIA or AMD class's kits
- *  serve, which on multiversioned Blackwell are its packed f16 Chamfer and Hausdorff alone, and one
- *  per kept kind of f16 packs an Apple class's kits serve. */
+/** The shapes variants each class unit compiles: one per CPU class, kept kind and stored dtype on
+ *  the host and on storage, one per kept kind and stored dtype an NVIDIA or AMD class's kits serve,
+ *  which on multiversioned Blackwell are its packed f16 Chamfer and Hausdorff alone, and one per
+ *  kept kind of f16 packs an Apple class's kits serve. */
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::ram_k, class_> {
     using type = typename kept_shapes_variants<shapes_ram_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
@@ -1148,7 +1148,7 @@ struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvid
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_apple_k, gpu_class_t::apple_metal7_k> {
     using type = std::conditional_t<
-        shapes_dtype_compiled(usearch_scalar_f16_k),
+        shapes_dtype_compiled(usearch_dtype_f16_k),
         typename kept_shapes_variants<shapes_vram_apple_variant, gpu_class_t::apple_metal7_k,
                                       shapes_metrics_compiled_k & shapes_device_metrics_k, nk::f16_t>::type,
         type_list<>>;
@@ -1177,7 +1177,7 @@ struct variant_bodies<shapes_traits_t> {
     /** What a view keeps of a cloud it read: its points as saved, in its thread's arena. */
     using kept_t = util::bytes_view_t;
 
-    /** Whether @p source enters @p variant: the same kind, scalar, point count and connectivity. */
+    /** Whether @p source enters @p variant: the same kind, dtype, point count and connectivity. */
     template <typename variant_type_, typename source_type_>
     static bool matches(variant_type_ const& variant, source_type_ const& source) noexcept {
         geometry_t const &index = variant.geometry, &other = source.geometry;
@@ -1210,14 +1210,14 @@ struct variant_bodies<shapes_traits_t> {
         return keep_entry(executor, thread, util::bytes_of(cloud.data(), cloud.extent(0) * 3), kept);
     }
 
-    /** Writes @p count clouds, the @c i th as @p value_at hands it, as points in the scalar the
-     *  call asks for in @p memory, their offsets counting points; a variant's own values are packs,
-     *  which unpack through @p memory too where the scalar is not the stored one. */
+    /** Writes @p count clouds, the @c i th as @p value_at hands it, as points in the dtype the call
+     *  asks for in @p memory, their offsets counting points; a variant's own values are packs,
+     *  which unpack through @p memory too where the dtype is not the stored one. */
     template <typename variant_type_, typename value_at_type_>
     static util::status_t write_values(variant_type_ const& variant, std::size_t count, value_at_type_&& value_at,
                                        util::growing_arena<util::forkunion_allocator_t>& memory,
                                        shapes_get_outputs_t outputs) noexcept {
-        nk_dtype_t const exported = nk_dtype_of(outputs.scalar);
+        nk_dtype_t const exported = nk_dtype_of(outputs.dtype);
         std::size_t const element_bytes = nk_dtype_bits(exported) / 8;
         std::size_t* const offsets = carve<std::size_t>(memory, count + 1);
         if (!offsets) return util::status_code_t::out_of_memory_k;
@@ -1234,7 +1234,7 @@ struct variant_bodies<shapes_traits_t> {
                 failed(exported_status))
                 return exported_status;
         }
-        write_output_tape(points, offsets, outputs.scalar, *outputs.shapes);
+        write_output_tape(points, offsets, outputs.dtype, *outputs.shapes);
         return util::status_code_t::success_k;
     }
 

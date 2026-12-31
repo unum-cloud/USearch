@@ -89,9 +89,9 @@ __device__ __forceinline__ distance_t cuda_angular_through_dot(f32_t dot, f32_t 
  *  monotone decreasing and negative-safe, the clamped angular, and the squared Euclidean the walk
  *  ranks by. The index validates @p kernel at compile time, so the fallback only ever sees the
  *  Euclidean pair. */
-template <nk::a_numeric_dtype scalar_type_>
+template <nk::a_dtype scalar_type_>
 __device__ __forceinline__ distance_t cuda_distance(nk_kernel_kind_t kernel,
-                                                    typename scalar_type_::dot_result_t::raw_t dot,
+                                                    typename scalar_type_::dot_output_t::raw_t dot,
                                                     vector_norms<scalar_type_> query,
                                                     vector_norms<scalar_type_> target) noexcept {
     switch (kernel) {

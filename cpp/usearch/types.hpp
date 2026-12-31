@@ -28,7 +28,7 @@
 #include <span>        // `std::span` - runs of values a caller lends
 #include <string_view> // `std::string_view` - names & paths
 #include <type_traits> // `std::conditional_t`, `std::is_void_v`, `std::is_nothrow_invocable_r_v` - which kind a template takes
-#include <utility>     // `std::exchange`, `std::move` - moved owners
+#include <utility> // `std::exchange`, `std::move` - moved owners
 
 #include "usearch/types.h" // `usearch_outcome_t`, `usearch_outcome_status`, `usearch_outcome_wait` - the C calls
 
@@ -108,12 +108,16 @@ concept a_scheduler = requires(scheduler_type_& loop, void (*poll)(void*) noexce
     loop.post(poll, state);
 };
 
-template <typename value_type_, a_scheduler scheduler_type_>
+#pragma endregion Shared Core
+
+#pragma region Shared Calls
+
+template <typename call_type_, a_scheduler scheduler_type_>
 class awaiter;
 
 /**
  *  @brief A submitted call: its outcome and its outputs, owned until the call is final, while the
- *      receiver, inputs, arena and handlers it was handed stay allocated and unchanged until then.
+ *      handles, inputs, arena and handlers it was given stay allocated and unchanged until then.
  *
  *  It never moves, as the library writes into it, and its one owner polls @c status, blocks in
  *  @c wait or awaits @c wait on its own loop; destruction waits, so nothing the call writes into
@@ -169,16 +173,20 @@ class [[nodiscard]] deferred {
 
     /** Awaits the call on @p loop, which polls its status until it is final. */
     template <a_scheduler scheduler_type_>
-    awaiter<value_type_, scheduler_type_> wait(scheduler_type_& loop) noexcept {
+    awaiter<deferred, scheduler_type_> wait(scheduler_type_& loop) noexcept {
         return {*this, loop};
     }
 };
 
-/** A @c deferred being awaited, living in the awaiting coroutine's frame: each poll reads the
- *  status word, and one not yet final posts itself again. */
-template <typename value_type_, a_scheduler scheduler_type_>
+#pragma endregion Shared Calls
+
+#pragma region Shared Answers
+
+/** A @p call_type_ being awaited, living in the awaiting coroutine's frame: each poll reads its
+ *  status, and one not yet final posts itself again. */
+template <typename call_type_, a_scheduler scheduler_type_>
 class awaiter {
-    deferred<value_type_>& call_;
+    call_type_& call_;
     scheduler_type_& loop_;
     std::coroutine_handle<> caller_ {};
 
@@ -189,13 +197,13 @@ class awaiter {
     }
 
   public:
-    awaiter(deferred<value_type_>& call, scheduler_type_& loop) noexcept : call_(call), loop_(loop) {}
+    awaiter(call_type_& call, scheduler_type_& loop) noexcept : call_(call), loop_(loop) {}
     bool await_ready() noexcept { return call_.status() != status_code_t::deferred_k; }
     void await_suspend(std::coroutine_handle<> caller) noexcept {
         caller_ = caller;
         loop_.post(&poll_, this);
     }
-    typename deferred<value_type_>::answer_type await_resume() noexcept { return call_.wait(); }
+    auto await_resume() noexcept { return call_.wait(); }
 };
 
 /** Whether @p answer_type_ is a call the caller holds rather than a final answer. */
@@ -293,7 +301,7 @@ expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_& a
     return opened;
 }
 
-#pragma endregion Shared Core
+#pragma endregion Shared Answers
 
 /** A blocking call's answer, a bare status for void verbs, or a deferred call the caller holds. */
 template <typename value_type_ = void, usearch_completion_t completion_ = usearch_completion_blocking_k>
@@ -325,7 +333,7 @@ struct caller_owned {
 template <typename receiver_type_>
 concept a_handle_owner = requires(receiver_type_& receiver) { receiver.handle_field(); };
 
-#pragma region Scalars Rows and Tapes
+#pragma region DTypes Rows and Tapes
 
 /** Bit containers for the formats C++ has no arithmetic type for, so a call can still name them. */
 struct bf16_t {
@@ -356,41 +364,41 @@ struct u1x8_t {
     std::uint8_t encoding;
 };
 
-/** The scalar kind a C++ element type names, or @c usearch_scalar_unknown_k for none. */
+/** The dtype a C++ element type names, or @c usearch_dtype_unknown_k for none. */
 template <typename element_type_>
-inline constexpr usearch_scalar_t scalar_of = usearch_scalar_unknown_k;
+inline constexpr usearch_dtype_t dtype_of = usearch_dtype_unknown_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<double> = usearch_scalar_f64_k;
+inline constexpr usearch_dtype_t dtype_of<double> = usearch_dtype_f64_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<float> = usearch_scalar_f32_k;
+inline constexpr usearch_dtype_t dtype_of<float> = usearch_dtype_f32_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<bf16_t> = usearch_scalar_bf16_k;
+inline constexpr usearch_dtype_t dtype_of<bf16_t> = usearch_dtype_bf16_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<f16_t> = usearch_scalar_f16_k;
+inline constexpr usearch_dtype_t dtype_of<f16_t> = usearch_dtype_f16_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<e5m2_t> = usearch_scalar_e5m2_k;
+inline constexpr usearch_dtype_t dtype_of<e5m2_t> = usearch_dtype_e5m2_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<e4m3_t> = usearch_scalar_e4m3_k;
+inline constexpr usearch_dtype_t dtype_of<e4m3_t> = usearch_dtype_e4m3_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<e3m2_t> = usearch_scalar_e3m2_k;
+inline constexpr usearch_dtype_t dtype_of<e3m2_t> = usearch_dtype_e3m2_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<e2m3_t> = usearch_scalar_e2m3_k;
+inline constexpr usearch_dtype_t dtype_of<e2m3_t> = usearch_dtype_e2m3_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<std::int8_t> = usearch_scalar_i8_k;
+inline constexpr usearch_dtype_t dtype_of<std::int8_t> = usearch_dtype_i8_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<i4x2_t> = usearch_scalar_i4x2_k;
+inline constexpr usearch_dtype_t dtype_of<i4x2_t> = usearch_dtype_i4x2_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<std::int32_t> = usearch_scalar_i32_k;
+inline constexpr usearch_dtype_t dtype_of<std::int32_t> = usearch_dtype_i32_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<std::uint8_t> = usearch_scalar_u8_k;
+inline constexpr usearch_dtype_t dtype_of<std::uint8_t> = usearch_dtype_u8_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<u4x2_t> = usearch_scalar_u4x2_k;
+inline constexpr usearch_dtype_t dtype_of<u4x2_t> = usearch_dtype_u4x2_k;
 template <>
-inline constexpr usearch_scalar_t scalar_of<u1x8_t> = usearch_scalar_u1x8_k;
+inline constexpr usearch_dtype_t dtype_of<u1x8_t> = usearch_dtype_u1x8_k;
 
-/** An element type a call can state as the scalar of the matrix it passes or asks for. */
+/** An element type a call can state as the dtype of the matrix it passes or asks for. */
 template <typename element_type_>
-concept an_element = scalar_of<element_type_> != usearch_scalar_unknown_k;
+concept an_element = dtype_of<element_type_> != usearch_dtype_unknown_k;
 
 /** Values one element packs: eight for bit sets, two for nibbles, one otherwise. */
 template <an_element element_type_>
@@ -434,7 +442,7 @@ struct rows_view {
     rows_view(element_type_ const* first, std::size_t rows, std::size_t values, std::size_t bytes) noexcept
         : first_row(first), count(rows), columns(values), stride(bytes) {}
 
-    usearch_rows_view_t view() const noexcept { return {first_row, stride, columns, scalar_of<element_type_>}; }
+    usearch_rows_view_t view() const noexcept { return {first_row, stride, columns, dtype_of<element_type_>}; }
 };
 
 /** Entries of @p element_type_ the caller passes a call end to end, as an Apache Arrow tape: one
@@ -449,7 +457,7 @@ struct tape_view {
     std::size_t count = 0;
 
     /** Which member of @c offsets the tape spells them in. */
-    usearch_tape_layout_t layout = usearch_tape_u64_k;
+    usearch_tape_layout_t layout = usearch_tape_layout_u64_k;
 
     /** The 32-bit offsets of an Arrow @c Binary or @c List tape. */
     std::uint32_t const* offsets_u32 = nullptr;
@@ -461,20 +469,20 @@ struct tape_view {
 
     /** Entries around 32-bit @p offsets, one more than entries. */
     tape_view(element_type_ const* first, std::span<std::uint32_t const> offsets) noexcept
-        : first_element(first), count(offsets.empty() ? 0 : offsets.size() - 1), layout(usearch_tape_u32_k),
+        : first_element(first), count(offsets.empty() ? 0 : offsets.size() - 1), layout(usearch_tape_layout_u32_k),
           offsets_u32(offsets.data()) {}
 
     /** Entries around 64-bit @p offsets, one more than entries. */
     tape_view(element_type_ const* first, std::span<std::uint64_t const> offsets) noexcept
-        : first_element(first), count(offsets.empty() ? 0 : offsets.size() - 1), layout(usearch_tape_u64_k),
+        : first_element(first), count(offsets.empty() ? 0 : offsets.size() - 1), layout(usearch_tape_layout_u64_k),
           offsets_u64(offsets.data()) {}
 
     usearch_tape_view_t view() const noexcept {
         usearch_tape_view_t tape {.data = first_element,
                                   .layout = layout,
                                   .offsets = {},
-                                  .scalar = scalar_of<element_type_>};
-        if (layout == usearch_tape_u32_k) tape.offsets.u32 = offsets_u32;
+                                  .dtype = dtype_of<element_type_>};
+        if (layout == usearch_tape_layout_u32_k) tape.offsets.u32 = offsets_u32;
         else tape.offsets.u64 = offsets_u64;
         return tape;
     }
@@ -483,7 +491,7 @@ struct tape_view {
 /** Entries a call wrote end to end into its arena as @p element_type_, @p lanes_ values per
  *  element its offsets count, readable until the arena's next call. */
 template <an_element element_type_, std::size_t lanes_ = 1>
-struct tape_entries {
+struct tape {
 
     /** The tape as the call wrote it, with offsets as wide as @c std::size_t. */
     usearch_tape_view_t view {};
@@ -501,7 +509,7 @@ struct tape_entries {
 
     /** Walks the entries in order, each read as @c entry reads it. */
     class iterator {
-        tape_entries const* entries_ = nullptr;
+        tape const* entries_ = nullptr;
         std::size_t position_ = 0;
 
       public:
@@ -509,8 +517,7 @@ struct tape_entries {
         using difference_type = std::ptrdiff_t;
 
         iterator() noexcept = default;
-        iterator(tape_entries const& entries, std::size_t position) noexcept
-            : entries_(&entries), position_(position) {}
+        iterator(tape const& entries, std::size_t position) noexcept : entries_(&entries), position_(position) {}
 
         value_type operator*() const noexcept { return entries_->entry(position_); }
         iterator& operator++() noexcept {
@@ -530,7 +537,7 @@ struct tape_entries {
 
   private:
     std::size_t offset_(std::size_t index) const noexcept {
-        if (view.layout == usearch_tape_u32_k) return view.offsets.u32[index];
+        if (view.layout == usearch_tape_layout_u32_k) return view.offsets.u32[index];
         return view.offsets.u64[index];
     }
 };
@@ -548,7 +555,7 @@ struct cursor_batch_t {
     std::size_t written = 0;
 };
 
-#pragma endregion Scalars Rows and Tapes
+#pragma endregion DTypes Rows and Tapes
 
 #pragma region Handlers
 
@@ -648,9 +655,8 @@ class executor_t {
         return opened_<executor_t>(usearch_executor_for_ram, arguments, &usearch_executor_for_ram_t::executor);
     }
 
-    /** Opens or adopts one non-blocking stream on every distinct device @p arguments names: CUDA
-     *  and HIP streams die with the executor, Metal queues are retained and the executor releases
-     *  its own reference, and caller @c streams stay the caller's when creation fails. */
+    /** Opens or adopts one non-blocking stream on every distinct device @p arguments names. The
+     *  stream stays yours: the executor waits for it when it closes, and you destroy it after. */
     static expected<executor_t> for_vram(usearch_executor_for_vram_t arguments = {}) noexcept {
         return opened_<executor_t>(usearch_executor_for_vram, arguments, &usearch_executor_for_vram_t::executor);
     }
@@ -670,32 +676,32 @@ class executor_t {
     }
 };
 
-/** Creates an @p owner_type_ through @p verb, blocking on @p executor, or on the calling thread
- *  without one, as every open and load does. */
+/** Creates an @p owner_type_ through @p verb, blocking, as every open and load does. A given
+ *  @p executor replaces the one @p arguments names. */
 template <typename owner_type_, typename arguments_type_, typename handle_type_>
 expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ arguments,
                               handle_type_* arguments_type_::* field, executor_t const& executor) noexcept {
-    arguments.executor = executor.handle();
+    if (executor.handle()) arguments.executor = executor.handle();
     arguments.completion = usearch_completion_blocking_k;
     return opened_<owner_type_>(verb, arguments, field);
 }
 
-/** Creates an @p owner_type_ through @p verb as the overload above does, reporting to @p progress
- *  as a load does. */
+/** Creates an @p owner_type_ through @p verb as the overload above does. A given @p executor or
+ *  @p progress replaces the one @p arguments names. */
 template <typename owner_type_, typename arguments_type_, typename handle_type_>
 expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ arguments,
                               handle_type_* arguments_type_::* field, executor_t const& executor,
                               progress_t progress) noexcept {
-    arguments.progress = progress.raw();
+    if (progress.raw().callback) arguments.progress = progress.raw();
     return opened_<owner_type_>(verb, arguments, field, executor);
 }
 
 /** Owns one arena; every call writing outputs into it rewinds it first. It has to outlive every
- *  Arrow array exported from it, and every export closes before it dies. */
+ *  Arrow array exported from it, and every hold on its outputs is released before it dies. */
 class arena_t {
     owner<usearch_arena_t, usearch_arena_free> owner_;
 
-    /** The GPU executor that made it, whose stream grows and frees it; null for a host one's. */
+    /** The GPU executor that made it, whose calls alone it serves; null for a host one's. */
     usearch_executor_t vram_executor_ = nullptr;
 
   public:
@@ -720,14 +726,13 @@ class arena_t {
 
     /** Waits until every call naming the arena is final, then releases its outputs, failing with
      *  @c device_k when a driver refused to free their memory or a failed device may still write
-     *  it, which the destructor cannot report. Under an open export it fails with @c contended_k,
-     *  and the arena stays usable. */
+     *  it, which the destructor cannot report. While its outputs are held it fails with
+     *  @c contended_k, and the arena stays usable. */
     status_t close() noexcept {
-        usearch_status_t const closed = usearch_arena_close(handle());
-        if (closed == usearch_status_success_k) return {};
-        if (closed == usearch_status_contended_k)
-            return {status_code_t::contended_k, "A view of the arena is still open"};
-        return {static_cast<status_code_t>(closed), "The arena's memory could not be freed"};
+        return answered_<status_t>([&](usearch_outcome_t* outcome, outputs<void>*) noexcept {
+            usearch_arena_close_t arguments {.arena = handle(), .outcome = outcome};
+            usearch_arena_close(&arguments);
+        });
     }
 
     /** The residency the arena was made with; @c usearch_residency_unknown_k for an empty one. */
@@ -777,6 +782,18 @@ inline expected<std::int32_t> device_from_name(std::string_view name) noexcept {
 
 /** The linked library's version, a release-candidate suffix included. */
 inline std::string_view version_name() noexcept { return usearch_version_name(); }
+
+/** Writes the hardware capabilities the library was compiled with into @p names, comma separated,
+ *  and returns their length; one short of its size, they may be cut. */
+inline std::size_t capabilities_compiled(std::span<char> names) noexcept {
+    return usearch_capabilities_compiled(names.data(), names.size());
+}
+
+/** Writes the hardware capabilities this machine offers at runtime, as @ref capabilities_compiled
+ *  does. */
+inline std::size_t capabilities_available(std::span<char> names) noexcept {
+    return usearch_capabilities_available(names.data(), names.size());
+}
 
 #pragma endregion Executors and Arenas
 
@@ -850,13 +867,14 @@ usearch_phase_progress_t* phase_field_of(plan<handle_type_, free_>* live) noexce
     return live ? live->phase_field() : nullptr;
 }
 
-/** Reads a checkpoint's frozen metadata through @p verb, blocking, as the metadata answers it. */
+/** Reads a checkpoint's frozen metadata through @p verb, blocking, as the metadata answers it. A
+ *  given @p executor replaces the one @p arguments names. */
 template <typename metadata_type_, typename arguments_type_>
 expected<metadata_type_> metadata_read_(void (*verb)(arguments_type_*), arguments_type_& arguments,
                                         usearch_executor_t executor) noexcept {
     return answered_<expected<metadata_type_>>(
         [&](usearch_outcome_t* outcome, outputs<metadata_type_>* written) noexcept {
-            arguments.executor = executor;
+            if (executor) arguments.executor = executor;
             arguments.outcome = outcome;
             arguments.completion = usearch_completion_blocking_k;
             arguments.metadata = &written->value;

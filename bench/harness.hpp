@@ -36,6 +36,10 @@
 namespace unum::usearch::bench {
 using namespace unum::usearch::utilities;
 
+namespace stdc = std::chrono;
+using steady_clock_t = stdc::steady_clock;
+using time_point_t = steady_clock_t::time_point;
+
 /** Writes one line to @p stream, formatted from @p format and @p args, then its newline. */
 template <typename... args_types_>
 void print_line(std::FILE* stream, fmt::format_string<args_types_...> format, args_types_&&... args) {
@@ -255,10 +259,6 @@ struct fmt::formatter<unum::usearch::bench::humanized<value_type_>> {
 };
 
 namespace unum::usearch::bench {
-
-namespace stdc = std::chrono;
-using steady_clock_t = stdc::steady_clock;
-using time_point_t = steady_clock_t::time_point;
 
 /** A byte count in the gigabytes that reports print as "GB". */
 constexpr double gigabytes(std::size_t bytes) noexcept { return double(bytes) / (1ull << 30); }

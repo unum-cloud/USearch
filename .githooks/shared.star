@@ -4132,6 +4132,21 @@ export function probe(): void {
 example(accepts = "tsdoc_above_declarations", path = ".cmake-format.py", text = r"""# How wide a line may run.
 line_width = 120
 """)
+check("javascript_exports_named", paths = ["javascript/*.ts"], exclude = ["*.d.ts"], view = "code",
+      patterns = {"default": r"^export\s+default\b"},
+      message = "{path} exports a default, which every new name would have to join by hand; export each name:")
+example(rejects = "javascript_exports_named", path = "javascript/probe.ts", text = source_file("javascript/probe.ts", r"""export default { probe };
+"""))
+example(accepts = "javascript_exports_named", path = "javascript/probe.ts", text = source_file("javascript/probe.ts", r"""export { probe, probes } from "./types.js";
+"""))
+check("javascript_entry_imported_by_name", paths = within(["test", "bench"], [".js", ".mjs", ".ts", ".mts"]), view = "raw",
+      patterns = {"path": r"[\"'](\.\./)+javascript/(dist/(esm|cjs)/)?(numkong|stringzilla|usearch|ustore|uform|ucall)\.(js|ts)[\"']"},
+      message = "{path} imports the package's entry by its path; import it by the package's name, as users do:")
+example(rejects = "javascript_entry_imported_by_name", path = "test/probe.mjs", text = source_file("test/probe.mjs", r"""import { dot } from "../javascript/dist/esm/numkong.js";
+"""))
+example(accepts = "javascript_entry_imported_by_name", path = "test/probe.mjs", text = source_file("test/probe.mjs", r"""import { dot } from "numkong";
+import { relaxedProbe } from "../javascript/dist/esm/wasm-probes.js";
+"""))
 check("python_module_fields", _python_module_fields, paths = ["*.py", "*.pyi"], view = "raw")
 example(rejects = "python_module_fields", path = "python/probe.py", text = "\"\"\"Probes a value.\"\"\"\n")
 example(accepts = "python_module_fields", path = "python/probe.py", text = source_file("python/probe.py", r"""PROBE_VALUE = 1
@@ -7592,10 +7607,12 @@ def _clang_format_on_changed_lines(c):
     if c.read("worktree", ".clang-format") == None:
         return []
     ranges = ["--lines=%d:%d" % (start, end) for start, end in c.ranges()]
-    result = c.tool(["clang-format", "--dry-run", "-Werror", "--assume-filename=" + c.path()] + ranges,
-                    c.read("index", c.path()) or "")
-    if result == None or result[0] == 0:
-        return []
+    command = ["clang-format", "--dry-run", "-Werror", "--assume-filename=" + c.path()]
+    # Ranges misalign a trailing comment against its unchanged neighbors, so a file clean as a whole passes too.
+    for arguments in [ranges, []]:
+        result = c.tool(command + arguments, c.read("index", c.path()) or "")
+        if result == None or result[0] == 0:
+            return []
     return [c.deny(None, "%s is not clang-format clean on its changed lines;\n" % c.path() +
                          "            run: git clang-format --staged, or clang-format -i %s for the whole file, then restage" % c.path())]
 
@@ -8721,7 +8738,7 @@ def _binding_callbacks_never_raise(c):
     under = lambda directory, extensions: path.startswith(directory + "/") and any([path.endswith(extension) for extension in extensions])
     raising = []
     if path.endswith(".swift"):
-        raising = grep(r"(typealias\s.*=|@Sendable|@escaping)\s*(@[A-Za-z]+\s+)*\([^()]*\)\s*(async\s+)?throws\b")
+        raising = grep(r"(typealias\s.*=|@Sendable|@escaping)\s*(@[A-Za-z]+\s+)*\(\s*[^()\s][^()]*\)\s*(async\s+)?throws\b")
     elif path.endswith(".zig"):
         raising = grep(r"\bfn\s*\(([^()]|\([^()]*\))*\)\s*(callconv\([^()]*\)\s*)?([A-Za-z_][A-Za-z0-9_.]*)?!")
     elif path.endswith(".mojo"):
@@ -8751,13 +8768,15 @@ def _binding_callbacks_never_raise(c):
                             "            non-throwing in a typed binding, or report through the unraisable hook and cancel in a dynamic one:")]
 
 check("binding_callbacks_never_raise", _binding_callbacks_never_raise, paths = SDK_BINDING_SOURCES, exclude = BINDING_TESTS)
-example(rejects = "binding_callbacks_never_raise", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public typealias Progress = @Sendable (_ completed: Int, _ total: Int) throws -> Bool
+example(rejects = "binding_callbacks_never_raise", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public typealias Progress = @Sendable (_ completed: Int, _ total: Int) throws(Error) -> Bool
 """), settings = {"shared_bindings": True})
+example(accepts = "binding_callbacks_never_raise", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""func submitted(_ read: @escaping () throws(Error) -> Int) throws(Error) -> Int { try read() }
+"""))
 example(accepts = "binding_callbacks_never_raise", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public typealias Progress = @Sendable (_ completed: Int, _ total: Int) -> Bool
 
-public func open(path: String, progress: Progress) throws -> Index { try Index(path: path) }
+public func open(path: String, progress: Progress) throws(Error) -> Index { try Index(path: path) }
 
-func withBytes<Result>(_ body: (UnsafeRawBufferPointer) throws -> Result) rethrows -> Result { try body(bytes) }
+func withBytes<Result>(_ body: (UnsafeRawBufferPointer) throws(Error) -> Result) rethrows -> Result { try body(bytes) }
 """), settings = {"shared_bindings": True})
 example(rejects = "binding_callbacks_never_raise", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""fn admit(handler: &dyn Fn(u64) -> bool, key: u64) -> bool {
     std::panic::catch_unwind(|| handler(key)).unwrap_or(false)
@@ -8986,7 +9005,7 @@ def _static_objects_absent(c):
     code = c.lines(view = "code")
     for number in added_hit_lines(c, ["static"]):
         line = re.sub(r"^\s+", "", code[number - 1], 1)
-        if not re.search(r"^((inline|constinit)\s+)*static\s", line) or re.search(r"(^|[^A-Za-z0-9_])(constexpr|thread_local)([^A-Za-z0-9_]|$)", line):
+        if not re.search(r"^((inline|constinit)\s+)*static\s", line) or re.search(r"(^|[^A-Za-z0-9_])(constexpr|thread_local|__global__)([^A-Za-z0-9_]|$)", line):
             continue
         declared = re.sub(r"[={;].*$", "", line, 1)
         parenthesis = declared.find("(")
@@ -9085,6 +9104,11 @@ example(accepts = "static_objects_absent", path = "src/probe.cuh", text = source
     return target;
 }
 """), settings = {"shared_bindings": True})
+example(accepts = "static_objects_absent", path = "src/probe.cuh", text = source_file("src/probe.cuh", r"""static __global__ void __launch_bounds__(probe_block_size_k, 1)
+    probe_kernel_(float* values, unsigned count) {
+    for (unsigned index = 0; index != count; ++index) values[index] = 0.0f;
+}
+"""), settings = {"shared_bindings": True})
 example(rejects = "static_objects_absent", path = "src/probe.hpp", text = source_file("src/probe.hpp", r"""inline int probe_count() noexcept {
     static int calls = 0;
     return ++calls;
@@ -9125,8 +9149,8 @@ def _per_thread_streams_absent(c):
         streams = [line for line in streams if not re.search(r"\s(cuda|hip)_stream_(legacy|per_thread)_handle_k\s*(=[^=]|\{)", line)]
     if not streams:
         return []
-    return [c.deny(streams, "%s names a per-thread default stream; an executor owns its streams, opened or adopted at\n" % c.path() +
-                            "            creation, one per device, and a call without one uses the null legacy stream:")]
+    return [c.deny(streams, "%s names a per-thread default stream; an executor opens or adopts its streams at creation,\n" % c.path() +
+                            "            one per device, and a call without one uses the null legacy stream:")]
 
 check("per_thread_streams_absent", _per_thread_streams_absent, paths = LIBRARY_SOURCES, view = "prose", patterns = {"stream": "tream", "held": r"=\s*$"})
 example(rejects = "per_thread_streams_absent", path = "include/@project_include_prefix@/utilities/probe.hpp", text = source_file("include/@project_include_prefix@/utilities/probe.hpp", r"""inline void* probe_stream() noexcept { return cudaStreamPerThread; }
@@ -9273,7 +9297,7 @@ def _sibling_pins_agree(c):
     prefix = c.setting("project_include_prefix")
     pins = "cmake/%s_siblings.cmake" % prefix
     siblings = c.setting("sibling_projects")
-    if not c.changed([pins, "Cargo.toml"] + siblings):
+    if not c.changed([pins, "Cargo.toml", "Package.swift"] + siblings):
         return []
     pinned = []
     inside = False
@@ -9353,10 +9377,27 @@ def _sibling_pins_agree(c):
         elif name in siblings and ("branch" in record or "tag" in record or
                                    not re.fullmatch(r"[0-9a-f]{40}", record.get("rev", ""))):
             drifts.append("%s: Cargo.toml takes a sibling no CMake pin holds by other than a full-SHA rev" % name)
+    # SwiftPM's packages, once comments are cut outside string literals, as every URL holds two slashes.
+    manifest = "\n".join([re.match(r"""(?:"(?:\\.|[^"\\])*"|[^"/]|/(?!/))*""", line).group(0)
+                          for line in (c.read("index", "Package.swift") or "").split("\n")])
+    for package in re.findall(r"\.package\s*\(([^)]*)\)", manifest):
+        fields = dict(re.findall(r"""([a-z]+)\s*:\s*"([^"]*)\"""", package))
+        if "path" in fields:
+            drifts.append("%s: Package.swift takes a package by path" % fields["path"])
+            continue
+        name = re.sub(r".*/", "", re.sub(r"\.git$", "", fields.get("url", ""), 1), 1).lower()
+        if name in pin_of:
+            if not "revision" in fields:
+                drifts.append("%s: Package.swift takes it without a revision, %s says %s" % (name, pins, pin_of[name][:12]))
+            elif fields["revision"] != pin_of[name]:
+                drifts.append("%s: %s says %s, Package.swift says %s" % (name, pins, pin_of[name][:12], fields["revision"][:12]))
+        elif name in siblings and not re.fullmatch(r"[0-9a-f]{40}", fields.get("revision", "")):
+            drifts.append("%s: Package.swift takes a sibling no CMake pin holds by other than a full-SHA revision" % name)
     if not drifts:
         return []
-    return [c.deny(drifts, "the sibling pins disagree; give the CMake pin, the submodule and the Cargo `rev` one commit,\n" +
-                           "            and pin a sibling without a CMake pin by a full-SHA rev, as Cargo keys a source by its rev:")]
+    return [c.deny(drifts, "the sibling pins disagree; give the CMake pin, the submodule, the Cargo `rev` and the SwiftPM\n" +
+                           "            `revision` one commit, name no package by path, and pin a sibling without a CMake pin by a\n" +
+                           "            full SHA, as Cargo keys a source by its rev:")]
 
 check("sibling_pins_agree", _sibling_pins_agree, trigger = "tree")
 PROBE_PIN = """@project_include_prefix@_sibling(
@@ -9365,6 +9406,17 @@ PROBE_PIN = """@project_include_prefix@_sibling(
 )
 """
 PROBE_SIBLINGS = {"sibling_projects": ["probe"]}
+example(rejects = "sibling_pins_agree", path = "Package.swift", text = "dependencies: [\n    .package(path: \"probe\")\n]\n",
+        settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
+        files = {"Package.swift": "dependencies: [.package(url: \"https://github.com/ashvardanian/Probe\", revision: \"3333333333333333333333333333333333333333\")]\n"},
+        settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
+        files = {"Package.swift": "dependencies: [.package(url: \"https://github.com/ashvardanian/Probe.git\", from: \"1.0.0\")]\n"},
+        settings = PROBE_SIBLINGS)
+example(accepts = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
+        files = {"Package.swift": "dependencies: [\n    .package( // was .package(path: \"probe\")\n        url: \"https://github.com/ashvardanian/Probe\",\n        revision: \"1111111111111111111111111111111111111111\"\n    )\n]\n"},
+        settings = PROBE_SIBLINGS)
 example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
         files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"3333333333333333333333333333333333333333\" }\n"},
         settings = PROBE_SIBLINGS)
@@ -10065,7 +10117,7 @@ example(rejects = "mojo_skips_through_helper", path = "mojo/probe.mojo", text = 
 example(accepts = "mojo_skips_through_helper", path = "mojo/probe.mojo", text = source_file("mojo/probe.mojo", "def _skipped(reason: String):\n    \"\"\"Announces a skipped test.\"\"\"\n    print(\"skipped:\", reason)\n\n\ndef test_probe() raises:\n    \"\"\"Probes nothing.\"\"\"\n    _skipped(\"needs a GPU\")\n"))
 
 def _tests_avoid_serial_references(c):
-    if c.path() in c.setting("private_surface_tests"):
+    if c.path() in c.setting("private_surface_tests") or re.search(r"/cross_serial\.\w+$", c.path()):
         return []
     serial_uses = []
     pending = []
@@ -10093,6 +10145,8 @@ def _tests_avoid_serial_references(c):
 
 check("tests_avoid_serial_references", _tests_avoid_serial_references, paths = within(["test", "bench"], HARNESS_C_EXTENSIONS),
       patterns = {"serial": "serial|_oracle|_naive|_golden"})
+example(accepts = "tests_avoid_serial_references", path = "test/cross_serial.cpp", text = source_file("test/cross_serial.cpp", r"""constexpr probe_kernels_t probe_serial {sz_probe_serial};
+"""))
 example(rejects = "tests_avoid_serial_references", path = "test/probe.cpp", text = source_file("test/probe.cpp", r"""#include <@sibling_projects@/probe/serial.h>
 """))
 example(rejects = "tests_avoid_serial_references", path = "test/probe.cpp", text = source_file("test/probe.cpp", r"""int probe_reference(int value) { return sz_probe_serial(value); }
@@ -11501,6 +11555,182 @@ example(accepts = "math_spellings", path = "include/@project_include_prefix@/pro
 
 # endregion Pointers and Types
 
+# region Failures, Lifetimes and Names
+
+check("swift_throws_typed", paths = ["swift/*.swift"], exclude = BINDING_TESTS, view = "code",
+      patterns = {"untyped": r"\bthrows(\s*$|\s+[^\s(]|\s*\{)"},
+      message = "{path} throws without a type, which boxes every error on the heap; write `throws(Error)`, in closures too:")
+example(rejects = "swift_throws_typed", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public func probe() throws -> Int { 1 }
+"""))
+example(accepts = "swift_throws_typed", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public func probe() throws(Error) -> Int { 1 }
+public func borrow<R>(_ body: () throws(Error) -> R) rethrows -> R { try body() }
+"""))
+
+check("rust_one_error_type", paths = ["rust/*.rs"], view = "code",
+      patterns = {"another": r"\bpub\s+(enum\s+\w*Error|struct\s+\w+Error)\b"},
+      message = "{path} declares another error type; return the crate's `Error { status, message }`:")
+example(rejects = "rust_one_error_type", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub enum ProbeError { Malformed(usize) }
+"""))
+example(accepts = "rust_one_error_type", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub struct Error { pub status: Status, pub message: &'static str }
+"""))
+
+# The SDK folders, and the words every one of them spells whole, wherever a name holds them.
+SDK_SOURCES = ["golang/*.go", "swift/*.swift", "javascript/*.ts", "java/*.java", "csharp/*.cs", "python/*.pyi", "rust/*.rs", "*.mojo"]
+check("acronyms_capitalized", paths = SDK_SOURCES, view = "code",
+      patterns = {"humped": r"\b\w*(Cpu|Gpu|Cuda|Vram|Nvme|Ram|Gds|Rocm|Spdk)([A-Z0-9][A-Za-z0-9]*)?([^A-Za-z0-9]|$)" +
+                            r"|\b\w*(\wNVMe([^a-z]|$)|NVMe[A-Z0-9_])" +
+                            r"|\b(struct|enum|trait|type|union|comptime|class|interface|record|func|fn|case|const)\s+" +
+                            r"\w*?(Hip|Sha|Hmac|Aes|Gcm|Utf|Glu|Json|Html|Xml|Wasm|Simd)([A-Z0-9<({:;=\s]|$)"},
+      message = "{path} lowercases an acronym inside a name; write CPU, NVME, SHA256 or UTF8 whole, and ROCm by its brand:")
+example(rejects = "acronyms_capitalized", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub struct CudaStream;
+"""))
+example(rejects = "acronyms_capitalized", path = "golang/probe.go", text = source_file("golang/probe.go", r"""func ExecutorForRam() {}
+"""))
+example(rejects = "acronyms_capitalized", path = "javascript/probe.ts", text = source_file("javascript/probe.ts", r"""const executor = Executor.forVram({ devices: [0] });
+"""))
+example(accepts = "acronyms_capitalized", path = "javascript/probe.ts", text = source_file("javascript/probe.ts", r"""const executor = Executor.forVRAM({ devices: gpuDevices, cpuClassCeiling: "intel-haswell" });
+"""))
+example(rejects = "acronyms_capitalized", path = "golang/probe.go", text = source_file("golang/probe.go", r"""type NVMeClass int32
+"""))
+example(accepts = "acronyms_capitalized", path = "python/probe.pyi", text = source_file("python/probe.pyi", r'''path: str
+"""A directory on an NVMe drive."""
+'''))
+example(accepts = "acronyms_capitalized", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub struct CUDAStream;
+pub struct Shape;
+"""))
+
+# What a callback answers reads as a verb on its own, in every product.
+CALLBACK_ANSWERS = ["admit_k", "reject_k", "continue_k", "cancel_k"]
+
+def _enumerators_carry_their_type(c):
+    """Whether every added enumerator of a public C enum starts with the enum's own name."""
+    prefix = c.setting("project_include_prefix") + "_"
+    if not c.path().startswith("c/" + c.setting("project_include_prefix") + "/"):
+        return []
+    strays = []
+    name = ""
+    for number, line in enumerate(c.lines(view = "code"), 1):
+        opened = re.search(r"\btypedef\s+enum\s+(" + prefix + r"\w+)_t\b", line)
+        if opened:
+            name = opened.group(1)
+        found = re.match(r"\s*(" + prefix + r"\w+_k)\b", line) if name else None
+        if found and c.is_added(number) and not found.group(1).startswith(name + "_") and not found.group(1)[len(prefix):] in CALLBACK_ANSWERS:
+            strays.append("line %d: %s, of %s_t" % (number, found.group(1), name))
+        if "}" in line:
+            name = ""
+    if not strays:
+        return []
+    return [c.deny(strays, "%s names an enumerator apart from its enum; start it with the enum's name:" % c.path())]
+
+check("enumerators_carry_their_type", _enumerators_carry_their_type, paths = ["c/*.h"], view = "code",
+      patterns = {"enum": r"\btypedef\s+enum\b"})
+example(rejects = "enumerators_carry_their_type", path = "c/@project_include_prefix@/types.h", text = source_file("c/@project_include_prefix@/types.h", r"""typedef enum @project_include_prefix@_scan_mode_t {
+    @project_include_prefix@_scan_ordered_k = 0,
+} @project_include_prefix@_scan_mode_t;
+"""))
+example(accepts = "enumerators_carry_their_type", path = "c/@project_include_prefix@/types.h", text = source_file("c/@project_include_prefix@/types.h", r"""typedef enum @project_include_prefix@_scan_mode_t {
+    @project_include_prefix@_scan_mode_ordered_k = 0,
+} @project_include_prefix@_scan_mode_t;
+typedef enum @project_include_prefix@_admission_t {
+    @project_include_prefix@_admit_k = 0,
+} @project_include_prefix@_admission_t;
+"""))
+
+def _swift_install_resolves(c):
+    """Whether the README installs this package by revision while the package itself pins one by revision."""
+    if not c.changed(["swift/README.md", "README.md", "Package.swift"]):
+        return []
+    if not re.search(r"\brevision\s*:", c.read("index", "Package.swift") or ""):
+        return []
+    versioned = []
+    for path in ["swift/README.md", "README.md"]:
+        for number, line in enumerate((c.read("index", path) or "").split("\n"), 1):
+            if re.search(r"\.package\(\s*url:", line) and not re.search(r"\b(revision|branch)\s*:", line):
+                versioned.append("%s:%d: %s" % (path, number, line.strip()))
+    if not versioned:
+        return []
+    return [c.deny(versioned, "SwiftPM resolves no version of a package that pins its own dependency by commit; install by `revision:`:")]
+
+check("swift_install_resolves", _swift_install_resolves, trigger = "tree")
+example(rejects = "swift_install_resolves", path = "swift/README.md", text = ".package(url: \"https://github.com/probe/Probe\", from: \"1.0.0\")\n",
+        files = {"Package.swift": ".package(url: \"https://github.com/probe/Other\", revision: \"1\")\n"})
+example(accepts = "swift_install_resolves", path = "swift/README.md", text = ".package(url: \"https://github.com/probe/Probe\", revision: \"1\")\n",
+        files = {"Package.swift": ".package(url: \"https://github.com/probe/Other\", revision: \"1\")\n"})
+example(accepts = "swift_install_resolves", path = "swift/README.md", text = ".package(url: \"https://github.com/probe/Probe\", from: \"1.0.0\")\n",
+        files = {"Package.swift": "let package = Package(name: \"Probe\")\n"})
+
+check("waits_never_discarded", paths = C_FAMILY, view = "code",
+      patterns = {"dropped": r"\[\[maybe_unused\]\]\s+status_t\s+const\s+\w+\s*=.*\bwait\("},
+      message = "{path} ignores a failed wait; memory the device may still write must be abandoned:")
+example(rejects = "waits_never_discarded", path = "include/probe.hpp", text = source_file("include/probe.hpp", r"""inline void probe(stream_t &stream) noexcept { [[maybe_unused]] status_t const waited = stream.wait(); }
+"""))
+example(accepts = "waits_never_discarded", path = "include/probe.hpp", text = source_file("include/probe.hpp", r"""inline bool probe(stream_t &stream) noexcept { return stream.wait() == status_t::success_k; }
+"""))
+
+check("sdk_types_drop_the_library_name", paths = SDK_SOURCES, view = "code",
+      patterns = {"prefixed": r"\b(class|struct|enum|interface|record|protocol|trait|type|typealias)\s+(NumKong|StringZilla|ForkUnion|SmashTable|USearch|UStore|UForm|UCall)[A-Z]\w*"},
+      message = "{path} repeats the library's name in a type; the module already says it, as `usearch.Error` does:")
+example(rejects = "sdk_types_drop_the_library_name", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public enum USearchError: Swift.Error { case probe }
+"""))
+example(accepts = "sdk_types_drop_the_library_name", path = "swift/Probe.swift", text = source_file("swift/Probe.swift", r"""public enum Error: Swift.Error { case probe }
+"""))
+
+check("results_hold_no_options", paths = ["rust/*.rs", "cpp/*.hpp", "golang/*.go", "*.mojo"], view = "code",
+      patterns = {"nested": r"\bResult<\s*Option<|\bOption<\s*Result<|\bexpected<\s*(std::)?optional<|,\s*bool,\s*error\)|\braises\b[^:]*->\s*Optional\["},
+      message = "{path} nests an absent value inside a result; absence is a status, so answer `not_found`:")
+example(rejects = "results_hold_no_options", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub fn get(key: u64) -> Result<Option<u64>> { probe(key) }
+"""))
+example(rejects = "results_hold_no_options", path = "golang/probe.go", text = source_file("golang/probe.go", r"""package probe
+
+func Get(key uint64) (uint64, bool, error) { return probe(key) }
+"""))
+example(accepts = "results_hold_no_options", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub fn get(key: u64) -> Result<u64> { probe(key) }
+"""))
+
+check("allocators_answer_null", paths = ["include/*.hpp", "cpp/*.hpp"], view = "code",
+      patterns = {"thrown": r"\bthrow\s+[A-Za-z_:]|\ballocate_(or_throw|nothrow)\w*"},
+      message = "{path} throws from library code; `allocate` answers null and a container turns it into a status:")
+example(rejects = "allocators_answer_null", path = "cpp/@project_include_prefix@/probe.hpp", text = source_file("cpp/@project_include_prefix@/probe.hpp", r"""inline void probe() noexcept(false) { throw std::bad_alloc(); }
+"""))
+example(accepts = "allocators_answer_null", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int *probe() noexcept { return nullptr; }
+"""))
+
+check("concepts_say_readable", paths = ["*.hpp", "*.cuh"], view = "code",
+      patterns = {"access": r"\bconcept\s+an?_(mutable|const)_"},
+      message = "{path} names a concept's access `mutable` or `const`; say `a_writable_` or `a_readable_`:")
+example(rejects = "concepts_say_readable", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""template <typename type_>
+concept a_mutable_probe = requires(type_ &value) { value.reset(); };
+"""))
+
+check("ownership_flags_absent", paths = ["python/*.c", "python/*.h", "javascript/*.c", "rust/*.rs", "*.mojo", "swift/*.swift"], view = "code",
+      patterns = {"flag": r"\b(int|bool)\s+(const\s+)?(got|have|owns)_\w+|\b(owned|owns_\w+)\s*:\s*[Bb]ool\b"},
+      message = "{path} tracks ownership in a flag; zero what is not held yet, so one cleanup releases it all:")
+example(rejects = "ownership_flags_absent", path = "python/probe.c", text = source_file("python/probe.c", r"""static int probe(void) { int got_buffer = 0; return got_buffer; }
+"""))
+
+def _rust_scope_last(c):
+    lines = c.lines(view = "code")
+    early = [line for line in added_hit_lines(c, ["scope"])
+             if re.search(r"Scope<[^>]*>,\s*[a-z_]\w*\s*:", lines[line - 1]) or
+                (re.search(r"Scope<[^>]*>,\s*$", lines[line - 1]) and line < len(lines) and re.match(r"\s*[a-z_]\w*\s*:", lines[line]))]
+    if not early:
+        return []
+    return [c.deny(early, "%s takes the stream's scope before other arguments; it goes last in every verb:" % c.path())]
+
+check("rust_scope_last", _rust_scope_last, paths = ["rust/*.rs"], view = "code", patterns = {"scope": r"\bscope\s*:.*Scope<"})
+example(rejects = "rust_scope_last", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub fn probe<'scope>(
+    scope: &'scope Scope<'scope, '_, CUDA>,
+    count: usize,
+) {}
+"""))
+example(accepts = "rust_scope_last", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""pub fn probe<'scope>(
+    count: usize,
+    scope: &'scope Scope<'scope, '_, CUDA>,
+) {}
+"""))
+
+# endregion Failures, Lifetimes and Names
+
 # region Commit Messages
 
 APPROVED_VERBS = "Add|Break|Chore|Docs|Fix|Improve|Make"
@@ -11600,6 +11830,8 @@ def _message_release(c):
                              "            Got: %s" % subject)]
     values = release_values(version.group(1))
     stale = [site.get("label", site["path"]) for site in c.setting("release_sites") if not release_site_current(c, site, values)]
+    if re.search(r'"0{64}"', c.read("index", "Package.swift") or ""):
+        stale.append("Package.swift:checksum")
     if not stale:
         return []
     return [c.deny(None, "these staged files don't carry %s: %s" % (values["version"], " ".join(stale)))]

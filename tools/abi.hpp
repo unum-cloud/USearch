@@ -73,7 +73,7 @@
 #include <smashtable/basic_vector.hpp> // `st::vector` - lists on a caller's allocator
 #include <stringzilla/string.hpp>      // `sz::string_t` - owned text
 
-#include "usearch/usearch.h"                    // `usearch_scalar_t`, `usearch_tape_view_t` - every modality's verbs
+#include "usearch/usearch.h"                    // `usearch_dtype_t`, `usearch_tape_view_t` - every modality's verbs
 #include "usearch/utilities/blocking_files.hpp" // `mapped_file_t` - the dataset parts, the compared checkpoints
 #include "usearch/utilities/nvme_device.hpp"    // `file_medium_t`, `block_bytes_of`, `reads_directly` - views' reads
 #include "usearch/utilities/types.hpp"          // `uuid128_t`, `u64_t` - the shared scalars & answers
@@ -286,8 +286,8 @@ struct settings_t {
     /** Where an index lives, one of @c residency_names_k. */
     choice_t residency {residency_names_k, selected_of(residencies_k, usearch_residency_ram_k)};
 
-    /** USearch device ordinals the GPU work runs on; none takes device zero, or every vendor's
-     *  first in a suite. Override: @c USEARCH_DEVICES. */
+    /** USearch device ordinals the GPU work runs on; none takes the first listed one, or every
+     *  vendor's first in a suite. Override: @c USEARCH_DEVICES. */
     st::vector<std::int32_t> devices;
 
     /** NVMe namespaces to serve from, in the grammar of @c usearch_nvme_options_t::paths; none
@@ -1053,26 +1053,26 @@ struct sequence_geometry_t {
 
 /** A tape over @p offsets as a caller holding @c std::size_t offsets passes them, in their
  *  width. */
-inline usearch_tape_view_t tape_of(void const* data, std::size_t const* offsets, usearch_scalar_t scalar) noexcept {
+inline usearch_tape_view_t tape_of(void const* data, std::size_t const* offsets, usearch_dtype_t dtype) noexcept {
     usearch_tape_view_t tape {};
-    tape.data = data, tape.scalar = scalar;
+    tape.data = data, tape.dtype = dtype;
     if constexpr (sizeof(std::size_t) == sizeof(std::uint64_t))
-        tape.layout = usearch_tape_u64_k, tape.offsets.u64 = reinterpret_cast<std::uint64_t const*>(offsets);
+        tape.layout = usearch_tape_layout_u64_k, tape.offsets.u64 = reinterpret_cast<std::uint64_t const*>(offsets);
     else tape.offsets.u32 = reinterpret_cast<std::uint32_t const*>(offsets);
     return tape;
 }
 
 /** @p tape without its first @p first entries. */
 inline usearch_tape_view_t tape_past(usearch_tape_view_t tape, std::size_t first) noexcept {
-    if (tape.layout == usearch_tape_u64_k) tape.offsets.u64 += first;
+    if (tape.layout == usearch_tape_layout_u64_k) tape.offsets.u64 += first;
     else tape.offsets.u32 += first;
     return tape;
 }
 
 /** Offset @p position of @p tape, in the width a call wrote it. */
 inline std::size_t tape_offset(usearch_tape_view_t tape, std::size_t position) noexcept {
-    return tape.layout == usearch_tape_u64_k ? static_cast<std::size_t>(tape.offsets.u64[position])
-                                             : tape.offsets.u32[position];
+    return tape.layout == usearch_tape_layout_u64_k ? static_cast<std::size_t>(tape.offsets.u64[position])
+                                                    : tape.offsets.u32[position];
 }
 
 /** The C functions of the sequence modality, behind the signatures every modality shares. */
@@ -2010,29 +2010,29 @@ inline st::vector<sz::string_t> files_starting_with(std::string_view prefix) {
     return matching_files(formatted("{}*", prefix));
 }
 
-/** The scalar a RetriEval extension names, or @c usearch_scalar_unknown_k; `.ibin` neighbor IDs
- *  name none, as no scalar holds a row. */
-inline usearch_scalar_t scalar_of_extension(std::string_view path) noexcept {
-    if (path.ends_with(".f64bin")) return usearch_scalar_f64_k;
-    if (path.ends_with(".fbin")) return usearch_scalar_f32_k;
-    if (path.ends_with(".bf16bin")) return usearch_scalar_bf16_k;
-    if (path.ends_with(".f16bin")) return usearch_scalar_f16_k;
-    if (path.ends_with(".i8bin")) return usearch_scalar_i8_k;
-    if (path.ends_with(".u8bin")) return usearch_scalar_u8_k;
-    if (path.ends_with(".u1x8bin") || path.ends_with(".b1bin")) return usearch_scalar_u1x8_k;
-    return usearch_scalar_unknown_k;
+/** The dtype a RetriEval extension names, or @c usearch_dtype_unknown_k; <tt>.ibin</tt> neighbor
+ *  IDs name none, as no dtype holds a row. */
+inline usearch_dtype_t dtype_of_extension(std::string_view path) noexcept {
+    if (path.ends_with(".f64bin")) return usearch_dtype_f64_k;
+    if (path.ends_with(".fbin")) return usearch_dtype_f32_k;
+    if (path.ends_with(".bf16bin")) return usearch_dtype_bf16_k;
+    if (path.ends_with(".f16bin")) return usearch_dtype_f16_k;
+    if (path.ends_with(".i8bin")) return usearch_dtype_i8_k;
+    if (path.ends_with(".u8bin")) return usearch_dtype_u8_k;
+    if (path.ends_with(".u1x8bin") || path.ends_with(".b1bin")) return usearch_dtype_u1x8_k;
+    return usearch_dtype_unknown_k;
 }
 
-/** Bytes one row of @p columns logical values of @p scalar takes, or of @c u32 neighbor IDs for the
- *  unknown scalar. */
-inline std::size_t row_bytes_of(usearch_scalar_t scalar, std::size_t columns) noexcept {
-    switch (scalar) {
-    case usearch_scalar_f64_k: return columns * 8;
-    case usearch_scalar_f32_k:
-    case usearch_scalar_unknown_k: return columns * 4;
-    case usearch_scalar_bf16_k:
-    case usearch_scalar_f16_k: return columns * 2;
-    case usearch_scalar_u1x8_k: return util::divide_round_up<std::size_t>(columns, 8);
+/** Bytes one row of @p columns logical values of @p dtype takes, or of @c u32 neighbor IDs for the
+ *  unknown dtype. */
+inline std::size_t row_bytes_of(usearch_dtype_t dtype, std::size_t columns) noexcept {
+    switch (dtype) {
+    case usearch_dtype_f64_k: return columns * 8;
+    case usearch_dtype_f32_k:
+    case usearch_dtype_unknown_k: return columns * 4;
+    case usearch_dtype_bf16_k:
+    case usearch_dtype_f16_k: return columns * 2;
+    case usearch_dtype_u1x8_k: return util::divide_round_up<std::size_t>(columns, 8);
     default: return columns;
     }
 }
@@ -2054,7 +2054,7 @@ struct mapped_part_t {
  */
 class mapped_rows_t {
     st::vector<mapped_part_t> parts_;
-    usearch_scalar_t scalar_ = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype_ = usearch_dtype_unknown_k;
     std::size_t rows_ = 0, columns_ = 0, row_bytes_ = 0;
 
     util::status_t append_(std::string_view path) noexcept {
@@ -2066,7 +2066,7 @@ class mapped_rows_t {
         std::memcpy(counters, bytes.data(), sizeof(counters));
         if (!parts_.empty() && counters[1] != columns_) return util::status_code_t::config_mismatch_k;
         columns_ = counters[1];
-        row_bytes_ = row_bytes_of(scalar_, columns_);
+        row_bytes_ = row_bytes_of(dtype_, columns_);
         if (bytes.size() < sizeof(counters) + static_cast<std::size_t>(counters[0]) * row_bytes_)
             return util::status_code_t::malformed_k;
         if (st::failed(parts_.push_back({std::move(mapping), rows_, counters[0]})))
@@ -2080,7 +2080,7 @@ class mapped_rows_t {
     /** Maps the parts @p pattern names, failing on an unreadable part or a column mismatch. */
     static util::expected<mapped_rows_t> open(std::string_view pattern) noexcept {
         mapped_rows_t mapped;
-        mapped.scalar_ = scalar_of_extension(pattern);
+        mapped.dtype_ = dtype_of_extension(pattern);
         st::vector<sz::string_t> parts = matching_files(pattern);
         // With no match the pattern stands for itself, so a missing file fails like its mapping.
         if (parts.empty() && st::failed(parts.push_back(formatted("{}", pattern))))
@@ -2097,14 +2097,14 @@ class mapped_rows_t {
         for (mapped_part_t const& part : parts_) {
             if (first_row < part.first_row || first_row + count > part.first_row + part.rows) continue;
             util::byte_t const* const payload = part.mapping.view().data() + 2 * sizeof(std::uint32_t);
-            return {payload + (first_row - part.first_row) * row_bytes_, row_bytes_, columns_, scalar_};
+            return {payload + (first_row - part.first_row) * row_bytes_, row_bytes_, columns_, dtype_};
         }
-        return {nullptr, row_bytes_, columns_, scalar_};
+        return {nullptr, row_bytes_, columns_, dtype_};
     }
 
     std::size_t rows() const noexcept { return rows_; }
     std::size_t columns() const noexcept { return columns_; }
-    usearch_scalar_t scalar() const noexcept { return scalar_; }
+    usearch_dtype_t dtype() const noexcept { return dtype_; }
     explicit operator bool() const noexcept { return !parts_.empty(); }
 
     /** The bytes past the rows of the last part, where a ground-truth file stores its distances. */
@@ -2121,7 +2121,7 @@ struct byte_tape_t {
     st::vector<std::size_t> offsets;
 
     std::size_t size() const noexcept { return offsets.empty() ? 0 : offsets.size() - 1; }
-    usearch_tape_view_t view() const noexcept { return tape_of(bytes.data(), offsets.data(), usearch_scalar_u8_k); }
+    usearch_tape_view_t view() const noexcept { return tape_of(bytes.data(), offsets.data(), usearch_dtype_u8_k); }
 };
 
 /** The lines of @p text as entries, each newline dropped with a carriage return before it. */
@@ -2213,7 +2213,7 @@ struct point_clouds_t {
 
     std::size_t size() const noexcept { return offsets.empty() ? 0 : offsets.size() - 1; }
     usearch_tape_view_t view() const noexcept {
-        return tape_of(points.view(0, points.rows()).data, offsets.data(), points.scalar());
+        return tape_of(points.view(0, points.rows()).data, offsets.data(), points.dtype());
     }
 };
 
@@ -2222,7 +2222,7 @@ struct point_clouds_t {
 inline bool open_point_clouds(std::string_view points_path, std::string_view counts_path, point_clouds_t& clouds) {
     auto [points, points_status] = mapped_rows_t::open(points_path);
     if (util::failed(points_status) || points.columns() != 3 ||
-        (points.scalar() != usearch_scalar_f32_k && points.scalar() != usearch_scalar_f16_k)) {
+        (points.dtype() != usearch_dtype_f32_k && points.dtype() != usearch_dtype_f16_k)) {
         fmt::println(stderr, "{} must hold 3 f32 or f16 columns per point", points_path);
         return false;
     }
@@ -2626,12 +2626,12 @@ usearch_outcome_t sweep_recall(handle<verbs_type_>& index, typename verbs_type_:
 
 #pragma region Sweeps
 
-/** Whether a dense index of @p scalar opens in @p residency, on device zero for VRAM; a probe of
+/** Whether a dense index of @p dtype opens in @p residency, on device zero for VRAM; a probe of
  *  what the library compiled and this machine admits. */
-inline bool dense_opens(usearch_residency_t residency, usearch_scalar_t scalar) noexcept {
+inline bool dense_opens(usearch_residency_t residency, usearch_dtype_t dtype) noexcept {
     usearch_dense_index_t index = nullptr;
     usearch_outcome_t outcome {};
-    usearch_dense_metadata_t const geometry {usearch_dense_metric_inner_k, scalar, 64, 0};
+    usearch_dense_metadata_t const geometry {usearch_dense_metric_inner_k, dtype, 64, 0};
     std::int32_t const device = 0;
     if (residency == usearch_residency_vram_k)
         dense_verbs_t::init_vram(&index, geometry, {&device, 1}, usearch_gpu_class_unknown_k, 0, &outcome);
@@ -2640,20 +2640,20 @@ inline bool dense_opens(usearch_residency_t residency, usearch_scalar_t scalar) 
     return outcome.status == usearch_status_success_k;
 }
 
-/** The first dense scalar the build compiles, by value, which every class probe stores; unknown
+/** The first dense dtype the build compiles, by value, which every class probe stores; unknown
  *  where it compiles none. */
-inline usearch_scalar_t probe_scalar() noexcept {
+inline usearch_dtype_t probe_dtype() noexcept {
     std::uint64_t const compiled = usearch_dense_dtypes_compiled();
-    return compiled ? static_cast<usearch_scalar_t>(std::countr_zero(compiled)) : usearch_scalar_unknown_k;
+    return compiled ? static_cast<usearch_dtype_t>(std::countr_zero(compiled)) : usearch_dtype_unknown_k;
 }
 
-/** The class a RAM index of @ref probe_scalar picks under @p cpu_class_ceiling, described on
+/** The class a RAM index of @ref probe_dtype picks under @p cpu_class_ceiling, described on
  *  @p executor , or unknown if it does not open. */
 inline usearch_cpu_class_t picked_class(usearch_executor_t executor, usearch_cpu_class_t cpu_class_ceiling) noexcept {
     usearch_dense_index_t index = nullptr;
     usearch_outcome_t outcome {};
     usearch_dense_index_description_t described {};
-    dense_verbs_t::init_ram(&index, {usearch_dense_metric_inner_k, probe_scalar(), 64, 0}, {}, cpu_class_ceiling, 0,
+    dense_verbs_t::init_ram(&index, {usearch_dense_metric_inner_k, probe_dtype(), 64, 0}, {}, cpu_class_ceiling, 0,
                             &outcome);
     if (index) dense_verbs_t::describe(index, executor, &described, &outcome);
     dense_verbs_t::free(index);
@@ -2664,7 +2664,7 @@ inline usearch_cpu_class_t picked_class(usearch_executor_t executor, usearch_cpu
  *  listed. */
 inline st::vector<usearch_residency_t> compiled_residencies() noexcept {
     st::vector<usearch_residency_t> residencies;
-    bool const vram = !listed_devices().empty() && dense_opens(usearch_residency_vram_k, probe_scalar());
+    bool const vram = !listed_devices().empty() && dense_opens(usearch_residency_vram_k, probe_dtype());
     if (st::failed(residencies.push_back(usearch_residency_ram_k)) ||
         st::failed(residencies.push_back(usearch_residency_nvme_k)) ||
         (vram && st::failed(residencies.push_back(usearch_residency_vram_k))))
@@ -2672,17 +2672,17 @@ inline st::vector<usearch_residency_t> compiled_residencies() noexcept {
     return residencies;
 }
 
-/** The dense scalars @p residency opens, in the enumeration's order; an NVMe index serves what RAM
+/** The dense dtypes @p residency opens, in the enumeration's order; an NVMe index serves what RAM
  *  built. */
-inline st::vector<usearch_scalar_t> compiled_scalars(usearch_residency_t residency) noexcept {
-    st::vector<usearch_scalar_t> scalars;
-    for (int code = usearch_scalar_f64_k; code <= usearch_scalar_nvfp4_k; ++code) {
-        usearch_scalar_t const scalar = static_cast<usearch_scalar_t>(code);
-        if (dense_opens(residency == usearch_residency_vram_k ? residency : usearch_residency_ram_k, scalar) &&
-            st::failed(scalars.push_back(usearch_scalar_t {scalar})))
-            exit_out_of_memory("the scalars");
+inline st::vector<usearch_dtype_t> compiled_dtypes(usearch_residency_t residency) noexcept {
+    st::vector<usearch_dtype_t> dtypes;
+    for (int code = usearch_dtype_f64_k; code <= usearch_dtype_nvfp4_k; ++code) {
+        usearch_dtype_t const dtype = static_cast<usearch_dtype_t>(code);
+        if (dense_opens(residency == usearch_residency_vram_k ? residency : usearch_residency_ram_k, dtype) &&
+            st::failed(dtypes.push_back(usearch_dtype_t {dtype})))
+            exit_out_of_memory("the dtypes");
     }
-    return scalars;
+    return dtypes;
 }
 
 /** The CPU classes this machine dispatches as when each is the ceiling, from the portable floor to
@@ -2713,21 +2713,21 @@ inline usearch_cpu_class_t floor_class(usearch_executor_t executor) {
  *  set as its ceiling, and how many shards it spans. */
 struct sweep_cell_t {
     usearch_residency_t residency = usearch_residency_ram_k;
-    usearch_scalar_t scalar = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
     usearch_cpu_class_t cpu_class = usearch_cpu_class_unknown_k;
     std::size_t shards = 1;
 };
 
 /**
- *  @brief The diagonal a suite sweeps rather than the full product: every scalar at the best class,
- *      every admitted class at @p first, and the floor class at every scalar, each over the
+ *  @brief The diagonal a suite sweeps rather than the full product: every dtype at the best class,
+ *      every admitted class at @p first, and the floor class at every dtype, each over the
  *      compiled residencies at one and at three shards.
  *
- *  A basic modality passes @c usearch_scalar_unknown_k, whose cells vary the class alone, so the
+ *  A basic modality passes @c usearch_dtype_unknown_k, whose cells vary the class alone, so the
  *  suite runs its first metric at each and every metric at the best class. A VRAM cell sets no CPU
  *  class ceiling, as no CPU walks it.
  */
-inline st::vector<sweep_cell_t> diagonal_sweep(usearch_scalar_t first) noexcept {
+inline st::vector<sweep_cell_t> diagonal_sweep(usearch_dtype_t first) noexcept {
     st::vector<sweep_cell_t> cells;
     // One thread is enough to describe each probing index.
     usearch_executor_t probing = nullptr;
@@ -2739,18 +2739,18 @@ inline st::vector<sweep_cell_t> diagonal_sweep(usearch_scalar_t first) noexcept 
     usearch_cpu_class_t const floor = floor_class(probing);
     usearch_executor_free(probing);
     for (usearch_residency_t const residency : compiled_residencies()) {
-        st::vector<usearch_scalar_t> scalars;
-        if (first != usearch_scalar_unknown_k) scalars = compiled_scalars(residency);
-        else if (st::failed(scalars.push_back(usearch_scalar_t {first}))) exit_out_of_memory("the sweep");
+        st::vector<usearch_dtype_t> dtypes;
+        if (first != usearch_dtype_unknown_k) dtypes = compiled_dtypes(residency);
+        else if (st::failed(dtypes.push_back(usearch_dtype_t {first}))) exit_out_of_memory("the sweep");
         for (std::size_t const shards : {std::size_t {1}, std::size_t {3}}) {
-            for (usearch_scalar_t const scalar : scalars)
-                if (st::failed(cells.push_back({residency, scalar, usearch_cpu_class_unknown_k, shards})))
+            for (usearch_dtype_t const dtype : dtypes)
+                if (st::failed(cells.push_back({residency, dtype, usearch_cpu_class_unknown_k, shards})))
                     exit_out_of_memory("the sweep");
             if (residency == usearch_residency_vram_k) continue;
             for (usearch_cpu_class_t const cpu_class : classes)
                 if (st::failed(cells.push_back({residency, first, cpu_class, shards}))) exit_out_of_memory("the sweep");
-            for (usearch_scalar_t const scalar : scalars)
-                if (scalar != first && st::failed(cells.push_back({residency, scalar, floor, shards})))
+            for (usearch_dtype_t const dtype : dtypes)
+                if (dtype != first && st::failed(cells.push_back({residency, dtype, floor, shards})))
                     exit_out_of_memory("the sweep");
         }
     }
@@ -2760,7 +2760,7 @@ inline st::vector<sweep_cell_t> diagonal_sweep(usearch_scalar_t first) noexcept 
 /** The name a filter selects @p cell by, like "ram bf16 intel-icelake 3-shard". */
 inline sz::string_t name_of(sweep_cell_t const& cell) noexcept {
     return formatted("{} {} {} {}-shard", usearch_residency_name(cell.residency),
-                     cell.scalar ? usearch_scalar_name(cell.scalar) : "metrics",
+                     cell.dtype ? usearch_dtype_name(cell.dtype) : "metrics",
                      cell.cpu_class ? usearch_cpu_class_name(cell.cpu_class) : "best", cell.shards);
 }
 

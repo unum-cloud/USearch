@@ -256,7 +256,7 @@ struct bench_indexer_heads {
     /** The heads widened to @c f32, @b [queries·heads,dimensions], and their signed weights, @b [queries,heads]. */
     nk::matrix<f32_t> widened_heads, weights;
 
-    /** The heads in the stored scalar, and without `--query-vectors` every query's `Σₕ wₕ·qₕ`
+    /** The heads in the stored dtype, and without <tt>--query-vectors</tt> every query's Σₕ wₕ × qₕ
      *  navigation row. */
     std::vector<scalar_type_> heads, navigation;
 
@@ -285,8 +285,8 @@ bool scores_indexer(index_type_ const& index) noexcept {
     return index.kernel() == nk_kernel_dot_k && !nk::is_integral_dtype<typename index_type_::scalar_t>();
 }
 
-/** Reads the RetriEval matrix @p path through the opener of `--base-vectors`, in whichever scalar
- *  its extension names, widened into @p widened. */
+/** Reads the RetriEval matrix @p path through the opener of <tt>--base-vectors</tt>, in whichever
+ *  dtype its extension names, widened into @p widened. */
 inline bool read_widened_rows(std::string_view path, nk::matrix<f32_t>& widened) {
     return open_dataset(path, {}, {}, [&]<typename file_scalar_type_>(mapped_dataset<file_scalar_type_> const& file) {
                nk::matrix_view<file_scalar_type_> const rows = file.vectors(0, file.rows());
@@ -302,7 +302,7 @@ inline bool read_widened_rows(std::string_view path, nk::matrix<f32_t>& widened)
 
 /** Opens `--heads` and `--weights` over the searched queries of @p streamed as @p index ranks them,
  *  casting the heads, and without `--query-vectors` their `Σₕ wₕ·qₕ` navigation rows, into the
- *  stored scalar under the staging scale, so the walks score against the same keys; without
+ *  stored dtype under the staging scale, so the walks score against the same keys; without
  *  `--heads` it opens nothing. */
 template <typename index_type_, typename streamed_dataset_type_>
 bool open_indexer_heads(index_type_ const& index, streamed_dataset_type_ const& streamed,

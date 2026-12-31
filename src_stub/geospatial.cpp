@@ -80,10 +80,6 @@ struct terrain_grid_t {
     }
 };
 
-/** The connections-per-node bound a zero derives to, as the header promises: eight tangent-plane
- *  cones and four long-range links. */
-inline constexpr std::size_t geospatial_connectivity_k = 12;
-
 /** What a handle froze at construction, or adopted from a checkpoint. */
 struct geospatial_index_options_t {
 
@@ -101,11 +97,9 @@ using geospatial_index_t = handle<geospatial_payload_t, geospatial_index_options
 
 using geospatial_cursor_t = graph_cursor<geospatial_index_t>;
 
-/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
- *  connectivity, since every observation is scored alike. */
-static bool same_kind(geospatial_index_options_t const& index, geospatial_index_options_t const& other) {
-    return index.connectivity == other.connectivity;
-}
+/** The connections-per-node bound a zero derives to, as the header promises: eight tangent-plane
+ *  cones and four long-range links. */
+inline constexpr std::size_t geospatial_connectivity_k = 12;
 
 /** Copies the terrain @p given into @p terrain, or fills it once through the caller's handler;
  *  false once @p outcome records a dataset path, which no residency reads yet, a terrain both
@@ -135,6 +129,71 @@ static bool adopt_terrain(terrain_grid_t& terrain, usearch_geospatial_terrain_t 
     else given.callback(0, 0, given.rows, given.columns, terrain.heights.data(), row_bytes, given.state);
     return true;
 }
+
+/** Refuses every handle where this build's @c USEARCH_GEOSPATIAL_RELATIONS keeps no relation, as
+ *  the engine compiles no geospatial variant then. */
+static bool reject_empty_relations(usearch_outcome_t* outcome) {
+    return reject_if(!geospatial_relations_compiled_k, usearch_status_unsupported_k,
+                     "This build's USEARCH_GEOSPATIAL_RELATIONS keeps no relation", outcome);
+}
+
+#pragma endregion Storage
+
+#pragma region Checkpoints
+
+/** What @c load needs before it can read an entry. The blob is this file's own memory
+ *  image rather than a format: no magic, no version, and nothing else reads it back. */
+struct geospatial_checkpoint_prefix_t {
+
+    /** The connections-per-node bound the handle was built with. */
+    std::size_t connectivity;
+
+    /** How many entries follow the prefix. */
+    std::size_t entries;
+};
+
+constexpr std::size_t record_bytes_k = sizeof(usearch_key_t) + sizeof(usearch_geospatial_observation_t);
+
+/** Reads the prefix and checks the blob is long enough for what it claims. */
+static bool parse_prefix(geospatial_checkpoint_prefix_t& prefix, util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    if (reject_if(blob.size() < sizeof(geospatial_checkpoint_prefix_t), usearch_status_malformed_k,
+                  "The checkpoint ends early", outcome))
+        return false;
+    prefix = read_pod<geospatial_checkpoint_prefix_t>(blob);
+    return fits_blob(blob, sizeof(geospatial_checkpoint_prefix_t), prefix.entries, record_bytes_k, outcome);
+}
+
+/** Fills a fresh @p index from a checkpoint, which no other thread can see yet. The bound on
+ *  entries per key is the loader's to choose, since no checkpoint records it. */
+static bool read_from(geospatial_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    geospatial_checkpoint_prefix_t prefix {};
+    if (reject_empty_relations(outcome) || !parse_prefix(prefix, blob, outcome)) return false;
+    index.reset();
+    if (!index.accommodate(prefix.entries)) {
+        propagate_error(usearch_status_out_of_memory_k, outcome, "The checkpoint's entries could not be allocated");
+        return false;
+    }
+    index.options.connectivity = prefix.connectivity;
+    util::bytes_view_t cursor = blob.subspan(sizeof(geospatial_checkpoint_prefix_t));
+    for (std::size_t position = 0; position != prefix.entries; ++position) {
+        usearch_key_t const key = read_pod<usearch_key_t>(cursor);
+        index.append(key, read_pod<usearch_geospatial_observation_t>(cursor.subspan(sizeof(usearch_key_t))));
+        cursor = cursor.subspan(record_bytes_k);
+    }
+    return true;
+}
+
+/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
+template <typename index_type_>
+static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    index_type_* const index = new (std::nothrow) index_type_();
+    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
+    if (read_from(*index, blob, outcome)) return index;
+    delete index;
+    return nullptr;
+}
+
+#pragma endregion Checkpoints
 
 /** @p observation with a NaN altitude put on the ground: @p terrain's height where it has one,
  *  which the entry then stores and @c get hands back. */
@@ -177,15 +236,6 @@ static bool reject_relation(geospatial_index_t const& index, usearch_geospatial_
     return reject_if(relation == usearch_geospatial_relation_visible_k && !index.options.terrain.present(),
                      usearch_status_unsupported_k, "Lines of sight need a handle with terrain", outcome);
 }
-
-/** Refuses every handle where this build's @c USEARCH_GEOSPATIAL_RELATIONS keeps no relation, as
- *  the engine compiles no geospatial variant then. */
-static bool reject_empty_relations(usearch_outcome_t* outcome) {
-    return reject_if(!geospatial_relations_compiled_k, usearch_status_unsupported_k,
-                     "This build's USEARCH_GEOSPATIAL_RELATIONS keeps no relation", outcome);
-}
-
-#pragma endregion Storage
 
 #pragma region Geometry
 
@@ -298,15 +348,6 @@ static std::array<double, 2> interval_of(usearch_geospatial_observation_t const&
     return {begin, end};
 }
 
-/** The chord in metres between two observations' positions, whatever their times and views. */
-static double chord_between(usearch_geospatial_observation_t const& first,
-                            usearch_geospatial_observation_t const& second) {
-    placed_t const from = placed(first), to = placed(second);
-    std::array<double, 3> const offset {to.position[0] - from.position[0], to.position[1] - from.position[1],
-                                        to.position[2] - from.position[2]};
-    return std::sqrt(dot(offset, offset));
-}
-
 /** The chord in metres when @p entry matches @p query under @p relation and @p tolerance, or
  *  infinity, which sorts last where a NaN would break the sort's ordering. */
 static double matched(terrain_grid_t const& terrain, usearch_geospatial_observation_t const& query,
@@ -358,22 +399,24 @@ static void rank_matches(geospatial_index_t const& index, usearch_geospatial_obs
     ranked.resize(matches);
 }
 
+/** The chord in metres between two observations' positions, whatever their times and views. */
+static double chord_between(usearch_geospatial_observation_t const& first,
+                            usearch_geospatial_observation_t const& second) {
+    placed_t const from = placed(first), to = placed(second);
+    std::array<double, 3> const offset {to.position[0] - from.position[0], to.position[1] - from.position[1],
+                                        to.position[2] - from.position[2]};
+    return std::sqrt(dot(offset, offset));
+}
+
 #pragma endregion Geometry
 
+/** Whether a handle frozen at @p other takes entries of an index frozen at @p index: the same
+ *  connectivity, since every observation is scored alike. */
+static bool same_kind(geospatial_index_options_t const& index, geospatial_index_options_t const& other) {
+    return index.connectivity == other.connectivity;
+}
+
 #pragma region Serialization
-
-/** What @c load needs before it can read an entry. The blob is this file's own memory
- *  image rather than a format: no magic, no version, and nothing else reads it back. */
-struct geospatial_checkpoint_prefix_t {
-
-    /** The connections-per-node bound the handle was built with. */
-    std::size_t connectivity;
-
-    /** How many entries follow the prefix. */
-    std::size_t entries;
-};
-
-constexpr std::size_t record_bytes_k = sizeof(usearch_key_t) + sizeof(usearch_geospatial_observation_t);
 
 static std::optional<std::size_t> serialized_bytes(std::size_t entries) {
     return blob_bytes(sizeof(geospatial_checkpoint_prefix_t), entries, record_bytes_k);
@@ -387,35 +430,6 @@ static void write_into(geospatial_index_t const& index, std::size_t entries, uti
         write_pod(cursor.subspan(sizeof(usearch_key_t)), index.entries[position].payload);
         cursor = cursor.subspan(record_bytes_k);
     }
-}
-
-/** Reads the prefix and checks the blob is long enough for what it claims. */
-static bool parse_prefix(geospatial_checkpoint_prefix_t& prefix, util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    if (reject_if(blob.size() < sizeof(geospatial_checkpoint_prefix_t), usearch_status_malformed_k,
-                  "The checkpoint ends early", outcome))
-        return false;
-    prefix = read_pod<geospatial_checkpoint_prefix_t>(blob);
-    return fits_blob(blob, sizeof(geospatial_checkpoint_prefix_t), prefix.entries, record_bytes_k, outcome);
-}
-
-/** Fills a fresh @p index from a checkpoint, which no other thread can see yet. The bound on
- *  entries per key is the loader's to choose, since no checkpoint records it. */
-static bool read_from(geospatial_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    geospatial_checkpoint_prefix_t prefix {};
-    if (reject_empty_relations(outcome) || !parse_prefix(prefix, blob, outcome)) return false;
-    index.reset();
-    if (!index.accommodate(prefix.entries)) {
-        propagate_error(usearch_status_out_of_memory_k, outcome, "The checkpoint's entries could not be allocated");
-        return false;
-    }
-    index.options.connectivity = prefix.connectivity;
-    util::bytes_view_t cursor = blob.subspan(sizeof(geospatial_checkpoint_prefix_t));
-    for (std::size_t position = 0; position != prefix.entries; ++position) {
-        usearch_key_t const key = read_pod<usearch_key_t>(cursor);
-        index.append(key, read_pod<usearch_geospatial_observation_t>(cursor.subspan(sizeof(usearch_key_t))));
-        cursor = cursor.subspan(record_bytes_k);
-    }
-    return true;
 }
 
 /** Writes what a checkpoint froze into @p metadata; every geospatial checkpoint reads whole. */
@@ -433,16 +447,6 @@ static bool serialize_shard(geospatial_index_t const& shard, std::vector<std::by
     blob.resize(*length);
     write_into(shard, entries, blob);
     return true;
-}
-
-/** A new handle holding the checkpoint in @p blob, or null once the outcome records why not. */
-template <typename index_type_>
-static index_type_* open_checkpoint(util::bytes_view_t blob, usearch_outcome_t* outcome) {
-    index_type_* const index = new (std::nothrow) index_type_();
-    if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return nullptr;
-    if (read_from(*index, blob, outcome)) return index;
-    delete index;
-    return nullptr;
 }
 
 #pragma endregion Serialization
@@ -486,7 +490,8 @@ void usearch_geospatial_init_vram(usearch_geospatial_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -504,7 +509,7 @@ void usearch_geospatial_load_ram(usearch_geospatial_load_ram_t* arguments) {
         outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    if (!keep_going(arguments->progress, 1, 1)) {
+    if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     }
@@ -528,7 +533,8 @@ void usearch_geospatial_load_vram(usearch_geospatial_load_vram_t* arguments) {
     if (through_executor<usearch_geospatial_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -536,7 +542,8 @@ void usearch_geospatial_load_vram_buffer(usearch_geospatial_load_vram_buffer_t* 
     if (through_executor<usearch_geospatial_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
+        return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
@@ -581,7 +588,10 @@ void usearch_geospatial_view_nvme(usearch_geospatial_view_nvme_t* arguments) {
     *arguments->index = index;
 }
 
-void usearch_geospatial_close(usearch_geospatial_index_t handle) { close_index(handle); }
+void usearch_geospatial_close(usearch_geospatial_close_t* arguments) {
+    close_index(arguments->index);
+    propagate_error(usearch_status_success_k, arguments->outcome, nullptr);
+}
 
 void usearch_geospatial_free(usearch_geospatial_index_t handle) { free_index(handle); }
 
@@ -605,25 +615,6 @@ void usearch_geospatial_clear(usearch_geospatial_clear_t* arguments) {
     std::unique_lock writers(index.mutex);
     if (reject_refining(index, outcome)) return;
     index.reset();
-}
-
-void usearch_geospatial_describe(usearch_geospatial_describe_t* arguments) {
-    if (through_executor<usearch_geospatial_describe>(arguments)) return;
-    deferred_outcome_t outcome(arguments->outcome);
-    if (reject_index(arguments->index, outcome)) return;
-    usearch_geospatial_index_handle_t& index = *arguments->index;
-    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
-    std::shared_lock readers(index.mutex);
-    *arguments->description = {
-        {index.options.connectivity},
-        index.entries.size(),
-        index.entries.capacity(),
-        index.entries.size() * record_bytes_k,
-        usearch_cpu_class_serial_k,
-        usearch_gpu_class_unknown_k,
-        index.shards(),
-        usearch_load_path_none_k,
-    };
 }
 
 void usearch_geospatial_insert(usearch_geospatial_insert_t* arguments) {
@@ -820,7 +811,7 @@ void usearch_geospatial_reshard_plan_free(usearch_geospatial_reshard_plan_t plan
 void usearch_geospatial_cursor_init(usearch_geospatial_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
-    if (reject_index(arguments->index, outcome)) return;
+    if (reject_index(arguments->index, outcome) || reject_closed(arguments->executor, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -904,6 +895,25 @@ void usearch_geospatial_metadata_read(usearch_geospatial_metadata_read_t* argume
 
 void usearch_geospatial_metadata_read_buffer(usearch_geospatial_metadata_read_buffer_t* arguments) {
     metadata_read_buffer<usearch_geospatial_metadata_read_buffer>(arguments, parse_prefix, describe);
+}
+
+void usearch_geospatial_describe(usearch_geospatial_describe_t* arguments) {
+    if (through_executor<usearch_geospatial_describe>(arguments)) return;
+    deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
+    usearch_geospatial_index_handle_t& index = *arguments->index;
+    // Held shared like every other reader, so a size taken beside an insertion is not a data race.
+    std::shared_lock readers(index.mutex);
+    *arguments->description = {
+        {index.options.connectivity},
+        index.entries.size(),
+        index.entries.capacity(),
+        index.entries.size() * record_bytes_k,
+        usearch_cpu_class_serial_k,
+        usearch_gpu_class_unknown_k,
+        index.shards(),
+        usearch_load_path_none_k,
+    };
 }
 
 } // extern "C"

@@ -622,7 +622,7 @@ class containment_metric {
         : engine_(other.engine_), arena_(std::move(other.arena_)), round_arena_(std::move(other.round_arena_)),
           staged_(std::move(other.staged_)), prepared_(std::move(other.prepared_)), matches_(std::move(other.matches_)),
           last_status_(other.last_status_) {
-        engine_.allocator.handle = &arena_;
+        engine_.tables.allocator.handle = &arena_;
         other.engine_ = {};
         other.last_status_ = status_code_t::uninitialized_k;
     }
@@ -3180,8 +3180,17 @@ class banded_overlap_metric {
           views_(allocator), round_cells_(allocator) {}
     banded_overlap_metric(banded_overlap_metric const&) = delete;
     banded_overlap_metric& operator=(banded_overlap_metric const&) = delete;
-    banded_overlap_metric(banded_overlap_metric&&) noexcept = default;
-    banded_overlap_metric& operator=(banded_overlap_metric&&) noexcept = default;
+
+    banded_overlap_metric(banded_overlap_metric&& other) noexcept
+        : engine_(other.engine_), arena_(std::move(other.arena_)), staged_(std::move(other.staged_)),
+          order_(std::move(other.order_)), prepared_(std::move(other.prepared_)), images_(std::move(other.images_)),
+          views_(std::move(other.views_)), round_cells_(std::move(other.round_cells_)), costs_(other.costs_),
+          last_status_(other.last_status_) {
+        engine_.tables.allocator.handle = &arena_;
+        other.engine_ = {};
+        other.last_status_ = status_code_t::uninitialized_k;
+    }
+    banded_overlap_metric& operator=(banded_overlap_metric&&) = delete;
 
     /**
      *  @brief Sizes the staging and the order, and records the costs a round scores with.

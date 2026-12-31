@@ -54,12 +54,17 @@ struct basic_handle {
         : tables(picked), variant(created) {}
     basic_handle(basic_handle const&) = delete;
     basic_handle& operator=(basic_handle const&) = delete;
-    ~basic_handle() noexcept { release(); }
+    ~basic_handle() noexcept { [[maybe_unused]] util::status_t const released = release(); }
 
-    /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
-    void release() noexcept {
+    /** Destroys the variant, keeping the shell that refuses later calls, and answers whether its
+     *  devices finished; the close does it once. */
+    util::status_t release() noexcept {
+        util::status_t released;
         if (variant)
-            visit_tables([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(variant, nullptr)); }, tables);
+            visit_tables(
+                [&](auto const* verbs) noexcept { released = verbs->destroy(std::exchange(variant, nullptr)); },
+                tables);
+        return released;
     }
 };
 
@@ -89,49 +94,6 @@ using basic_held_plan =
 /** The handle a call's arguments name, as the index they act on or the slot a new one fills. */
 template <typename arguments_type_>
 using handle_of = std::remove_pointer_t<std::remove_pointer_t<decltype(std::declval<arguments_type_&>().index)>>;
-
-/** Whether a call's arguments name the bytes of the sketch in front of every stored value. */
-template <typename arguments_type_>
-concept a_sketch_sizing_argument_set = requires(arguments_type_ const& arguments) { arguments.sketch_bytes; };
-
-/** Whether a search's arguments name hints, the entries its walks start from. */
-template <typename arguments_type_>
-concept a_hinting_argument_set = requires(arguments_type_ const& arguments) { arguments.hints; };
-
-/** Whether a modality's @c get exports into caller tapes, which its traits check
- *  before the call. */
-template <typename traits_type_, typename arguments_type_>
-concept an_exporting_traits = requires(arguments_type_& arguments, usearch_outcome_t* outcome) {
-    traits_type_::exports(arguments, outcome);
-};
-
-/** Applies @p visitor to the variant @p handle picked, as <tt>visitor(punned_basic_index<traits,
- *  residency>)</tt>. */
-template <typename handle_type_, typename visitor_type_>
-void visit_basic(handle_type_ const& handle, visitor_type_&& visitor) noexcept {
-    using traits_t = typename handle_type_::traits_t;
-    visit_tables(
-        [&]<vendored_residency_t residency_>(basic_verbs<traits_t, residency_> const* verbs) noexcept {
-            visitor(punned_basic_index<traits_t, residency_> {*verbs, handle.basic.variant});
-        },
-        handle.basic.tables);
-}
-
-/** The variant of @p other when it holds the very variant @p punned is, so both share one class,
- *  residency and stored scalar; null otherwise. */
-template <typename traits_type_, vendored_residency_t residency_, typename handle_type_>
-void* same_basic_variant(punned_basic_index<traits_type_, residency_> const& punned,
-                         handle_type_ const& other) noexcept {
-    basic_verbs<traits_type_, residency_> const* const* const verbs =
-        std::get_if<basic_verbs<traits_type_, residency_> const*>(&other.basic.tables);
-    return verbs && *verbs == &punned.verbs ? other.basic.variant : nullptr;
-}
-
-/** Where a call's tape of queries starts, which the arena it rewinds must not hold. */
-inline void const* address_of(usearch_tape_view_t const& tape) noexcept { return tape.data; }
-
-/** Where a call's run of queries starts, which the arena it rewinds must not hold. */
-inline void const* address_of(void const* values) noexcept { return values; }
 
 /**
  *  @brief Bounds every shard of a RAM variant at @p shard_capacity, then places one shard per
@@ -173,23 +135,6 @@ basic_verbs<traits_type_, residency_> const* pick_basic_cpu_variant(cpu_ladder<c
     return picked;
 }
 
-/** The @p residency_ variant of @p traits_type_ serving @p geometry on the newest rung of @p ladder
- *  at or under the class of @p placement whose unit every placed device loads; a vendor's ladder
- *  holds only its own classes, so it answers null for another vendor's devices. */
-template <typename traits_type_, vendored_residency_t residency_, gpu_class_t... classes_>
-basic_verbs<traits_type_, residency_> const* pick_basic_gpu_variant(gpu_ladder<classes_...>,
-                                                                    typename traits_type_::geometry_t const& geometry,
-                                                                    gpu_placement_t const& placement) noexcept {
-    basic_verbs<traits_type_, residency_> const* picked = nullptr;
-    auto rung = [&]<gpu_class_t class_>() noexcept {
-        if constexpr (basic_class_compiled(class_))
-            if (!picked && class_ <= placement.gpu_class && (placement.loaded & gpu_class_bit(class_)))
-                picked = basic_class_tables<traits_type_, residency_, class_>::find(geometry);
-    };
-    (rung.template operator()<classes_>(), ...);
-    return picked;
-}
-
 /**
  *  @brief Lowers @p geometry, with what @p arguments name past it, onto the RAM or NVMe variant of
  *      @p handle_type_ the ladder picks, then hands it to @p fill, as
@@ -217,9 +162,10 @@ util::allocated_pointer<handle_type_, st::default_allocator_t> make_basic_cpu_ha
     if (failed(create_status)) return propagate_error(create_status, outcome), nullptr;
     util::allocated_pointer<handle_type_, st::default_allocator_t> handle = util::allocate_unique<handle_type_>(
         st::default_allocator_t {}, verbs, created);
-    if (!handle)
-        return verbs->destroy(created),
-               propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
+    if (!handle) {
+        [[maybe_unused]] util::status_t const destroyed = verbs->destroy(created);
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
+    }
     punned_basic_index<traits_t, residency_> const punned {*verbs, created};
     // A view reads its shards from its files, so only a RAM variant places any.
     if constexpr (residency_ == vendored_residency_t::ram_k)
@@ -251,26 +197,21 @@ prepared_call_t serve_basic_init_ram(arguments_type_& arguments) noexcept {
     return prepared;
 }
 
-/** Loads @p checkpoint, at a path or in memory, into the freshly placed @p punned on the executor
- *  @p arguments name; false once @p outcome records why not. */
-template <typename traits_type_, vendored_residency_t residency_, typename checkpoint_type_, typename arguments_type_>
-bool basic_load_variant(punned_basic_index<traits_type_, residency_> punned, checkpoint_type_ checkpoint,
-                        arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
-    typename punned_basic_index<traits_type_, residency_>::executor_t call_executor;
-    typename punned_basic_index<traits_type_, residency_>::executor_t* const executor = executor_of(
-        punned, arguments.executor, call_executor, outcome);
-    if (!executor) return false;
-    progress_ticks_t ticks {arguments.progress, executor->size()};
-    util::status_t loaded = util::status_code_t::success_k;
-    if constexpr (std::is_same_v<checkpoint_type_, util::bytes_view_t>)
-        loaded = punned.verbs.load_buffer(punned.variant, checkpoint, *executor, ticks);
-    else loaded = punned.verbs.load(punned.variant, checkpoint, *executor, ticks);
-    if (loaded != util::status_code_t::config_mismatch_k) return propagate_error(loaded, outcome);
-    auto const [metadata, metadata_status] = util::safegraphs_read_metadata(checkpoint);
-    if (succeeded(metadata_status) && metadata.neighbors_dtype == util::dtype_t::u64_k)
-        return propagate_error(usearch_status_config_mismatch_k, outcome,
-                               "The checkpoint's node IDs are 64-bit; the library's shards hold 32-bit IDs");
-    return propagate_error(loaded, outcome);
+/** The @p residency_ variant of @p traits_type_ serving @p geometry on the newest rung of @p ladder
+ *  at or under the class of @p placement whose unit every placed device loads; a vendor's ladder
+ *  holds only its own classes, so it answers null for another vendor's devices. */
+template <typename traits_type_, vendored_residency_t residency_, gpu_class_t... classes_>
+basic_verbs<traits_type_, residency_> const* pick_basic_gpu_variant(gpu_ladder<classes_...>,
+                                                                    typename traits_type_::geometry_t const& geometry,
+                                                                    gpu_placement_t const& placement) noexcept {
+    basic_verbs<traits_type_, residency_> const* picked = nullptr;
+    auto rung = [&]<gpu_class_t class_>() noexcept {
+        if constexpr (basic_class_compiled(class_))
+            if (!picked && class_ <= placement.gpu_class && (placement.loaded & gpu_class_bit(class_)))
+                picked = basic_class_tables<traits_type_, residency_, class_>::find(geometry);
+    };
+    (rung.template operator()<classes_>(), ...);
+    return picked;
 }
 
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
@@ -283,9 +224,9 @@ util::status_t place_shards(punned_basic_index<traits_type_, residency_> const& 
                             usearch_vram_options_t const& vram, std::size_t shard_capacity) noexcept {
     punned.verbs.bound_shards(punned.variant, shard_capacity);
     std::span<util::gpu_device_t const> const devices = gpu_devices();
-    for (std::size_t shard = 0; shard != named_count(vram); ++shard)
+    for (std::int32_t const ordinal : std::span {vram.devices, vram.devices_count})
         if (util::status_t const placed = punned.verbs.emplace(
-                punned.variant, vram_residency(devices[named_ordinal(vram, shard)].vendor_ordinal),
+                punned.variant, vram_residency(devices[static_cast<std::size_t>(ordinal)].vendor_ordinal),
                 util::no_memory_domain_k);
             failed(placed))
             return placed;
@@ -328,9 +269,10 @@ util::allocated_pointer<handle_type_, st::default_allocator_t> make_basic_vram_h
             vram_residency(placement.first().vendor_ordinal), host_allocator_of(vram));
         if (failed(create_status)) return propagate_error(create_status, outcome), void();
         index = util::allocate_unique<handle_type_>(st::default_allocator_t {}, verbs, created);
-        if (!index)
-            return verbs->destroy(created),
-                   propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), void();
+        if (!index) {
+            [[maybe_unused]] util::status_t const destroyed = verbs->destroy(created);
+            return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), void();
+        }
         punned_basic_index<traits_t, residency_> const punned {*verbs, created};
         if (util::status_t const placed = place_shards(punned, vram, arguments.shard_capacity); failed(placed))
             return propagate_error(placed, outcome), index.reset();
@@ -365,9 +307,36 @@ prepared_call_t serve_basic_init_vram(arguments_type_& arguments) noexcept {
     *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
 #else
-    propagate_error(usearch_status_unsupported_k, outcome, "This build compiled no GPU kernels for basic indexes");
+    // Without GPU kernels no placement resolves, so this always names why
+    propagate_error(resolve_placement(arguments.vram, arguments.gpu_class_ceiling).status, outcome);
 #endif
     return prepared;
+}
+
+/** Whether a call's arguments name the bytes of the sketch in front of every stored value. */
+template <typename arguments_type_>
+concept a_sketch_sizing_argument_set = requires(arguments_type_ const& arguments) { arguments.sketch_bytes; };
+
+/** Loads @p checkpoint, at a path or in memory, into the freshly placed @p punned on the executor
+ *  @p arguments name; false once @p outcome records why not. */
+template <typename traits_type_, vendored_residency_t residency_, typename checkpoint_type_, typename arguments_type_>
+bool basic_load_variant(punned_basic_index<traits_type_, residency_> punned, checkpoint_type_ checkpoint,
+                        arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
+    typename punned_basic_index<traits_type_, residency_>::executor_t call_executor;
+    typename punned_basic_index<traits_type_, residency_>::executor_t* const executor = executor_of(
+        punned, arguments.executor, call_executor, outcome);
+    if (!executor) return false;
+    progress_ticks_t ticks {arguments.progress, 0};
+    util::status_t loaded = util::status_code_t::success_k;
+    if constexpr (std::is_same_v<checkpoint_type_, util::bytes_view_t>)
+        loaded = punned.verbs.load_buffer(punned.variant, checkpoint, *executor, ticks);
+    else loaded = punned.verbs.load(punned.variant, checkpoint, *executor, ticks);
+    if (loaded != util::status_code_t::config_mismatch_k) return propagate_error(loaded, outcome);
+    auto const [metadata, metadata_status] = util::safegraphs_read_metadata(checkpoint);
+    if (succeeded(metadata_status) && metadata.neighbors_dtype == util::dtype_t::u64_k)
+        return propagate_error(usearch_status_config_mismatch_k, outcome,
+                               "The checkpoint's node IDs are 64-bit; the library's shards hold 32-bit IDs");
+    return propagate_error(loaded, outcome);
 }
 
 /** Copies @p checkpoint, a path or the bytes of one in memory, into a new RAM index. */
@@ -434,7 +403,8 @@ prepared_call_t serve_basic_load_vram(arguments_type_& arguments) noexcept {
     auto load = [&](auto const& punned) noexcept { return basic_load_variant(punned, checkpoint, arguments, outcome); };
     *arguments.index = make_basic_vram_handle<handle_t>(geometry, arguments, outcome, load).release();
 #else
-    propagate_error(usearch_status_unsupported_k, outcome, "This build compiled no GPU kernels for basic indexes");
+    // Without GPU kernels no placement resolves, so this always names why
+    propagate_error(resolve_placement(arguments.vram, arguments.gpu_class_ceiling).status, outcome);
 #endif
     return prepared;
 }
@@ -496,6 +466,18 @@ prepared_call_t serve_basic_view_nvme(arguments_type_& arguments) noexcept {
     return prepared;
 }
 
+/** Applies @p visitor to the variant @p handle picked, as <tt>visitor(punned_basic_index<traits,
+ *  residency>)</tt>. */
+template <typename handle_type_, typename visitor_type_>
+void visit_basic(handle_type_ const& handle, visitor_type_&& visitor) noexcept {
+    using traits_t = typename handle_type_::traits_t;
+    visit_tables(
+        [&]<vendored_residency_t residency_>(basic_verbs<traits_t, residency_> const* verbs) noexcept {
+            visitor(punned_basic_index<traits_t, residency_> {*verbs, handle.basic.variant});
+        },
+        handle.basic.tables);
+}
+
 template <typename arguments_type_>
 prepared_call_t serve_basic_reserve(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
@@ -522,6 +504,41 @@ prepared_call_t serve_basic_clear(arguments_type_& arguments) noexcept {
 #pragma endregion Lifetime
 
 #pragma region Plans
+
+template <typename arguments_type_>
+prepared_call_t serve_basic_refine(arguments_type_& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (rejects_index(arguments.index, outcome)) return prepared;
+    if (!accepts_plan(arguments, outcome) || rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
+        return prepared;
+    visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
+        typename punned_type_::executor_t call_executor;
+        typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
+                                                                        outcome);
+        if (!executor) return;
+        refine_config_t const config = refine_config_of(arguments.refine);
+        progress_ticks_t ticks {arguments.progress, 0};
+        auto const open_plan = [&]() noexcept {
+            return punned.verbs.refine_plan_open(punned.variant, config, *executor);
+        };
+        publish_refined(arguments,
+                        drive_planned(arguments, arguments.plan, punned.verbs.refine_plan,
+                                      arguments.index->basic.tables, *executor, ticks, open_plan),
+                        outcome);
+    });
+    return prepared;
+}
+
+/** The variant of @p other when it holds the very variant @p punned is, so both share one class,
+ *  residency and stored dtype; null otherwise. */
+template <typename traits_type_, vendored_residency_t residency_, typename handle_type_>
+void* same_basic_variant(punned_basic_index<traits_type_, residency_> const& punned,
+                         handle_type_ const& other) noexcept {
+    basic_verbs<traits_type_, residency_> const* const* const verbs =
+        std::get_if<basic_verbs<traits_type_, residency_> const*>(&other.basic.tables);
+    return verbs && *verbs == &punned.verbs ? other.basic.variant : nullptr;
+}
 
 /** Whether every handle a reshard's @p arguments name holds the very variant @p punned is, shares
  *  its geometry and takes writes, and every target not among the sources is empty, waiting out the
@@ -563,31 +580,6 @@ variants_view_t view_basic_variants(handle_type_* const* others, std::size_t cou
                 handle_type_* const* const typed = static_cast<handle_type_* const*>(handles);
                 return typed[position]->basic.variant;
             }};
-}
-
-template <typename arguments_type_>
-prepared_call_t serve_basic_refine(arguments_type_& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    if (!accepts_plan(arguments, outcome) || rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
-        return prepared;
-    visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
-        typename punned_type_::executor_t call_executor;
-        typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
-                                                                        outcome);
-        if (!executor) return;
-        refine_config_t const config = refine_config_of(arguments.refine);
-        progress_ticks_t ticks {arguments.progress, 0};
-        auto const open_plan = [&]() noexcept {
-            return punned.verbs.refine_plan_open(punned.variant, config, *executor);
-        };
-        publish_refined(arguments,
-                        drive_planned(arguments, arguments.plan, punned.verbs.refine_plan,
-                                      arguments.index->basic.tables, *executor, ticks, open_plan),
-                        outcome);
-    });
-    return prepared;
 }
 
 /** Moves the entries of a reshard's sources into its targets, then runs the rounds of every target
@@ -713,6 +705,16 @@ prepared_call_t serve_basic_insert(arguments_type_& arguments) noexcept {
     return prepared;
 }
 
+/** Whether a search's arguments name hints, the entries its walks start from. */
+template <typename arguments_type_>
+concept a_hinting_argument_set = requires(arguments_type_ const& arguments) { arguments.hints; };
+
+/** Where a call's tape of queries starts, which the arena it rewinds must not hold. */
+inline void const* address_of(usearch_tape_view_t const& tape) noexcept { return tape.data; }
+
+/** Where a call's run of queries starts, which the arena it rewinds must not hold. */
+inline void const* address_of(void const* values) noexcept { return values; }
+
 template <typename arguments_type_>
 prepared_call_t serve_basic_search(arguments_type_& arguments) noexcept {
     using traits_t = typename handle_of<arguments_type_>::traits_t;
@@ -805,6 +807,13 @@ prepared_call_t serve_basic_within(arguments_type_& arguments) noexcept {
     return prepared;
 }
 
+/** Whether a modality's @c get exports into caller tapes, which its traits check
+ *  before the call. */
+template <typename traits_type_, typename arguments_type_>
+concept an_exporting_traits = requires(arguments_type_& arguments, usearch_outcome_t* outcome) {
+    traits_type_::exports(arguments, outcome);
+};
+
 /** Exports a key's entries into the arena, in insertion order. */
 template <typename arguments_type_>
 prepared_call_t serve_basic_get(arguments_type_& arguments) noexcept {
@@ -849,6 +858,9 @@ prepared_call_t serve_basic_cursor_init(arguments_type_& arguments) noexcept {
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (arguments.starts_count && !arguments.starts)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The starts must name keys"), prepared;
+    if (arguments.executor && !host_verbs().enter(&arguments.executor->lifetime))
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
+    if (arguments.executor) prepared.entered = &arguments.executor->lifetime; // left once the outcome is final
     util::allocated_pointer<cursor_handle_t, st::default_allocator_t> cursor = util::allocate_unique<cursor_handle_t>(
         st::default_allocator_t {});
     if (!cursor)
@@ -926,7 +938,7 @@ prepared_call_t serve_basic_save(arguments_type_& arguments) noexcept {
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
                                                                         outcome);
         if (!executor) return;
-        progress_ticks_t ticks {arguments.progress, executor->size()};
+        progress_ticks_t ticks {arguments.progress, 0};
         propagate_error(punned.verbs.save(punned.variant, path, *executor, ticks), outcome);
     });
     return prepared;
@@ -946,7 +958,7 @@ prepared_call_t serve_basic_save_buffer(arguments_type_& arguments) noexcept {
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
                                                                         outcome);
         if (!executor) return;
-        progress_ticks_t ticks {arguments.progress, executor->size()};
+        progress_ticks_t ticks {arguments.progress, 0};
         save_into_arena(
             *arena, punned.verbs.storage_requirements(punned.variant),
             [&](util::bytes_span_t checkpoint) noexcept {

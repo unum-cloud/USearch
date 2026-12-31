@@ -27,15 +27,14 @@ use crate::dense_index::{
     usearch_refine_report_t, usearch_traversal_stats_t,
 };
 use crate::types::{
-    Accepts, Arena, Blocking, CPUClass, Calling, Completion, Deferring, Executor, GPUClass, Handles, Key, Matches, On,
-    PhaseProgress, Predicate, Progress, QueryMatches, ReshardHandles, Result, Scalar, Status, Traversal, arena_slice,
-    check, fail, lower_predicate, lower_progress, nvme_options, output_slot, path_view, path_views, ram_options,
-    spelling, usearch_arena_t, usearch_bytes_view_t, usearch_completion_blocking_k, usearch_completion_t,
-    usearch_cpu_class_name, usearch_cpu_class_t, usearch_executor_t, usearch_gpu_class_name, usearch_gpu_class_t,
-    usearch_key_t, usearch_keys_tape_view_t, usearch_keys_view_t, usearch_load_path_name, usearch_load_path_t,
-    usearch_matches_tape_view_t, usearch_matches_view_t, usearch_nvme_options_t, usearch_outcome_t,
-    usearch_predicate_t, usearch_progress_t, usearch_ram_options_t, usearch_rows_view_t, usearch_traversal_t,
-    usearch_vram_options_t, vram_options,
+    Accepts, Arena, Blocking, CPUClass, Calling, Completion, DType, Deferring, Executor, GPUClass, Handles, Key,
+    Matches, On, PhaseProgress, Predicate, Progress, QueryMatches, ReshardHandles, Result, Status, Traversal,
+    arena_slice, check, fail, lower_predicate, lower_progress, nvme_options, output_slot, path_view, path_views,
+    ram_options, spelling, usearch_arena_t, usearch_bytes_view_t, usearch_completion_blocking_k, usearch_completion_t,
+    usearch_cpu_class_t, usearch_executor_t, usearch_gpu_class_t, usearch_key_t, usearch_keys_tape_view_t,
+    usearch_keys_view_t, usearch_load_path_name, usearch_load_path_t, usearch_matches_tape_view_t,
+    usearch_matches_view_t, usearch_nvme_options_t, usearch_outcome_t, usearch_predicate_t, usearch_progress_t,
+    usearch_ram_options_t, usearch_rows_view_t, usearch_traversal_t, usearch_vram_options_t, vram_options,
 };
 
 // region: Raw Declarations
@@ -351,21 +350,21 @@ pub struct usearch_geospatial_reshard_plan_finish_t {
 
 #[repr(C)]
 pub struct usearch_geospatial_cursor_init_t {
+    pub cursor: *mut usearch_geospatial_cursor_t,
+    pub outcome: *mut usearch_outcome_t,
     pub index: usearch_geospatial_index_t,
     pub executor: usearch_executor_t,
-    pub outcome: *mut usearch_outcome_t,
     pub starts_count: usize,
     pub starts: *const usearch_key_t,
-    pub cursor: *mut usearch_geospatial_cursor_t,
 }
 
 #[repr(C)]
 pub struct usearch_geospatial_cursor_next_t {
+    pub cursor: usearch_geospatial_cursor_t,
+    pub outcome: *mut usearch_outcome_t,
     pub index: usearch_geospatial_index_t,
     pub executor: usearch_executor_t,
-    pub outcome: *mut usearch_outcome_t,
     pub completion: usearch_completion_t,
-    pub cursor: usearch_geospatial_cursor_t,
     pub keys: *mut usearch_keys_view_t,
     pub links: *mut usearch_keys_tape_view_t,
     pub written: *mut usize,
@@ -633,15 +632,20 @@ pub struct GeospatialTerrain {
     pub row_step_degrees: f64,
     /// The step between columns, in degrees, positive.
     pub column_step_degrees: f64,
-    /// The whole grid, row-major and packed.
+    /// The whole grid, row-major and packed, one height per cell.
     pub heights: Option<&'static [f32]>,
     /// Or a function filling windows of the grid on demand; VRAM handles refuse it.
     pub fill: Option<GeospatialTerrainFill>,
 }
 
 impl GeospatialTerrain {
-    fn lower(&self) -> usearch_geospatial_terrain_t {
-        usearch_geospatial_terrain_t {
+    fn lower(&self) -> Result<usearch_geospatial_terrain_t> {
+        if let Some(heights) = self.heights
+            && self.rows.checked_mul(self.columns) != Some(heights.len())
+        {
+            return Err(fail(Status::ShapeMismatch, "the terrain needs one height per cell"));
+        }
+        Ok(usearch_geospatial_terrain_t {
             rows: self.rows,
             columns: self.columns,
             north_latitude_degrees: self.north_latitude_degrees,
@@ -653,15 +657,15 @@ impl GeospatialTerrain {
             callback: self.fill.map(|fill| fill.callback),
             state: self.fill.map_or(ptr::null_mut(), |fill| fill.state),
             path: usearch_bytes_view_t::default(),
-        }
+        })
     }
 }
 
 /// Lowers an optional terrain as the C interface reads it, zeroed meaning none.
-fn lower_terrain(terrain: Option<&GeospatialTerrain>) -> usearch_geospatial_terrain_t {
+fn lower_terrain(terrain: Option<&GeospatialTerrain>) -> Result<usearch_geospatial_terrain_t> {
     match terrain {
         Some(terrain) => terrain.lower(),
-        None => usearch_geospatial_terrain_t {
+        None => Ok(usearch_geospatial_terrain_t {
             rows: 0,
             columns: 0,
             north_latitude_degrees: 0.0,
@@ -673,7 +677,7 @@ fn lower_terrain(terrain: Option<&GeospatialTerrain>) -> usearch_geospatial_terr
             callback: None,
             state: ptr::null_mut(),
             path: usearch_bytes_view_t::default(),
-        },
+        }),
     }
 }
 
@@ -719,9 +723,9 @@ pub struct GeospatialIndexDescription {
     pub capacity: usize,
     /// Bytes the handle holds, payload storage included; traversal scratch is the executor's.
     pub memory_usage: usize,
-    /// The CPU class dispatch picked, spelled by [`GeospatialIndexDescription::cpu_class`].
+    /// The CPU class dispatch picked, read by [`GeospatialIndexDescription::cpu_class`].
     cpu_class: usearch_cpu_class_t,
-    /// The GPU class dispatch picked, spelled by [`GeospatialIndexDescription::gpu_class`].
+    /// The GPU class dispatch picked, read by [`GeospatialIndexDescription::gpu_class`].
     gpu_class: usearch_gpu_class_t,
     /// Live shards.
     pub shards_count: usize,
@@ -730,14 +734,14 @@ pub struct GeospatialIndexDescription {
 }
 
 impl GeospatialIndexDescription {
-    /// The CPU class dispatch picked on this machine, as [`CPUClass`] spells it.
-    pub fn cpu_class(&self) -> &'static str {
-        spelling(usearch_cpu_class_name, self.cpu_class)
+    /// The CPU class dispatch picked on this machine; `None` for a device index.
+    pub fn cpu_class(&self) -> Option<CPUClass> {
+        CPUClass::from_raw(self.cpu_class)
     }
 
-    /// The GPU class dispatch picked on the index's devices; "unknown" for a host index.
-    pub fn gpu_class(&self) -> &'static str {
-        spelling(usearch_gpu_class_name, self.gpu_class)
+    /// The GPU class dispatch picked on the index's devices; `None` for a host index.
+    pub fn gpu_class(&self) -> Option<GPUClass> {
+        GPUClass::from_raw(self.gpu_class)
     }
 
     /// How the last load from a path read the parts: "none", "host-copy" or "cufile".
@@ -810,8 +814,6 @@ pub struct GeospatialLoadVRAMConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// GPU positions to place the parts on; empty takes device zero.
-    pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
@@ -834,7 +836,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Geospa
         GeospatialLoadVRAMConfig {
             path: path.as_ref(),
             executor: None,
-            devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
             shard_capacity: 0,
@@ -867,7 +868,7 @@ pub struct GeospatialLoadRAMBufferConfig<'config> {
     pub connectivity: usize,
     /// The elevation sight lines clear, which no checkpoint records.
     pub terrain: Option<GeospatialTerrain>,
-    /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
+    /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
@@ -903,8 +904,6 @@ pub struct GeospatialLoadVRAMBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// GPU positions to place shards on; empty takes device zero.
-    pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
@@ -916,7 +915,7 @@ pub struct GeospatialLoadVRAMBufferConfig<'config> {
     pub connectivity: usize,
     /// The elevation sight lines clear, which no checkpoint records.
     pub terrain: Option<GeospatialTerrain>,
-    /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
+    /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
@@ -927,7 +926,6 @@ impl<'config> From<&'config [u8]> for GeospatialLoadVRAMBufferConfig<'config> {
         GeospatialLoadVRAMBufferConfig {
             buffer,
             executor: None,
-            devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
             shard_capacity: 0,
@@ -977,7 +975,11 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Geospa
 }
 
 /// The observations an insertion adds and the knobs of its walks; see [`GeospatialVerbs::insert`].
-pub struct GeospatialInsertConfig<'config, Observations = &'config [GeospatialObservation]> {
+pub struct GeospatialInsertConfig<
+    'config,
+    Observations = &'config [GeospatialObservation],
+    Stats = &'config mut DenseTraversalStats,
+> {
     /// One observation per key.
     pub observations: Observations,
     /// The breadth of the candidates the walk explores; zero derives it.
@@ -988,17 +990,19 @@ pub struct GeospatialInsertConfig<'config, Observations = &'config [GeospatialOb
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
 }
 
-impl<Observations: AsRef<[GeospatialObservation]>> From<Observations> for GeospatialInsertConfig<'_, Observations> {
+impl<Observations: AsRef<[GeospatialObservation]>, Stats> From<Observations>
+    for GeospatialInsertConfig<'_, Observations, Stats>
+{
     fn from(observations: Observations) -> Self {
         GeospatialInsertConfig { observations, expansion_factor: 0, progress: None, progress_steps: 0, stats: None }
     }
 }
 
 /// The matches a search keeps and the knobs of its walk; see [`GeospatialVerbs::search`].
-pub struct GeospatialSearchConfig<'config> {
+pub struct GeospatialSearchConfig<'config, Stats = &'config mut DenseTraversalStats> {
     /// Matches kept per query.
     pub wanted: usize,
     /// What each match must be to the query beside close.
@@ -1018,10 +1022,10 @@ pub struct GeospatialSearchConfig<'config> {
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
 }
 
-impl From<usize> for GeospatialSearchConfig<'_> {
+impl<Stats> From<usize> for GeospatialSearchConfig<'_, Stats> {
     fn from(wanted: usize) -> Self {
         GeospatialSearchConfig {
             wanted,
@@ -1040,7 +1044,7 @@ impl From<usize> for GeospatialSearchConfig<'_> {
 
 /// Every match a relation admits inside a tolerance and the knobs of the walk; see
 /// [`GeospatialVerbs::within`].
-pub struct GeospatialWithinConfig<'config> {
+pub struct GeospatialWithinConfig<'config, Stats = &'config mut DenseTraversalStats> {
     /// What each match must be to the query beside close.
     pub relation: GeospatialRelation,
     /// The radius in metres.
@@ -1056,10 +1060,10 @@ pub struct GeospatialWithinConfig<'config> {
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
 }
 
-impl From<f64> for GeospatialWithinConfig<'_> {
+impl<Stats> From<f64> for GeospatialWithinConfig<'_, Stats> {
     /// Every entry near the query within `metres`.
     fn from(metres: f64) -> Self {
         GeospatialWithinConfig {
@@ -1075,9 +1079,14 @@ impl From<f64> for GeospatialWithinConfig<'_> {
     }
 }
 
-/// How [`GeospatialVerbs::refine`] runs; a blocking call takes its plan by reference, a deferred
-/// one owns it.
-pub struct GeospatialRefineConfig<'config, Plan = &'config mut GeospatialRefinePlan<'config>> {
+/// How [`GeospatialVerbs::refine`] runs; a blocking call takes its plan and reports by reference, a
+/// deferred one owns them.
+pub struct GeospatialRefineConfig<
+    'config,
+    Plan = &'config mut GeospatialRefinePlan<'config>,
+    Stats = &'config mut DenseTraversalStats,
+    Phase = &'config mut PhaseProgress,
+> {
     /// The breadth of any walk beside the round; zero derives it.
     pub expansion_factor: usize,
     /// Bytes a loaded NVMe handle holds for the one part it rewrites; zero derives it.
@@ -1087,28 +1096,30 @@ pub struct GeospatialRefineConfig<'config, Plan = &'config mut GeospatialRefineP
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
     /// A plan a stop leaves live and the next call continues, opened when fresh; `None` runs one
     /// round to its end.
     pub plan: Option<Plan>,
     /// Where the call stopped, [`Phase::Done`](crate::Phase::Done) once its round ended.
-    pub phase: Option<&'config mut PhaseProgress>,
+    pub phase: Option<Phase>,
 }
 
-impl<Plan> Default for GeospatialRefineConfig<'_, Plan> {
+impl<Plan, Stats, Phase> Default for GeospatialRefineConfig<'_, Plan, Stats, Phase> {
     fn default() -> Self {
         GeospatialRefineConfig::with_plan(None)
     }
 }
 
-impl<'index> From<GeospatialRefinePlan<'index>> for GeospatialRefineConfig<'_, GeospatialRefinePlan<'index>> {
+impl<'index, Stats, Phase> From<GeospatialRefinePlan<'index>>
+    for GeospatialRefineConfig<'_, GeospatialRefinePlan<'index>, Stats, Phase>
+{
     /// A deferred call owning `plan`, with every other knob derived.
     fn from(plan: GeospatialRefinePlan<'index>) -> Self {
         GeospatialRefineConfig::with_plan(Some(plan))
     }
 }
 
-impl<Plan> GeospatialRefineConfig<'_, Plan> {
+impl<Plan, Stats, Phase> GeospatialRefineConfig<'_, Plan, Stats, Phase> {
     fn with_plan(plan: Option<Plan>) -> Self {
         GeospatialRefineConfig {
             expansion_factor: 0,
@@ -1123,7 +1134,12 @@ impl<Plan> GeospatialRefineConfig<'_, Plan> {
 }
 
 /// The handles a reshard moves between and its knobs; see [`GeospatialVerbs::reshard`].
-pub struct GeospatialReshardConfig<'config, Plan = &'config mut GeospatialReshardPlan<'config>> {
+pub struct GeospatialReshardConfig<
+    'config,
+    Plan = &'config mut GeospatialReshardPlan<'config>,
+    Stats = &'config mut DenseTraversalStats,
+    Phase = &'config mut PhaseProgress,
+> {
     /// The handles whose entries move, each named once; a call holding a plan moves the plan's.
     pub sources: &'config [&'config GeospatialIndex],
     /// The handles the entries move into, each a source itself or empty; a plan names its own.
@@ -1139,28 +1155,30 @@ pub struct GeospatialReshardConfig<'config, Plan = &'config mut GeospatialReshar
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     pub progress_steps: usize,
     /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
+    pub stats: Option<Stats>,
     /// A plan a stop leaves live and the next call continues, opened when fresh; `None` moves and
     /// runs to the end.
     pub plan: Option<Plan>,
     /// Where the call stopped, [`Phase::Done`](crate::Phase::Done) once its rounds ended.
-    pub phase: Option<&'config mut PhaseProgress>,
+    pub phase: Option<Phase>,
 }
 
-impl<Plan> Default for GeospatialReshardConfig<'_, Plan> {
+impl<Plan, Stats, Phase> Default for GeospatialReshardConfig<'_, Plan, Stats, Phase> {
     fn default() -> Self {
         GeospatialReshardConfig::with_plan(None)
     }
 }
 
-impl<'indexes> From<GeospatialReshardPlan<'indexes>> for GeospatialReshardConfig<'_, GeospatialReshardPlan<'indexes>> {
+impl<'indexes, Stats, Phase> From<GeospatialReshardPlan<'indexes>>
+    for GeospatialReshardConfig<'_, GeospatialReshardPlan<'indexes>, Stats, Phase>
+{
     /// A deferred call owning `plan`, naming no handle, since the plan holds its own.
     fn from(plan: GeospatialReshardPlan<'indexes>) -> Self {
         GeospatialReshardConfig::with_plan(Some(plan))
     }
 }
 
-impl<Plan> GeospatialReshardConfig<'_, Plan> {
+impl<Plan, Stats, Phase> GeospatialReshardConfig<'_, Plan, Stats, Phase> {
     fn with_plan(plan: Option<Plan>) -> Self {
         GeospatialReshardConfig {
             sources: &[],
@@ -1225,16 +1243,22 @@ impl Drop for GeospatialReshardPlan<'_> {
     }
 }
 
-impl<Observations> Accepts<GeospatialInsertConfig<'static, Observations>> for Deferring where
+impl<Observations> Accepts<GeospatialInsertConfig<'static, Observations, DenseTraversalStats>> for Deferring where
     Deferring: Accepts<Observations>
 {
 }
 impl Accepts<Vec<GeospatialObservation>> for Deferring {}
 impl<const COUNT: usize> Accepts<[GeospatialObservation; COUNT]> for Deferring {}
-impl Accepts<GeospatialWithinConfig<'static>> for Deferring {}
-impl Accepts<GeospatialSearchConfig<'static>> for Deferring {}
-impl Accepts<GeospatialRefineConfig<'static, GeospatialRefinePlan<'_>>> for Deferring {}
-impl Accepts<GeospatialReshardConfig<'static, GeospatialReshardPlan<'_>>> for Deferring {}
+impl Accepts<GeospatialWithinConfig<'static, DenseTraversalStats>> for Deferring {}
+impl Accepts<GeospatialSearchConfig<'static, DenseTraversalStats>> for Deferring {}
+impl Accepts<GeospatialRefineConfig<'static, GeospatialRefinePlan<'_>, DenseTraversalStats, PhaseProgress>>
+    for Deferring
+{
+}
+impl Accepts<GeospatialReshardConfig<'static, GeospatialReshardPlan<'_>, DenseTraversalStats, PhaseProgress>>
+    for Deferring
+{
+}
 
 // endregion: Configs
 
@@ -1323,7 +1347,7 @@ impl GeospatialIndex {
             usearch_geospatial_init_ram(&mut usearch_geospatial_init_ram_t {
                 index: &mut index.handle,
                 outcome: &mut outcome,
-                terrain: lower_terrain(options.terrain.as_ref()),
+                terrain: lower_terrain(options.terrain.as_ref())?,
                 connectivity: options.connectivity,
                 values_per_key: options.values_per_key,
                 ram: ram_options(memory_domains),
@@ -1335,8 +1359,9 @@ impl GeospatialIndex {
         check(outcome).map(|()| index)
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device; empty takes device
-    /// zero.
+    /// Creates an empty, mutable index in device memory, sharded across the GPUs at `devices`,
+    /// their positions in what [`gpu_devices`](crate::gpu_devices) lists, and never replicated;
+    /// naming none fails with [`Status::InvalidArgument`].
     pub fn init_vram(options: &GeospatialOptions, devices: &[i32]) -> Result<Self> {
         let mut index = GeospatialIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1344,7 +1369,7 @@ impl GeospatialIndex {
             usearch_geospatial_init_vram(&mut usearch_geospatial_init_vram_t {
                 index: &mut index.handle,
                 outcome: &mut outcome,
-                terrain: lower_terrain(options.terrain.as_ref()),
+                terrain: lower_terrain(options.terrain.as_ref())?,
                 connectivity: options.connectivity,
                 values_per_key: options.values_per_key,
                 vram: vram_options(devices),
@@ -1374,15 +1399,17 @@ impl GeospatialIndex {
                 memory_limit: 0,
                 connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
-                terrain: lower_terrain(config.terrain.as_ref()),
+                terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
         };
         check(outcome).map(|()| index)
     }
 
-    /// Uploads a checkpoint into a new index on devices, part by part.
-    pub fn load_vram<'config>(config: impl Into<GeospatialLoadVRAMConfig<'config>>) -> Result<Self> {
+    /// Uploads a checkpoint into a new, mutable index in device memory, part `p` loading whole onto
+    /// device `p` modulo the count of `devices`; naming none fails with
+    /// [`Status::InvalidArgument`].
+    pub fn load_vram<'config>(config: impl Into<GeospatialLoadVRAMConfig<'config>>, devices: &[i32]) -> Result<Self> {
         let config = config.into();
         let mut index = GeospatialIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1394,12 +1421,12 @@ impl GeospatialIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                vram: vram_options(config.devices),
+                vram: vram_options(devices),
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
-                terrain: lower_terrain(config.terrain.as_ref()),
+                terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
         };
@@ -1425,15 +1452,19 @@ impl GeospatialIndex {
                 memory_limit: 0,
                 connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
-                terrain: lower_terrain(config.terrain.as_ref()),
+                terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
         };
         check(outcome).map(|()| index)
     }
 
-    /// Uploads a serialized monolith into a new index on devices.
-    pub fn load_vram_buffer<'config>(config: impl Into<GeospatialLoadVRAMBufferConfig<'config>>) -> Result<Self> {
+    /// Uploads a monolith from a buffer into a new, mutable index in device memory, whole onto the
+    /// first of `devices`; naming none fails with [`Status::InvalidArgument`].
+    pub fn load_vram_buffer<'config>(
+        config: impl Into<GeospatialLoadVRAMBufferConfig<'config>>,
+        devices: &[i32],
+    ) -> Result<Self> {
         let config = config.into();
         let mut index = GeospatialIndex::null();
         let mut outcome = usearch_outcome_t::default();
@@ -1445,12 +1476,12 @@ impl GeospatialIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 buffer: config.buffer.into(),
-                vram: vram_options(config.devices),
+                vram: vram_options(devices),
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
-                terrain: lower_terrain(config.terrain.as_ref()),
+                terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
         };
@@ -1467,7 +1498,7 @@ impl GeospatialIndex {
                 index: &mut index.handle,
                 outcome: &mut outcome,
                 path: path_view(path.as_ref())?,
-                terrain: lower_terrain(terrain),
+                terrain: lower_terrain(terrain)?,
                 cpu_class_ceiling: 0,
             })
         };
@@ -1489,7 +1520,7 @@ impl GeospatialIndex {
                 path: path_view(config.path)?,
                 nvme: nvme_options(&views),
                 cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
-                terrain: lower_terrain(config.terrain.as_ref()),
+                terrain: lower_terrain(config.terrain.as_ref())?,
                 key_table_limit: config.key_table_limit,
             })
         };
@@ -1530,15 +1561,45 @@ impl GeospatialIndex {
     }
 }
 
-/// What a verb answers through `Receiver`: its output, or a [`Deferred`](crate::Deferred).
+/// What a verb answers through `Receiver`: what the call produced, or a
+/// [`Deferred`](crate::Deferred).
 type Deferrable<'index, Receiver, Verb> =
-    <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>;
+    Result<<<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Deferrable<'index, Verb>>;
 
-/// How a verb takes a plan through `Receiver`: by `&mut`, or owned until the call hands it back.
-type HeldRefinePlan<'index, 'plan, Receiver> =
-    <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Held<'plan, GeospatialRefinePlan<'index>>;
-type HeldReshardPlan<'index, 'plan, Receiver> =
-    <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Held<'plan, GeospatialReshardPlan<'index>>;
+/// How a verb takes a plan or a report through `Receiver`: by `&mut`, or owned until the call
+/// hands it back.
+type Held<'index, 'held, Receiver, Value> =
+    <<Receiver as GeospatialVerbs<'index>>::Completion as Completion>::Held<'held, Value>;
+type HeldRefinePlan<'index, 'plan, Receiver> = Held<'index, 'plan, Receiver, GeospatialRefinePlan<'index>>;
+type HeldReshardPlan<'index, 'plan, Receiver> = Held<'index, 'plan, Receiver, GeospatialReshardPlan<'index>>;
+type HeldStats<'index, 'config, Receiver> = Held<'index, 'config, Receiver, DenseTraversalStats>;
+type HeldPhase<'index, 'config, Receiver> = Held<'index, 'config, Receiver, PhaseProgress>;
+
+/// What `refine` and `reshard` take and run through `Receiver`.
+type HeldRefineConfig<'index, 'config, 'plan, Receiver> = GeospatialRefineConfig<
+    'config,
+    HeldRefinePlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
+type HeldRefine<'index, 'config, 'plan, Receiver> = GeospatialRefine<
+    'config,
+    HeldRefinePlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
+type HeldReshardConfig<'index, 'config, 'plan, Receiver> = GeospatialReshardConfig<
+    'config,
+    HeldReshardPlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
+type HeldReshard<'index, 'config, 'plan, Receiver> = GeospatialReshard<
+    'config,
+    HeldReshardPlan<'index, 'plan, Receiver>,
+    HeldStats<'index, 'config, Receiver>,
+    HeldPhase<'index, 'config, Receiver>,
+>;
 
 /// Every geospatial verb, written once for every receiver: `&GeospatialIndex` blocks on the calling
 /// thread, and the [`On`] that [`GeospatialIndex::on`] or [`GeospatialIndex::deferred`] makes runs
@@ -1554,13 +1615,13 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn handles(&self) -> (usearch_geospatial_index_t, usearch_executor_t);
 
     /// Reserves room for `entries` observations, a hint, since insertions grow the index on demand.
-    fn reserve(self, entries: usize) -> Result<Deferrable<'index, Self, GeospatialReserve>> {
+    fn reserve(self, entries: usize) -> Deferrable<'index, Self, GeospatialReserve> {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialReserve { handles: Handles::of(index, executor), entries })
     }
 
     /// Reports the frozen metadata and the current counters in one call.
-    fn describe(self) -> Result<Deferrable<'index, Self, GeospatialDescribe>> {
+    fn describe(self) -> Deferrable<'index, Self, GeospatialDescribe> {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialDescribe {
             handles: Handles::of(index, executor),
@@ -1569,7 +1630,7 @@ pub trait GeospatialVerbs<'index>: Copy {
     }
 
     /// The observations stored under `key`.
-    fn count(self, key: Key) -> Result<Deferrable<'index, Self, GeospatialCount>> {
+    fn count(self, key: Key) -> Deferrable<'index, Self, GeospatialCount> {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialCount {
             handles: Handles::of(index, executor),
@@ -1590,11 +1651,7 @@ pub trait GeospatialVerbs<'index>: Copy {
 
     /// Retrieves every observation stored under `key` into `arena`, within the stored rounding,
     /// which the result points into; an absent key yields none.
-    fn get<'arena>(
-        self,
-        key: Key,
-        arena: &'arena mut Arena<'_>,
-    ) -> Result<Deferrable<'index, Self, GeospatialGet<'arena>>> {
+    fn get<'arena>(self, key: Key, arena: &'arena mut Arena<'_>) -> Deferrable<'index, Self, GeospatialGet<'arena>> {
         let (index, executor) = self.handles();
         let arena = arena.serving(executor)?;
         Self::Completion::answer(GeospatialGet {
@@ -1609,10 +1666,11 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn insert<'config, Keys: AsRef<[Key]>, Observations: AsRef<[GeospatialObservation]>>(
         self,
         keys: Keys,
-        config: impl Into<GeospatialInsertConfig<'config, Observations>>,
-    ) -> Result<Deferrable<'index, Self, GeospatialInsert<'config, Keys, Observations>>>
+        config: impl Into<GeospatialInsertConfig<'config, Observations, HeldStats<'index, 'config, Self>>>,
+    ) -> Deferrable<'index, Self, GeospatialInsert<'config, Keys, Observations, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<Keys> + Accepts<GeospatialInsertConfig<'config, Observations>>,
+        Self::Completion:
+            Accepts<Keys> + Accepts<GeospatialInsertConfig<'config, Observations, HeldStats<'index, 'config, Self>>>,
     {
         let (index, executor) = self.handles();
         let config = config.into();
@@ -1626,11 +1684,11 @@ pub trait GeospatialVerbs<'index>: Copy {
     /// Runs one refine round over the whole graph, answering a [`RefineReport`].
     fn refine<'config, 'plan>(
         self,
-        config: GeospatialRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>,
-    ) -> Result<Deferrable<'index, Self, GeospatialRefine<'config, HeldRefinePlan<'index, 'plan, Self>>>>
+        config: HeldRefineConfig<'index, 'config, 'plan, Self>,
+    ) -> Deferrable<'index, Self, HeldRefine<'index, 'config, 'plan, Self>>
     where
         'index: 'plan,
-        Self::Completion: Accepts<GeospatialRefineConfig<'config, HeldRefinePlan<'index, 'plan, Self>>>,
+        Self::Completion: Accepts<HeldRefineConfig<'index, 'config, 'plan, Self>>,
     {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialRefine {
@@ -1645,7 +1703,7 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn refine_plan_finish<'plan>(
         self,
         plan: HeldRefinePlan<'index, 'plan, Self>,
-    ) -> Result<Deferrable<'index, Self, GeospatialRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>>
+    ) -> Deferrable<'index, Self, GeospatialRefinePlanFinish<HeldRefinePlan<'index, 'plan, Self>>>
     where
         'index: 'plan,
     {
@@ -1658,7 +1716,7 @@ pub trait GeospatialVerbs<'index>: Copy {
     }
 
     /// Measures how much of the graph a search reaches from the root.
-    fn health(self) -> Result<Deferrable<'index, Self, GeospatialHealth>> {
+    fn health(self) -> Deferrable<'index, Self, GeospatialHealth> {
         let (index, executor) = self.handles();
         Self::Completion::answer(GeospatialHealth {
             handles: Handles::of(index, executor),
@@ -1671,11 +1729,11 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn search<'config, 'arena, Queries: AsRef<[GeospatialObservation]>>(
         self,
         queries: Queries,
-        config: impl Into<GeospatialSearchConfig<'config>>,
+        config: impl Into<GeospatialSearchConfig<'config, HeldStats<'index, 'config, Self>>>,
         arena: &'arena mut Arena<'_>,
-    ) -> Result<Deferrable<'index, Self, GeospatialSearch<'config, 'arena, Queries>>>
+    ) -> Deferrable<'index, Self, GeospatialSearch<'config, 'arena, Queries, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<Queries> + Accepts<GeospatialSearchConfig<'config>>,
+        Self::Completion: Accepts<Queries> + Accepts<GeospatialSearchConfig<'config, HeldStats<'index, 'config, Self>>>,
     {
         let (index, executor) = self.handles();
         let arena = arena.serving(executor)?;
@@ -1693,11 +1751,11 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn within<'config, 'arena, Queries: AsRef<[GeospatialObservation]>>(
         self,
         queries: Queries,
-        config: impl Into<GeospatialWithinConfig<'config>>,
+        config: impl Into<GeospatialWithinConfig<'config, HeldStats<'index, 'config, Self>>>,
         arena: &'arena mut Arena<'_>,
-    ) -> Result<Deferrable<'index, Self, GeospatialWithin<'config, 'arena, Queries>>>
+    ) -> Deferrable<'index, Self, GeospatialWithin<'config, 'arena, Queries, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<Queries> + Accepts<GeospatialWithinConfig<'config>>,
+        Self::Completion: Accepts<Queries> + Accepts<GeospatialWithinConfig<'config, HeldStats<'index, 'config, Self>>>,
     {
         let (index, executor) = self.handles();
         let arena = arena.serving(executor)?;
@@ -1716,11 +1774,11 @@ pub trait GeospatialVerbs<'index>: Copy {
     /// several targets cuts, and one handle as its only source and target recuts in place.
     fn reshard<'config, 'plan>(
         self,
-        config: GeospatialReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>,
-    ) -> Result<Deferrable<'index, Self, GeospatialReshard<'config, HeldReshardPlan<'index, 'plan, Self>>>>
+        config: HeldReshardConfig<'index, 'config, 'plan, Self>,
+    ) -> Deferrable<'index, Self, HeldReshard<'index, 'config, 'plan, Self>>
     where
         'index: 'plan,
-        Self::Completion: Accepts<GeospatialReshardConfig<'config, HeldReshardPlan<'index, 'plan, Self>>>,
+        Self::Completion: Accepts<HeldReshardConfig<'index, 'config, 'plan, Self>>,
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&GeospatialIndex]| named.iter().map(|named| named.handle).collect();
@@ -1745,7 +1803,7 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn reshard_plan_finish<'plan>(
         self,
         plan: HeldReshardPlan<'index, 'plan, Self>,
-    ) -> Result<Deferrable<'index, Self, GeospatialReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>>
+    ) -> Deferrable<'index, Self, GeospatialReshardPlanFinish<HeldReshardPlan<'index, 'plan, Self>>>
     where
         'index: 'plan,
     {
@@ -1763,10 +1821,10 @@ pub trait GeospatialVerbs<'index>: Copy {
         self,
         wanted: usize,
         arena: &'arena mut Arena<'_>,
-        config: DenseSampleConfig<'config>,
-    ) -> Result<Deferrable<'index, Self, GeospatialSample<'config, 'arena>>>
+        config: DenseSampleConfig<'config, HeldStats<'index, 'config, Self>>,
+    ) -> Deferrable<'index, Self, GeospatialSample<'config, 'arena, HeldStats<'index, 'config, Self>>>
     where
-        Self::Completion: Accepts<DenseSampleConfig<'config>>,
+        Self::Completion: Accepts<DenseSampleConfig<'config, HeldStats<'index, 'config, Self>>>,
     {
         // Two slices name the shown keys and their places, so only this side sees them disagree.
         if config.shown.len() != config.shown_coordinates.len() {
@@ -1787,21 +1845,21 @@ pub trait GeospatialVerbs<'index>: Copy {
     fn save<'config, Location: AsRef<Path>>(
         self,
         config: impl Into<DenseSaveConfig<'config, Location>>,
-    ) -> Result<Deferrable<'index, Self, GeospatialSave<'config, Location>>>
+    ) -> Deferrable<'index, Self, GeospatialSave<'config, Location>>
     where
         Self::Completion: Accepts<DenseSaveConfig<'config, Location>>,
     {
         let (index, executor) = self.handles();
         let config = config.into();
-        let path = path_view(config.path.as_ref())?;
-        Self::Completion::answer(GeospatialSave { handles: Handles::of(index, executor), path, config })
+        path_view(config.path.as_ref())?;
+        Self::Completion::answer(GeospatialSave { handles: Handles::of(index, executor), config })
     }
 
     /// Saves the index as one monolith into the arena its config holds.
     fn save_buffer<'config, 'arena, 'executor>(
         self,
         config: impl Into<DenseSaveBufferConfig<'config, 'arena, 'executor>>,
-    ) -> Result<Deferrable<'index, Self, GeospatialSaveBuffer<'config, 'arena>>>
+    ) -> Deferrable<'index, Self, GeospatialSaveBuffer<'config, 'arena>>
     where
         'executor: 'arena,
         Self::Completion: Accepts<DenseSaveBufferConfig<'config, 'arena, 'executor>>,
@@ -2122,18 +2180,18 @@ impl<'arena> Calling for GeospatialGet<'arena> {
 }
 
 /// What [`GeospatialVerbs::insert`] runs: the keys and the config holding their observations.
-pub struct GeospatialInsert<'config, Keys, Observations> {
+pub struct GeospatialInsert<'config, Keys, Observations, Stats> {
     handles: Handles,
     keys: Keys,
-    config: GeospatialInsertConfig<'config, Observations>,
+    config: GeospatialInsertConfig<'config, Observations, Stats>,
 }
 
-impl<'config, Keys: AsRef<[Key]>, Observations: AsRef<[GeospatialObservation]>> Calling
-    for GeospatialInsert<'config, Keys, Observations>
+impl<'config, Keys: AsRef<[Key]>, Observations: AsRef<[GeospatialObservation]>, Stats: BorrowMut<DenseTraversalStats>>
+    Calling for GeospatialInsert<'config, Keys, Observations, Stats>
 {
     type Arguments = usearch_geospatial_insert_t;
     type Output = ();
-    type Inputs = (Keys, GeospatialInsertConfig<'config, Observations>);
+    type Inputs = (Keys, GeospatialInsertConfig<'config, Observations, Stats>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2162,16 +2220,23 @@ impl<'config, Keys: AsRef<[Key]>, Observations: AsRef<[GeospatialObservation]>> 
 }
 
 /// What [`GeospatialVerbs::refine`] runs: its config, plan included, and the report it fills.
-pub struct GeospatialRefine<'config, Plan> {
+pub struct GeospatialRefine<'config, Plan, Stats, Phase> {
     handles: Handles,
-    config: GeospatialRefineConfig<'config, Plan>,
+    config: GeospatialRefineConfig<'config, Plan, Stats, Phase>,
     report: RefineReport,
 }
 
-impl<'config, 'plan, Plan: BorrowMut<GeospatialRefinePlan<'plan>>> Calling for GeospatialRefine<'config, Plan> {
+impl<
+    'config,
+    'plan,
+    Plan: BorrowMut<GeospatialRefinePlan<'plan>>,
+    Stats: BorrowMut<DenseTraversalStats>,
+    Phase: BorrowMut<PhaseProgress>,
+> Calling for GeospatialRefine<'config, Plan, Stats, Phase>
+{
     type Arguments = usearch_geospatial_refine_t;
     type Output = RefineReport;
-    type Inputs = GeospatialRefineConfig<'config, Plan>;
+    type Inputs = GeospatialRefineConfig<'config, Plan, Stats, Phase>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2261,17 +2326,19 @@ impl Calling for GeospatialHealth {
 }
 
 /// What [`GeospatialVerbs::search`] runs: its queries and config, and the matches it writes.
-pub struct GeospatialSearch<'config, 'arena, Queries> {
+pub struct GeospatialSearch<'config, 'arena, Queries, Stats> {
     handles: Handles,
     queries: Queries,
-    config: GeospatialSearchConfig<'config>,
+    config: GeospatialSearchConfig<'config, Stats>,
     matches: Matches<'arena>,
 }
 
-impl<'config, 'arena, Queries: AsRef<[GeospatialObservation]>> Calling for GeospatialSearch<'config, 'arena, Queries> {
+impl<'config, 'arena, Queries: AsRef<[GeospatialObservation]>, Stats: BorrowMut<DenseTraversalStats>> Calling
+    for GeospatialSearch<'config, 'arena, Queries, Stats>
+{
     type Arguments = usearch_geospatial_search_t;
     type Output = Matches<'arena>;
-    type Inputs = (Queries, GeospatialSearchConfig<'config>);
+    type Inputs = (Queries, GeospatialSearchConfig<'config, Stats>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2307,18 +2374,20 @@ impl<'config, 'arena, Queries: AsRef<[GeospatialObservation]>> Calling for Geosp
 }
 
 /// What [`GeospatialVerbs::within`] runs: its queries and config, and the ragged matches it writes.
-pub struct GeospatialWithin<'config, 'arena, Queries> {
+pub struct GeospatialWithin<'config, 'arena, Queries, Stats> {
     handles: Handles,
     queries: Queries,
-    config: GeospatialWithinConfig<'config>,
+    config: GeospatialWithinConfig<'config, Stats>,
     arena: &'arena Arena<'arena>,
     matches: GeospatialMatches<'arena>,
 }
 
-impl<'config, 'arena, Queries: AsRef<[GeospatialObservation]>> Calling for GeospatialWithin<'config, 'arena, Queries> {
+impl<'config, 'arena, Queries: AsRef<[GeospatialObservation]>, Stats: BorrowMut<DenseTraversalStats>> Calling
+    for GeospatialWithin<'config, 'arena, Queries, Stats>
+{
     type Arguments = usearch_geospatial_within_t;
     type Output = GeospatialMatches<'arena>;
-    type Inputs = (Queries, GeospatialWithinConfig<'config>);
+    type Inputs = (Queries, GeospatialWithinConfig<'config, Stats>);
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2354,17 +2423,24 @@ impl<'config, 'arena, Queries: AsRef<[GeospatialObservation]>> Calling for Geosp
 
 /// What [`GeospatialVerbs::reshard`] runs: its config, plan included, the handles it passes and the
 /// report it fills.
-pub struct GeospatialReshard<'config, Plan> {
+pub struct GeospatialReshard<'config, Plan, Stats, Phase> {
     handles: Handles,
-    config: GeospatialReshardConfig<'config, Plan>,
+    config: GeospatialReshardConfig<'config, Plan, Stats, Phase>,
     lists: ReshardHandles,
     report: RefineReport,
 }
 
-impl<'config, 'indexes, Plan: BorrowMut<GeospatialReshardPlan<'indexes>>> Calling for GeospatialReshard<'config, Plan> {
+impl<
+    'config,
+    'indexes,
+    Plan: BorrowMut<GeospatialReshardPlan<'indexes>>,
+    Stats: BorrowMut<DenseTraversalStats>,
+    Phase: BorrowMut<PhaseProgress>,
+> Calling for GeospatialReshard<'config, Plan, Stats, Phase>
+{
     type Arguments = usearch_geospatial_reshard_t;
     type Output = RefineReport;
-    type Inputs = GeospatialReshardConfig<'config, Plan>;
+    type Inputs = GeospatialReshardConfig<'config, Plan, Stats, Phase>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let (config, lists) = (&mut self.config, &self.lists);
@@ -2430,17 +2506,17 @@ impl<'indexes, Plan: BorrowMut<GeospatialReshardPlan<'indexes>>> Calling for Geo
 }
 
 /// What [`GeospatialVerbs::sample`] runs: its config and the draws it writes.
-pub struct GeospatialSample<'config, 'arena> {
+pub struct GeospatialSample<'config, 'arena, Stats> {
     handles: Handles,
     wanted: usize,
-    config: DenseSampleConfig<'config>,
+    config: DenseSampleConfig<'config, Stats>,
     sample: Sample<'arena>,
 }
 
-impl<'config, 'arena> Calling for GeospatialSample<'config, 'arena> {
+impl<'config, 'arena, Stats: BorrowMut<DenseTraversalStats>> Calling for GeospatialSample<'config, 'arena, Stats> {
     type Arguments = usearch_geospatial_sample_t;
     type Output = Sample<'arena>;
-    type Inputs = DenseSampleConfig<'config>;
+    type Inputs = DenseSampleConfig<'config, Stats>;
 
     fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
         let Handles { handle: index, executor } = self.handles;
@@ -2456,7 +2532,7 @@ impl<'config, 'arena> Calling for GeospatialSample<'config, 'arena> {
                 data: config.shown_coordinates.as_ptr().cast(),
                 stride: core::mem::size_of::<[f32; 3]>(),
                 columns: 3,
-                scalar: Scalar::F32 as crate::types::usearch_scalar_t,
+                dtype: DType::F32 as crate::types::usearch_dtype_t,
             },
             focus_count: config.focus.len(),
             focus: usearch_keys_view_t::of(config.focus),
@@ -2483,14 +2559,13 @@ impl<'config, 'arena> Calling for GeospatialSample<'config, 'arena> {
     }
 }
 
-/// What [`GeospatialVerbs::save`] runs: its config and the path view into it.
+/// What [`GeospatialVerbs::save`] runs: its config.
 pub struct GeospatialSave<'config, Location> {
     handles: Handles,
-    path: usearch_bytes_view_t,
     config: DenseSaveConfig<'config, Location>,
 }
 
-impl<'config, Location> Calling for GeospatialSave<'config, Location> {
+impl<'config, Location: AsRef<Path>> Calling for GeospatialSave<'config, Location> {
     type Arguments = usearch_geospatial_save_t;
     type Output = ();
     type Inputs = DenseSaveConfig<'config, Location>;
@@ -2502,7 +2577,8 @@ impl<'config, Location> Calling for GeospatialSave<'config, Location> {
             executor,
             outcome,
             completion,
-            path: self.path,
+            // Viewed once `self` stays in place, as a path may hold its bytes inline.
+            path: path_view(self.config.path.as_ref()).unwrap_or([].as_slice().into()),
             progress: lower_progress(&self.config.progress, self.config.progress_steps),
         }
     }
@@ -2625,13 +2701,29 @@ mod tests {
     // region: Construction
 
     #[test]
+    fn terrain_with_missing_heights_is_refused() {
+        let terrain = GeospatialTerrain {
+            rows: 4,
+            columns: 4,
+            north_latitude_degrees: 48.0,
+            west_longitude_degrees: 2.0,
+            row_step_degrees: 0.01,
+            column_step_degrees: 0.01,
+            heights: Some(&[0.0; 15]),
+            fill: None,
+        };
+        let options = GeospatialOptions { terrain: Some(terrain), ..Default::default() };
+        assert_eq!(GeospatialIndex::init_ram(&options, &[]).unwrap_err().status, Status::ShapeMismatch);
+    }
+
+    #[test]
     fn init_ram_starts_empty() {
         if !built_with_any_relation() {
             return;
         }
         let described = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]).unwrap().describe().unwrap();
         assert_eq!(described.size, 0);
-        assert_eq!(described.gpu_class(), "unknown", "a host index names no GPU class");
+        assert_eq!(described.gpu_class(), None, "a host index names no GPU class");
     }
 
     /// A build leaving out every relation refuses a bare `init_ram` as unsupported, never as an
@@ -2647,8 +2739,8 @@ mod tests {
     /// A VRAM index either opens on a GPU or answers the library's own refusal.
     #[test]
     fn init_vram_surfaces_the_library_status() {
-        match GeospatialIndex::init_vram(&GeospatialOptions::default(), &[]) {
-            Ok(index) => assert_ne!(index.describe().unwrap().gpu_class(), "unknown"),
+        match GeospatialIndex::init_vram(&GeospatialOptions::default(), &[0]) {
+            Ok(index) => assert_ne!(index.describe().unwrap().gpu_class(), None),
             Err(error) => assert_ne!(error.status, Status::Deferred, "a refusal is final"),
         }
     }

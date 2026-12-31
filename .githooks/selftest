@@ -28,10 +28,12 @@ shared_hash=$(shared_hash_of "$hooks_directory")
 
 # With `--siblings`, runs no case: compares this checkout with each sibling project checked out beside it, as
 # `../NumKong-v8/`. The four shared hook files compare by their hash. So do the source regions the projects share,
-# read with each project's prefix and name as one: the `Shared Core` region of `cpp/<prefix>/types.hpp`, the `Calls`
-# and `Receivers` regions of `golang/types.go`, and every region named from `Shared VRAM` in the GPU runtime and the
-# vendor device headers, while the vendored DLPack and Arrow C interface headers and the shared arena model compare
-# byte for byte. Any difference exits nonzero. `--siblings --sync` copies the shared hook files over each sibling's
+# read with each project's prefix and name as one: the `Shared Core`, `Shared Calls` and `Shared Answers` regions of
+# `cpp/<prefix>/types.hpp`, the `Frames`, `Calls`, `Waits` and `Receivers` regions of `golang/types.go`, and every
+# region named from `Shared VRAM` in the GPU runtime and the vendor device headers, and the test blocks `Shared C
+# Checks`, `Shared Settings`, `Shared Run`, `Shared Pytest` and `Shared Testing`, while the vendored DLPack and Arrow
+# C interface headers and the shared arena model compare byte for byte. UStore's calls in C++ also keep the collection
+# their tasks repeat, so its `Collection Calls` compare with nothing. Any difference exits nonzero. `--siblings --sync` copies the shared hook files over each sibling's
 # and pins their hash in its project.star instead.
 if [ "${1:-}" = --siblings ]; then
     export LC_ALL=C
@@ -42,13 +44,21 @@ if [ "${1:-}" = --siblings ]; then
     # Projects that must all carry every compared source region and vendored header: between two of them, an absent
     # region is a difference, and so is a vendored header one of them holds and the other lacks.
     strict_region_projects='usearch|uform|ustore'
+    c_checks_opener='/*  region Shared C Checks  */'
+    c_checks_closer='/*  endregion Shared C Checks  */'
+    c_checks_region="c/test.c|$c_checks_opener|$c_checks_closer"
     differing_count=0
     # Prints one `path|opener|closer` line per compared source region: the fixed ones, then every region whose name
     # starts with `Shared VRAM` in either project's copy of each GPU file, or `Shared VRAM` itself while neither has
     # one, and last the vendored headers and the shared model, whose opener is empty.
     source_regions() { # source_regions <sibling-root> <sibling-lowercase-name>
-        printf '%s\n' "cpp/@name@/types.hpp|#pragma region Shared Core|#pragma endregion Shared Core" \
-            "golang/types.go|// region: Calls|// endregion: Calls" "golang/types.go|// region: Receivers|// endregion: Receivers"
+        for region_name in "Shared Core" "Shared Calls" "Shared Answers"; do
+            case "$region_name $project_lower $2" in "Shared Calls "*ustore*) continue ;; esac
+            printf '%s\n' "cpp/@name@/types.hpp|#pragma region $region_name|#pragma endregion $region_name"
+        done
+        for region_name in Frames Calls Waits Receivers; do
+            printf '%s\n' "golang/types.go|// region: $region_name|// endregion: $region_name"
+        done
         for source_path in include/@name@/utilities/vram_device.hpp include/@name@/utilities/vram_nvidia_device.hpp \
             include/@name@/utilities/vram_amd_device.hpp include/@name@/utilities/vram_apple_device.hpp src/lib.hpp; do
             region_names=$(cat "$checkout/$(printf '%s' "$source_path" | sed "s/@name@/$project_lower/g")" \
@@ -57,6 +67,17 @@ if [ "${1:-}" = --siblings ]; then
             printf '%s\n' "${region_names:-Shared VRAM}" |
                 awk -v path="$source_path" '{ print path "|#pragma region " $0 "|#pragma endregion " $0 }'
         done
+        # The libraries below these products write the test blocks in their own format
+        if printf '%s\n' "$project_lower" "$2" | grep -cxE "ucall|$strict_region_projects" | grep -qx 2; then
+            printf '%s\n' "$c_checks_region" \
+                "test/harness.hpp|#pragma region Shared Settings|#pragma endregion Shared Settings" \
+                "test/harness.hpp|#pragma region Shared Run|#pragma endregion Shared Run" \
+                "rust/testing.rs|// region Shared Testing|// endregion Shared Testing"
+            # UForm keeps its conftest.py in test/python
+            case "$project_lower $2" in *uform*) ;; *)
+                printf '%s\n' "test/conftest.py|# region Shared Pytest|# endregion Shared Pytest" ;;
+            esac
+        fi
         printf '%s\n' "c/@name@/arrow_abi.h||" "python/dlpack.h||" "verification/arena_lifetime.pml||"
     }
     # Succeeds when the file holds the opener line, or exists at all when the opener is empty, as a vendored file.
@@ -71,6 +92,16 @@ if [ "${1:-}" = --siblings ]; then
             '$0 == opener { inside = 1 } inside { print } $0 == closer { exit }' "$3"; fi; } |
             sed -e "s/$4/@Name@/g" -e "s/$lower/@name@/g" -e "s/$(printf '%s' "$lower" | tr '[:lower:]' '[:upper:]')/@NAME@/g"
     }
+    # The project's further C tests open with the same region as its `c/test.c`, the copy the siblings compare.
+    for own_path in "$checkout"/test/*.c "$checkout"/src_stub/*.c; do
+        [ "${2:-}" != --sync ] && [ -f "$checkout/c/test.c" ] && grep -qF 'start_test_run(' "$own_path" 2> /dev/null || continue
+        source_region_text "$c_checks_opener" "$c_checks_closer" "$own_path" "$project_name" > "$scratch/own"
+        source_region_text "$c_checks_opener" "$c_checks_closer" "$checkout/c/test.c" "$project_name" > "$scratch/sibling"
+        verdict=identical
+        [ -s "$scratch/own" ] && cmp -s "$scratch/own" "$scratch/sibling" ||
+            { verdict=differ; differing_count=$((differing_count + 1)); }
+        printf '%s: Shared C Checks against c/test.c: %s\n' "${own_path#"$checkout"/}" "$verdict"
+    done
     for sibling_root in "$checkout"/../*/; do
         sibling_root=${sibling_root%/}
         sibling_checkout=$(basename "$sibling_root")
@@ -97,9 +128,15 @@ if [ "${1:-}" = --siblings ]; then
             own_path=$checkout/$(printf '%s' "$source_path" | sed "s/@name@/$project_lower/g")
             sibling_path=$sibling_root/$(printf '%s' "$source_path" | sed "s/@name@/$sibling_lower/g")
             region_label=${opener#* region* }
+            region_label=${region_label%  \*/}
             if ! carries_region "$opener" "$own_path" || ! carries_region "$opener" "$sibling_path"; then
                 verdict=absent
-                if printf '%s\n' "$project_lower" "$sibling_lower" | grep -cxE "$strict_region_projects" | grep -qx 2 &&
+                # UCall holds no GPU runtime, yet opens its tests with the same blocks
+                case "$source_path" in
+                c/test.c | test/* | rust/testing.rs) required_projects="ucall|$strict_region_projects" ;;
+                *) required_projects=$strict_region_projects ;;
+                esac
+                if printf '%s\n' "$project_lower" "$sibling_lower" | grep -cxE "$required_projects" | grep -qx 2 &&
                     { [ -n "$opener" ] || [ -f "$own_path" ] || [ -f "$sibling_path" ]; }; then
                     verdict="absent, though both must carry it"
                     differing_count=$((differing_count + 1))

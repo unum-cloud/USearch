@@ -28,12 +28,12 @@ Index ten thousand random 256-dimensional vectors on the calling thread, then se
 ```python
 import numpy as np
 import usearch
-from usearch import DenseIndex, DenseMetric, Scalar
+from usearch import DenseIndex, DenseMetric, DType
 
 index = DenseIndex.init_ram(
     dimensions=256,              # Scalars per vector
     metric=DenseMetric.ANGULAR,  # INNER, ANGULAR, EUCLIDEAN, HAMMING or JACCARD
-    quantization=Scalar.BF16,    # The stored scalar type: BF16...E2M3, I8, U8, U1X8
+    quantization=DType.BF16,     # The stored dtype: BF16...E2M3, I8, U8, U1X8
     connectivity=16,             # Connections per node; 0 derives it from the geometry
 )
 
@@ -53,11 +53,11 @@ assert distance < 0.001
 
 ## Dense Indexes
 
-### Rows & Scalars
+### Rows & DTypes
 
 Inputs arrive through DLPack first, then PEP 3118 and `__array_interface__`, so a PyTorch, JAX or CuPy tensor needs no round-trip through NumPy, on the host or on its GPU.
 Only a `DenseIndex` on a GPU reads an array in device memory, and every other index raises `DeviceError` for one.
-Only the row stride may vary, and a `dtype=` names the scalar type a buffer cannot spell, such as `Scalar.BF16` over raw bytes.
+Only the row stride may vary, and a `dtype=` names the scalar type a buffer cannot spell, such as `DType.BF16` over raw bytes.
 In `get`, an `outputs_dtype=` names the scalar type the verb exports as, converted from storage.
 
 ### Apache Arrow
@@ -271,8 +271,8 @@ matches = conformers.search(shapes[2], 1, Arena())
 assert [int(match.key) for match in matches[0]] == [3]
 ```
 
-A non-zero `points` freezes the count every shape holds, and `quantization` picks `Scalar.F16` or `Scalar.F32` storage.
-`get` converts the points to its `outputs_dtype`, `Scalar.F32` by default, and returns each shape in the pose it was inserted in, as point offsets beside a `(points, 3)` matrix.
+A non-zero `points` freezes the count every shape holds, and `quantization` picks `DType.F16` or `DType.F32` storage.
+`get` converts the points to its `outputs_dtype`, `DType.F32` by default, and returns each shape in the pose it was inserted in, as point offsets beside a `(points, 3)` matrix.
 
 ## Geospatial Indexes
 
@@ -328,6 +328,7 @@ DenseIndex.view_nvme("index.safegraphs.json", paths=["/mnt/nvme0"])  # Served in
 ```
 
 `dimensions`, `metric` and `quantization` stay positional, and the rest is keyword-only, including the one residency arm a constructor accepts; another's, such as `devices` to `init_ram`, raises a `TypeError`.
+A VRAM index names its `devices`, and an empty list raises `InvalidArgumentError`.
 `key_table_limit` budgets the bytes of an NVMe view's key table, and without one, `count`, `get`, `sample`, `maxsim` and hinted searches raise `UnsupportedError`.
 `close()`, or the end of a `with` block, waits out the calls in flight, then releases the index's memory and files at once.
 Later calls on it, and on cursors, plans and streams made from it, raise `UninitializedError`, and closing twice does nothing.
@@ -390,7 +391,7 @@ Listing opens every GPU, while an executor or an index on a named one, such as `
 `memory_domains` are the NUMA nodes the threads stay local to, and `for_nvme` opens one submission ring per worker.
 The index and its receivers never change after they are made, so threads share them freely, and the extension declares `Py_MOD_GIL_NOT_USED` for free-threaded builds.
 Callbacks of a call on a pool run on the pool's threads under the GIL.
-`close()` or the end of a `with` block closes an executor: receivers naming it refuse calls afterwards with `UninitializedError`, while its threads or streams are freed at once, or with the last arena made on it, so results stay readable.
+`close()` or the end of a `with` block closes an executor: receivers naming it refuse calls afterwards with `UninitializedError`, while its threads or streams are freed at once and results in its arenas stay readable.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas
@@ -400,7 +401,7 @@ A call given no arena makes one in RAM that only its result holds, so that resul
 A copy still running out of a result, such as PyTorch's `.cuda(non_blocking=True)`, must finish before the result is dropped.
 Passing an arena opts into reuse, and `usearch.Arena()` makes host pages for the calling thread.
 An arena of an executor names its residency, or raises `InvalidArgumentError`: `usearch.Arena(executor, residency=usearch.Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `usearch.Residency.VRAM` leaves them on the device.
-An arena holds its executor, whose threads live as long as the arena does.
+An arena holds its executor, whose `close()` still releases the threads at once.
 
 ```python
 fetched = usearch.Arena()                      # One arena, rewound by every `get`

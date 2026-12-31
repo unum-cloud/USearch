@@ -35,6 +35,8 @@ import (
 #cgo nocallback usearch_dense_view_nvme
 #cgo noescape usearch_dense_load_nvme
 #cgo nocallback usearch_dense_load_nvme
+#cgo noescape usearch_dense_close
+#cgo nocallback usearch_dense_close
 #cgo noescape usearch_dense_reserve
 #cgo nocallback usearch_dense_reserve
 #cgo noescape usearch_dense_clear
@@ -122,16 +124,16 @@ func DenseMetricFromName(name string) (DenseMetric, error) {
 	return DenseMetric(metric), nil
 }
 
-// DenseOptions holds the construction options of a dense index, the fields DenseInitRam and
-// DenseInitVram share.
+// DenseOptions holds the construction options of a dense index, the fields DenseInitRAM and
+// DenseInitVRAM share.
 type DenseOptions struct {
 	// Dimensions is the width of the indexed vectors; zero shapes no graph and is refused with
 	// StatusConfigMismatch as the index is made.
 	Dimensions uint
 	// Metric is the distance kind used between vectors.
 	Metric DenseMetric
-	// Quantization is the scalar type vectors are stored and quantized into.
-	Quantization Scalar
+	// Quantization is the dtype vectors are stored and quantized into.
+	Quantization DType
 	// Connectivity bounds the connections per node in the graph; zero derives.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded. Above one is
@@ -151,7 +153,7 @@ type DenseOptions struct {
 
 // DefaultDenseOptions is an angular bf16 index, with every optional field derived.
 func DefaultDenseOptions() DenseOptions {
-	return DenseOptions{Metric: DenseMetricAngular, Quantization: ScalarBF16}
+	return DenseOptions{Metric: DenseMetricAngular, Quantization: DTypeBF16}
 }
 
 // DenseMetadata is the geometry and metric a checkpoint froze - everything a reader learns
@@ -163,8 +165,8 @@ func DefaultDenseOptions() DenseOptions {
 type DenseMetadata struct {
 	// Metric is the distance kind the checkpoint scores with.
 	Metric DenseMetric
-	// Quantization is the scalar type its vectors are stored and quantized into.
-	Quantization Scalar
+	// Quantization is the dtype its vectors are stored and quantized into.
+	Quantization DType
 	// Dimensions is the scalars per stored vector.
 	Dimensions uint
 	// Connectivity is the connections per node the graph was built with.
@@ -199,8 +201,8 @@ type DenseIndexDescription struct {
 
 // region: Configs
 
-// DenseLoadRamConfig holds the optional settings of DenseLoadRam.
-type DenseLoadRamConfig struct {
+// DenseLoadRAMConfig holds the optional settings of DenseLoadRAM.
+type DenseLoadRAMConfig struct {
 	// Executor is the one the read fans out over; nil reads on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place the parts on, part p loading whole into shard p
@@ -225,13 +227,10 @@ type DenseLoadRamConfig struct {
 	ProgressSteps uint
 }
 
-// DenseLoadVramConfig holds the optional settings of DenseLoadVram.
-type DenseLoadVramConfig struct {
+// DenseLoadVRAMConfig holds the optional settings of DenseLoadVRAM.
+type DenseLoadVRAMConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place the parts on, part p loading whole onto device p modulo
-	// their count; empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -239,7 +238,7 @@ type DenseLoadVramConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as DenseLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as DenseLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
@@ -249,8 +248,8 @@ type DenseLoadVramConfig struct {
 	ProgressSteps uint
 }
 
-// DenseLoadRamBufferConfig holds the optional settings of DenseLoadRamBuffer.
-type DenseLoadRamBufferConfig struct {
+// DenseLoadRAMBufferConfig holds the optional settings of DenseLoadRAMBuffer.
+type DenseLoadRAMBufferConfig struct {
 	// Executor is the one the copy fans out over; nil copies on the calling goroutine.
 	Executor *Executor
 	// MemoryDomains are the NUMA node IDs to place shards on, the monolith loading whole into the
@@ -267,19 +266,16 @@ type DenseLoadRamBufferConfig struct {
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// DenseLoadVramBufferConfig holds the optional settings of DenseLoadVramBuffer.
-type DenseLoadVramBufferConfig struct {
+// DenseLoadVRAMBufferConfig holds the optional settings of DenseLoadVRAMBuffer.
+type DenseLoadVRAMBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the GPU positions to place shards on, the monolith loading whole onto the first;
-	// empty takes device zero.
-	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
@@ -287,18 +283,18 @@ type DenseLoadVramBufferConfig struct {
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// devices; zero derives it.
 	ShardCapacity uint
-	// Connectivity bounds the neighbor IDs per node, as DenseLoadRamConfig takes it.
+	// Connectivity bounds the neighbor IDs per node, as DenseLoadRAMConfig takes it.
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
-	// Progress reports the bytes placed and stops wherever it says to.
+	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
 	ProgressSteps uint
 }
 
-// DenseViewNvmeConfig holds the optional settings of DenseViewNvme.
-type DenseViewNvmeConfig struct {
+// DenseViewNVMEConfig holds the optional settings of DenseViewNVME.
+type DenseViewNVMEConfig struct {
 	// Executor is the NVMe executor whose rings read the checkpoint's headers; nil reads on the
 	// calling goroutine.
 	Executor *Executor
@@ -313,8 +309,8 @@ type DenseViewNvmeConfig struct {
 	KeyTableLimit uint
 }
 
-// DenseLoadNvmeConfig carries the optional settings of DenseLoadNvme.
-type DenseLoadNvmeConfig struct {
+// DenseLoadNVMEConfig carries the optional settings of DenseLoadNVME.
+type DenseLoadNVMEConfig struct {
 	// Executor is the NVMe executor whose rings read the checkpoint's headers; nil reads on the
 	// calling goroutine.
 	Executor *Executor
@@ -489,7 +485,7 @@ type DenseSaveConfig struct {
 
 // DenseSaveBufferConfig holds the optional settings of SaveBuffer.
 type DenseSaveBufferConfig struct {
-	// Progress reports the bytes written and stops wherever it says to; a stopped save leaves no
+	// Progress reports the shards written and stops wherever it says to; a stopped save leaves no
 	// monolith.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -536,23 +532,23 @@ func (vectors DenseVectors) Stride() uint { return uint(vectors.raw.stride) }
 // Columns reports the values in each row, as the library wrote them.
 func (vectors DenseVectors) Columns() uint { return uint(vectors.raw.columns) }
 
-// Scalar reports the scalar type the rows were written as.
-func (vectors DenseVectors) Scalar() Scalar { return Scalar(vectors.raw.scalar) }
+// DType reports the dtype the rows were written as.
+func (vectors DenseVectors) DType() DType { return DType(vectors.raw.dtype) }
 
 // DenseValues views the rows from their arena as one slab of values, rows end to end, refused with
-// StatusInvalidArgument when Value is not the scalar type they were written as, and with
-// StatusDevice when the arena is memory the host may not read.
+// StatusInvalidArgument when Value is not the dtype they were written as, and with StatusDevice
+// when the arena is memory the host may not read.
 func DenseValues[Value Element](vectors DenseVectors) ([]Value, error) {
 	if err := vectors.arena.open(); err != nil {
 		return nil, err
 	}
-	defer vectors.arena.close()
+	defer vectors.arena.release()
 	if vectors.rows == 0 {
 		return nil, nil
 	}
-	if scalar := scalarOf[Value](); scalar != vectors.Scalar() {
+	if dtype := dtypeOf[Value](); dtype != vectors.DType() {
 		return nil, fail(StatusInvalidArgument,
-			"rows written as "+vectors.Scalar().String()+" cannot be read as "+scalar.String())
+			"rows written as "+vectors.DType().String()+" cannot be read as "+dtype.String())
 	}
 	var element Value
 	return unsafe.Slice((*Value)(vectors.raw.data), vectors.rows*vectors.Stride()/uint(unsafe.Sizeof(element))), nil
@@ -570,7 +566,7 @@ func (monolith Monolith) Bytes() ([]byte, error) {
 	if err := monolith.arena.open(); err != nil {
 		return nil, err
 	}
-	defer monolith.arena.close()
+	defer monolith.arena.release()
 	return unsafe.Slice((*byte)(unsafe.Pointer(monolith.raw.data)), monolith.raw.length), nil
 }
 
@@ -601,8 +597,13 @@ func (batch DenseBatch) Keys() ([]Key, error) {
 	if err := batch.arena.open(); err != nil {
 		return nil, err
 	}
-	defer batch.arena.close()
+	defer batch.arena.release()
 	return unsafe.Slice((*Key)(unsafe.Pointer(batch.keys.data)), batch.written), nil
+}
+
+// KeysView passes the entries' keys to KeysViewToArrow.
+func (batch DenseBatch) KeysView() KeysView {
+	return KeysView{raw: batch.keys, count: batch.written, arena: batch.arena}
 }
 
 // Links views the keys one entry links to from the arena, nil after NextKeys, refused as Keys is;
@@ -611,7 +612,7 @@ func (batch DenseBatch) Links(entry uint) ([]Key, error) {
 	if err := batch.arena.open(); err != nil {
 		return nil, err
 	}
-	defer batch.arena.close()
+	defer batch.arena.release()
 	if batch.links.offsets == nil {
 		return nil, nil
 	}
@@ -640,8 +641,13 @@ func (draws DenseDraws) Keys() ([]Key, error) {
 	if err := draws.arena.open(); err != nil {
 		return nil, err
 	}
-	defer draws.arena.close()
+	defer draws.arena.release()
 	return unsafe.Slice((*Key)(unsafe.Pointer(draws.keys.data)), draws.written), nil
+}
+
+// KeysView passes the drawn keys to KeysViewToArrow.
+func (draws DenseDraws) KeysView() KeysView {
+	return KeysView{raw: draws.keys, count: draws.written, arena: draws.arena}
 }
 
 // EntryOrdinals views which of its key's entries each draw is, in the order Get writes them,
@@ -650,7 +656,7 @@ func (draws DenseDraws) EntryOrdinals() ([]uint, error) {
 	if err := draws.arena.open(); err != nil {
 		return nil, err
 	}
-	defer draws.arena.close()
+	defer draws.arena.release()
 	return unsafe.Slice((*uint)(unsafe.Pointer(draws.entryOrdinals)), draws.written), nil
 }
 
@@ -697,27 +703,32 @@ func denseIndexOf(handle C.usearch_dense_index_t, err error) (*DenseIndex, error
 
 // Close waits out the calls running on the index, then releases its memory and files at once, so
 // every later call on it and on its cursors, plans and streams fails with StatusUninitialized. It
-// never fails and closing again does nothing; the small handle left is freed by the finalizer
+// fails with StatusDevice, the index closed all the same, when a GPU did not finish an earlier
+// change to the index, or an NVIDIA or AMD one failed a copy out of its host memory, which then
+// stays allocated. Closing again does nothing; the small handle left is freed by the finalizer
 // once the index and every cursor and plan made from it are unreachable.
 func (index *DenseIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
 	defer runtime.KeepAlive(index)
-	C.usearch_dense_close(index.handle)
-	return nil
+	var call callWithResult[struct{}]
+	arguments := open[C.usearch_dense_close_t](&call)
+	*arguments = C.usearch_dense_close_t{index: index.handle, outcome: call.outcome()}
+	C.usearch_dense_close(arguments)
+	return call.settle()
 }
 
-// DenseInitRam creates an empty, mutable index in host memory, one shard per NUMA node
+// DenseInitRAM creates an empty, mutable index in host memory, one shard per NUMA node
 // memoryDomains names; empty derives every node the process may use.
-func DenseInitRam(options DenseOptions, memoryDomains []int32) (*DenseIndex, error) {
+func DenseInitRAM(options DenseOptions, memoryDomains []int32) (*DenseIndex, error) {
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_init_ram_t](&call)
 	*arguments = C.usearch_dense_init_ram_t{
 		index:             call.result,
 		outcome:           call.outcome(),
 		metric:            C.usearch_dense_metric_t(options.Metric),
-		quantization:      C.usearch_scalar_t(options.Quantization),
+		quantization:      C.usearch_dtype_t(options.Quantization),
 		dimensions:        C.size_t(options.Dimensions),
 		connectivity:      C.size_t(options.Connectivity),
 		values_per_key:    C.size_t(options.ValuesPerKey),
@@ -729,16 +740,17 @@ func DenseInitRam(options DenseOptions, memoryDomains []int32) (*DenseIndex, err
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseInitVram creates an empty, mutable index in device memory, sharded across the GPUs
-// devices names and never replicated; empty takes device zero.
-func DenseInitVram(options DenseOptions, devices []int32) (*DenseIndex, error) {
+// DenseInitVRAM creates an empty, mutable index in device memory, sharded across the GPUs devices
+// names by their positions in what GPUDevices fills and never replicated; naming none fails with
+// StatusInvalidArgument.
+func DenseInitVRAM(options DenseOptions, devices []int32) (*DenseIndex, error) {
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_init_vram_t](&call)
 	*arguments = C.usearch_dense_init_vram_t{
 		index:             call.result,
 		outcome:           call.outcome(),
 		metric:            C.usearch_dense_metric_t(options.Metric),
-		quantization:      C.usearch_scalar_t(options.Quantization),
+		quantization:      C.usearch_dtype_t(options.Quantization),
 		dimensions:        C.size_t(options.Dimensions),
 		connectivity:      C.size_t(options.Connectivity),
 		values_per_key:    C.size_t(options.ValuesPerKey),
@@ -750,9 +762,9 @@ func DenseInitVram(options DenseOptions, devices []int32) (*DenseIndex, error) {
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseLoadRam copies a checkpoint into a new, mutable index in host memory. The path names a
+// DenseLoadRAM copies a checkpoint into a new, mutable index in host memory. The path names a
 // manifest of a sharded checkpoint or a single .safegraphs monolith.
-func DenseLoadRam(path string, config *DenseLoadRamConfig) (*DenseIndex, error) {
+func DenseLoadRAM(path string, config *DenseLoadRAMConfig) (*DenseIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_dense_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -776,9 +788,9 @@ func DenseLoadRam(path string, config *DenseLoadRamConfig) (*DenseIndex, error) 
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseLoadVram copies a checkpoint into a new, mutable index in device memory, with the placement
-// rules of DenseLoadRam.
-func DenseLoadVram(path string, config *DenseLoadVramConfig) (*DenseIndex, error) {
+// DenseLoadVRAM copies a checkpoint into a new, mutable index in device memory, part p loading
+// whole onto device p modulo the count of devices; naming none fails with StatusInvalidArgument.
+func DenseLoadVRAM(path string, devices []int32, config *DenseLoadVRAMConfig) (*DenseIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_dense_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -791,7 +803,7 @@ func DenseLoadVram(path string, config *DenseLoadVramConfig) (*DenseIndex, error
 		executor:          executor,
 		outcome:           call.outcome(),
 		path:              call.text(path),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -802,9 +814,9 @@ func DenseLoadVram(path string, config *DenseLoadVramConfig) (*DenseIndex, error
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseLoadRamBuffer copies a monolith from a buffer into a new, mutable index in host memory, as
-// DenseLoadRam does a path.
-func DenseLoadRamBuffer(buffer []byte, config *DenseLoadRamBufferConfig) (*DenseIndex, error) {
+// DenseLoadRAMBuffer copies a monolith from a buffer into a new, mutable index in host memory, as
+// DenseLoadRAM does a path.
+func DenseLoadRAMBuffer(buffer []byte, config *DenseLoadRAMBufferConfig) (*DenseIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_dense_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -828,8 +840,9 @@ func DenseLoadRamBuffer(buffer []byte, config *DenseLoadRamBufferConfig) (*Dense
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseLoadVramBuffer copies a monolith from a buffer into a new, mutable index in device memory.
-func DenseLoadVramBuffer(buffer []byte, config *DenseLoadVramBufferConfig) (*DenseIndex, error) {
+// DenseLoadVRAMBuffer copies a monolith from a buffer into a new, mutable index in device memory,
+// whole onto the first of devices; naming none fails with StatusInvalidArgument.
+func DenseLoadVRAMBuffer(buffer []byte, devices []int32, config *DenseLoadVRAMBufferConfig) (*DenseIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_dense_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -842,7 +855,7 @@ func DenseLoadVramBuffer(buffer []byte, config *DenseLoadVramBufferConfig) (*Den
 		executor:          executor,
 		outcome:           call.outcome(),
 		buffer:            call.bytes(buffer),
-		vram:              call.vram(options.Devices),
+		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
@@ -853,9 +866,9 @@ func DenseLoadVramBuffer(buffer []byte, config *DenseLoadVramBufferConfig) (*Den
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseViewRam serves a checkpoint in place through a memory mapping, as a read-only index
+// DenseViewRAM serves a checkpoint in place through a memory mapping, as a read-only index
 // whose mutating verbs report StatusReadOnly; the files must stay unmodified while it lives.
-func DenseViewRam(path string) (*DenseIndex, error) {
+func DenseViewRAM(path string) (*DenseIndex, error) {
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_view_ram_t](&call)
 	*arguments = C.usearch_dense_view_ram_t{
@@ -867,9 +880,9 @@ func DenseViewRam(path string) (*DenseIndex, error) {
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseViewNvme serves a checkpoint in place from NVMe drives, read through the executor's
+// DenseViewNVME serves a checkpoint in place from NVMe drives, read through the executor's
 // submission rings, as a read-only index.
-func DenseViewNvme(path string, config *DenseViewNvmeConfig) (*DenseIndex, error) {
+func DenseViewNVME(path string, config *DenseViewNVMEConfig) (*DenseIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_dense_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -890,10 +903,10 @@ func DenseViewNvme(path string, config *DenseViewNvmeConfig) (*DenseIndex, error
 	return denseIndexOf(block(&call, nil))
 }
 
-// DenseLoadNvme opens a checkpoint's manifest from NVMe drives as a writable index: it answers
+// DenseLoadNVME opens a checkpoint's manifest from NVMe drives as a writable index: it answers
 // every read a view answers, and Refine and Reshard rewrite its parts. A lone monolith has no
 // manifest to replace and reports StatusUnsupported, as do Paths naming any.
-func DenseLoadNvme(path string, config *DenseLoadNvmeConfig) (*DenseIndex, error) {
+func DenseLoadNVME(path string, config *DenseLoadNVMEConfig) (*DenseIndex, error) {
 	options := configOf(config)
 	var call callWithResult[C.usearch_dense_index_t]
 	executor, err := options.Executor.lower(&call.kept)
@@ -1050,25 +1063,25 @@ func (on DenseIndexOn) Contains(key Key) (bool, error) {
 }
 
 // Get exports every vector stored under a key into arena, one row per entry sharing the key, in
-// insertion order, converted to the outputsScalar kind - one call, however many there turn out to be.
+// insertion order, converted to outputsDType - one call, however many there turn out to be.
 //
 // The call rewinds arena, and the rows stay readable until it serves another call.
-func (on DenseIndexOn) Get(key Key, outputsScalar Scalar, arena *Arena) (DenseVectors, error) {
+func (on DenseIndexOn) Get(key Key, outputsDType DType, arena *Arena) (DenseVectors, error) {
 	var call callWithResult[DenseVectors]
-	return block(&call, on.get(&call, C.usearch_completion_blocking_k, key, outputsScalar, arena))
+	return block(&call, on.get(&call, C.usearch_completion_blocking_k, key, outputsDType, arena))
 }
 
 // Get submits DenseIndexOn.Get.
-func (on DenseIndexDeferredOn) Get(key Key, outputsScalar Scalar, arena *Arena) (*Deferred[DenseVectors], error) {
+func (on DenseIndexDeferredOn) Get(key Key, outputsDType DType, arena *Arena) (*Deferred[DenseVectors], error) {
 	deferred := new(Deferred[DenseVectors])
-	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsScalar, arena))
+	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsDType, arena))
 }
 
 // Insert adds a matrix of vectors under their keys - the native batch operation, where a
 // single vector is a one-row matrix. Overlaps safely with concurrent searches on the same
 // handle.
 //
-// The input scalar type is independent of the stored quantization; the library converts on
+// The input dtype is independent of the stored quantization; the library converts on
 // ingest.
 //
 // A batch is all-or-nothing and becomes visible at once, since every fallible step runs before
@@ -1350,7 +1363,7 @@ func (receiver denseReceiver) count(call *callWithResult[uint], completion C.use
 }
 
 func (receiver denseReceiver) get(call *callWithResult[DenseVectors], completion C.usearch_completion_t, key Key,
-	outputsScalar Scalar, arena *Arena) error {
+	outputsDType DType, arena *Arena) error {
 	index, executor, outputs, err := receiver.lowerInto(&call.kept, arena)
 	if err != nil {
 		return err
@@ -1358,15 +1371,15 @@ func (receiver denseReceiver) get(call *callWithResult[DenseVectors], completion
 	arguments := open[C.usearch_dense_get_t](call)
 	call.result.arena = call.stamp(arena, outputs)
 	*arguments = C.usearch_dense_get_t{
-		index:          index,
-		executor:       executor,
-		outcome:        call.outcome(),
-		completion:     completion,
-		key:            key.toRaw(),
-		vectors:        &call.result.raw,
-		written:        (*C.size_t)(unsafe.Pointer(&call.result.rows)),
-		arena:          outputs,
-		outputs_scalar: C.usearch_scalar_t(outputsScalar),
+		index:         index,
+		executor:      executor,
+		outcome:       call.outcome(),
+		completion:    completion,
+		key:           key.toRaw(),
+		vectors:       &call.result.raw,
+		written:       (*C.size_t)(unsafe.Pointer(&call.result.rows)),
+		arena:         outputs,
+		outputs_dtype: C.usearch_dtype_t(outputsDType),
 	}
 	C.usearch_dense_get(arguments)
 	return nil
@@ -1862,8 +1875,8 @@ func (index *DenseIndex) SearchStream(query RowsView, config *DenseSearchStreamI
 	arguments := open[C.usearch_dense_search_stream_init_t](&call)
 	*arguments = C.usearch_dense_search_stream_init_t{
 		stream:           call.result,
-		index:            handle,
 		outcome:          call.outcome(),
+		index:            handle,
 		query:            call.rows(query),
 		expansion_factor: C.size_t(options.ExpansionFactor),
 	}
@@ -1890,11 +1903,11 @@ func (on DenseSearchStreamOn) Next(wanted uint, arena *Arena) (MatchesView, erro
 	call.result.arena = call.stamp(arena, outputs)
 	call.result.queries = 1
 	*arguments = C.usearch_dense_search_stream_next_t{
+		stream:     stream,
+		outcome:    call.outcome(),
 		index:      index,
 		executor:   executor,
-		outcome:    call.outcome(),
 		completion: C.usearch_completion_blocking_k,
-		stream:     stream,
 		matches:    &call.result.raw,
 		arena:      outputs,
 		wanted:     C.size_t(wanted),

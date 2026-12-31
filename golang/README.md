@@ -46,8 +46,8 @@ func main() {
 	options := usearch.DefaultDenseOptions()
 	options.Dimensions = 4
 	options.Metric = usearch.DenseMetricAngular
-	options.Quantization = usearch.ScalarI8
-	index, err := usearch.DenseInitRam(options, nil)
+	options.Quantization = usearch.DTypeI8
+	index, err := usearch.DenseInitRAM(options, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -62,12 +62,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	executor, err := usearch.ExecutorForRam(nil)
+	executor, err := usearch.ExecutorForRAM(nil)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer executor.Close()
-	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRAM)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	localArena, err := usearch.NewArena(nil, usearch.ResidencyRam)
+	localArena, err := usearch.NewArena(nil, usearch.ResidencyRAM)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -113,7 +113,7 @@ Every metric derives from a single inner-product kernel with pre-computed magnit
 - `DenseMetricHamming`: bit-level, over `U1x8Scalar` vectors alone.
 - `DenseMetricJaccard`: bit-level, over `U1x8Scalar` vectors alone.
 
-### Rows & Scalars
+### Rows & DTypes
 
 Every verb is a batch over strided matrices, so a memory-mapped dataset reaches the index with no reshape and no copy, and a single vector is a one-row matrix.
 `RowsOf` derives the row count and the byte pitch from a packed slice; `StridedRowsOf` takes a pitch wider than the row, which is how a memory-mapped dataset with padded rows arrives.
@@ -124,7 +124,7 @@ padded := usearch.StridedRowsOf(mapped, rows, 768, 1024*4) // pitch of 1024 floa
 ```
 
 The element type of the slice names the scalar kind, and it is independent of the index's own quantization, since the library converts on ingest and on export.
-A `[]float32` query searches a `ScalarI8` index without a conversion pass of your own.
+A `[]float32` query searches a `DTypeI8` index without a conversion pass of your own.
 Sub-byte kinds count logical dimensions rather than bytes, so 128 dimensions of `U1x8Scalar` occupy sixteen bytes per row:
 
 ```go
@@ -135,10 +135,10 @@ vectors := usearch.RowsOf(packed, 128) // 128 dimensions, 16 bytes per row
 ### Apache Arrow
 
 The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place.
-An export pins its arena until the array is released: every call naming the arena answers `StatusContended`, and the arena's `Close` comes after the release, as deferring it before the release's `defer` does:
+An export holds its arena's outputs until the array is released: every call naming the arena answers `StatusContended`, and the arena's `Close` comes after the release, as deferring it before the release's `defer` does:
 
 ```go
-vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.ScalarF32, arena)
+vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.DTypeF32, arena)
 var schema usearch.ArrowSchema
 var array usearch.ArrowDeviceArray
 if err := usearch.RowsViewToArrow(vectors, &schema, &array); err != nil {
@@ -246,7 +246,7 @@ A handler never runs on two threads at once, so it may hold a counter or a deadl
 `Get` exports every entry stored under one key, converted to the scalar kind you name, in one call however many there turn out to be:
 
 ```go
-vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.ScalarF32, arena)
+vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.DTypeF32, arena)
 // vectors.Rows() rows of vectors.Columns(), vectors.Stride() bytes apart
 values, err := usearch.DenseValues[float32](vectors)
 ```
@@ -443,16 +443,16 @@ fmt.Println(usearch.Version(), usearch.CapabilitiesCompiled(), usearch.Capabilit
 ```
 
 `Health` measures how much of the graph a search reaches from the root and answers a `Reachability`; entries it misses stay unfound until a `Refine` re-links them.
-Every enumeration reads back from the name its `String` prints, as `DenseMetricFromName`, `ScalarFromName` or `CPUClassFromName` do.
+Every enumeration reads back from the name its `String` prints, as `DenseMetricFromName`, `DTypeFromName` or `CPUClassFromName` do.
 `DenseDTypesCompiled`, `ShapesMetricsCompiled`, `ShapesDTypesCompiled`, `SequenceMetricsCompiled` and `GeospatialRelationsCompiled` are masks of the members the linked build ships, bit n for the member of value n, and a member left out is refused with `StatusUnsupported`.
 
 ## Sequence Indexes
 
 A `SequenceIndex` searches proteins under alignment, DNA and RNA under overlap, and UTF-8 text under containment.
-Its sequences cross as one `Tape`, the Apache Arrow layout of elements end to end around one more offset than entries: `SequencesOf` packs separate entries, and `SequencesTape` views the two runs of an Arrow column as they are.
+Its sequences cross as one `TapeView`, the Apache Arrow layout of elements end to end around one more offset than entries: `SequencesOf` packs separate entries, and `SequencesTape` views the two runs of an Arrow column as they are.
 
 ```go
-index, err := usearch.SequenceInitRam(usearch.SequenceOptions{Metric: usearch.SequenceMetricUTF8Containment}, nil)
+index, err := usearch.SequenceInitRAM(usearch.SequenceOptions{Metric: usearch.SequenceMetricUTF8Containment}, nil)
 if err != nil {
 	return err
 }
@@ -474,8 +474,8 @@ Optional `SequenceCosts` give 256 × 256 similarities between raw bytes and a ga
 `SequenceOptions.SketchBytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.
 A DNA overlap keeps no sketch and refuses any.
 A checkpoint records the costs, so loads and views take none.
-`Get` writes a key's sequences into an arena as a `TapeView`, read with `TapeEntry[byte]`, and `Count` reports a key's entries with their total and largest byte lengths.
-The receivers, reports and plans work as the dense ones do: every verb takes its own `Sequence*Config`, as `Search` takes a `SequenceSearchConfig` and `SequenceLoadRam` a `SequenceLoadRamConfig`, and `Refine` and `Reshard` take a `SequenceRefinePlan` or a `SequenceReshardPlan` and answer a `RefineReport`.
+`Get` writes a key's sequences into an arena as a `Tape`, read with `TapeEntry[byte]`, and `Count` reports a key's entries with their total and largest byte lengths.
+The receivers, reports and plans work as the dense ones do: every verb takes its own `Sequence*Config`, as `Search` takes a `SequenceSearchConfig` and `SequenceLoadRAM` a `SequenceLoadRAMConfig`, and `Refine` and `Reshard` take a `SequenceRefinePlan` or a `SequenceReshardPlan` and answer a `RefineReport`.
 
 ## Shape Indexes
 
@@ -483,7 +483,7 @@ A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers
 Its tape holds points end to end, `x`, `y` and `z` interleaved, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```go
-index, err := usearch.ShapesInitRam(usearch.DefaultShapesOptions(), nil) // Chamfer over f32 points
+index, err := usearch.ShapesInitRAM(usearch.DefaultShapesOptions(), nil) // Chamfer over f32 points
 if err != nil {
 	return err
 }
@@ -512,7 +512,7 @@ A `GeospatialIndex` searches observations on and above the Earth, like photos, v
 `GeospatialObservation` is the library's own eleven doubles, so a slice of them crosses with no copy; a field no device recorded stays NaN, which only widens the tests that read it, and `GeospatialAt` leaves every field but the position that way:
 
 ```go
-index, err := usearch.GeospatialInitRam(usearch.GeospatialOptions{}, nil)
+index, err := usearch.GeospatialInitRAM(usearch.GeospatialOptions{}, nil)
 if err != nil {
 	return err
 }
@@ -551,19 +551,19 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives every placement but the devices, which you always name.
 
 ```go
-inRam, err := usearch.DenseInitRam(options, []int32{0, 1})         // one graph per socket
-inVram, err := usearch.DenseInitVram(options, []int32{0, 1, 2, 3}) // sharded, never replicated
-onNvme, err := usearch.DenseViewNvme("index.safegraphs", &usearch.DenseViewNvmeConfig{
+inRAM, err := usearch.DenseInitRAM(options, []int32{0, 1})         // one graph per socket
+inVRAM, err := usearch.DenseInitVRAM(options, []int32{0, 1, 2, 3}) // sharded, never replicated
+onNVME, err := usearch.DenseViewNVME("index.safegraphs", &usearch.DenseViewNVMEConfig{
 	Paths:         []string{"/mnt/nvme0"}, // striped across the drives named
 	KeyTableLimit: 1 << 30,                // keys resolved through RAM by the executor
 })
 ```
 
 With a zero `KeyTableLimit`, an NVMe view holds nothing per entry, so `Count`, `Get`, `Sample`, `Maxsim` and hinted searches fail with `StatusUnsupported`.
-`DenseLoadNvme` takes the same config and opens a manifest writable for `Refine`.
+`DenseLoadNVME` takes the same config and opens a manifest writable for `Refine`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization
@@ -572,17 +572,14 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 
 ```go
 err := index.On(executor).Save("index.safegraphs", nil)
-loaded, err := usearch.DenseLoadRam("index.safegraphs", nil)
-gpu, err := usearch.ExecutorForVram(&usearch.ExecutorForVramConfig{Devices: []int32{0}})
-placed, err := usearch.DenseLoadVram("index.safegraphs", &usearch.DenseLoadVramConfig{
-	Executor: gpu,
-	Devices:  []int32{0},
-})
-viewed, err := usearch.DenseViewRam("index.safegraphs")             // read-only, served from the mapping
+loaded, err := usearch.DenseLoadRAM("index.safegraphs", nil)
+gpu, err := usearch.ExecutorForVRAM(&usearch.ExecutorForVRAMConfig{Devices: []int32{0}})
+placed, err := usearch.DenseLoadVRAM("index.safegraphs", []int32{0}, &usearch.DenseLoadVRAMConfig{Executor: gpu})
+viewed, err := usearch.DenseViewRAM("index.safegraphs")             // read-only, served from the mapping
 metadata, err := usearch.DenseMetadataRead("index.safegraphs", nil) // geometry without loading a shard
 monolith, err := index.On(executor).SaveBuffer(arena, nil)          // one monolith, in memory
 serialized, err := monolith.Bytes()
-restored, err := usearch.DenseLoadRamBuffer(serialized, nil)
+restored, err := usearch.DenseLoadRAMBuffer(serialized, nil)
 ```
 
 The metadata carries only the four fields a checkpoint froze, so `ValuesPerKey` and the placement stay yours to set in the load config.
@@ -624,19 +621,20 @@ An executor owns host threads or device streams, and the traversal scratch each 
 There is a constructor per residency, each taking only what its own hardware has:
 
 ```go
-threads, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{Threads: 8})                  // eight workers
-domains, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{MemoryDomains: []int32{0, 1}}) // threads across two NUMA nodes
-capped, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{
-	CPUClassCeiling: usearch.CPUClassIntelHaswell, ScratchLimit: 1 << 28, // nothing newer than Haswell, 256 MiB of scratch each
+threads, err := usearch.ExecutorForRAM(&usearch.ExecutorForRAMConfig{Threads: 8})                  // eight workers
+domains, err := usearch.ExecutorForRAM(&usearch.ExecutorForRAMConfig{MemoryDomains: []int32{0, 1}}) // threads across two NUMA nodes
+capped, err := usearch.ExecutorForRAM(&usearch.ExecutorForRAMConfig{
+	CPUClassCeiling: usearch.CPUClassIntelHaswell, ScratchLimit: 1 << 28, // waiters no newer than Haswell, 256 MiB of scratch each
 })
-rings, err := usearch.ExecutorForNvme(&usearch.ExecutorForNvmeConfig{Paths: []string{"/mnt/nvme0"}, Threads: 4}) // one submission ring apiece
-streams, err := usearch.ExecutorForVram(&usearch.ExecutorForVramConfig{Devices: []int32{0, 1}}) // one stream it opens per device
+rings, err := usearch.ExecutorForNVME(&usearch.ExecutorForNVMEConfig{Paths: []string{"/mnt/nvme0"}, Threads: 4}) // one submission ring apiece
+streams, err := usearch.ExecutorForVRAM(&usearch.ExecutorForVRAMConfig{Devices: []int32{0, 1}}) // one stream it opens per device
 
 err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then keeps spinning
 ```
 
-`ExecutorForVram` takes positions in the listing `GPUDevices` fills, and `DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
-`ExecutorForVram` adopts your own CUDA or HIP streams in `Streams`, or Metal command queues on Apple, one per device, instead of opening its own.
+`ExecutorForVRAM` takes positions in the listing `GPUDevices` fills, and `DeviceFromName("rocm:0")` reads one position from its vendor's name for the device.
+`ExecutorForVRAM` adopts your own CUDA or HIP streams in `Streams`, or Metal command queues on Apple, one per device, instead of opening its own.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
 A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
 Goroutines that genuinely overlap take one executor and one arena apiece, while index handles stay freely shared with no lock of your own.
 `Close` marks an executor closed, so later calls naming it fail with `StatusUninitialized`, and its finalizer frees it once nothing reaches it.
@@ -645,12 +643,12 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`NewArena(executor, usearch.ResidencyRam)` places it in host memory, and `NewArena(nil, usearch.ResidencyRam)` makes host pages for the calling goroutine.
-Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `usearch.ResidencyVram` leaves them in device memory for the next GPU call.
+`NewArena(executor, usearch.ResidencyRAM)` places it in host memory, and `NewArena(nil, usearch.ResidencyRAM)` makes host pages for the calling goroutine.
+Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `usearch.ResidencyVRAM` leaves them in device memory for the next GPU call.
 A slice an accessor returned is valid only until the arena's next call and goes stale unchecked, so copy what outlives it, while a view read after a later call took its arena fails as `Contended`.
 
 ```go
-arena, err := usearch.NewArena(executor, usearch.ResidencyRam) // NewArena(nil, usearch.ResidencyRam) makes host pages for the calling goroutine
+arena, err := usearch.NewArena(executor, usearch.ResidencyRAM) // NewArena(nil, usearch.ResidencyRAM) makes host pages for the calling goroutine
 if err != nil {
 	return err
 }
@@ -691,7 +689,7 @@ case errors.As(err, &failure):
 }
 ```
 
-`Status`, like `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar`, holds the C enumerators' values, and its `String` spells the name the C tables own.
+`Status`, like `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `DType`, holds the C enumerators' values, and its `String` spells the name the C tables own.
 A predicate, a progress handler or a value lookup must not panic: a panic unwinding through the library's frames is a bug, and nothing here recovers it.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
@@ -711,7 +709,7 @@ These parts of the C interface have no Go counterpart yet:
 ## Design
 
 - __A thin layer over the C ABI.__
-  Every name follows `c/usearch/`: a C verb `usearch_dense_<verb>` is a `<Verb>` method here, each `.go` file mirrors one header, a verb's argument structure becomes the config of its own modality, as `usearch_shapes_load_ram_t` becomes `ShapesLoadRamConfig`, and enums mirror C enums, never strings.
+  Every name follows `c/usearch/`: a C verb `usearch_dense_<verb>` is a `<Verb>` method here, each `.go` file mirrors one header, a verb's argument structure becomes the config of its own modality, as `usearch_shapes_load_ram_t` becomes `ShapesLoadRAMConfig`, and enums mirror C enums, never strings.
   A C type every modality shares keeps a modality-neutral name, as `TraversalStats`, `Reachability`, `RefineReport` and `MatchesTape` do.
 - __The receiver chooses, the verb stays.__
   The index runs a verb on the calling goroutine, `On(executor)` blocks on an executor, and `Deferred(executor)` submits it, all with the same arguments.

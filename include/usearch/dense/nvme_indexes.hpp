@@ -18,7 +18,7 @@
  */
 #pragma once
 
-#include <cstdio> // `std::remove` - a superseded part, once released
+#include <cstdio>  // `std::remove` - a superseded part, once released
 #include <cstring> // `std::memcmp`, `std::memset`
 
 #include <array>       // `std::array`
@@ -119,7 +119,7 @@ struct nvme_indexes {
     using medium_t = typename index_t::medium_t;
     using distance_t = typename index_t::distance_t;
     using scalar_t = typename index_t::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using vectors_span_t = nk::matrix_span<scalar_t>;
     using vector_view_t = typename index_t::vector_view_t;
     using vectors_view_t = typename index_t::vectors_view_t;
@@ -135,7 +135,7 @@ struct nvme_indexes {
     /** What a scan hands an aggregating predicate beside each key: the row within its run. */
     using scan_payload_t = dense::scan_payload_t;
 
-    /** The stored scalar vocabulary, re-exported for dispatchers gating crossing rows. */
+    /** The stored dtype vocabulary, re-exported for dispatchers gating crossing rows. */
     inline static constexpr nk_dtype_t vector_dtype_k = index_t::vector_dtype_k;
 
     /** The kits every part's walks, scans, imports and rewrites run on, as @c src/ picked them. */
@@ -176,7 +176,7 @@ struct nvme_indexes {
      *  - @c malformed_k The manifest names no part, a manifest or header does not parse, or a
      *    part's columns have no width or too many rows.
      *  - @c config_mismatch_k @p paths does not name one place per part, a part names another
-     *    metric or geometry than the first, its columns are not fixed rows of this scalar with
+     *    metric or geometry than the first, its columns are not fixed rows of this dtype with
      *    @c u32 neighbors and keys this index's keys widen from, or in SPDK builds an SPDK
      *    environment this process cannot initialize.
      *  - @c unsupported_k A transport ID in a build without SPDK.
@@ -611,7 +611,7 @@ struct nvme_indexes {
      *  @brief Finds the nearest keys of one @p query across every shard, as the batch @ref search
      *      over a batch of one; the latency form, holding @p executor for the call.
      *
-     *  @param[in] query The query, in the stored scalar.
+     *  @param[in] query The query, in the stored dtype.
      *  @param[out] keys The merged matches' keys, nearest first, as many as fit.
      *  @param[out] distances Their distances, parallel to @p keys.
      *  @param[in] config The per-shard walk configuration.
@@ -639,7 +639,7 @@ struct nvme_indexes {
      *      rankings into one by key; the batch form, fanning the rows over @p executor, the walks
      *      of many queries in flight on every thread.
      *
-     *  @param[in] queries The batch, one query per row, in any scalar NumKong casts into the stored
+     *  @param[in] queries The batch, one query per row, in any dtype NumKong casts into the stored
      *      one; every row slot imports its own.
      *  @param[out] matches Merged rankings, one query per row, as many matches as its width: the
      *      keys, their distances as @p score_type_, and per-query merged hit counts.
@@ -799,10 +799,10 @@ struct nvme_indexes {
 
     /**
      *  @brief Keeps the graph products of every left-hand row against every shard: each row keeps
-     *      the pairs its walks scored, keys resolved and dots cast into the products' scalar; the
+     *      the pairs its walks scored, keys resolved and dots cast into the products' dtype; the
      *      batch form, fanning the rows over @p executor.
      *
-     *  @param[in] left The left-hand rows, one walk per row and shard, in any scalar NumKong casts
+     *  @param[in] left The left-hand rows, one walk per row and shard, in any dtype NumKong casts
      *      into the stored one; every row slot imports its own.
      *  @param[out] products The tape the kept pairs land on, one run per left-hand row from its
      *      offset, each up to the tape's stride of pairs: each pair's key and its dot as
@@ -867,7 +867,7 @@ struct nvme_indexes {
         return {multiplied, status};
     }
 
-    /** NumKong's aggregation over the stored scalar's dots, what a MaxSim total sums in. */
+    /** NumKong's aggregation over the stored dtype's dots, what a MaxSim total sums in. */
     using total_t = typename scalar_t::reduce_moments_sum_t;
 
     /**
@@ -1075,7 +1075,7 @@ struct nvme_indexes {
      *  keep their tails.
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
-     *  @param[out] vectors @b [keys·wanted,dimensions] in any scalar NumKong casts into, where row
+     *  @param[out] vectors @b [keys·wanted,dimensions] in any dtype NumKong casts into, where row
      *      q · @p wanted + i is the i-th row of key q in shard and row order.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted when
      *      its rows truncated, zero when absent.
@@ -1141,7 +1141,7 @@ struct nvme_indexes {
      *  @brief Copies the keys of @p keys.size() entries from entry @p first on, numbered across the
      *      parts in part and node order, into @p keys, and their vectors into @p vectors.
      *
-     *  The vectors export in the scalar of @p vectors, unless it holds no rows. Each column scans
+     *  The vectors export in the dtype of @p vectors, unless it holds no rows. Each column scans
      *  in runs of whole rows, one covering read per run. The result's @c count is the entries
      *  written, fewer once the parts end, and its @c scan_reads what they cost.
      *
@@ -1556,7 +1556,7 @@ struct nvme_indexes {
             return low - 1;
         }
         void rescore_quad(quad<node_id_t> const& ids, quad<vector_view_t> const& vectors,
-                          quad<vector_norms_t> const& norms, scores_result<dot_result_t>& scores, std::size_t count,
+                          quad<vector_norms_t> const& norms, scores_result<dot_output_t>& scores, std::size_t count,
                           std::span<key_t const>) const noexcept {
             if constexpr (!std::is_same_v<heads_type_, dummy_heads_t>)
                 indexer_rescoring<quads_kit_t> {inputs.heads->row(row)}(ids, vectors, norms, scores, count);
@@ -1662,11 +1662,11 @@ struct nvme_indexes {
             pairs.scored = 0;
         }
         void rescore_quad(quad<node_id_t> const&, quad<vector_view_t> const&, quad<vector_norms_t> const&,
-                          scores_result<dot_result_t>&, std::size_t, std::span<key_t const>) const noexcept {}
+                          scores_result<dot_output_t>&, std::size_t, std::span<key_t const>) const noexcept {}
 
         /** Keeps the keys fetched beside the quad, which the fold resolves its nodes through. */
         void rescore_quad(quad<node_id_t> const& ids, quad<vector_view_t> const&, quad<vector_norms_t> const&,
-                          scores_result<dot_result_t>&, std::size_t, std::span<key_t const> keys) noexcept
+                          scores_result<dot_output_t>&, std::size_t, std::span<key_t const> keys) noexcept
             requires filtered_k
         {
             pairs.resolve.nodes = ids;
@@ -2043,7 +2043,7 @@ struct nvme_indexes {
         std::span<u32_t> kept;
         std::span<distance_t> thresholds;
         std::span<vector_norms_t> row_norms;
-        nk::matrix_span<dot_result_t> dots;
+        nk::matrix_span<dot_output_t> dots;
         nk::matrix_span<f32_t> step_distances;
     };
 
@@ -2054,7 +2054,7 @@ struct nvme_indexes {
      *
      *  Every run meets every block of the batch while it stays in cache, each block as wide as the
      *  class's scorer holds in half of @p cache_bytes, or packed once where a matrix engine
-     *  multiplies the scalar; both finalize through the walk's quads kit. Every thread keeps its
+     *  multiplies the dtype; both finalize through the walk's quads kit. Every thread keeps its
      *  own ranking of every query, and they merge once the column ends. @p predicate sees a row's
      *  key only once the row beats some query's worst match. One pass answers the whole batch, so
      *  every query's latency is that pass. The batch imports once into the first thread's arena,
@@ -2106,7 +2106,7 @@ struct nvme_indexes {
                                         slice_t::reserved_bytes(queries_count * sizeof(u32_t)) +
                                         slice_t::reserved_bytes(queries_count * sizeof(distance_t)) +
                                         slice_t::reserved_bytes(run_rows_limit * sizeof(vector_norms_t)) +
-                                        slice_t::reserved_bytes(step_rows * dots_columns * sizeof(dot_result_t)) +
+                                        slice_t::reserved_bytes(step_rows * dots_columns * sizeof(dot_output_t)) +
                                         slice_t::reserved_bytes(step_rows * block_columns * sizeof(f32_t));
         std::size_t const first_arena_bytes = slice_t::reserved_bytes(staged_bytes) +
                                               slice_t::reserved_bytes(blocks * pack_stride) +
@@ -2148,8 +2148,8 @@ struct nvme_indexes {
             auto* const thresholds = reinterpret_cast<distance_t*>(carve(arena, queries_count * sizeof(distance_t)));
             auto* const row_norms = reinterpret_cast<vector_norms_t*>(
                 carve(arena, run_rows_limit * sizeof(vector_norms_t)));
-            auto* const dots = reinterpret_cast<dot_result_t*>(
-                carve(arena, step_rows * dots_columns * sizeof(dot_result_t)));
+            auto* const dots = reinterpret_cast<dot_output_t*>(
+                carve(arena, step_rows * dots_columns * sizeof(dot_output_t)));
             auto* const step_distances = reinterpret_cast<f32_t*>(
                 carve(arena, step_rows * block_columns * sizeof(f32_t)));
             if (!kept_keys || !kept_distances || !kept || !thresholds || !row_norms || !dots || !step_distances)
@@ -2372,11 +2372,11 @@ struct nvme_indexes {
         for (matches_t const& listed : listings)
             for (maxsim_match_t const& match : listed) locators[--row_starts[match.position]] = match.locator;
 
-        growing_buffer<dot_result_t, scratch_allocator_t> folded {scratch};
+        growing_buffer<dot_output_t, scratch_allocator_t> folded {scratch};
         if (failed(folded.resize_uninitialized(maxima_count)))
             return {result, {status_code_t::out_of_memory_k, "No room for the maxsim maxima"}};
-        for (dot_result_t& maximum : folded) maximum = dot_result_t::finite_min();
-        std::span<dot_result_t> const maxima = to_writable_span(folded);
+        for (dot_output_t& maximum : folded) maximum = dot_output_t::finite_min();
+        std::span<dot_output_t> const maxima = to_writable_span(folded);
         std::span<std::size_t const> const starts = to_span(segment_starts);
         auto describe = [&](std::size_t position, u64_t& progress) noexcept -> std::array<nvme_extent_t, 1> {
             std::size_t const row = row_starts[position] + static_cast<std::size_t>(progress++);
@@ -2395,7 +2395,7 @@ struct nvme_indexes {
                 row, index_t::norms_(kernel_, row), query_rows[nk::range(first, first + rows), nk::slice],
                 query_norms.subspan(first, rows),
                 maxima.subspan(maxima_starts[query] + (position - starts[query]) * rows, rows),
-                [](dot_result_t& maximum, dot_result_t dot) noexcept { maximum = max_of(maximum, dot); });
+                [](dot_output_t& maximum, dot_output_t dot) noexcept { maximum = max_of(maximum, dot); });
         };
         auto const [reads, read_status] = scan_reads_(executor, nominated, describe, consume);
         result.value_reads += reads;
@@ -2417,7 +2417,7 @@ struct nvme_indexes {
             std::size_t const begin = starts[query], end = starts[query + 1];
             std::size_t const rows = query_offsets[query + 1] - query_offsets[query];
             scored[query] = end - begin;
-            nk::matrix_span<dot_result_t> const query_maxima {maxima.data() + maxima_starts[query], end - begin, rows};
+            nk::matrix_span<dot_output_t> const query_maxima {maxima.data() + maxima_starts[query], end - begin, rows};
             rank_candidates_(nominations.subspan(begin, end - begin), query_maxima,
                              to_writable_span(ranked).subspan(thread * capacity, capacity), query, matches);
         });
@@ -2511,11 +2511,11 @@ struct nvme_indexes {
         reset_table(admitted);
         for (std::size_t position = 0; position != admitted; ++position) find_or_insert(candidates[position], position);
 
-        growing_buffer<dot_result_t, scratch_allocator_t> folded {scratch};
+        growing_buffer<dot_output_t, scratch_allocator_t> folded {scratch};
         if (failed(folded.resize_uninitialized(admitted * queries_rows)))
             return {result, status_code_t::out_of_memory_k};
-        for (dot_result_t& maximum : folded) maximum = dot_result_t::finite_min();
-        nk::matrix_span<dot_result_t> const maxima {folded.data(), admitted, queries_rows};
+        for (dot_output_t& maximum : folded) maximum = dot_output_t::finite_min();
+        nk::matrix_span<dot_output_t> const maxima {folded.data(), admitted, queries_rows};
         // Runs follow the wider of the key and value rows, so both runs of a task fit a buffer.
         column_t const runs_column = parts_[0].value_row_bytes >= parts_[0].key_row_bytes ? value_column_k
                                                                                           : key_column_k;
@@ -2536,8 +2536,8 @@ struct nvme_indexes {
                                             part.dimensions};
                 fold_quads<quads_kit_t>(values, index_t::norms_(kernel_, values), query_rows, query_norms,
                                         to_span(maxima.row(position).as_vector()),
-                                        [](dot_result_t& maximum, dot_result_t dot) noexcept {
-                                            atomic_ref<dot_result_t> const shared {maximum};
+                                        [](dot_output_t& maximum, dot_output_t dot) noexcept {
+                                            atomic_ref<dot_output_t> const shared {maximum};
                                             if (shared.load(std::memory_order_relaxed) < dot)
                                                 shared.store_max(dot, std::memory_order_relaxed);
                                         });
@@ -2571,7 +2571,7 @@ struct nvme_indexes {
      *  position, keeping the best in @p ranked, and stages as many as it holds at the stride of
      *  query @p query on @p matches. */
     template <typename score_type_>
-    static void rank_candidates_(std::span<key_t const> candidates, nk::matrix_view<dot_result_t> maxima,
+    static void rank_candidates_(std::span<key_t const> candidates, nk::matrix_view<dot_output_t> maxima,
                                  std::span<maxsim_ranked<total_t>> ranked, std::size_t query,
                                  products_tape<key_t, score_type_> const& matches) noexcept {
         auto better = [](maxsim_ranked<total_t> const& first, maxsim_ranked<total_t> const& second) noexcept {
@@ -2580,7 +2580,7 @@ struct nvme_indexes {
         std::size_t kept = 0, worst = 0;
         for (std::size_t candidate = 0; candidate != candidates.size(); ++candidate) {
             total_t total {};
-            for (dot_result_t const maximum : to_span(maxima.row(candidate).as_vector())) total += total_t(maximum);
+            for (dot_output_t const maximum : to_span(maxima.row(candidate).as_vector())) total += total_t(maximum);
             maxsim_ranked<total_t> const entry {static_cast<u32_t>(candidate), total};
             if (kept == ranked.size() && !better(entry, ranked[worst])) continue;
             ranked[kept == ranked.size() ? worst : kept++] = entry;
@@ -2659,7 +2659,7 @@ struct nvme_indexes {
                         lane_rows[lane] = view_of_(round[source], rows.round_bytes[1 + source]);
                         lane_norms[lane] = index_t::norms_(indexes.kernel_, lane_rows[lane]);
                     }
-                    scores_result<dot_result_t> const scores = dense::scores<quads_kit_t>(
+                    scores_result<dot_output_t> const scores = dense::scores<quads_kit_t>(
                         indexes.kernel_, query, query_norms, lane_rows, lane_norms);
                     for (std::size_t lane = 0; lane != lanes; ++lane)
                         distances[first + quad_first + lane] = static_cast<f32_t>(scores.distances[lane]);

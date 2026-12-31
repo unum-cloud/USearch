@@ -26,21 +26,22 @@ import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.BatchPredicate;
 import cloud.unum.usearch.Types.CPUClass;
 import cloud.unum.usearch.Types.Call;
+import cloud.unum.usearch.Types.DType;
 import cloud.unum.usearch.Types.Deferred;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.GPUClass;
 import cloud.unum.usearch.Types.Handle;
 import cloud.unum.usearch.Types.Key;
+import cloud.unum.usearch.Types.LoadPath;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.PhaseProgress;
 import cloud.unum.usearch.Types.PredicateCost;
 import cloud.unum.usearch.Types.Progress;
 import cloud.unum.usearch.Types.RowsView;
-import cloud.unum.usearch.Types.Scalar;
 import cloud.unum.usearch.Types.Status;
+import cloud.unum.usearch.Types.StatusException;
 import cloud.unum.usearch.Types.Traversal;
-import cloud.unum.usearch.Types.USearchException;
 import cloud.unum.usearch.Types.Verb;
 
 /**
@@ -68,16 +69,16 @@ import cloud.unum.usearch.Types.Verb;
  * an exception escaping one terminates the process.
  *
  * <p>
- * Every method here reports failure as an unchecked {@link USearchException} holding the
+ * Every method here reports failure as an unchecked {@link StatusException} holding the
  * {@link Status} the engine named, so the per-method tags below list only the statuses that method
  * distinctly produces. An {@link IllegalStateException} on a handle that was closed applies to all
  * of them and is not repeated.
  *
  * <pre>{@code
  * DenseOptions options = new DenseOptions().dimensions(2);
- * try (Executor pool = Executor.forRam(new int[0], null, 0);
+ * try (Executor pool = Executor.forRAM(new int[0], null, 0);
  *         Arena arena = new Arena(pool, Residency.RAM);
- *         DenseIndex index = DenseIndex.initRam(options, new int[0])) {
+ *         DenseIndex index = DenseIndex.initRAM(options, new int[0])) {
  *     index.reserve(2);
  *     index.insert(new Key[] {Key.of(1), Key.of(2)}, RowsView.of(new float[] {0, 1, 1, 0}, 2));
  *     Matches matches = index.on(pool).search(RowsView.of(new float[] {0, 1}, 2), 1, arena);
@@ -146,8 +147,8 @@ public final class DenseIndex implements AutoCloseable {
      * the lifecycle verb that takes it:
      *
      * <pre>{@code
-     * try (DenseIndex index = DenseIndex.initRam(
-     *         new DenseOptions().dimensions(768).metric(DenseMetric.ANGULAR).quantization(Scalar.I8),
+     * try (DenseIndex index = DenseIndex.initRAM(
+     *         new DenseOptions().dimensions(768).metric(DenseMetric.ANGULAR).quantization(DType.I8),
      *         new int[0])) {
      *     index.reserve(1_000_000);
      * }
@@ -156,7 +157,7 @@ public final class DenseIndex implements AutoCloseable {
     public static final class DenseOptions {
 
         private DenseMetric metric = DenseMetric.ANGULAR;
-        private Scalar quantization = Scalar.BF16;
+        private DType quantization = DType.BF16;
         private long dimensions = 0;
         private long connectivity = 0;
         private long valuesPerKey = 0;
@@ -173,8 +174,8 @@ public final class DenseIndex implements AutoCloseable {
             return this;
         }
 
-        /** The scalar type vectors are stored and quantized into. */
-        public DenseOptions quantization(Scalar quantization) {
+        /** The dtype vectors are stored and quantized into. */
+        public DenseOptions quantization(DType quantization) {
             this.quantization = quantization;
             return this;
         }
@@ -232,8 +233,8 @@ public final class DenseIndex implements AutoCloseable {
             return metric;
         }
 
-        /** The scalar type vectors are stored and quantized into. */
-        public Scalar quantization() {
+        /** The dtype vectors are stored and quantized into. */
+        public DType quantization() {
             return quantization;
         }
 
@@ -287,17 +288,17 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param dimensions the scalars per stored vector.
      * @param metric the distance kind the checkpoint scores with.
-     * @param quantization the scalar type its vectors are stored and quantized into.
+     * @param quantization the dtype its vectors are stored and quantized into.
      * @param connectivity the connections-per-node bound the graph was built with.
      */
-    public record DenseMetadata(long dimensions, DenseMetric metric, Scalar quantization, long connectivity) {
+    public record DenseMetadata(long dimensions, DenseMetric metric, DType quantization, long connectivity) {
 
         /** Lifts the {@code usearch_dense_metadata_t} at {@code at} of {@code struct}. */
         static DenseMetadata lift(MemorySegment struct, long at) {
             return new DenseMetadata(
                     (long) METADATA_DIMENSIONS.get(struct, at),
                     DenseMetric.of((int) METADATA_METRIC.get(struct, at)),
-                    Scalar.of((int) METADATA_QUANTIZATION.get(struct, at)),
+                    DType.of((int) METADATA_QUANTIZATION.get(struct, at)),
                     (long) METADATA_CONNECTIVITY.get(struct, at));
         }
     }
@@ -313,19 +314,20 @@ public final class DenseIndex implements AutoCloseable {
      * @param size the stored entries.
      * @param capacity the entries hosted without growing again.
      * @param memoryUsage the bytes the handle holds; traversal scratch is the executor's.
-     * @param cpuClass the CPU class dispatch picked on this machine, as {@code usearch_cpu_class_name}
-     *     spells it.
-     * @param gpuClass the GPU class dispatch picked on the index's devices; "unknown" for a host index.
+     * @param cpuClass the CPU class dispatch picked on this machine; null on VRAM.
+     * @param gpuClass the GPU class dispatch picked on the index's devices; null for a host index.
      * @param shardsCount the live shards.
+     * @param loadPath how the last load from a path read the parts onto the devices.
      */
     public record DenseIndexDescription(
             DenseMetadata metadata,
             long size,
             long capacity,
             long memoryUsage,
-            String cpuClass,
-            String gpuClass,
-            long shardsCount) {
+            @Nullable CPUClass cpuClass,
+            @Nullable GPUClass gpuClass,
+            long shardsCount,
+            LoadPath loadPath) {
 
         /** Lifts a {@code usearch_dense_index_description_t}. */
         static DenseIndexDescription lift(MemorySegment description) {
@@ -334,9 +336,10 @@ public final class DenseIndex implements AutoCloseable {
                     (long) DESCRIPTION_SIZE.get(description, 0L),
                     (long) DESCRIPTION_CAPACITY.get(description, 0L),
                     (long) DESCRIPTION_MEMORY_USAGE.get(description, 0L),
-                    Library.text(CPU_CLASS_NAME, (int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
-                    Library.text(GPU_CLASS_NAME, (int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
-                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L));
+                    CPUClass.of((int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
+                    GPUClass.of((int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
+                    (long) DESCRIPTION_SHARDS_COUNT.get(description, 0L),
+                    LoadPath.of((int) DESCRIPTION_LOAD_PATH.get(description, 0L)));
         }
     }
 
@@ -711,11 +714,11 @@ public final class DenseIndex implements AutoCloseable {
          * The keys already shown, never drawn again, and where each sits, three values apiece - the
          * points later draws are placed against.
          *
-         * @throws USearchException SHAPE_MISMATCH unless the coordinates hold three per key.
+         * @throws StatusException SHAPE_MISMATCH unless the coordinates hold three per key.
          */
         public DenseSampleConfig shown(Key[] keys, float[] coordinates) {
             if ((long) keys.length * 3 != coordinates.length) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "every shown key needs three coordinates");
+                throw new StatusException(Status.SHAPE_MISMATCH, "every shown key needs three coordinates");
             }
             this.shown = keys;
             this.shownCoordinates = coordinates;
@@ -999,7 +1002,7 @@ public final class DenseIndex implements AutoCloseable {
 
     /**
      * Rows a call wrote into its arena - the entries {@link DenseIndex#get} found under a key, or the
-     * vectors of a {@link DenseBatch} - at the width, pitch and scalar the library reported. Valid until the arena's next call or its close.
+     * vectors of a {@link DenseBatch} - at the width, pitch and dtype the library reported. Valid until the arena's next call or its close.
      */
     public static final class DenseVectors {
 
@@ -1007,16 +1010,16 @@ public final class DenseIndex implements AutoCloseable {
         private final long rows;
         private final long columns;
         private final long strideBytes;
-        private final Scalar scalar;
+        private final DType dtype;
         private final Types.Stamp stamp;
 
         private DenseVectors(
-                MemorySegment data, long rows, long columns, long strideBytes, Scalar scalar, Types.Stamp stamp) {
+                MemorySegment data, long rows, long columns, long strideBytes, DType dtype, Types.Stamp stamp) {
             this.data = data;
             this.rows = rows;
             this.columns = columns;
             this.strideBytes = strideBytes;
-            this.scalar = scalar;
+            this.dtype = dtype;
             this.stamp = stamp;
         }
 
@@ -1030,7 +1033,7 @@ public final class DenseIndex implements AutoCloseable {
                     rows,
                     (long) Library.ROWS_COLUMNS.get(view, 0L),
                     stride,
-                    Scalar.of((int) Library.ROWS_SCALAR.get(view, 0L)),
+                    DType.of((int) Library.ROWS_DTYPE.get(view, 0L)),
                     call.stamp());
         }
 
@@ -1049,15 +1052,15 @@ public final class DenseIndex implements AutoCloseable {
             return strideBytes;
         }
 
-        /** The scalar type the rows were exported as. */
-        public Scalar scalar() {
-            return scalar;
+        /** The dtype the rows were exported as. */
+        public DType dtype() {
+            return dtype;
         }
 
         /**
          * The rows in place, in native byte order, valid until the arena's next call.
          *
-         * @throws USearchException CONTENDED once a later call took the arena.
+         * @throws StatusException CONTENDED once a later call took the arena.
          */
         public MemorySegment segment() {
             return stamp.read(() -> data);
@@ -1120,11 +1123,11 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * How many pairs one left row, or keys one query, holds.
          *
-         * @throws USearchException SHAPE_MISMATCH when the query is outside the batch.
+         * @throws StatusException SHAPE_MISMATCH when the query is outside the batch.
          */
         public long count(int query) {
             if (query < 0 || query >= queries) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the query is outside the batch");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the query is outside the batch");
             }
             return stamp.read(() -> offsets.getAtIndex(ValueLayout.JAVA_LONG, query + 1)
                     - offsets.getAtIndex(ValueLayout.JAVA_LONG, query));
@@ -1133,7 +1136,7 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * The key naming the indexed entry of one pair.
          *
-         * @throws USearchException SHAPE_MISMATCH when the query is outside the batch, or the rank past
+         * @throws StatusException SHAPE_MISMATCH when the query is outside the batch, or the rank past
          *     its pairs.
          */
         public Key key(int query, long rank) {
@@ -1143,7 +1146,7 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * The product of one pair.
          *
-         * @throws USearchException SHAPE_MISMATCH when the query is outside the batch, or the rank past
+         * @throws StatusException SHAPE_MISMATCH when the query is outside the batch, or the rank past
          *     its pairs.
          */
         public double score(int query, long rank) {
@@ -1153,7 +1156,7 @@ public final class DenseIndex implements AutoCloseable {
         private long pairOf(int query, long rank) {
             long pairs = count(query);
             if (rank < 0 || rank >= pairs) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the query holds " + pairs + " pairs");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the query holds " + pairs + " pairs");
             }
             return stamp.read(() -> offsets.getAtIndex(ValueLayout.JAVA_LONG, query) + rank);
         }
@@ -1219,7 +1222,7 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * The key of one draw.
          *
-         * @throws USearchException SHAPE_MISMATCH when the draw is past the sample.
+         * @throws StatusException SHAPE_MISMATCH when the draw is past the sample.
          */
         public Key key(long draw) {
             return stamp.read(() -> Key.read(keys, checked(draw) * Key.BYTES));
@@ -1228,7 +1231,7 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * Which of its key's entries one draw is, in the order {@link DenseIndex#get} writes them.
          *
-         * @throws USearchException the statuses {@link #key(long)} names.
+         * @throws StatusException the statuses {@link #key(long)} names.
          */
         public long entryOrdinal(long draw) {
             return stamp.read(() -> entryOrdinals.getAtIndex(ValueLayout.JAVA_LONG, checked(draw)));
@@ -1242,19 +1245,19 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * One coordinate of where a draw is placed, {@code axis} below three.
          *
-         * @throws USearchException the statuses {@link #key(long)} names, and SHAPE_MISMATCH on an axis
+         * @throws StatusException the statuses {@link #key(long)} names, and SHAPE_MISMATCH on an axis
          *     past the third.
          */
         public float coordinate(long draw, int axis) {
             if (axis < 0 || axis >= 3) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "a draw is placed in three dimensions");
+                throw new StatusException(Status.SHAPE_MISMATCH, "a draw is placed in three dimensions");
             }
             return stamp.read(() -> coordinates.getAtIndex(ValueLayout.JAVA_FLOAT, checked(draw) * 3 + axis));
         }
 
         private long checked(long draw) {
             if (draw < 0 || draw >= written) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the sample holds " + written + " draws");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the sample holds " + written + " draws");
             }
             return draw;
         }
@@ -1296,11 +1299,11 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * The key of one entry, in scan order.
          *
-         * @throws USearchException SHAPE_MISMATCH when the entry is past the batch.
+         * @throws StatusException SHAPE_MISMATCH when the entry is past the batch.
          */
         public Key key(long entry) {
             if (entry < 0 || entry >= written) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the batch holds " + written + " entries");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the batch holds " + written + " entries");
             }
             return stamp.read(() -> Key.read(keys, entry * keysStride));
         }
@@ -1308,7 +1311,7 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * How many keys one entry links to.
          *
-         * @throws USearchException INVALID_ARGUMENT when the pull exported no links, and SHAPE_MISMATCH
+         * @throws StatusException INVALID_ARGUMENT when the pull exported no links, and SHAPE_MISMATCH
          *     when the entry is past the batch.
          */
         public long linkCount(long entry) {
@@ -1320,23 +1323,23 @@ public final class DenseIndex implements AutoCloseable {
         /**
          * One key an entry links to, as the graph stored it when the pull ran.
          *
-         * @throws USearchException the statuses {@link #linkCount(long)} names, and SHAPE_MISMATCH when
+         * @throws StatusException the statuses {@link #linkCount(long)} names, and SHAPE_MISMATCH when
          *     the rank is past the entry's links.
          */
         public Key link(long entry, long rank) {
             long begin = stamp.read(() -> linked(entry).getAtIndex(ValueLayout.JAVA_LONG, entry));
             if (rank < 0 || rank >= linkCount(entry)) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the entry links to " + linkCount(entry) + " keys");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the entry links to " + linkCount(entry) + " keys");
             }
             return stamp.read(() -> Key.read(linkKeys, (begin + rank) * Key.BYTES));
         }
 
         private MemorySegment linked(long entry) {
             if (linkOffsets == null) {
-                throw new USearchException(Status.INVALID_ARGUMENT, "the pull exported no links");
+                throw new StatusException(Status.INVALID_ARGUMENT, "the pull exported no links");
             }
             if (entry < 0 || entry >= written) {
-                throw new USearchException(Status.SHAPE_MISMATCH, "the batch holds " + written + " entries");
+                throw new StatusException(Status.SHAPE_MISMATCH, "the batch holds " + written + " entries");
             }
             return linkOffsets;
         }
@@ -1367,7 +1370,7 @@ public final class DenseIndex implements AutoCloseable {
          * Copies the keys of up to {@code wanted} next entries into {@code arena}. Calls
          * {@code usearch_dense_cursor_next}.
          *
-         * @throws USearchException CONTENDED when the arena serves another call.
+         * @throws StatusException CONTENDED when the arena serves another call.
          */
         public DenseBatch next(long wanted, Arena arena) {
             return pull(null, wanted, false, arena);
@@ -1377,7 +1380,7 @@ public final class DenseIndex implements AutoCloseable {
          * Copies the keys of up to {@code wanted} next entries into {@code arena}, each with the keys it
          * links to. Calls {@code usearch_dense_cursor_next}.
          *
-         * @throws USearchException CONTENDED when the arena serves another call.
+         * @throws StatusException CONTENDED when the arena serves another call.
          */
         public DenseBatch nextLinks(long wanted, Arena arena) {
             return pull(null, wanted, true, arena);
@@ -1489,7 +1492,7 @@ public final class DenseIndex implements AutoCloseable {
          * {@link Matches}; a row of none means the walk is drained. Calls
          * {@code usearch_dense_search_stream_next}.
          *
-         * @throws USearchException CONTENDED when the arena serves another call.
+         * @throws StatusException CONTENDED when the arena serves another call.
          */
         public Matches next(long wanted, Arena arena) {
             return Call.block(SEARCH_STREAM_NEXT, index.handle, executor, call -> {
@@ -1553,9 +1556,9 @@ public final class DenseIndex implements AutoCloseable {
             return count(key) != 0;
         }
 
-        /** Runs {@link DenseIndex#get(Key, Scalar, Arena)} on this receiver's executor. */
-        public DenseVectors get(Key key, Scalar outputsScalar, Arena arena) {
-            return block(DenseCalls.getting(key, outputsScalar, arena));
+        /** Runs {@link DenseIndex#get(Key, DType, Arena)} on this receiver's executor. */
+        public DenseVectors get(Key key, DType outputsDType, Arena arena) {
+            return block(DenseCalls.getting(key, outputsDType, arena));
         }
 
         /** Runs {@link DenseIndex#insert(Key[], RowsView)} on this receiver's executor. */
@@ -1708,8 +1711,8 @@ public final class DenseIndex implements AutoCloseable {
         }
 
         /** Submits {@link DenseIndex#get}. Calls {@code usearch_dense_get}. */
-        public Deferred<DenseVectors> get(Key key, Scalar outputsScalar, Arena arena) {
-            return submit(DenseCalls.getting(key, outputsScalar, arena));
+        public Deferred<DenseVectors> get(Key key, DType outputsDType, Arena arena) {
+            return submit(DenseCalls.getting(key, outputsDType, arena));
         }
 
         /** Submits {@link DenseIndex#insert(Key[], RowsView)}. Calls {@code usearch_dense_insert}. */
@@ -1850,7 +1853,7 @@ public final class DenseIndex implements AutoCloseable {
      * Calls {@code usearch_dense_reserve}.
      *
      * @param capacity the desired total number of entries, including the current size.
-     * @throws USearchException OUT_OF_MEMORY when the capacity cannot be claimed, READ_ONLY on a
+     * @throws StatusException OUT_OF_MEMORY when the capacity cannot be claimed, READ_ONLY on a
      *     view, and OVERFLOW past the identity space's ceiling.
      */
     public void reserve(long capacity) {
@@ -1861,7 +1864,7 @@ public final class DenseIndex implements AutoCloseable {
      * Erases all entries, keeping the reserved capacity and the frozen geometry. No other call may
      * overlap it. Calls {@code usearch_dense_clear}.
      *
-     * @throws USearchException READ_ONLY on a view.
+     * @throws StatusException READ_ONLY on a view.
      */
     public void clear() {
         block(DenseCalls.clearing());
@@ -1896,22 +1899,22 @@ public final class DenseIndex implements AutoCloseable {
      * there turn out to be. Calls {@code usearch_dense_get}.
      *
      * @param key the key to look up.
-     * @param outputsScalar the scalar kind the rows are converted into.
+     * @param outputsDType the dtype the rows are converted into.
      * @param arena the arena the output lands in, read until the call returns.
      * @return the rows read in place, none when the key holds nothing.
-     * @throws USearchException UNKNOWN_KIND on a scalar the engine cannot convert into, and
+     * @throws StatusException UNKNOWN_KIND on a dtype the engine cannot convert into, and
      *     CONTENDED when the arena serves another call.
      */
-    public DenseVectors get(Key key, Scalar outputsScalar, Arena arena) {
-        return block(DenseCalls.getting(key, outputsScalar, arena));
+    public DenseVectors get(Key key, DType outputsDType, Arena arena) {
+        return block(DenseCalls.getting(key, outputsDType, arena));
     }
 
     /**
      * Inserts a matrix of vectors under their keys, with every knob derived.
      *
      * @param keys one key per vector row.
-     * @param vectors the rows to insert, of any scalar kind the engine converts.
-     * @throws USearchException the statuses {@link #insert(Key[], RowsView, DenseInsertConfig)} names.
+     * @param vectors the rows to insert, of any dtype the engine converts.
+     * @throws StatusException the statuses {@link #insert(Key[], RowsView, DenseInsertConfig)} names.
      */
     public void insert(Key[] keys, RowsView vectors) {
         block(DenseCalls.inserting(keys, vectors, new DenseInsertConfig()));
@@ -1922,17 +1925,17 @@ public final class DenseIndex implements AutoCloseable {
      * vector is a one-row matrix. Overlaps safely with concurrent searches on the same handle.
      *
      * <p>
-     * The input scalar type is independent of the stored quantization; the library converts on
+     * The input dtype is independent of the stored quantization; the library converts on
      * ingest. A batch is all-or-nothing: a returning call published every entry, a failing one
      * published none. An accelerator fault severe enough to poison the device context is the sole
      * exception, reporting DEVICE and latching the index unusable rather than partially applied.
      * Calls {@code usearch_dense_insert}.
      *
      * @param keys one key per vector row.
-     * @param vectors the rows to insert, of any scalar kind the engine converts.
+     * @param vectors the rows to insert, of any dtype the engine converts.
      * @param config the insertion knobs.
-     * @throws USearchException SHAPE_MISMATCH when the key count and the row count disagree or the
-     *     rows are not as wide as the frozen geometry, UNKNOWN_KIND on a scalar the engine cannot convert, READ_ONLY on a view, and
+     * @throws StatusException SHAPE_MISMATCH when the key count and the row count disagree or the
+     *     rows are not as wide as the frozen geometry, UNKNOWN_KIND on a dtype the engine cannot convert, READ_ONLY on a view, and
      *     OUT_OF_MEMORY when the batch cannot be accommodated.
      */
     public void insert(Key[] keys, RowsView vectors, DenseInsertConfig config) {
@@ -1942,7 +1945,7 @@ public final class DenseIndex implements AutoCloseable {
     /**
      * Re-selects the neighbors of every stored entry, with every knob derived.
      *
-     * @throws USearchException the statuses {@link #refine(DenseRefineConfig)} names.
+     * @throws StatusException the statuses {@link #refine(DenseRefineConfig)} names.
      */
     public RefineReport refine() {
         return block(DenseCalls.refining(this, new DenseRefineConfig()));
@@ -1961,7 +1964,7 @@ public final class DenseIndex implements AutoCloseable {
      * @param config the refinement knobs.
      * @return the nodes re-selected and changed, the islands found and reconnected, and the audit
      *     closing the heal; {@code changed} at zero means the graph has settled.
-     * @throws USearchException READ_ONLY on a view.
+     * @throws StatusException READ_ONLY on a view.
      */
     public RefineReport refine(DenseRefineConfig config) {
         return block(DenseCalls.refining(this, config));
@@ -1974,7 +1977,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param plan the plan, opened on this index and executor.
      * @return what the whole plan did to the graph.
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one or one opened on another index or executor.
      */
     public RefineReport refinePlanFinish(DenseRefinePlan plan) {
@@ -1997,7 +2000,7 @@ public final class DenseIndex implements AutoCloseable {
      * @param queries the query rows, as wide as the frozen geometry.
      * @param wanted the most matches kept per query.
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException the statuses {@link #search(RowsView, DenseSearchConfig, Arena)} names.
+     * @throws StatusException the statuses {@link #search(RowsView, DenseSearchConfig, Arena)} names.
      */
     public Matches search(RowsView queries, long wanted, Arena arena) {
         return block(DenseCalls.searching(queries, new DenseSearchConfig(wanted), arena));
@@ -2011,8 +2014,8 @@ public final class DenseIndex implements AutoCloseable {
      * @param queries the query rows, as wide as the frozen geometry.
      * @param config the wanted count and the other search knobs.
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException SHAPE_MISMATCH when the rows are not as wide as the frozen geometry,
-     *     UNKNOWN_KIND on a scalar the engine cannot convert, and CONTENDED when the arena serves
+     * @throws StatusException SHAPE_MISMATCH when the rows are not as wide as the frozen geometry,
+     *     UNKNOWN_KIND on a dtype the engine cannot convert, and CONTENDED when the arena serves
      *     another call.
      */
     public Matches search(RowsView queries, DenseSearchConfig config, Arena arena) {
@@ -2027,7 +2030,7 @@ public final class DenseIndex implements AutoCloseable {
      * @param rowsPerQuery the token rows every query holds.
      * @param wanted the most keys kept per query, zero keeping every key it scored.
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException the statuses {@link #maxsim(RowsView, long, DenseMaxsimConfig, Arena)}
+     * @throws StatusException the statuses {@link #maxsim(RowsView, long, DenseMaxsimConfig, Arena)}
      *     names.
      */
     public DenseProducts maxsim(RowsView queries, long rowsPerQuery, long wanted, Arena arena) {
@@ -2051,7 +2054,7 @@ public final class DenseIndex implements AutoCloseable {
      * @param rowsPerQuery the token rows every query holds.
      * @param config the wanted count and the other scoring knobs.
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException CONFIG_MISMATCH on a graph frozen under a distance kind,
+     * @throws StatusException CONFIG_MISMATCH on a graph frozen under a distance kind,
      *     SHAPE_MISMATCH when the token rows do not divide into whole queries or the rows are not as
      *     wide as the frozen geometry, and CONTENDED when the arena serves another call.
      */
@@ -2064,7 +2067,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param left the rows multiplied against the indexed vectors.
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException the statuses {@link #multiply(RowsView, DenseMultiplyConfig, Arena)}
+     * @throws StatusException the statuses {@link #multiply(RowsView, DenseMultiplyConfig, Arena)}
      *     names.
      */
     public DenseProducts multiply(RowsView left, Arena arena) {
@@ -2084,7 +2087,7 @@ public final class DenseIndex implements AutoCloseable {
      * @param left the rows multiplied against the indexed vectors.
      * @param config the product knobs.
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException CONFIG_MISMATCH on a graph frozen under a distance kind,
+     * @throws StatusException CONFIG_MISMATCH on a graph frozen under a distance kind,
      *     SHAPE_MISMATCH when the rows are not as wide as the frozen geometry, and CONTENDED when the
      *     arena serves another call.
      */
@@ -2105,8 +2108,8 @@ public final class DenseIndex implements AutoCloseable {
      * @param targets the indexes the entries move into, each a source itself or empty.
      * @param config the placement, the plan, and the knobs of the closing rounds.
      * @return what the closing rounds did to the graph.
-     * @throws USearchException READ_ONLY on an NVMe view, INVALID_ARGUMENT on no sources or targets or
-     *     an index named twice, CONFIG_MISMATCH on an index of another residency, scalar, metric or
+     * @throws StatusException READ_ONLY on an NVMe view, INVALID_ARGUMENT on no sources or targets or
+     *     an index named twice, CONFIG_MISMATCH on an index of another residency, dtype, metric or
      *     geometry, or a target neither a source nor empty, and UNSUPPORTED on several sources into
      *     several targets.
      */
@@ -2121,7 +2124,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param plan the plan, opened with this receiver's executor.
      * @return what the whole plan did to the graph.
-     * @throws USearchException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
+     * @throws StatusException UNINITIALIZED on a plan no call opened, and INVALID_ARGUMENT on a
      *     finished one or one opened with another executor.
      */
     public RefineReport reshardPlanFinish(DenseReshardPlan plan) {
@@ -2137,7 +2140,7 @@ public final class DenseIndex implements AutoCloseable {
      * @param wanted the most draws written.
      * @param arena the arena the output lands in, read until the call returns.
      * @param config the focus, seed and other sampling knobs.
-     * @throws USearchException UNSUPPORTED on a GPU or NVMe handle, and CONTENDED when the arena
+     * @throws StatusException UNSUPPORTED on a GPU or NVMe handle, and CONTENDED when the arena
      *     serves another call.
      */
     public Sample sample(long wanted, Arena arena, DenseSampleConfig config) {
@@ -2150,7 +2153,7 @@ public final class DenseIndex implements AutoCloseable {
      * window; concurrent readers keep searching throughout. Calls {@code usearch_dense_save}.
      *
      * @param path the destination; its extension picks the layout.
-     * @throws USearchException IO when the destination cannot be written - which leaves a file
+     * @throws StatusException IO when the destination cannot be written - which leaves a file
      *     without its header, for the caller to remove.
      */
     public void save(String path) {
@@ -2162,7 +2165,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param path the destination; its extension picks the layout.
      * @param progress hears each shard written, and may cancel the write.
-     * @throws USearchException the statuses {@link #save(String)} names, and CANCELLED once the
+     * @throws StatusException the statuses {@link #save(String)} names, and CANCELLED once the
      *     progress handler stopped it.
      */
     public void save(String path, Progress progress) {
@@ -2175,7 +2178,7 @@ public final class DenseIndex implements AutoCloseable {
      * {@code usearch_dense_save_buffer}.
      *
      * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException CONTENDED when the arena serves another call.
+     * @throws StatusException CONTENDED when the arena serves another call.
      */
     public Monolith saveBuffer(Arena arena) {
         return block(DenseCalls.serializing(arena, null));
@@ -2187,7 +2190,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param arena the arena the output lands in, read until the call returns.
      * @param progress hears each shard written, and may cancel the write.
-     * @throws USearchException the statuses {@link #saveBuffer(Arena)} names, and CANCELLED once the
+     * @throws StatusException the statuses {@link #saveBuffer(Arena)} names, and CANCELLED once the
      *     progress handler stopped it.
      */
     public Monolith saveBuffer(Arena arena, Progress progress) {
@@ -2212,7 +2215,7 @@ public final class DenseIndex implements AutoCloseable {
      * Opens a resumable search for one query row, with the breadth of the candidates derived.
      *
      * @param query the query row; only the first row of the view is read.
-     * @throws USearchException the statuses {@link #searchStream(RowsView, long)} names.
+     * @throws StatusException the statuses {@link #searchStream(RowsView, long)} names.
      */
     public DenseSearchStream searchStream(RowsView query) {
         return searchStream(query, 0);
@@ -2225,7 +2228,7 @@ public final class DenseIndex implements AutoCloseable {
      *
      * @param query the query row; only the first row of the view is read.
      * @param expansionFactor the breadth of the candidates, zero to derive it.
-     * @throws USearchException UNSUPPORTED where no residency implements the stream yet.
+     * @throws StatusException UNSUPPORTED where no residency implements the stream yet.
      */
     public DenseSearchStream searchStream(RowsView query, long expansionFactor) {
         return block(DenseCalls.searchStreamOpening(this, null, query, expansionFactor));
@@ -2236,9 +2239,9 @@ public final class DenseIndex implements AutoCloseable {
      * {@code usearch_dense_init_ram}.
      *
      * @param memoryDomains NUMA node ids to place shards on; an empty list derives every node.
-     * @throws USearchException UNKNOWN_KIND on a metric this build cannot name.
+     * @throws StatusException UNKNOWN_KIND on a metric this build cannot name.
      */
-    public static DenseIndex initRam(DenseOptions options, int[] memoryDomains) {
+    public static DenseIndex initRAM(DenseOptions options, int[] memoryDomains) {
         return create(INIT_RAM, null, call -> {
             options.fill(call);
             call.ram(call.arguments, INIT_RAM_RAM, memoryDomains);
@@ -2253,11 +2256,11 @@ public final class DenseIndex implements AutoCloseable {
      * Creates an empty, mutable index in device memory, one shard per device named. Calls
      * {@code usearch_dense_init_vram}.
      *
-     * @param devices GPU positions to place shards on; an empty list takes device zero.
-     * @throws USearchException UNKNOWN_KIND on a metric this build cannot name, and DEVICE when no
+     * @param devices GPU positions to place shards on; an empty list throws INVALID_ARGUMENT.
+     * @throws StatusException UNKNOWN_KIND on a metric this build cannot name, and DEVICE when no
      *     device answers.
      */
-    public static DenseIndex initVram(DenseOptions options, int[] devices) {
+    public static DenseIndex initVRAM(DenseOptions options, int[] devices) {
         return create(INIT_VRAM, null, call -> {
             options.fill(call);
             call.vram(call.arguments, INIT_VRAM_VRAM, devices);
@@ -2272,11 +2275,11 @@ public final class DenseIndex implements AutoCloseable {
      * Copies a checkpoint into a new index in host memory on the caller's thread, over every memory
      * domain, with no bound on entries per key.
      *
-     * @throws USearchException the statuses
-     *     {@link #loadRam(String, Executor, int[], CPUClass, long, long, long, Progress)} names.
+     * @throws StatusException the statuses
+     *     {@link #loadRAM(String, Executor, int[], CPUClass, long, long, long, Progress)} names.
      */
-    public static DenseIndex loadRam(String path) {
-        return loadRam(path, null, new int[0], null, 0, 0, 0, null);
+    public static DenseIndex loadRAM(String path) {
+        return loadRAM(path, null, new int[0], null, 0, 0, 0, null);
     }
 
     /**
@@ -2296,10 +2299,10 @@ public final class DenseIndex implements AutoCloseable {
      * @param connectivity the neighbor IDs per node, at least the checkpoint's, whose wider rows a
      *     refine fills; zero keeps the checkpoint's.
      * @param progress hears each part read and may cancel the load, or {@code null} for none.
-     * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when the file cannot
+     * @throws StatusException MALFORMED on a checkpoint that ends early, and IO when the file cannot
      *     be read.
      */
-    public static DenseIndex loadRam(
+    public static DenseIndex loadRAM(
             String path,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -2322,24 +2325,24 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * Uploads a checkpoint into a new index in device memory on the default stream of one free
-     * device, with no bound on entries per key.
+     * Uploads a checkpoint into a new index in device memory on the default streams of the devices
+     * named, with no bound on entries per key.
      *
-     * @throws USearchException the statuses
-     *     {@link #loadVram(String, Executor, int[], GPUClass, long, long, long, Progress)} names.
+     * @throws StatusException the statuses
+     *     {@link #loadVRAM(String, Executor, int[], GPUClass, long, long, long, Progress)} names.
      */
-    public static DenseIndex loadVram(String path) {
-        return loadVram(path, null, new int[0], null, 0, 0, 0, null);
+    public static DenseIndex loadVRAM(String path, int[] devices) {
+        return loadVRAM(path, null, devices, null, 0, 0, 0, null);
     }
 
     /**
      * Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-     * {@link #loadRam(String, Executor, int[], CPUClass, long, long, long, Progress)}. Calls
+     * {@link #loadRAM(String, Executor, int[], CPUClass, long, long, long, Progress)}. Calls
      * {@code usearch_dense_load_vram}.
      *
      * @param executor the executor the upload runs on, or {@code null} for each device's default
      *     stream.
-     * @param devices GPU positions to place the parts on; an empty list takes device zero.
+     * @param devices GPU positions to place the parts on; an empty list throws INVALID_ARGUMENT.
      * @param gpuClassCeiling the newest class dispatch may pick, capped below the best class every
      *     named device loads; a ceiling no named device loads is refused as UNSUPPORTED; {@code
      *     null} means no ceiling.
@@ -2349,9 +2352,9 @@ public final class DenseIndex implements AutoCloseable {
      * @param connectivity the neighbor IDs per node, at least the checkpoint's; zero keeps the
      *     checkpoint's.
      * @param progress hears each part uploaded and may cancel the load, or {@code null} for none.
-     * @throws USearchException DEVICE when no device answers, and the statuses a RAM load names.
+     * @throws StatusException DEVICE when no device answers, and the statuses a RAM load names.
      */
-    public static DenseIndex loadVram(
+    public static DenseIndex loadVRAM(
             String path,
             @Nullable Executor executor,
             int[] devices,
@@ -2377,22 +2380,22 @@ public final class DenseIndex implements AutoCloseable {
      * Copies a monolith from a buffer into a new index in host memory on the caller's thread, with
      * no bound on entries per key.
      *
-     * @throws USearchException the statuses
-     *     {@link #loadRamBuffer(MemorySegment, Executor, int[], CPUClass, long, long, long, Progress)} names.
+     * @throws StatusException the statuses
+     *     {@link #loadRAMBuffer(MemorySegment, Executor, int[], CPUClass, long, long, long, Progress)} names.
      */
-    public static DenseIndex loadRamBuffer(MemorySegment buffer) {
-        return loadRamBuffer(buffer, null, new int[0], null, 0, 0, 0, null);
+    public static DenseIndex loadRAMBuffer(MemorySegment buffer) {
+        return loadRAMBuffer(buffer, null, new int[0], null, 0, 0, 0, null);
     }
 
     /**
      * Copies a monolith from a buffer into a new, mutable index in host memory, as
-     * {@link #loadRam(String, Executor, int[], CPUClass, long, long, long, Progress)} reads a path; the
+     * {@link #loadRAM(String, Executor, int[], CPUClass, long, long, long, Progress)} reads a path; the
      * monolith lands whole on the first shard. A native buffer is read in place, a heap one is copied
      * first. Calls {@code usearch_dense_load_ram_buffer}.
      *
-     * @throws USearchException MALFORMED on a monolith that ends early.
+     * @throws StatusException MALFORMED on a monolith that ends early.
      */
-    public static DenseIndex loadRamBuffer(
+    public static DenseIndex loadRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] memoryDomains,
@@ -2415,25 +2418,25 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * Uploads a monolith from a buffer into a new index in device memory on the default stream of device
-     * zero, with no bound on entries per key.
+     * Uploads a monolith from a buffer into a new index in device memory on the default streams of the
+     * devices named, with no bound on entries per key.
      *
-     * @throws USearchException the statuses
-     *     {@link #loadVramBuffer(MemorySegment, Executor, int[], GPUClass, long, long, long, Progress)} names.
+     * @throws StatusException the statuses
+     *     {@link #loadVRAMBuffer(MemorySegment, Executor, int[], GPUClass, long, long, long, Progress)} names.
      */
-    public static DenseIndex loadVramBuffer(MemorySegment buffer) {
-        return loadVramBuffer(buffer, null, new int[0], null, 0, 0, 0, null);
+    public static DenseIndex loadVRAMBuffer(MemorySegment buffer, int[] devices) {
+        return loadVRAMBuffer(buffer, null, devices, null, 0, 0, 0, null);
     }
 
     /**
      * Copies a monolith from a buffer into a new, mutable index in device memory, as
-     * {@link #loadRamBuffer(MemorySegment, Executor, int[], CPUClass, long, long, long, Progress)} does in
+     * {@link #loadRAMBuffer(MemorySegment, Executor, int[], CPUClass, long, long, long, Progress)} does in
      * host memory. Calls {@code usearch_dense_load_vram_buffer}.
      *
-     * @throws USearchException DEVICE when no device answers, and MALFORMED on a monolith that ends
+     * @throws StatusException DEVICE when no device answers, and MALFORMED on a monolith that ends
      *     early.
      */
-    public static DenseIndex loadVramBuffer(
+    public static DenseIndex loadVRAMBuffer(
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] devices,
@@ -2460,10 +2463,10 @@ public final class DenseIndex implements AutoCloseable {
      * verbs report READ_ONLY. Nothing is copied, and the files must stay unmodified until the index
      * is closed. Calls {@code usearch_dense_view_ram}.
      *
-     * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when the file cannot
+     * @throws StatusException MALFORMED on a checkpoint that ends early, and IO when the file cannot
      *     be mapped.
      */
-    public static DenseIndex viewRam(String path) {
+    public static DenseIndex viewRAM(String path) {
         return create(VIEW_RAM, null, call -> call.path(VIEW_RAM_PATH, path));
     }
 
@@ -2471,10 +2474,10 @@ public final class DenseIndex implements AutoCloseable {
      * Serves a checkpoint in place from NVMe drives on the caller's thread, each part where its
      * manifest points.
      *
-     * @throws USearchException the statuses {@link #viewNvme(String, Executor, String[], CPUClass, long)} names.
+     * @throws StatusException the statuses {@link #viewNVME(String, Executor, String[], CPUClass, long)} names.
      */
-    public static DenseIndex viewNvme(String path) {
-        return viewNvme(path, null, new String[0], null, 0);
+    public static DenseIndex viewNVME(String path) {
+        return viewNVME(path, null, new String[0], null, 0);
     }
 
     /**
@@ -2490,9 +2493,9 @@ public final class DenseIndex implements AutoCloseable {
      *     ceiling.
      * @param keyTableLimit bytes of a key table held on the executor's memory domain, which counts,
      *     reads, samples, MaxSim and hinted searches need; zero holds none.
-     * @throws USearchException IO when the checkpoint cannot be opened.
+     * @throws StatusException IO when the checkpoint cannot be opened.
      */
-    public static DenseIndex viewNvme(
+    public static DenseIndex viewNVME(
             String path,
             @Nullable Executor executor,
             String[] paths,
@@ -2504,13 +2507,13 @@ public final class DenseIndex implements AutoCloseable {
     /**
      * Opens a checkpoint's manifest from NVMe drives as a writable index: it answers every read a view
      * answers, and {@link DenseIndex#refine} rewrites its parts one at a time. Takes what
-     * {@link #viewNvme(String, Executor, String[], CPUClass, long)} takes, with {@code paths} naming
+     * {@link #viewNVME(String, Executor, String[], CPUClass, long)} takes, with {@code paths} naming
      * none. Calls {@code usearch_dense_load_nvme}.
      *
-     * @throws USearchException UNSUPPORTED on a lone monolith, which has no manifest to replace, or on
+     * @throws StatusException UNSUPPORTED on a lone monolith, which has no manifest to replace, or on
      *     paths naming any; CONTENDED when another writable handle holds the manifest.
      */
-    public static DenseIndex loadNvme(
+    public static DenseIndex loadNVME(
             String path,
             @Nullable Executor executor,
             String[] paths,
@@ -2522,7 +2525,7 @@ public final class DenseIndex implements AutoCloseable {
     /**
      * Reads a checkpoint's geometry and metric on the caller's thread without loading it.
      *
-     * @throws USearchException the statuses {@link #metadataRead(String, Executor)} names.
+     * @throws StatusException the statuses {@link #metadataRead(String, Executor)} names.
      */
     public static DenseMetadata metadataRead(String path) {
         return metadataRead(path, null);
@@ -2532,7 +2535,7 @@ public final class DenseIndex implements AutoCloseable {
      * Reads a checkpoint's geometry and metric without loading it - from the manifest's summary when
      * the path names one, so no shard is opened. Calls {@code usearch_dense_metadata_read}.
      *
-     * @throws USearchException MALFORMED on a checkpoint that ends early, IO when the file cannot be
+     * @throws StatusException MALFORMED on a checkpoint that ends early, IO when the file cannot be
      *     opened, and UNKNOWN_KIND when it names a metric this build cannot name.
      */
     public static DenseMetadata metadataRead(String path, @Nullable Executor executor) {
@@ -2542,7 +2545,7 @@ public final class DenseIndex implements AutoCloseable {
     /**
      * Reads geometry and metric metadata from a serialized monolith on the caller's thread.
      *
-     * @throws USearchException the statuses {@link #metadataReadBuffer(MemorySegment, Executor)} names.
+     * @throws StatusException the statuses {@link #metadataReadBuffer(MemorySegment, Executor)} names.
      */
     public static DenseMetadata metadataReadBuffer(MemorySegment buffer) {
         return metadataReadBuffer(buffer, null);
@@ -2552,7 +2555,7 @@ public final class DenseIndex implements AutoCloseable {
      * Reads geometry and metric metadata from a serialized monolith buffer. Calls
      * {@code usearch_dense_metadata_read_buffer}.
      *
-     * @throws USearchException MALFORMED on one that ends early, and UNKNOWN_KIND when it names a
+     * @throws StatusException MALFORMED on one that ends early, and UNKNOWN_KIND when it names a
      *     metric this build cannot name.
      */
     public static DenseMetadata metadataReadBuffer(MemorySegment buffer, @Nullable Executor executor) {
@@ -2562,13 +2565,16 @@ public final class DenseIndex implements AutoCloseable {
     /**
      * Waits out the calls running on the index, then releases its memory and files at once, so
      * every later call on it and on its cursors, plans and streams fails with
-     * {@code UNINITIALIZED}. It never throws and closing again does nothing; the cleaner frees the
-     * small handle left once the index and every cursor made from it are unreachable. Calls
-     * {@code usearch_dense_close}.
+     * {@code UNINITIALIZED}. Closing again does nothing; the cleaner frees the small handle left once
+     * the index and every cursor made from it are unreachable. Calls {@code usearch_dense_close}.
+     *
+     * @throws StatusException DEVICE, the index closed all the same, when a GPU did not finish an
+     *     earlier change to it, or an NVIDIA or AMD one failed a copy out of its host memory, which
+     *     stays allocated.
      */
     @Override
     public void close() {
-        Library.release(CLOSE, handle.address());
+        Library.settle(CLOSE, handle.address());
         Reference.reachabilityFence(this);
     }
 
@@ -2642,11 +2648,9 @@ public final class DenseIndex implements AutoCloseable {
     private static final VarHandle DESCRIPTION_CPU_CLASS = Library.field(DESCRIPTION, "cpu_class");
     private static final VarHandle DESCRIPTION_GPU_CLASS = Library.field(DESCRIPTION, "gpu_class");
     private static final VarHandle DESCRIPTION_SHARDS_COUNT = Library.field(DESCRIPTION, "shards_count");
+    private static final VarHandle DESCRIPTION_LOAD_PATH = Library.field(DESCRIPTION, "load_path");
 
-    /** Spells a {@code usearch_cpu_class_t}, a {@code usearch_gpu_class_t} and a {@code usearch_refine_verdict_t}. */
-    private static final MethodHandle CPU_CLASS_NAME = Library.namer("usearch_cpu_class_name");
-
-    private static final MethodHandle GPU_CLASS_NAME = Library.namer("usearch_gpu_class_name");
+    /** Spells a {@code usearch_refine_verdict_t}. */
     private static final MethodHandle VERDICT_NAME = Library.namer("usearch_refine_verdict_name");
 
     /** {@code usearch_reachability_t}. */
@@ -2927,14 +2931,14 @@ public final class DenseIndex implements AutoCloseable {
                     Library.POINTER.withName("vectors"),
                     Library.POINTER.withName("written"),
                     Library.POINTER.withName("arena"),
-                    Library.ENUM.withName("outputs_scalar"),
+                    Library.ENUM.withName("outputs_dtype"),
                     Library.padding()));
 
     static final long GET_KEY = GET.at("key");
     static final VarHandle GET_VECTORS = GET.field("vectors");
     static final VarHandle GET_WRITTEN = GET.field("written");
     static final VarHandle GET_ARENA = GET.field("arena");
-    static final VarHandle GET_OUTPUTS_SCALAR = GET.field("outputs_scalar");
+    static final VarHandle GET_OUTPUTS_DTYPE = GET.field("outputs_dtype");
 
     static final Verb RESHARD = new Verb(
             "usearch_dense_reshard",
@@ -3032,12 +3036,12 @@ public final class DenseIndex implements AutoCloseable {
     static final Verb CURSOR_INIT = new Verb(
             "usearch_dense_cursor_init",
             MemoryLayout.structLayout(
+                    Library.POINTER.withName("cursor"),
+                    Library.POINTER.withName("outcome"),
                     Library.POINTER.withName("index"),
                     Library.POINTER.withName("executor"),
-                    Library.POINTER.withName("outcome"),
                     Library.SIZE.withName("starts_count"),
-                    Library.POINTER.withName("starts"),
-                    Library.POINTER.withName("cursor")));
+                    Library.POINTER.withName("starts")));
 
     static final VarHandle CURSOR_INIT_STARTS_COUNT = CURSOR_INIT.field("starts_count");
     static final VarHandle CURSOR_INIT_STARTS = CURSOR_INIT.field("starts");
@@ -3045,9 +3049,13 @@ public final class DenseIndex implements AutoCloseable {
 
     static final Verb CURSOR_NEXT = new Verb(
             "usearch_dense_cursor_next",
-            Library.opening(
-                    Library.padding(),
+            MemoryLayout.structLayout(
                     Library.POINTER.withName("cursor"),
+                    Library.POINTER.withName("outcome"),
+                    Library.POINTER.withName("index"),
+                    Library.POINTER.withName("executor"),
+                    Library.ENUM.withName("completion"),
+                    Library.padding(),
                     Library.POINTER.withName("keys"),
                     Library.POINTER.withName("links"),
                     Library.POINTER.withName("written"),
@@ -3065,8 +3073,8 @@ public final class DenseIndex implements AutoCloseable {
             "usearch_dense_search_stream_init",
             MemoryLayout.structLayout(
                     Library.POINTER.withName("stream"),
-                    Library.POINTER.withName("index"),
                     Library.POINTER.withName("outcome"),
+                    Library.POINTER.withName("index"),
                     Library.ROWS_VIEW.withName("query"),
                     Library.SIZE.withName("expansion_factor")));
 
@@ -3076,9 +3084,13 @@ public final class DenseIndex implements AutoCloseable {
 
     static final Verb SEARCH_STREAM_NEXT = new Verb(
             "usearch_dense_search_stream_next",
-            Library.opening(
-                    Library.padding(),
+            MemoryLayout.structLayout(
                     Library.POINTER.withName("stream"),
+                    Library.POINTER.withName("outcome"),
+                    Library.POINTER.withName("index"),
+                    Library.POINTER.withName("executor"),
+                    Library.ENUM.withName("completion"),
+                    Library.padding(),
                     Library.POINTER.withName("matches"),
                     Library.POINTER.withName("arena"),
                     Library.SIZE.withName("wanted")));
@@ -3188,8 +3200,7 @@ public final class DenseIndex implements AutoCloseable {
     private static final MethodHandle CLOSE =
             Library.downcall("usearch_dense_close", FunctionDescriptor.ofVoid(Library.POINTER));
 
-    static final MethodHandle FREE =
-            Library.downcall("usearch_dense_free", FunctionDescriptor.ofVoid(Library.POINTER));
+    static final MethodHandle FREE = Library.downcall("usearch_dense_free", FunctionDescriptor.ofVoid(Library.POINTER));
 
     private static final MethodHandle CURSOR_FREE =
             Library.downcall("usearch_dense_cursor_free", FunctionDescriptor.ofVoid(Library.POINTER));

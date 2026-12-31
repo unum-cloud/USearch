@@ -102,9 +102,9 @@ static int plan_parse(usearch_py_call_t* call, PyObject* plan, PyTypeObject* typ
 }
 
 /** Views the points of one shape, a matrix of x, y and z columns, into @p points. */
-static int shape_view(PyObject* item, usearch_executor_t executor, usearch_scalar_t scalar_hint,
+static int shape_view(PyObject* item, usearch_executor_t executor, usearch_dtype_t dtype_hint,
                       usearch_matrix_view_t* points, usearch_py_buffer_backing_t* backing) {
-    if (usearch_py_matrix_from_object(item, executor, scalar_hint, points, backing) != 0 ||
+    if (usearch_py_matrix_from_object(item, executor, dtype_hint, points, backing) != 0 ||
         usearch_py_refuse_device_memory(backing) != 0)
         return -1;
     if (points->columns == 3) return 0;
@@ -125,7 +125,7 @@ static int shape_view(PyObject* item, usearch_executor_t executor, usearch_scala
  *
  *  @return 0 on success, -1 with an exception set otherwise.
  */
-static int shapes_from_object(PyObject* object, usearch_executor_t executor, usearch_scalar_t scalar_hint, void** block,
+static int shapes_from_object(PyObject* object, usearch_executor_t executor, usearch_dtype_t dtype_hint, void** block,
                               size_t* count, usearch_tape_view_t* tape) {
     int const batch = PyList_Check(object) || PyTuple_Check(object);
     PyObject* const items = batch ? PySequence_Fast(object, "expected a sequence of shapes") : PyTuple_Pack(1, object);
@@ -134,22 +134,21 @@ static int shapes_from_object(PyObject* object, usearch_executor_t executor, use
     PyObject* const* const item_objects = PySequence_Fast_ITEMS(items);
     usearch_matrix_view_t points;
     usearch_py_buffer_backing_t backing;
-    usearch_scalar_t scalar = scalar_hint;
+    usearch_dtype_t dtype = dtype_hint;
     size_t total_points = 0;
     for (Py_ssize_t position = 0; position != items_count; ++position) {
-        if (shape_view(item_objects[position], executor, scalar_hint, &points, &backing) != 0) goto failed;
+        if (shape_view(item_objects[position], executor, dtype_hint, &points, &backing) != 0) goto failed;
         usearch_py_buffer_release(&backing);
-        // One tape holds one scalar type, so a batch mixing them has no single reading.
-        if (position && points.scalar != scalar) {
-            usearch_py_raise(usearch_status_shape_mismatch_k, "shape %zd holds another scalar type than the first",
-                             position);
+        // One tape holds one dtype, so a batch mixing them has no single reading.
+        if (position && points.dtype != dtype) {
+            usearch_py_raise(usearch_status_shape_mismatch_k, "shape %zd holds another dtype than the first", position);
             goto failed;
         }
-        scalar = points.scalar;
+        dtype = points.dtype;
         total_points += points.rows;
     }
 
-    size_t const row_bytes = usearch_py_scalar_row_bytes(scalar, 3);
+    size_t const row_bytes = usearch_py_dtype_row_bytes(dtype, 3);
     uint64_t* const offsets = PyMem_Malloc(((size_t)items_count + 1) * sizeof(uint64_t) + total_points * row_bytes);
     if (!offsets) {
         PyErr_NoMemory();
@@ -159,7 +158,7 @@ static int shapes_from_object(PyObject* object, usearch_executor_t executor, use
     uint8_t* const bytes = (uint8_t*)(offsets + items_count + 1);
     offsets[0] = 0;
     for (Py_ssize_t position = 0; position != items_count; ++position) {
-        if (shape_view(item_objects[position], executor, scalar, &points, &backing) != 0) goto failed;
+        if (shape_view(item_objects[position], executor, dtype, &points, &backing) != 0) goto failed;
         size_t const begin = (size_t)offsets[position];
         if (points.rows > total_points - begin) {
             usearch_py_buffer_release(&backing);
@@ -174,7 +173,7 @@ static int shapes_from_object(PyObject* object, usearch_executor_t executor, use
     }
     Py_DECREF(items);
     *count = (size_t)items_count;
-    *tape = (usearch_tape_view_t) {.data = bytes, .layout = usearch_tape_u64_k, .scalar = scalar};
+    *tape = (usearch_tape_view_t) {.data = bytes, .layout = usearch_tape_layout_u64_k, .dtype = dtype};
     tape->offsets.u64 = offsets;
     return 0;
 
@@ -210,7 +209,7 @@ static char const doc_ShapesIndex[] =                                           
 /** The geometry both creation verbs freeze, read before the factory's residency arm. */
 typedef struct shapes_geometry_t {
     usearch_shapes_metric_t metric;
-    usearch_scalar_t quantization;
+    usearch_dtype_t quantization;
     size_t points;
     size_t connectivity;
     size_t values_per_key;
@@ -249,7 +248,7 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
                                    usearch_py_table_size_(arguments)) != 0 ||
         (metric_object &&
          usearch_py_enum_from_object(metric_object, "metric", &usearch_py_shapes_metric, &metric) != 0) ||
-        usearch_py_scalar_from_object(quantization_object, "quantization", &geometry->quantization) != 0 ||
+        usearch_py_dtype_from_object(quantization_object, "quantization", &geometry->quantization) != 0 ||
         usearch_py_size_from_object(points_object, "points", &geometry->points) != 0 ||
         usearch_py_size_from_object(connectivity_object, "connectivity", &geometry->connectivity) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", &geometry->values_per_key) != 0 ||
@@ -257,7 +256,7 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0)
         return -1;
     geometry->metric = (usearch_shapes_metric_t)metric;
-    if (geometry->quantization == usearch_scalar_unknown_k) geometry->quantization = usearch_scalar_f32_k;
+    if (geometry->quantization == usearch_dtype_unknown_k) geometry->quantization = usearch_dtype_f32_k;
     return 0;
 }
 
@@ -286,7 +285,7 @@ static PyObject* ShapesIndex_tp_new(PyTypeObject* type, PyObject* args, PyObject
 }
 
 static char const doc_ShapesIndex_init_ram[] =                                                            //
-    "``init_ram(metric=ShapesMetric.CHAMFER, quantization=Scalar.F32, *, points=0, connectivity=0,\n"     //
+    "``init_ram(metric=ShapesMetric.CHAMFER, quantization=DType.F32, *, points=0, connectivity=0,\n"      //
     "values_per_key=0, memory_domains=None, cpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n" //
     "\n"                                                                                                  //
     "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"                     //
@@ -294,7 +293,7 @@ static char const doc_ShapesIndex_init_ram[] =                                  
     "\n"                                                                                                  //
     "Args:\n"                                                                                             //
     "  metric (ShapesMetric, optional): How two shapes are scored.\n"                                     //
-    "  quantization (Scalar, optional): The scalar type points are stored in.\n"                          //
+    "  quantization (DType, optional): The dtype points are stored in.\n"                                 //
     "  points (int, optional): The frozen point count every entry shares; 0 admits any count.\n"          //
     "  connectivity (int, optional): Connections per node; 0 derives it.\n"                               //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                        //
@@ -347,23 +346,23 @@ static PyObject* ShapesIndex_init_ram(PyTypeObject* type, PyObject* const* args,
     return index_adopt(type, handle, &outcome);
 }
 
-static char const doc_ShapesIndex_init_vram[] =                                                        //
-    "``init_vram(metric=ShapesMetric.CHAMFER, quantization=Scalar.F32, *, points=0, connectivity=0,\n" //
-    "values_per_key=0, devices=None, gpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n"     //
-    "\n"                                                                                               //
-    "Starts an empty, mutable graph on GPU devices, one shard per named GPU.\n"                        //
-    "Calls `usearch_shapes_init_vram`.\n"                                                              //
-    "\n"                                                                                               //
-    "Args:\n"                                                                                          //
-    "  metric (ShapesMetric, optional): How two shapes are scored.\n"                                  //
-    "  quantization (Scalar, optional): The scalar type points are stored in.\n"                       //
-    "  points (int, optional): The frozen point count every entry shares; 0 admits any count.\n"       //
-    "  connectivity (int, optional): Connections per node; 0 derives it.\n"                            //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                     //
-    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to shard across.\n"                   //
-    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"     //
-    "    the best class every device loads, else unsupported; None means no ceiling.\n"                //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"     //
+static char const doc_ShapesIndex_init_vram[] =                                                       //
+    "``init_vram(metric=ShapesMetric.CHAMFER, quantization=DType.F32, *, points=0, connectivity=0,\n" //
+    "values_per_key=0, devices, gpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n"         //
+    "\n"                                                                                              //
+    "Starts an empty, mutable graph on GPU devices, one shard per named GPU.\n"                       //
+    "Calls `usearch_shapes_init_vram`.\n"                                                             //
+    "\n"                                                                                              //
+    "Args:\n"                                                                                         //
+    "  metric (ShapesMetric, optional): How two shapes are scored.\n"                                 //
+    "  quantization (DType, optional): The dtype points are stored in.\n"                             //
+    "  points (int, optional): The frozen point count every entry shares; 0 admits any count.\n"      //
+    "  connectivity (int, optional): Connections per node; 0 derives it.\n"                           //
+    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                    //
+    "  devices (Sequence[int | str | GPUDevice]): GPUs to shard across.\n"                            //
+    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"    //
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"               //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"    //
     "    devices, while their memory lasts; 0 derives 2^32 - 2.";
 
 static PyObject* ShapesIndex_init_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -375,7 +374,7 @@ static PyObject* ShapesIndex_init_vram(PyTypeObject* type, PyObject* const* args
     int gpu_class_ceiling = 0;
     if (geometry_parse("init_vram", args, positional_args_count, args_names_tuple, "devices", &devices_object,
                        &usearch_py_gpu_class, &gpu_class_ceiling, &geometry) != 0 ||
-        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
+        usearch_py_required_devices_from_object("init_vram", devices_object, &devices, &devices_count) != 0)
         return NULL;
 
     usearch_shapes_index_t handle = NULL;
@@ -407,19 +406,22 @@ static void ShapesIndex_dealloc(ShapesIndex* self) {
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
-static char const doc_ShapesIndex_close[] =                                                      //
-    "close() -> None\n"                                                                          //
-    "\n"                                                                                         //
-    "Waits out the calls in flight, then releases the index's memory and files at once. Later\n" //
-    "calls on it, and on the cursors and plans made from it, raise `UninitializedError`.\n"      //
-    "Closing twice is safe, it never raises, and leaving a `with` block closes it.";
+static char const doc_ShapesIndex_close[] =                                                          //
+    "close() -> None\n"                                                                              //
+    "\n"                                                                                             //
+    "Waits out the calls in flight, then releases the index's memory and files at once. Later\n"     //
+    "calls on it, and on the cursors and plans made from it, raise `UninitializedError`.\n"          //
+    "Closing twice is safe, and leaving a `with` block closes it. Raises `DeviceError`, the index\n" //
+    "closed all the same, if a GPU did not finish an earlier change, health check or save of it.";
 
 static PyObject* ShapesIndex_close(PyObject* self, PyObject* unused) {
-    usearch_shapes_index_t const handle = ((ShapesIndex*)self)->handle;
+    usearch_outcome_t outcome = {0};
+    usearch_shapes_close_t arguments = {.index = ((ShapesIndex*)self)->handle, .outcome = &outcome};
     // The close waits for calls whose callbacks may need the GIL
     Py_BEGIN_ALLOW_THREADS;
-    usearch_shapes_close(handle);
+    usearch_shapes_close(&arguments);
     Py_END_ALLOW_THREADS;
+    if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
     Py_RETURN_NONE;
 }
 
@@ -462,7 +464,7 @@ static PyObject* ShapesIndex_deferred(PyObject* self, PyObject* executor) {
 
 static PyStructSequence_Field ShapesMetadata_fields[] = {
     {"metric", "The `ShapesMetric` the checkpoint scores with."},
-    {"quantization", "The `Scalar` its points are stored in."},
+    {"quantization", "The `DType` its points are stored in."},
     {"points", "The frozen point count every entry shares, or 0 for any count."},
     {"connectivity", "Connections per node the graph was built with."},
     {NULL, NULL},
@@ -478,7 +480,7 @@ PyTypeObject ShapesMetadataType;
 static PyObject* metadata_to_object(usearch_shapes_metadata_t const* metadata) {
     PyObject* fields[4] = {NULL, NULL, NULL, NULL};
     (void)((fields[0] = usearch_py_enum_to_object(&usearch_py_shapes_metric, (int)metadata->metric)) &&
-           (fields[1] = usearch_py_enum_to_object(&usearch_py_scalar, (int)metadata->quantization)) &&
+           (fields[1] = usearch_py_enum_to_object(&usearch_py_dtype, (int)metadata->quantization)) &&
            (fields[2] = PyLong_FromSize_t(metadata->points)) &&
            (fields[3] = PyLong_FromSize_t(metadata->connectivity)));
     return usearch_py_struct_sequence_steal(&ShapesMetadataType, fields, 4);
@@ -741,7 +743,7 @@ static char const doc_ShapesIndex_insert[] =                                    
     "  shapes (Sequence[buffer] | buffer): `(points, 3)` matrices of x, y and z, each with its own\n" //
     "    point count, gathered once into one tape.\n"                                                 //
     "  expansion_factor (int, optional): Breadth of the candidates; 0 derives it.\n"                  //
-    "  dtype (Scalar, optional): Names the point scalar type when the buffers cannot.\n"              //
+    "  dtype (DType, optional): Names the point dtype when the buffers cannot.\n"                     //
     "  progress (callable, optional): Called with (completed, total) entries; what it raises\n"       //
     "    goes to `sys.unraisablehook`.\n"                                                             //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"           //
@@ -759,7 +761,7 @@ static PyObject* ShapesIndex_insert(PyObject* self, PyObject* const* args, Py_ss
     usearch_py_receiver_t receiver;
     usearch_shapes_index_t handle = NULL;
     size_t expansion_factor = 0, progress_steps = 0;
-    usearch_scalar_t dtype = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
     usearch_py_call_t stack;
     usearch_py_call_t* call = NULL;
     if (usearch_py_arguments_parse("insert", args, positional_args_count, args_names_tuple, 2, 2, arguments,
@@ -767,7 +769,7 @@ static PyObject* ShapesIndex_insert(PyObject* self, PyObject* const* args, Py_ss
         receiver_from_object(self, &receiver, &handle) != 0 ||
         usearch_py_size_from_object(expansion_object, "expansion_factor", &expansion_factor) != 0 ||
         usearch_py_size_from_object(progress_steps_object, "progress_steps", &progress_steps) != 0 ||
-        usearch_py_scalar_from_object(dtype_object, "dtype", &dtype) != 0 ||
+        usearch_py_dtype_from_object(dtype_object, "dtype", &dtype) != 0 ||
         !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
@@ -902,7 +904,7 @@ static char const doc_ShapesIndex_search[] =                                    
     "  expansion_factor (int, optional): Breadth of the candidates; 0 derives it.\n"             //
     "  traversal (Traversal, optional): `Traversal.WALK`, the default, walks the graph;\n"       //
     "    `Traversal.SCAN` scores every entry exactly.\n"                                         //
-    "  dtype (Scalar, optional): Names the point scalar type when the buffers cannot.\n"         //
+    "  dtype (DType, optional): Names the point dtype when the buffers cannot.\n"                //
     "  predicate (callable, optional): Admits a Key when it returns truthy; it re-enters\n"      //
     "    Python, so it runs under the GIL; what it raises goes to `sys.unraisablehook`, and\n"   //
     "    the key is rejected.\n"                                                                 //
@@ -935,7 +937,7 @@ static PyObject* ShapesIndex_search(PyObject* self, PyObject* const* args, Py_ss
     usearch_shapes_index_t handle = NULL;
     size_t wanted = 0, expansion_factor = 0, progress_steps = 0;
     int traversal = usearch_traversal_walk_k;
-    usearch_scalar_t dtype = usearch_scalar_unknown_k;
+    usearch_dtype_t dtype = usearch_dtype_unknown_k;
     usearch_py_call_t stack;
     usearch_py_call_t* call = NULL;
     if (usearch_py_arguments_parse("search", args, positional_args_count, args_names_tuple, 2, 3, arguments,
@@ -946,7 +948,7 @@ static PyObject* ShapesIndex_search(PyObject* self, PyObject* const* args, Py_ss
         usearch_py_size_from_object(progress_steps_object, "progress_steps", &progress_steps) != 0 ||
         (traversal_object &&
          usearch_py_enum_from_object(traversal_object, "traversal", &usearch_py_traversal, &traversal) != 0) ||
-        usearch_py_scalar_from_object(dtype_object, "dtype", &dtype) != 0 ||
+        usearch_py_dtype_from_object(dtype_object, "dtype", &dtype) != 0 ||
         !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
@@ -1038,7 +1040,7 @@ static int ShapesIndex_contains(PyObject* self, PyObject* key_object) {
 }
 
 static char const doc_ShapesIndex_get[] =                                                            //
-    "``get(key, /, arena=None, *, outputs_dtype=Scalar.F32) -> tuple[buffer, buffer]``\n"            //
+    "``get(key, /, arena=None, *, outputs_dtype=DType.F32) -> tuple[buffer, buffer]``\n"             //
     "\n"                                                                                             //
     "Every shape stored under `key`, in insertion order and in the pose it was inserted in, as an\n" //
     "Apache Arrow tape in the arena: the `(count + 1,)` point offsets and a `(points, 3)` matrix\n"  //
@@ -1050,7 +1052,7 @@ static char const doc_ShapesIndex_get[] =                                       
     "  key (Key | int | str): The identity to retrieve.\n"                                           //
     "  arena (Arena, optional): Where the tape lands, rewound by the call; None makes one the\n"     //
     "    result owns.\n"                                                                             //
-    "  outputs_dtype (Scalar, optional): The scalar type to export as; converted from storage.";
+    "  outputs_dtype (DType, optional): The dtype to export as; converted from storage.";
 
 /** A @c usearch_shapes_get call and the tape it lands, inside the record's arguments. */
 typedef struct get_call_t {
@@ -1064,14 +1066,14 @@ static PyObject* get_answer(usearch_py_call_t* call) {
     if (usearch_py_refuse_host_read(call->arena) != 0) return NULL;
     get_call_t const* const get = (get_call_t const*)call->arguments;
     usearch_tape_view_t const* const tape = &get->shapes;
-    int const narrow = tape->layout == usearch_tape_u32_k;
+    int const narrow = tape->layout == usearch_tape_layout_u32_k;
     void const* const offsets = narrow ? (void const*)tape->offsets.u32 : (void const*)tape->offsets.u64;
     // An absent key leaves the tape's pointers NULL, so there is no offset run to view.
     size_t const first = !offsets ? 0 : narrow ? tape->offsets.u32[0] : tape->offsets.u64[0];
     size_t const last = !offsets ? 0 : narrow ? tape->offsets.u32[get->written] : tape->offsets.u64[get->written];
-    usearch_scalar_t const scalar = get->arguments.outputs_scalar;
-    char const* const format = usearch_py_scalar_buffer_format(scalar);
-    size_t const row_bytes = usearch_py_scalar_row_bytes(scalar, 3);
+    usearch_dtype_t const dtype = get->arguments.outputs_dtype;
+    char const* const format = usearch_py_dtype_buffer_format(dtype);
+    size_t const row_bytes = usearch_py_dtype_row_bytes(dtype, 3);
     Py_ssize_t const offsets_shape[1] = {offsets ? (Py_ssize_t)get->written + 1 : 0};
     Py_ssize_t const points_shape[2] = {(Py_ssize_t)(last - first), format ? 3 : (Py_ssize_t)row_bytes};
     PyObject* const offsets_object = usearch_py_arena_buffer(&ArenaBufferType, call->arena, call->generation, offsets,
@@ -1095,14 +1097,14 @@ static PyObject* ShapesIndex_get(PyObject* self, PyObject* const* args, Py_ssize
                                                {"outputs_dtype", &outputs_dtype_object}};
     usearch_py_receiver_t receiver;
     usearch_shapes_index_t handle = NULL;
-    usearch_scalar_t outputs_kind = usearch_scalar_unknown_k;
+    usearch_dtype_t outputs_kind = usearch_dtype_unknown_k;
     usearch_key_t key;
     usearch_py_call_t stack;
     usearch_py_call_t* call = NULL;
     if (usearch_py_arguments_parse("get", args, positional_args_count, args_names_tuple, 1, 2, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         receiver_from_object(self, &receiver, &handle) != 0 ||
-        usearch_py_scalar_from_object(outputs_dtype_object, "outputs_dtype", &outputs_kind) != 0 ||
+        usearch_py_dtype_from_object(outputs_dtype_object, "outputs_dtype", &outputs_kind) != 0 ||
         usearch_py_key_from_object(key_object, &key) != 0 || !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
@@ -1118,7 +1120,7 @@ static PyObject* ShapesIndex_get(PyObject* self, PyObject* const* args, Py_ssize
         .shapes = &get->shapes,
         .written = &get->written,
         .arena = usearch_py_arena_handle(call->arena),
-        .outputs_scalar = outputs_kind == usearch_scalar_unknown_k ? usearch_scalar_f32_k : outputs_kind,
+        .outputs_dtype = outputs_kind == usearch_dtype_unknown_k ? usearch_dtype_f32_k : outputs_kind,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_get(&get->arguments);
@@ -1746,7 +1748,7 @@ release:
 }
 
 static char const doc_ShapesIndex_load_vram[] =                                                      //
-    "``load_vram(path, /, *, devices=None, executor=None, values_per_key=0, progress=None,\n"        //
+    "``load_vram(path, /, *, devices, executor=None, values_per_key=0, progress=None,\n"             //
     "progress_steps=0, gpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n" //
     "\n"                                                                                             //
     "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"       //
@@ -1755,7 +1757,7 @@ static char const doc_ShapesIndex_load_vram[] =                                 
     "\n"                                                                                             //
     "Args:\n"                                                                                        //
     "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                      //
-    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place the parts on.\n"           //
+    "  devices (Sequence[int | str | GPUDevice]): GPUs to place the parts on.\n"                     //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"             //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                   //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                       //
@@ -1781,7 +1783,7 @@ static PyObject* ShapesIndex_load_vram(PyTypeObject* type, PyObject* const* args
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
                    &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
-        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
+        usearch_py_required_devices_from_object("load_vram", devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_shapes_index_t handle = NULL;
@@ -1810,7 +1812,7 @@ release:
 }
 
 static char const doc_ShapesIndex_load_vram_buffer[] =                                             //
-    "``load_vram_buffer(buffer, /, *, devices=None, executor=None, values_per_key=0,\n"            //
+    "``load_vram_buffer(buffer, /, *, devices, executor=None, values_per_key=0,\n"                 //
     "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
     "connectivity=0) -> ShapesIndex``\n"                                                           //
     "\n"                                                                                           //
@@ -1819,7 +1821,7 @@ static char const doc_ShapesIndex_load_vram_buffer[] =                          
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
-    "  devices (Sequence[int | str | GPUDevice], optional): GPUs to place shards on.\n"            //
+    "  devices (Sequence[int | str | GPUDevice]): GPUs to place shards on.\n"                      //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
@@ -1845,7 +1847,7 @@ static PyObject* ShapesIndex_load_vram_buffer(PyTypeObject* type, PyObject* cons
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
                    &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
-        usearch_py_devices_from_object(devices_object, &devices, &devices_count) != 0)
+        usearch_py_required_devices_from_object("load_vram_buffer", devices_object, &devices, &devices_count) != 0)
         goto release;
 
     usearch_shapes_index_t handle = NULL;
@@ -2137,7 +2139,7 @@ static PyObject* ShapesIndex_sample(PyObject* self, PyObject* const* args, Py_ss
     size_t shown_count = 0, focus_count = 0;
     Sample* sample = NULL;
     if ((coordinates_object && coordinates_object != Py_None &&
-         (usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
+         (usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_dtype_f32_k, &coordinates,
                                         &call->buffers[0]) != 0 ||
           usearch_py_refuse_device_memory(&call->buffers[0]) != 0)) ||
         usearch_py_optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
@@ -2160,7 +2162,7 @@ static PyObject* ShapesIndex_sample(PyObject* self, PyObject* const* args, Py_ss
         .completion = receiver.completion,
         .shown_count = shown_count,
         .shown = {call->keys[0].keys, sizeof(usearch_key_t)},
-        .shown_coordinates = {coordinates.data, coordinates.stride, coordinates.columns, coordinates.scalar},
+        .shown_coordinates = {coordinates.data, coordinates.stride, coordinates.columns, coordinates.dtype},
         .focus_count = focus_count,
         .focus = {call->keys[1].keys, sizeof(usearch_key_t)},
         .keys = &sample->keys,

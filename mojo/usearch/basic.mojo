@@ -5,8 +5,8 @@ every entry's elements end to end, with one more offset than entries around them
 `count` is the entry count. An element is a byte of a sequence or a point of a shape, whose
 `width` scalars travel together while the offsets count whole points.
 
-`TapeView` views a caller's run as a call's input, `Tape` owns one a caller builds entry by
-entry, and `TapeEntries` reads what `get` wrote into its arena, in place.
+`TapeView` views a caller's run as a call's input, `TapeBuilder` owns one a caller builds entry by
+entry, and `Tape` reads what `get` wrote into its arena, in place.
 
 File: mojo/usearch/basic.mojo
 Author: Ash Vardanian
@@ -39,7 +39,7 @@ struct TapeViewArguments(ImplicitlyCopyable, TrivialRegisterPassable):
     var data: Address
     var layout: TapeLayout
     var offsets: Address
-    var scalar: ScalarKind
+    var dtype: ScalarKind
 
 
 def _no_tape() -> TapeViewArguments:
@@ -59,7 +59,7 @@ struct TapeView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """
 
     var view: TapeViewArguments
-    """The first element, the offsets, their width and the scalar kind, as the engine reads them."""
+    """The first element, the offsets, their width and the dtype, as the engine reads them."""
     var entries: Int
     """Entries the tape holds, one fewer than its offsets, which the verb takes as its `count`."""
 
@@ -102,7 +102,7 @@ struct TapeView[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         }
 
 
-struct Tape[dtype: DType, width: Int = 1](Movable, Sized):
+struct TapeBuilder[dtype: DType, width: Int = 1](Movable, Sized):
     """A ragged batch the caller builds entry by entry, owning its elements and offsets. Binding-only.
 
     Parameters:
@@ -138,7 +138,7 @@ struct Tape[dtype: DType, width: Int = 1](Movable, Sized):
             `Error` with `SHAPE_MISMATCH` when the scalars do not divide into whole elements.
         """
         if len(entry) % Self.width != 0:
-            raise Error(Status.SHAPE_MISMATCH, "Tape.append")
+            raise Error(Status.SHAPE_MISMATCH, "TapeBuilder.append")
         self.elements.extend(entry)
         self.offsets.append(UInt64(len(self.elements) // Self.width))
 
@@ -173,7 +173,7 @@ struct Tape[dtype: DType, width: Int = 1](Movable, Sized):
 
 
 @fieldwise_init
-struct TapeEntries[dtype: DType, origin: ImmOrigin, width: Int = 1](Movable, Sized):
+struct Tape[dtype: DType, origin: ImmOrigin, width: Int = 1](Movable, Sized):
     """The entries `get` wrote into its arena as a tape, read in place.
 
     Parameters:
@@ -207,13 +207,13 @@ struct TapeEntries[dtype: DType, origin: ImmOrigin, width: Int = 1](Movable, Siz
         Returns:
             The entry's scalars.
         """
-        self.viewing.open("TapeEntries.__getitem__")
+        self.viewing.hold("Tape.__getitem__")
         var begin = self._offset(entry)
         var viewed = _in_arena[Scalar[Self.dtype], Self.origin](
             self.view.data + begin * Self.width * size_of[Scalar[Self.dtype]](),
             (self._offset(entry + 1) - begin) * Self.width,
         )
-        self.viewing.close()
+        self.viewing.release()
         return viewed
 
     def _offset(self, position: Int) -> Int:

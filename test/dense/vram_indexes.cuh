@@ -30,6 +30,16 @@ bool dense_download(void* destination, void const* source, std::size_t bytes) no
     else return std::memcpy(destination, source, bytes), true;
 }
 
+/** The @ref dense_download of the other direction. */
+template <gpu_vendor_t vendor_>
+bool dense_upload(void* destination, void const* source, std::size_t bytes) noexcept {
+    if constexpr (vendor_ == gpu_vendor_t::nvidia_k)
+        return cuda_copy(test::gpu_drivers().cuda, destination, source, bytes) == cuda_success_k;
+    else if constexpr (vendor_ == gpu_vendor_t::amd_k)
+        return test::gpu_drivers().hip.copy(destination, source, bytes, hip_copy_host_to_device_k) == hip_success_k;
+    else return std::memcpy(destination, source, bytes), true;
+}
+
 /** Whether a sharded index places its shards on GPUs - the VRAM residency, whichever vendor's. */
 template <typename indexes_type_>
 concept a_vram_collection = requires { indexes_type_::vendor_k; };
@@ -468,7 +478,7 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
         f64_t* const tape_products = arena.template allocate<f64_t>(pairs_count);
         std::size_t const zero = 0;
         if (!device_offsets || !tape_keys || !tape_products ||
-            failed(arena.upload(device_offsets, &zero, sizeof(zero))) || failed(arena.wait()))
+            !dense_upload<indexes_type_::vendor_k>(device_offsets, &zero, sizeof(zero)))
             return void(expect_true(false));
         products_tape<key_t, f64_t> const tape {{tape_keys, pairs_count},
                                                 {tape_products, pairs_count},
@@ -510,7 +520,7 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
         key_t* const maxsim_keys = arena.template allocate<key_t>(groups * kept);
         f64_t* const maxsim_scores = arena.template allocate<f64_t>(groups * kept);
         if (!tape_offsets || !maxsim_keys || !maxsim_scores ||
-            failed(arena.upload(tape_offsets, &zero, sizeof(zero))) || failed(arena.wait()))
+            !dense_upload<indexes_type_::vendor_k>(tape_offsets, &zero, sizeof(zero)))
             return void(expect_true(false));
         products_tape<key_t, f64_t> const maxsim_tape {{maxsim_keys, groups * kept},
                                                        {maxsim_scores, groups * kept},
@@ -1191,7 +1201,7 @@ struct us::test::dense_indexes_executor<indexes_type_> {
         score_type_* const scores = arena.template allocate<score_type_>(tape.scores.size());
         std::size_t* const offsets = arena.template allocate<std::size_t>(tape.offsets.size());
         if (!keys || !scores || !offsets) return {{}, status_code_t::out_of_memory_k};
-        if (failed(arena.upload(offsets, tape.offsets.data(), sizeof(std::size_t))) || failed(arena.wait()))
+        if (!us::test::dense::dense_upload<executor_t::vendor_k>(offsets, tape.offsets.data(), sizeof(std::size_t)))
             return {{}, status_code_t::device_k};
         auto const [run,
                     run_status] = verb(us::dense::products_tape<key_type_, score_type_> {{keys, tape.keys.size()},

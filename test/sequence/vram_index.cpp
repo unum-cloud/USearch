@@ -123,31 +123,6 @@ static std::vector<std::string> generate_nucleotides(std::size_t count, std::siz
     return strings;
 }
 
-/** Packs every string's nucleotides five bits a code, A, C, G and T in that order. */
-static void pack_as_codes(std::vector<std::string>& strings) {
-    constexpr std::string_view nucleotides_k = "ACGT";
-    for (std::string& symbols : strings) {
-        std::vector<u8_t> codes;
-        for (char const symbol : symbols) codes.push_back(static_cast<u8_t>(nucleotides_k.find(symbol)));
-        std::string packed(packed_codes_bytes(codes.size()), '\0');
-        pack_codes(codes, bytes_of(packed.data(), packed.size()));
-        symbols = std::move(packed);
-    }
-}
-
-/** The alignment cell's costs over the nucleotides: transitions one, transversions and gaps
- *  two. */
-static constexpr alignment_costs_t vram_nucleotide_costs() noexcept {
-    alignment_costs_t costs {};
-    costs.classes = 4, costs.gap = 2;
-    for (std::size_t first = 0; first != 4; ++first)
-        for (std::size_t second = 0; second != 4; ++second)
-            costs.substitutions[first][second] = first == second ? 0 : (first & 1) == (second & 1) ? 1 : 2;
-    return costs;
-}
-
-static constexpr alignment_costs_t vram_nucleotide_costs_k = vram_nucleotide_costs();
-
 /** The overlap cell's classes and costs: the nucleotides' own, whose complements
  * the costs record. */
 struct dna_costs_t {
@@ -164,6 +139,18 @@ static dna_costs_t vram_dna_costs() {
     return folded;
 }
 
+/** Packs every string's nucleotides five bits a code, A, C, G and T in that order. */
+static void pack_as_codes(std::vector<std::string>& strings) {
+    constexpr std::string_view nucleotides_k = "ACGT";
+    for (std::string& symbols : strings) {
+        std::vector<u8_t> codes;
+        for (char const symbol : symbols) codes.push_back(static_cast<u8_t>(nucleotides_k.find(symbol)));
+        std::string packed(packed_codes_bytes(codes.size()), '\0');
+        pack_codes(codes, bytes_of(packed.data(), packed.size()));
+        symbols = std::move(packed);
+    }
+}
+
 /** Turns the nucleotides of @p strings into the form the cell of @p metric_ stores: packed codes,
  *  class bytes or the bytes as they are. */
 template <usearch_sequence_metric_t metric_>
@@ -178,6 +165,19 @@ static void store_as_cell(std::vector<std::string>& strings) {
         }
     }
 }
+
+/** The alignment cell's costs over the nucleotides: transitions one, transversions and gaps
+ *  two. */
+static constexpr alignment_costs_t vram_nucleotide_costs() noexcept {
+    alignment_costs_t costs {};
+    costs.classes = 4, costs.gap = 2;
+    for (std::size_t first = 0; first != 4; ++first)
+        for (std::size_t second = 0; second != 4; ++second)
+            costs.substitutions[first][second] = first == second ? 0 : (first & 1) == (second & 1) ? 1 : 2;
+    return costs;
+}
+
+static constexpr alignment_costs_t vram_nucleotide_costs_k = vram_nucleotide_costs();
 
 /** The costs the cell of @p metric_ scores under: none for a containment. */
 template <usearch_sequence_metric_t metric_>
@@ -1041,7 +1041,7 @@ static void test_sequence_vram_get(u64_t seed, std::int32_t ordinal) {
     insert.outcome = &outcome;
     insert.count = entries_k;
     insert.keys = {keys.data(), sizeof(usearch_key_t)};
-    insert.sequences = tools::tape_of(tape.data(), offsets.data(), usearch_scalar_u8_k);
+    insert.sequences = tools::tape_of(tape.data(), offsets.data(), usearch_dtype_u8_k);
     struct insert_reports_t {
         std::size_t calls = 0;
         std::size_t completed = 0;

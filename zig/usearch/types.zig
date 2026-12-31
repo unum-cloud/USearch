@@ -1,7 +1,7 @@
 //! Shared vocabulary of every USearch modality.
 //!
 //! Holds the `Status`/`Error` pair every call reports through, the 128-bit `Key` and the
-//! `Distance` it is scored by, the `Scalar` encodings rows travel in, the `RowsView` every
+//! `Distance` it is scored by, the `DType` encodings rows travel in, the `RowsView` every
 //! modality's batches ride, the `Executor` that drives every verb, the `Arena` every output whose
 //! length scales with a call lands in, and the `Matches` a ranked run comes back as.
 //!
@@ -15,6 +15,15 @@
 
 const std = @import("std");
 
+// region: Raw Declarations
+
+/// Mirrors `usearch_cpu_class_t`, whose zero as a ceiling means none.
+const usearch_cpu_class_t = c_int;
+/// Mirrors `usearch_gpu_class_t`, whose zero as a ceiling means none.
+const usearch_gpu_class_t = c_int;
+/// Mirrors `usearch_load_path_t`, whose zero names no load from a path.
+const usearch_load_path_t = c_int;
+
 extern fn usearch_executor_for_ram(arguments: *usearch_executor_for_ram_t) void;
 extern fn usearch_executor_for_nvme(arguments: *usearch_executor_for_nvme_t) void;
 extern fn usearch_executor_for_vram(arguments: *usearch_executor_for_vram_t) void;
@@ -24,16 +33,16 @@ extern fn usearch_executor_free(executor: ?*anyopaque) void;
 extern fn usearch_executor_residency(executor: ?*anyopaque) Residency;
 extern fn usearch_arena_init(arguments: *usearch_arena_init_t) void;
 extern fn usearch_arena_free(arena: ?*anyopaque) void;
-extern fn usearch_arena_export_open(arena: ?*anyopaque) Status;
-extern fn usearch_arena_export_close(arena: ?*anyopaque) void;
+extern fn usearch_arena_hold_outputs(arguments: *usearch_arena_hold_outputs_t) void;
+extern fn usearch_arena_release_outputs(arena: ?*anyopaque) void;
 extern fn usearch_arena_generation(arena: ?*anyopaque) u64;
 extern fn usearch_arena_residency(arena: ?*anyopaque) Residency;
-extern fn usearch_arena_export_device(arena: ?*anyopaque, device_type: *i32, device_id: *i64) void;
+extern fn usearch_arena_device(arena: ?*anyopaque, device_type: *i32, device_id: *i64) void;
 
 extern fn usearch_status_name(status: Status) [*:0]const u8;
 extern fn usearch_status_from_name(name: BytesView, status: *Status) Status;
-extern fn usearch_scalar_name(scalar: Scalar) [*:0]const u8;
-extern fn usearch_scalar_from_name(name: BytesView, scalar: *Scalar) Status;
+extern fn usearch_dtype_name(dtype: DType) [*:0]const u8;
+extern fn usearch_dtype_from_name(name: BytesView, dtype: *DType) Status;
 extern fn usearch_residency_name(residency: Residency) [*:0]const u8;
 extern fn usearch_traversal_name(traversal: Traversal) [*:0]const u8;
 extern fn usearch_traversal_from_name(name: BytesView, traversal: *Traversal) Status;
@@ -41,28 +50,208 @@ extern fn usearch_mood_name(mood: Mood) [*:0]const u8;
 extern fn usearch_mood_from_name(name: BytesView, mood: *Mood) Status;
 extern fn usearch_phase_name(phase: Phase) [*:0]const u8;
 extern fn usearch_phase_from_name(name: BytesView, phase: *Phase) Status;
-extern fn usearch_nvme_class_name(nvme_class: NVMeClass) [*:0]const u8;
+extern fn usearch_nvme_class_name(nvme_class: NVMEClass) [*:0]const u8;
 extern fn usearch_device_from_name(name: BytesView, device: *i32) Status;
-extern fn usearch_nvme_class_from_name(name: BytesView, nvme_class: *NVMeClass) Status;
+extern fn usearch_nvme_class_from_name(name: BytesView, nvme_class: *NVMEClass) Status;
 extern fn usearch_load_path_name(load_path: usearch_load_path_t) [*:0]const u8;
 
 extern fn usearch_version_name() [*:0]const u8;
 extern fn usearch_cpu_class_name(cpu_class: usearch_cpu_class_t) [*:0]const u8;
 extern fn usearch_gpu_class_name(gpu_class: usearch_gpu_class_t) [*:0]const u8;
 
-/// Mirrors `usearch_cpu_class_t`, whose zero as a ceiling means none.
-const usearch_cpu_class_t = c_int;
-/// Mirrors `usearch_gpu_class_t`, whose zero as a ceiling means none.
-const usearch_gpu_class_t = c_int;
-/// Mirrors `usearch_load_path_t`, whose zero names no load from a path.
-const usearch_load_path_t = c_int;
-extern fn usearch_capabilities_compiled() [*:0]const u8;
-extern fn usearch_capabilities_available() [*:0]const u8;
+extern fn usearch_capabilities_compiled(names: [*]u8, capacity: usize) usize;
+extern fn usearch_capabilities_available(names: [*]u8, capacity: usize) usize;
 extern fn usearch_dense_dtypes_compiled() u64;
 extern fn usearch_shapes_metrics_compiled() u64;
 extern fn usearch_shapes_dtypes_compiled() u64;
 extern fn usearch_sequence_metrics_compiled() u64;
 extern fn usearch_geospatial_relations_compiled() u64;
+
+/// A strided run of keys - how a batch names the identity of each of its rows, or a cursor pull the
+/// keys it wrote into its arena. Mirrors `usearch_keys_view_t`; the call's own count bounds it.
+const usearch_keys_view_t = extern struct {
+    /// First key of the run; null names an absent argument.
+    data: ?[*]const Key = null,
+    /// Bytes between consecutive keys; zero repeats the first.
+    stride: usize = 0,
+
+    /// Views a packed slice as the view the C interface accepts.
+    pub fn of(keys: []const Key) usearch_keys_view_t {
+        return .{ .data = keys.ptr, .stride = @sizeOf(Key) };
+    }
+};
+
+/// A run of rows along a call's batch axis, as the C interface reads an input or writes an output
+/// into an arena. Mirrors `usearch_rows_view_t`; an input is built from a `RowsView`, whose row
+/// count becomes the call's count.
+const usearch_rows_view_t = extern struct {
+    data: ?*const anyopaque = null,
+    stride: usize = 0,
+    columns: usize = 0,
+    dtype: DType = .unknown,
+
+    /// The rows the C interface reads; the row count travels separately, as the call's count.
+    pub fn of(rows: RowsView) usearch_rows_view_t {
+        return .{ .data = rows.data, .stride = rows.stride, .columns = rows.columns, .dtype = rows.dtype };
+    }
+};
+
+/// A ranked run a call wrote into its arena: one list of `columns` packed columns per query, at
+/// most the call's `wanted`, the first `counts[i]` of query `i` written. Mirrors
+/// `usearch_matches_view_t`.
+const usearch_matches_view_t = extern struct {
+    keys: ?[*]const Key = null,
+    scores: ?[*]const Distance = null,
+    counts: ?[*]const usize = null,
+    columns: usize = 0,
+};
+
+/// A ragged run of matches a call wrote into its arena, query `i` spanning `offsets[i]` up to
+/// `offsets[i + 1]`. Mirrors `usearch_matches_tape_view_t`.
+const usearch_matches_tape_view_t = extern struct {
+    keys: ?[*]const Key = null,
+    scores: ?[*]const Distance = null,
+    offsets: ?[*]const usize = null,
+};
+
+/// A ragged run of keys a call wrote into its arena, entry `i` spanning `offsets[i]` up to
+/// `offsets[i + 1]`. Mirrors `usearch_keys_tape_view_t`.
+const usearch_keys_tape_view_t = extern struct {
+    keys: ?[*]const Key = null,
+    offsets: ?[*]const usize = null,
+};
+
+/// The host memory domains a RAM-resident index places its shards in. Mirrors
+/// `usearch_ram_options_t`.
+const usearch_ram_options_t = extern struct {
+    /// NUMA node IDs to place shards on; null derives every node the process may allocate on.
+    memory_domains: ?[*]const i32 = null,
+    /// Entries in `memory_domains`; zero derives.
+    memory_domains_count: usize = 0,
+
+    pub fn of(memory_domains: []const i32) usearch_ram_options_t {
+        return .{ .memory_domains = memory_domains.ptr, .memory_domains_count = memory_domains.len };
+    }
+};
+
+/// The devices a VRAM-resident index places its shards in. Mirrors `usearch_vram_options_t`.
+const usearch_vram_options_t = extern struct {
+    /// GPU positions to place shards on; null puts an executor on every listed device of the first
+    /// vendor with a known class, and is refused for an index.
+    devices: ?[*]const i32 = null,
+    /// Entries in `devices`; zero derives.
+    devices_count: usize = 0,
+
+    pub fn of(devices: []const i32) usearch_vram_options_t {
+        return .{ .devices = devices.ptr, .devices_count = devices.len };
+    }
+};
+
+/// The devices an NVMe-resident index serves its shards from. Mirrors `usearch_nvme_options_t`.
+const usearch_nvme_options_t = extern struct {
+    /// Devices or directories to serve shards from; null leaves every shard where its manifest
+    /// points.
+    paths: ?[*]const BytesView = null,
+    /// Entries in `paths`; zero derives.
+    paths_count: usize = 0,
+
+    pub fn of(paths: []const BytesView) usearch_nvme_options_t {
+        return .{ .paths = paths.ptr, .paths_count = paths.len };
+    }
+};
+
+/// How a long call reports its advance: a handler, its state, and how many reports it hears.
+/// Mirrors `usearch_progress_t`.
+const usearch_progress_t = extern struct {
+    /// The optional handler; null skips every report.
+    callback: ?ProgressFunction = null,
+    /// Opaque pointer forwarded into every `callback` call.
+    state: ?*anyopaque = null,
+    /// Reports a call makes at most, the last at completion; zero derives to ten.
+    steps: usize = 0,
+
+    pub fn of(progress: ProgressCallback, steps: usize) usearch_progress_t {
+        return .{ .callback = progress.callback, .state = progress.state, .steps = steps };
+    }
+};
+
+/// The library's own layouts of the views, options and classes above, and the class spellings,
+/// for the modality files to fill; the package root never exports them.
+pub const abi = struct {
+    pub const cpu_class_t = usearch_cpu_class_t;
+    pub const gpu_class_t = usearch_gpu_class_t;
+    pub const keys_view_t = usearch_keys_view_t;
+    pub const rows_view_t = usearch_rows_view_t;
+    pub const matches_view_t = usearch_matches_view_t;
+    pub const matches_tape_view_t = usearch_matches_tape_view_t;
+    pub const keys_tape_view_t = usearch_keys_tape_view_t;
+    pub const ram_options_t = usearch_ram_options_t;
+    pub const vram_options_t = usearch_vram_options_t;
+    pub const nvme_options_t = usearch_nvme_options_t;
+    pub const progress_t = usearch_progress_t;
+    pub const cpu_class_name = usearch_cpu_class_name;
+    pub const gpu_class_name = usearch_gpu_class_name;
+    pub const load_path_t = usearch_load_path_t;
+    pub const load_path_name = usearch_load_path_name;
+};
+
+const usearch_executor_for_ram_t = extern struct {
+    executor: *?*anyopaque,
+    outcome: *Outcome,
+    ram: usearch_ram_options_t,
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
+    threads: usize,
+    scratch_limit: usize = 0,
+};
+
+const usearch_gpu_devices_t = extern struct {
+    outcome: *Outcome,
+    devices: ?[*]GPUDevice,
+    devices_capacity: usize,
+    devices_count: *usize,
+};
+
+const usearch_executor_for_vram_t = extern struct {
+    executor: *?*anyopaque,
+    outcome: *Outcome,
+    vram: usearch_vram_options_t,
+    gpu_class_ceiling: usearch_gpu_class_t = 0,
+    streams: ?[*]const ?*anyopaque,
+    scratch_limit: usize,
+};
+
+const usearch_executor_for_nvme_t = extern struct {
+    executor: *?*anyopaque,
+    outcome: *Outcome,
+    nvme: usearch_nvme_options_t,
+    ram: usearch_ram_options_t = .{},
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
+    threads: usize,
+    nvme_class: NVMEClass = .unknown,
+    scratch_limit: usize = 0,
+};
+
+const usearch_arena_init_t = extern struct {
+    arena: *?*anyopaque,
+    executor: ?*anyopaque,
+    residency: Residency,
+    outcome: *Outcome,
+};
+
+const usearch_arena_hold_outputs_t = extern struct {
+    arena: ?*anyopaque,
+    outcome: *Outcome,
+};
+
+const usearch_executor_drain_t = extern struct {
+    executor: ?*anyopaque,
+    outcome: *Outcome,
+    mood: Mood,
+};
+
+// endregion: Raw Declarations
+
+// region: Errors
 
 /// What went wrong, mirroring `usearch_status_t` value-for-value.
 ///
@@ -78,7 +267,7 @@ pub const Status = enum(c_int) {
     shape_mismatch = 3,
     /// A stride or packing the engine cannot traverse.
     unsupported_layout = 4,
-    /// A scalar, metric, or residency tag this build does not know.
+    /// A dtype, metric, or residency tag this build does not know.
     unknown_kind = 5,
     /// A mutating verb on a handle that serves its checkpoint in place.
     read_only = 6,
@@ -134,7 +323,7 @@ pub const Error = error{
     UnsupportedLayout,
     UnknownKind,
     ReadOnly,
-    Io,
+    IO,
     Device,
     Malformed,
     Internal,
@@ -191,7 +380,7 @@ pub fn refuse(status: Status) Error {
         .unsupported_layout => Error.UnsupportedLayout,
         .unknown_kind => Error.UnknownKind,
         .read_only => Error.ReadOnly,
-        .io => Error.Io,
+        .io => Error.IO,
         .device => Error.Device,
         .malformed => Error.Malformed,
         .overflow => Error.Overflow,
@@ -210,6 +399,10 @@ pub fn refuseInto(diagnostics: ?*Outcome, status: Status, message: [*:0]const u8
     if (diagnostics) |passed| passed.* = .{ .status = status, .message = message };
     return refuse(status);
 }
+
+// endregion: Errors
+
+// region: Keys
 
 /// Distance or similarity score between two entries, in the metric of the index that produced it.
 pub const Distance = f64;
@@ -267,12 +460,16 @@ pub const Key = extern struct {
     }
 };
 
-/// Scalar types the indexes store and exchange, named by width and encoding. Sub-byte types pack
+// endregion: Keys
+
+// region: DTypes
+
+/// DTypes the indexes store and exchange, named by width and encoding. Sub-byte types pack
 /// several dimensions per byte, as their `xN` suffixes spell.
 ///
 /// Non-exhaustive, so an encoding a newer engine reports arrives intact rather than coerced.
-pub const Scalar = enum(c_int) {
-    /// No scalar named - an unset field, or a custom metric owning its own storage.
+pub const DType = enum(c_int) {
+    /// No dtype named - an unset field, or a custom metric owning its own storage.
     unknown = 0,
 
     /// IEEE-754 binary64.
@@ -327,7 +524,7 @@ pub const Scalar = enum(c_int) {
     pub const U1x8 = extern struct { bits: u8 };
 
     /// The encoding a Zig element type stores as: a primitive, or one of the raw-bit types above.
-    pub fn of(comptime Element: type) Scalar {
+    pub fn of(comptime Element: type) DType {
         return switch (Element) {
             f64 => .f64,
             f32 => .f32,
@@ -343,12 +540,12 @@ pub const Scalar = enum(c_int) {
             u8 => .u8,
             U4x2 => .u4x2,
             U1x8 => .u1x8,
-            else => @compileError("`" ++ @typeName(Element) ++ "` names no scalar kind"),
+            else => @compileError("`" ++ @typeName(Element) ++ "` names no dtype"),
         };
     }
 
     /// Logical dimensions one stored value holds: more than one for the packed kinds. Binding-only.
-    pub fn dimensionsPerValue(self: Scalar) usize {
+    pub fn dimensionsPerValue(self: DType) usize {
         return switch (self) {
             .i4x2, .u4x2 => 2,
             .u1x8 => 8,
@@ -356,52 +553,21 @@ pub const Scalar = enum(c_int) {
         };
     }
 
-    /// The canonical spelling, as `.f32` spells "f32". Calls `usearch_scalar_name`.
-    pub fn name(self: Scalar) [:0]const u8 {
-        return std.mem.span(usearch_scalar_name(self));
+    /// The canonical spelling, as `.f32` spells "f32". Calls `usearch_dtype_name`.
+    pub fn name(self: DType) [:0]const u8 {
+        return std.mem.span(usearch_dtype_name(self));
     }
 
-    /// Reads a spelling back, or null when no kind spells it. Calls `usearch_scalar_from_name`.
-    pub fn fromName(text: []const u8) ?Scalar {
-        var scalar: Scalar = undefined;
-        return if (usearch_scalar_from_name(.of(text), &scalar) == .success) scalar else null;
-    }
-};
-
-/// Where an index's payload lives and which engine traverses it - the vocabulary the lifecycle
-/// verbs spell in their names, as `DenseIndex.initVram` does. Kept for its name table.
-pub const Residency = enum(c_int) {
-    /// Volatile-memory index traversed by CPU threads.
-    ram = 1,
-    /// Accelerator-memory index traversed by GPU warps.
-    vram = 2,
-    /// Persisted index traversed through pluggable I/O engines.
-    nvme = 3,
-
-    /// The canonical spelling, as `.ram` spells "ram". Calls `usearch_residency_name`.
-    pub fn name(self: Residency) [:0]const u8 {
-        return std.mem.span(usearch_residency_name(self));
+    /// Reads a spelling back, or null when no kind spells it. Calls `usearch_dtype_from_name`.
+    pub fn fromName(text: []const u8) ?DType {
+        var dtype: DType = undefined;
+        return if (usearch_dtype_from_name(.of(text), &dtype) == .success) dtype else null;
     }
 };
 
-/// How a search reaches the indexed entries it scores. Mirrors `usearch_traversal_t`.
-pub const Traversal = enum(c_int) {
-    /// Walk the graph, scoring the entries the expansion reaches - approximate, the default.
-    walk = 1,
-    /// Score every entry published when the query's scan starts - exact, on RAM and NVMe handles.
-    scan = 2,
+// endregion: DTypes
 
-    /// The canonical spelling, as `.scan` spells "scan". Calls `usearch_traversal_name`.
-    pub fn name(self: Traversal) [:0]const u8 {
-        return std.mem.span(usearch_traversal_name(self));
-    }
-
-    /// Reads a spelling back, or null when no traversal spells it. Calls `usearch_traversal_from_name`.
-    pub fn fromName(text: []const u8) ?Traversal {
-        var traversal: Traversal = undefined;
-        return if (usearch_traversal_from_name(.of(text), &traversal) == .success) traversal else null;
-    }
-};
+// region: Rows
 
 /// A viewed run of bytes and its length, never null-terminated by contract - the shape every
 /// string argument arrives in. Mirrors `usearch_bytes_view_t`.
@@ -417,34 +583,15 @@ pub const BytesView = extern struct {
     }
 };
 
-/// A strided run of keys - how a batch names the identity of each of its rows, or a cursor pull
-/// the keys it wrote into its arena. Mirrors `usearch_keys_view_t`; the call's own count bounds it.
-const usearch_keys_view_t = extern struct {
-    /// First key of the run; null names an absent argument.
-    data: ?[*]const Key = null,
-    /// Bytes between consecutive keys; zero repeats the first.
-    stride: usize = 0,
-
-    /// Views a packed slice as the view the C interface accepts.
-    pub fn of(keys: []const Key) usearch_keys_view_t {
-        return .{ .data = keys.ptr, .stride = @sizeOf(Key) };
-    }
-};
-
-/// A run of rows along a call's batch axis, as the C interface reads an input or writes an output
-/// into an arena. Mirrors `usearch_rows_view_t`; an input is built from a `RowsView`, whose row
-/// count becomes the call's count.
-const usearch_rows_view_t = extern struct {
-    data: ?*const anyopaque = null,
-    stride: usize = 0,
-    columns: usize = 0,
-    scalar: Scalar = .unknown,
-
-    /// The rows the C interface reads; the row count travels separately, as the call's count.
-    pub fn of(rows: RowsView) usearch_rows_view_t {
-        return .{ .data = rows.data, .stride = rows.stride, .columns = rows.columns, .scalar = rows.scalar };
-    }
-};
+/// The values of `Element` one row of `columns` dimensions takes, refusing a slab of `length`
+/// values that is not a whole number of such rows.
+fn valuesPerRow(comptime Element: type, length: usize, columns: usize) Error!usize {
+    const per_value = comptime DType.of(Element).dimensionsPerValue();
+    if (columns == 0 or columns % per_value != 0) return refuse(.shape_mismatch);
+    const values = columns / per_value;
+    if (length % values != 0) return refuse(.shape_mismatch);
+    return values;
+}
 
 /// A viewed run of rows - the batch currency every modality's row inputs take, mirroring
 /// `usearch_rows_view_t` with the row count it leaves to the call.
@@ -461,11 +608,11 @@ pub const RowsView = struct {
     columns: usize,
     /// Bytes between the starts of consecutive rows; zero repeats the first row.
     stride: usize,
-    /// The scalar type the rows hold, converted on the way in where it differs.
-    scalar: Scalar,
+    /// The dtype the rows hold, converted on the way in where it differs.
+    dtype: DType,
 
     /// Reads a contiguous slab as rows of `columns` dimensions, which a packed kind counts in
-    /// dimensions rather than values, so 128 dimensions of `Scalar.U1x8` take sixteen values a row.
+    /// dimensions rather than values, so 128 dimensions of `DType.U1x8` take sixteen values a row.
     ///
     /// A zero column count, a width that does not fill whole values, or a slab that is not a whole
     /// number of rows is a shape the engine would refuse too, so it is refused here rather than
@@ -477,49 +624,19 @@ pub const RowsView = struct {
             .rows = data.len / values,
             .columns = columns,
             .stride = values * @sizeOf(Element),
-            .scalar = Scalar.of(Element),
+            .dtype = DType.of(Element),
         };
     }
 
     /// Reads one contiguous vector as a one-row run; an empty vector is no row at all.
     pub fn ofRow(comptime Element: type, data: []const Element) Error!RowsView {
-        return of(Element, data, data.len * comptime Scalar.of(Element).dimensionsPerValue());
+        return of(Element, data, data.len * comptime DType.of(Element).dimensionsPerValue());
     }
 };
 
-/// The values of `Element` one row of `columns` dimensions takes, refusing a slab of `length`
-/// values that is not a whole number of such rows.
-fn valuesPerRow(comptime Element: type, length: usize, columns: usize) Error!usize {
-    const per_value = comptime Scalar.of(Element).dimensionsPerValue();
-    if (columns == 0 or columns % per_value != 0) return refuse(.shape_mismatch);
-    const values = columns / per_value;
-    if (length % values != 0) return refuse(.shape_mismatch);
-    return values;
-}
+// endregion: Rows
 
-/// A ranked run a call wrote into its arena: one list of `columns` packed columns per query, at most
-/// the call's `wanted`, the first `counts[i]` of query `i` written. Mirrors `usearch_matches_view_t`.
-const usearch_matches_view_t = extern struct {
-    keys: ?[*]const Key = null,
-    scores: ?[*]const Distance = null,
-    counts: ?[*]const usize = null,
-    columns: usize = 0,
-};
-
-/// A ragged run of matches a call wrote into its arena, query `i` spanning `offsets[i]` up to
-/// `offsets[i + 1]`. Mirrors `usearch_matches_tape_view_t`.
-const usearch_matches_tape_view_t = extern struct {
-    keys: ?[*]const Key = null,
-    scores: ?[*]const Distance = null,
-    offsets: ?[*]const usize = null,
-};
-
-/// A ragged run of keys a call wrote into its arena, entry `i` spanning `offsets[i]` up to
-/// `offsets[i + 1]`. Mirrors `usearch_keys_tape_view_t`.
-const usearch_keys_tape_view_t = extern struct {
-    keys: ?[*]const Key = null,
-    offsets: ?[*]const usize = null,
-};
+// region: Matches
 
 /// The matches of one query: nearest first for a search, largest first for a `maxsim`, and in
 /// traversal order for a `multiply`. Binding-only.
@@ -541,40 +658,11 @@ pub const Matches = struct {
 
     /// The matches written for one query, `position` below `queries`.
     pub fn query(self: Matches, position: usize) Error!QueryMatches {
-        try self.write.open();
-        defer self.write.close();
+        try self.write.hold();
+        defer self.write.release();
         const first = position * self.view.columns;
         const written = if (self.view.counts) |counts| counts[0..self.queries][position] else 0;
         return .{ .keys = outputSlice(Key, self.view.keys, first, written), .scores = outputSlice(Distance, self.view.scores, first, written) };
-    }
-};
-
-/// The arena a result reads, and the generation the call that wrote it brought the arena to.
-pub const ArenaWrite = struct {
-    handle: ?*anyopaque = null,
-    generation: u64 = 0,
-
-    /// Names the arena a call about to take it writes into, at the generation it brings it to.
-    pub fn stamp(handle: ?*anyopaque) ArenaWrite {
-        return .{ .handle = handle, .generation = usearch_arena_generation(handle) + 1 };
-    }
-
-    /// Holds an export of the arena, so no call takes it until `close`, and answers the error the
-    /// engine refused it with, or `Error.Contended` when a later call took it since the result was
-    /// written.
-    pub fn open(self: ArenaWrite) Error!void {
-        if (self.handle == null) return;
-        const opened = usearch_arena_export_open(self.handle);
-        if (opened != .success) return refuse(opened);
-        if (usearch_arena_generation(self.handle) != self.generation) {
-            usearch_arena_export_close(self.handle);
-            return Error.Contended;
-        }
-    }
-
-    /// Ends the export `open` took.
-    pub fn close(self: ArenaWrite) void {
-        if (self.handle != null) usearch_arena_export_close(self.handle);
     }
 };
 
@@ -584,43 +672,9 @@ pub fn outputSlice(comptime Element: type, data: ?[*]const Element, first: usize
     return if (length == 0) &.{} else data.?[first..][0..length];
 }
 
-/// The host memory domains a RAM-resident index places its shards in. Mirrors
-/// `usearch_ram_options_t`.
-const usearch_ram_options_t = extern struct {
-    /// NUMA node IDs to place shards on; null derives every node the process may allocate on.
-    memory_domains: ?[*]const i32 = null,
-    /// Entries in `memory_domains`; zero derives.
-    memory_domains_count: usize = 0,
+// endregion: Matches
 
-    pub fn of(memory_domains: []const i32) usearch_ram_options_t {
-        return .{ .memory_domains = memory_domains.ptr, .memory_domains_count = memory_domains.len };
-    }
-};
-
-/// The devices a VRAM-resident index places its shards in. Mirrors `usearch_vram_options_t`.
-const usearch_vram_options_t = extern struct {
-    /// GPU positions to place shards on; null puts an index on device zero and an executor on
-    /// every listed device of the first vendor with a known class.
-    devices: ?[*]const i32 = null,
-    /// Entries in `devices`; zero derives.
-    devices_count: usize = 0,
-
-    pub fn of(devices: []const i32) usearch_vram_options_t {
-        return .{ .devices = devices.ptr, .devices_count = devices.len };
-    }
-};
-
-/// The devices an NVMe-resident index serves its shards from. Mirrors `usearch_nvme_options_t`.
-const usearch_nvme_options_t = extern struct {
-    /// Devices or directories to serve shards from; null leaves every shard where its manifest points.
-    paths: ?[*]const BytesView = null,
-    /// Entries in `paths`; zero derives.
-    paths_count: usize = 0,
-
-    pub fn of(paths: []const BytesView) usearch_nvme_options_t {
-        return .{ .paths = paths.ptr, .paths_count = paths.len };
-    }
-};
+// region: Callbacks
 
 /// Whether a filtered search admits one candidate key or passes over it. Mirrors `usearch_admission_t`.
 pub const Admission = enum(c_int) {
@@ -669,41 +723,6 @@ pub const ProgressCallback = struct {
             .state = contextPointer(Context, context),
         };
     }
-};
-
-/// How a long call reports its advance: a handler, its state, and how many reports it hears.
-/// Mirrors `usearch_progress_t`.
-const usearch_progress_t = extern struct {
-    /// The optional handler; null skips every report.
-    callback: ?ProgressFunction = null,
-    /// Opaque pointer forwarded into every `callback` call.
-    state: ?*anyopaque = null,
-    /// Reports a call makes at most, the last at completion; zero derives to ten.
-    steps: usize = 0,
-
-    pub fn of(progress: ProgressCallback, steps: usize) usearch_progress_t {
-        return .{ .callback = progress.callback, .state = progress.state, .steps = steps };
-    }
-};
-
-/// The library's own layouts of the views, options and classes above, and the class spellings,
-/// for the modality files to fill; the package root never exports them.
-pub const abi = struct {
-    pub const cpu_class_t = usearch_cpu_class_t;
-    pub const gpu_class_t = usearch_gpu_class_t;
-    pub const keys_view_t = usearch_keys_view_t;
-    pub const rows_view_t = usearch_rows_view_t;
-    pub const matches_view_t = usearch_matches_view_t;
-    pub const matches_tape_view_t = usearch_matches_tape_view_t;
-    pub const keys_tape_view_t = usearch_keys_tape_view_t;
-    pub const ram_options_t = usearch_ram_options_t;
-    pub const vram_options_t = usearch_vram_options_t;
-    pub const nvme_options_t = usearch_nvme_options_t;
-    pub const progress_t = usearch_progress_t;
-    pub const cpu_class_name = usearch_cpu_class_name;
-    pub const gpu_class_name = usearch_gpu_class_name;
-    pub const load_path_t = usearch_load_path_t;
-    pub const load_path_name = usearch_load_path_name;
 };
 
 /// How costly one predicate call is, which decides how many keys each call holds.
@@ -760,6 +779,10 @@ pub inline fn checkContext(comptime Context: type) void {
 pub inline fn contextPointer(comptime Context: type, context: Context) ?*anyopaque {
     return if (Context == void) null else @ptrCast(@constCast(context));
 }
+
+// endregion: Callbacks
+
+// region: Progress
 
 /// The kind of work a refine or reshard plan is doing. Mirrors `usearch_phase_t`.
 ///
@@ -825,27 +848,12 @@ pub const Completion = enum(c_int) {
     deferred = 1,
 };
 
-/// What an executor does with its threads or streams once it goes idle. Mirrors `usearch_mood_t`.
-pub const Mood = enum(c_int) {
-    /// Park them; the next call pays a wake-up. The default.
-    parked = 0,
-    /// Keep them spinning, trading power for the next call's latency.
-    spinning = 1,
+// endregion: Progress
 
-    /// The canonical spelling, as `.parked` spells "parked". Calls `usearch_mood_name`.
-    pub fn name(self: Mood) [:0]const u8 {
-        return std.mem.span(usearch_mood_name(self));
-    }
-
-    /// Reads a spelling back, or null when no mood spells it. Calls `usearch_mood_from_name`.
-    pub fn fromName(text: []const u8) ?Mood {
-        var mood: Mood = undefined;
-        return if (usearch_mood_from_name(.of(text), &mood) == .success) mood else null;
-    }
-};
+// region: Classes and Devices
 
 /// The I/O engine an NVMe executor submits through, newest first. Mirrors `usearch_nvme_class_t`.
-pub const NVMeClass = enum(c_int) {
+pub const NVMEClass = enum(c_int) {
     /// Tries io_uring, then Linux AIO, then blocking reads. The default.
     unknown = 0,
     /// `pread` or `ReadFile` on the calling thread.
@@ -862,291 +870,16 @@ pub const NVMeClass = enum(c_int) {
     windows_ioring = 6,
 
     /// The canonical spelling, as `.posix` spells "posix". Calls `usearch_nvme_class_name`.
-    pub fn name(self: NVMeClass) [:0]const u8 {
+    pub fn name(self: NVMEClass) [:0]const u8 {
         return std.mem.span(usearch_nvme_class_name(self));
     }
 
     /// Reads a spelling back, or null when none matches. Calls `usearch_nvme_class_from_name`.
-    pub fn fromName(text: []const u8) ?NVMeClass {
-        var nvme_class: NVMeClass = undefined;
+    pub fn fromName(text: []const u8) ?NVMEClass {
+        var nvme_class: NVMEClass = undefined;
         return if (usearch_nvme_class_from_name(.of(text), &nvme_class) == .success) nvme_class else null;
     }
 };
-
-const usearch_executor_for_ram_t = extern struct {
-    executor: *?*anyopaque,
-    outcome: *Outcome,
-    ram: usearch_ram_options_t,
-    cpu_class_ceiling: usearch_cpu_class_t = 0,
-    threads: usize,
-    scratch_limit: usize = 0,
-};
-
-const usearch_gpu_devices_t = extern struct {
-    outcome: *Outcome,
-    devices: ?[*]GPUDevice,
-    devices_capacity: usize,
-    devices_count: *usize,
-};
-
-const usearch_executor_for_vram_t = extern struct {
-    executor: *?*anyopaque,
-    outcome: *Outcome,
-    vram: usearch_vram_options_t,
-    gpu_class_ceiling: usearch_gpu_class_t = 0,
-    streams: ?[*]const ?*anyopaque,
-    scratch_limit: usize,
-};
-
-const usearch_executor_for_nvme_t = extern struct {
-    executor: *?*anyopaque,
-    outcome: *Outcome,
-    nvme: usearch_nvme_options_t,
-    ram: usearch_ram_options_t = .{},
-    cpu_class_ceiling: usearch_cpu_class_t = 0,
-    threads: usize,
-    nvme_class: NVMeClass = .unknown,
-    scratch_limit: usize = 0,
-};
-
-const usearch_arena_init_t = extern struct {
-    arena: *?*anyopaque,
-    executor: ?*anyopaque,
-    residency: Residency,
-    outcome: *Outcome,
-};
-
-const usearch_executor_drain_t = extern struct {
-    executor: ?*anyopaque,
-    outcome: *Outcome,
-    mood: Mood,
-};
-
-/// Optional settings of `Executor.forRam`, mirroring `usearch_executor_for_ram_t`.
-pub const ExecutorForRamConfig = struct {
-    /// The memory domains of the indexes it will drive; empty derives every node the process may use.
-    memory_domains: []const i32 = &.{},
-    /// Threads to spawn; zero takes 7/8 of the cores those domains hold.
-    threads: usize = 0,
-    /// The ceiling on each thread's scratch bytes; zero takes 1 GiB.
-    scratch_limit: usize = 0,
-    /// Where the call's final outcome, its static message included, is copied; null copies nothing.
-    diagnostics: ?*Outcome = null,
-};
-
-/// Optional settings of `Executor.forVram`, mirroring `usearch_executor_for_vram_t`.
-pub const ExecutorForVramConfig = struct {
-    /// The devices of the indexes it will drive, as positions in what `gpuDevices` lists; empty
-    /// drives every listed device of the first vendor with a known class.
-    devices: []const i32 = &.{},
-    /// The caller's streams to adopt, one per device in `devices` order, an `id<MTLCommandQueue>`
-    /// on Apple: a CUDA or HIP stream becomes the executor's, which destroys it when freed, and a
-    /// Metal queue is retained, the executor releasing its own reference while the caller keeps
-    /// theirs. A refused call leaves every stream the caller's; null opens one non-blocking stream
-    /// per device.
-    streams: ?[]const ?*anyopaque = null,
-    /// The ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
-    scratch_limit: usize = 0,
-    /// Where the call's final outcome, its static message included, is copied; null copies nothing.
-    diagnostics: ?*Outcome = null,
-};
-
-/// Optional settings of `Executor.forNvme`, mirroring `usearch_executor_for_nvme_t`.
-pub const ExecutorForNvmeConfig = struct {
-    /// The devices of the indexes it will drive; empty leaves every shard where its manifest points.
-    paths: []const BytesView = &.{},
-    /// The newest class the threads dispatch as, intersected with what the machine runs; zero means
-    /// no ceiling.
-    cpu_class_ceiling: usearch_cpu_class_t = 0,
-    /// Threads to spawn, one submission ring apiece; zero derives from the devices' queue
-    /// capabilities.
-    threads: usize = 0,
-    /// The I/O engine every ring submits through, opened exactly or refused; `.unknown` tries
-    /// io_uring, then AIO, then blocking reads.
-    nvme_class: NVMeClass = .unknown,
-    /// The memory domains the threads and their scratch sit on; empty takes the devices' domain.
-    memory_domains: []const i32 = &.{},
-    /// The ceiling on each thread's scratch bytes; zero takes 1 GiB.
-    scratch_limit: usize = 0,
-    /// Where the call's final outcome, its static message included, is copied; null copies nothing.
-    diagnostics: ?*Outcome = null,
-};
-
-/// The host threads or device streams that advance a call, and the traversal scratch each of them
-/// walks with - everything a verb needs to run but an index does not own.
-///
-/// One executor serves any number of index handles, and its kind is fixed by the constructor that
-/// produced it: it must match the residency of every handle it drives, or the call reports
-/// `Error.Device`. A verb called on the index itself takes no executor and runs on the calling thread.
-///
-/// One call holds an executor at a time, and a second finding it held fails with `Error.Contended`,
-/// as nothing queues; handles stay freely concurrent, since the executor serializes, not the index.
-/// A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the
-/// sequential steps and forks and joins each parallel step, so polling alone finishes it; a call
-/// without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb
-/// returns final unless its documentation says its stream finishes it.
-pub const Executor = struct {
-    /// The opaque `usearch_executor_t` the ABI hands back.
-    handle: ?*anyopaque,
-
-    /// Creates an executor of host threads for RAM-resident indexes across the domains local to
-    /// `memory_domains`, which should be the very slice the indexes were placed with.
-    ///
-    /// Zero `threads` takes 7/8 of the cores those domains hold, because full occupancy starves
-    /// the ordered publication path. Calls `usearch_executor_for_ram`.
-    pub fn forRam(config: ExecutorForRamConfig) Error!Executor {
-        var handle: ?*anyopaque = null;
-        var outcome: Outcome = .{};
-        var arguments: usearch_executor_for_ram_t = .{
-            .executor = &handle,
-            .outcome = &outcome,
-            .ram = .of(config.memory_domains),
-            .threads = config.threads,
-            .scratch_limit = config.scratch_limit,
-        };
-        usearch_executor_for_ram(&arguments);
-        return adopt(handle, outcome, config.diagnostics);
-    }
-
-    /// Creates an executor of host threads for NVMe-resident indexes, one submission ring apiece,
-    /// across the domains local to the devices `paths` names. Calls `usearch_executor_for_nvme`.
-    pub fn forNvme(config: ExecutorForNvmeConfig) Error!Executor {
-        var handle: ?*anyopaque = null;
-        var outcome: Outcome = .{};
-        var arguments: usearch_executor_for_nvme_t = .{
-            .executor = &handle,
-            .outcome = &outcome,
-            .nvme = .of(config.paths),
-            .ram = .of(config.memory_domains),
-            .cpu_class_ceiling = config.cpu_class_ceiling,
-            .threads = config.threads,
-            .nvme_class = config.nvme_class,
-            .scratch_limit = config.scratch_limit,
-        };
-        usearch_executor_for_nvme(&arguments);
-        return adopt(handle, outcome, config.diagnostics);
-    }
-
-    /// Opens or adopts one stream on every named device, all driven by whichever host thread
-    /// submits.
-    /// Calls `usearch_executor_for_vram`.
-    pub fn forVram(config: ExecutorForVramConfig) Error!Executor {
-        // C reads one stream per device and has no count of its own to check them against.
-        if (config.streams) |viewed| if (viewed.len != config.devices.len)
-            return refuseInto(config.diagnostics, .shape_mismatch, "The streams must number one per device");
-        var handle: ?*anyopaque = null;
-        var outcome: Outcome = .{};
-        var arguments: usearch_executor_for_vram_t = .{
-            .executor = &handle,
-            .outcome = &outcome,
-            .vram = .of(config.devices),
-            .streams = if (config.streams) |viewed| viewed.ptr else null,
-            .scratch_limit = config.scratch_limit,
-        };
-        usearch_executor_for_vram(&arguments);
-        return adopt(handle, outcome, config.diagnostics);
-    }
-
-    fn adopt(handle: ?*anyopaque, outcome: Outcome, diagnostics: ?*Outcome) Error!Executor {
-        errdefer usearch_executor_free(handle);
-        try outcome.checkInto(diagnostics);
-        return .{ .handle = handle };
-    }
-
-    /// Waits until no call holds the executor, then sets the mood its threads take until the next
-    /// call. Reports only what befell the executor itself.
-    /// Calls `usearch_executor_drain`.
-    pub fn drain(self: Executor, mood: Mood) Error!void {
-        var outcome: Outcome = .{};
-        var arguments: usearch_executor_drain_t = .{ .executor = self.handle, .outcome = &outcome, .mood = mood };
-        usearch_executor_drain(&arguments);
-        try outcome.check();
-    }
-
-    /// Waits out the call holding it, releases the scratch and the streams it owns, and frees the
-    /// executor, whose second `deinit` does nothing. Every arena made with it must be deinitialized
-    /// first. Calls `usearch_executor_free`.
-    pub fn deinit(self: *Executor) void {
-        usearch_executor_free(self.handle);
-        self.handle = null;
-    }
-
-    /// Where its calls compute: `.vram` when it drives GPUs, whose arenas serve only its own calls,
-    /// else `.ram`. Calls `usearch_executor_residency`.
-    pub fn residency(self: Executor) Residency {
-        return usearch_executor_residency(self.handle);
-    }
-};
-
-/// Memory the library writes every output whose length scales with a call into - matches, rows,
-/// products, monoliths and cursor batches - mirroring `usearch_arena_t`.
-///
-/// Every verb writing such outputs views one as `*Arena`, blocking or deferred alike. Each call
-/// rewinds it, ending the previous call's views, whose accessors then answer `Error.Contended`, and
-/// refills it, growing only past its high-water mark, so a steady loop allocates once. An arena
-/// serves one call at a time: a second use while a call holds it fails with `Error.Contended` and
-/// leaves that call's views alone.
-///
-/// Every output an arena hands back is a host slice, so `init` refuses with `Error.Device` a
-/// residency whose memory the host may not read; page-locked, Apple's shared and CUDA's managed
-/// memory pass. A GPU executor's arena grows, fills and frees on the first stream of the executor
-/// that made it, so it serves only calls on that executor, any other or none answering
-/// `Error.Device`, and must be freed before that executor is.
-pub const Arena = struct {
-    /// The opaque `usearch_arena_t` the ABI hands back; null once freed.
-    handle: ?*anyopaque,
-
-    /// The GPU executor that made it, whose stream grows and frees it; null for a host one's.
-    vram_executor: ?*anyopaque = null,
-
-    /// Makes an arena for the calls of `executor`, or of the calling thread when null, `.ram` for a
-    /// CPU or NVMe one; every arena is freed before its executor. `.ram` of a GPU executor is
-    /// page-locked, its calls copying their outputs there before they are final.
-    /// Refuses with `Error.Device` memory the host may not read. Calls `usearch_arena_init`.
-    pub fn init(executor: ?Executor, outputs_residency: Residency) Error!Arena {
-        var arena: Arena = .{ .handle = null };
-        var outcome: Outcome = .{};
-        var arguments: usearch_arena_init_t = .{
-            .arena = &arena.handle,
-            .executor = if (executor) |chosen| chosen.handle else null,
-            .residency = outputs_residency,
-            .outcome = &outcome,
-        };
-        usearch_arena_init(&arguments);
-        errdefer usearch_arena_free(arena.handle);
-        try outcome.check();
-        var device_type: i32 = undefined;
-        var device_id: i64 = undefined;
-        usearch_arena_export_device(arena.handle, &device_type, &device_id);
-        if (!hostReads(device_type)) return Error.Device;
-        if (executor) |chosen| if (chosen.residency() == .vram) {
-            arena.vram_executor = chosen.handle;
-        };
-        return arena;
-    }
-
-    /// Whether a call on `executor` may fill it, which another GPU executor's never may.
-    pub fn serves(self: Arena, executor: ?*anyopaque) bool {
-        return self.vram_executor == null or self.vram_executor == executor;
-    }
-
-    /// Frees every output in it, waiting for every deferred call naming it. Zig opens no export,
-    /// so none outlives it. Calls `usearch_arena_free`.
-    pub fn deinit(self: *Arena) void {
-        usearch_arena_free(self.handle);
-        self.* = .{ .handle = null };
-    }
-
-    /// The residency it was made with, or null once freed. Calls `usearch_arena_residency`.
-    pub fn residency(self: Arena) ?Residency {
-        return if (self.handle == null) null else usearch_arena_residency(self.handle);
-    }
-};
-
-/// Whether the host reads outputs Arrow places on `device_type`: all but CUDA's 2 and ROCm's 10.
-fn hostReads(device_type: i32) bool {
-    return device_type != 2 and device_type != 10;
-}
 
 /// The GPU vendor whose runtime drives a device. Mirrors `usearch_gpu_vendor_t`.
 pub const GPUVendor = enum(c_int) {
@@ -1204,25 +937,348 @@ pub fn deviceFromName(text: []const u8) Error!i32 {
     return if (status == .success) device else refuse(status);
 }
 
+// endregion: Classes and Devices
+
+// region: Executors
+
+/// How a search reaches the indexed entries it scores. Mirrors `usearch_traversal_t`.
+pub const Traversal = enum(c_int) {
+    /// Walk the graph, scoring the entries the expansion reaches - approximate, the default.
+    walk = 1,
+    /// Score every entry published when the query's scan starts - exact, on RAM and NVMe handles.
+    scan = 2,
+
+    /// The canonical spelling, as `.scan` spells "scan". Calls `usearch_traversal_name`.
+    pub fn name(self: Traversal) [:0]const u8 {
+        return std.mem.span(usearch_traversal_name(self));
+    }
+
+    /// Reads a spelling back, or null when no traversal spells it. Calls
+    /// `usearch_traversal_from_name`.
+    pub fn fromName(text: []const u8) ?Traversal {
+        var traversal: Traversal = undefined;
+        return if (usearch_traversal_from_name(.of(text), &traversal) == .success) traversal else null;
+    }
+};
+
+/// What an executor does with its threads or streams once it goes idle. Mirrors `usearch_mood_t`.
+pub const Mood = enum(c_int) {
+    /// Park them; the next call pays a wake-up. The default.
+    parked = 0,
+    /// Keep them spinning, trading power for the next call's latency.
+    spinning = 1,
+
+    /// The canonical spelling, as `.parked` spells "parked". Calls `usearch_mood_name`.
+    pub fn name(self: Mood) [:0]const u8 {
+        return std.mem.span(usearch_mood_name(self));
+    }
+
+    /// Reads a spelling back, or null when no mood spells it. Calls `usearch_mood_from_name`.
+    pub fn fromName(text: []const u8) ?Mood {
+        var mood: Mood = undefined;
+        return if (usearch_mood_from_name(.of(text), &mood) == .success) mood else null;
+    }
+};
+
+/// Optional settings of `Executor.forRAM`, mirroring `usearch_executor_for_ram_t`.
+pub const ExecutorForRAMConfig = struct {
+    /// The memory domains of the indexes it will drive; empty derives every node the process may use.
+    memory_domains: []const i32 = &.{},
+    /// Threads to spawn; zero takes 7/8 of the cores those domains hold.
+    threads: usize = 0,
+    /// The ceiling on each thread's scratch bytes; zero takes 1 GiB.
+    scratch_limit: usize = 0,
+    /// Where the call's final outcome, its static message included, is copied; null copies nothing.
+    diagnostics: ?*Outcome = null,
+};
+
+/// Optional settings of `Executor.forVRAM`, mirroring `usearch_executor_for_vram_t`.
+pub const ExecutorForVRAMConfig = struct {
+    /// The devices of the indexes it will drive, as positions in what `gpuDevices` lists; empty
+    /// drives every listed device of the first vendor with a known class.
+    devices: []const i32 = &.{},
+    /// The caller's streams to adopt, one per device in `devices` order, an `id<MTLCommandQueue>`
+    /// on Apple. The stream stays yours: the executor waits for it when it closes, and you destroy
+    /// it after. Null opens one non-blocking stream per device.
+    streams: ?[]const ?*anyopaque = null,
+    /// The ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
+    scratch_limit: usize = 0,
+    /// Where the call's final outcome, its static message included, is copied; null copies nothing.
+    diagnostics: ?*Outcome = null,
+};
+
+/// Optional settings of `Executor.forNVME`, mirroring `usearch_executor_for_nvme_t`.
+pub const ExecutorForNVMEConfig = struct {
+    /// The devices of the indexes it will drive; empty leaves every shard where its manifest points.
+    paths: []const BytesView = &.{},
+    /// The memory domains the threads and their scratch sit on; empty takes the devices' domain.
+    memory_domains: []const i32 = &.{},
+    /// The newest class the threads wait with, intersected with what the machine runs, never
+    /// limiting an index; zero sets no ceiling.
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
+    /// Threads to spawn, one submission ring apiece; zero derives from the devices' queue
+    /// capabilities.
+    threads: usize = 0,
+    /// The I/O engine every ring submits through, opened exactly or refused; `.unknown` tries
+    /// io_uring, then AIO, then blocking reads.
+    nvme_class: NVMEClass = .unknown,
+    /// The ceiling on each thread's scratch bytes; zero takes 1 GiB.
+    scratch_limit: usize = 0,
+    /// Where the call's final outcome, its static message included, is copied; null copies nothing.
+    diagnostics: ?*Outcome = null,
+};
+
+/// The host threads or device streams that advance a call, and the traversal scratch each of them
+/// walks with - everything a verb needs to run but an index does not own.
+///
+/// One executor serves any number of index handles, and its kind is fixed by the constructor that
+/// produced it: it must match the residency of every handle it drives, or the call reports
+/// `Error.Device`. A verb called on the index itself takes no executor and runs on the calling thread.
+///
+/// One call holds an executor at a time, and a second finding it held fails with `Error.Contended`,
+/// as nothing queues; handles stay freely concurrent, since the executor serializes, not the index.
+/// A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the
+/// sequential steps and forks and joins each parallel step, so polling alone finishes it; a call
+/// without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb
+/// returns final unless its documentation says its stream finishes it.
+pub const Executor = struct {
+    /// The opaque `usearch_executor_t` the ABI hands back.
+    handle: ?*anyopaque,
+
+    fn adopt(handle: ?*anyopaque, outcome: Outcome, diagnostics: ?*Outcome) Error!Executor {
+        errdefer usearch_executor_free(handle);
+        try outcome.checkInto(diagnostics);
+        return .{ .handle = handle };
+    }
+
+    /// Creates an executor of host threads for RAM-resident indexes across the domains local to
+    /// `memory_domains`, which should be the very slice the indexes were placed with.
+    ///
+    /// Zero `threads` takes 7/8 of the cores those domains hold, because full occupancy starves
+    /// the ordered publication path. Calls `usearch_executor_for_ram`.
+    pub fn forRAM(config: ExecutorForRAMConfig) Error!Executor {
+        var handle: ?*anyopaque = null;
+        var outcome: Outcome = .{};
+        var arguments: usearch_executor_for_ram_t = .{
+            .executor = &handle,
+            .outcome = &outcome,
+            .ram = .of(config.memory_domains),
+            .threads = config.threads,
+            .scratch_limit = config.scratch_limit,
+        };
+        usearch_executor_for_ram(&arguments);
+        return adopt(handle, outcome, config.diagnostics);
+    }
+
+    /// Creates an executor of host threads for NVMe-resident indexes, one submission ring apiece,
+    /// across the domains local to the devices `paths` names. Calls `usearch_executor_for_nvme`.
+    pub fn forNVME(config: ExecutorForNVMEConfig) Error!Executor {
+        var handle: ?*anyopaque = null;
+        var outcome: Outcome = .{};
+        var arguments: usearch_executor_for_nvme_t = .{
+            .executor = &handle,
+            .outcome = &outcome,
+            .nvme = .of(config.paths),
+            .ram = .of(config.memory_domains),
+            .cpu_class_ceiling = config.cpu_class_ceiling,
+            .threads = config.threads,
+            .nvme_class = config.nvme_class,
+            .scratch_limit = config.scratch_limit,
+        };
+        usearch_executor_for_nvme(&arguments);
+        return adopt(handle, outcome, config.diagnostics);
+    }
+
+    /// Opens or adopts one stream on every named device, all driven by whichever host thread
+    /// submits.
+    /// Calls `usearch_executor_for_vram`.
+    pub fn forVRAM(config: ExecutorForVRAMConfig) Error!Executor {
+        // C reads one stream per device and has no count of its own to check them against.
+        if (config.streams) |viewed| if (viewed.len != config.devices.len)
+            return refuseInto(config.diagnostics, .shape_mismatch, "The streams must number one per device");
+        var handle: ?*anyopaque = null;
+        var outcome: Outcome = .{};
+        var arguments: usearch_executor_for_vram_t = .{
+            .executor = &handle,
+            .outcome = &outcome,
+            .vram = .of(config.devices),
+            .streams = if (config.streams) |viewed| viewed.ptr else null,
+            .scratch_limit = config.scratch_limit,
+        };
+        usearch_executor_for_vram(&arguments);
+        return adopt(handle, outcome, config.diagnostics);
+    }
+
+    /// Waits until no call holds the executor, then sets the mood its threads take until the next
+    /// call. Reports only what befell the executor itself.
+    /// Calls `usearch_executor_drain`.
+    pub fn drain(self: Executor, mood: Mood) Error!void {
+        var outcome: Outcome = .{};
+        var arguments: usearch_executor_drain_t = .{ .executor = self.handle, .outcome = &outcome, .mood = mood };
+        usearch_executor_drain(&arguments);
+        try outcome.check();
+    }
+
+    /// Waits out the call holding it, releases the scratch and the streams it owns, and frees the
+    /// executor, whose second `deinit` does nothing. Every arena made with it must be deinitialized
+    /// first. Calls `usearch_executor_free`.
+    pub fn deinit(self: *Executor) void {
+        usearch_executor_free(self.handle);
+        self.handle = null;
+    }
+
+    /// Where its calls compute: `.vram` when it drives GPUs, whose arenas serve only its own calls,
+    /// else `.ram`. Calls `usearch_executor_residency`.
+    pub fn residency(self: Executor) Residency {
+        return usearch_executor_residency(self.handle);
+    }
+};
+
+// endregion: Executors
+
+// region: Arenas
+
+/// Where an index's payload lives and which engine traverses it - the vocabulary the lifecycle
+/// verbs spell in their names, as `DenseIndex.initVRAM` does. Kept for its name table.
+pub const Residency = enum(c_int) {
+    /// Volatile-memory index traversed by CPU threads.
+    ram = 1,
+    /// Accelerator-memory index traversed by GPU warps.
+    vram = 2,
+    /// Persisted index traversed through pluggable I/O engines.
+    nvme = 3,
+
+    /// The canonical spelling, as `.ram` spells "ram". Calls `usearch_residency_name`.
+    pub fn name(self: Residency) [:0]const u8 {
+        return std.mem.span(usearch_residency_name(self));
+    }
+};
+
+/// The arena a result reads, and the generation the call that wrote it brought the arena to.
+pub const ArenaWrite = struct {
+    handle: ?*anyopaque = null,
+    generation: u64 = 0,
+
+    /// Names the arena a call about to take it writes into, at the generation it brings it to.
+    pub fn stamp(handle: ?*anyopaque) ArenaWrite {
+        return .{ .handle = handle, .generation = usearch_arena_generation(handle) + 1 };
+    }
+
+    /// Holds the arena's outputs, so no call takes it until `release`, and answers the error the
+    /// engine refused it with, or `Error.Contended` when a later call took it since the result was
+    /// written.
+    pub fn hold(self: ArenaWrite) Error!void {
+        if (self.handle == null) return;
+        var outcome: Outcome = .{};
+        var arguments: usearch_arena_hold_outputs_t = .{ .arena = self.handle, .outcome = &outcome };
+        usearch_arena_hold_outputs(&arguments);
+        try outcome.check();
+        if (usearch_arena_generation(self.handle) != self.generation) {
+            usearch_arena_release_outputs(self.handle);
+            return Error.Contended;
+        }
+    }
+
+    /// Releases what `hold` took.
+    pub fn release(self: ArenaWrite) void {
+        if (self.handle != null) usearch_arena_release_outputs(self.handle);
+    }
+};
+
+/// Whether the host reads outputs Arrow places on `device_type`: all but CUDA's 2 and ROCm's 10.
+fn hostReads(device_type: i32) bool {
+    return device_type != 2 and device_type != 10;
+}
+
+/// Memory the library writes every output whose length scales with a call into - matches, rows,
+/// products, monoliths and cursor batches - mirroring `usearch_arena_t`.
+///
+/// Every verb writing such outputs views one as `*Arena`, blocking or deferred alike. Each call
+/// rewinds it, ending the previous call's views, whose accessors then answer `Error.Contended`, and
+/// refills it, growing only past its high-water mark, so a steady loop allocates once. An arena
+/// serves one call at a time: a second use while a call holds it fails with `Error.Contended` and
+/// leaves that call's views alone.
+///
+/// Every output an arena hands back is a host slice, so `init` refuses with `Error.Device` a
+/// residency whose memory the host may not read; page-locked, Apple's shared and CUDA's managed
+/// memory pass. A GPU executor's arena is filled on the first stream of the executor that made it,
+/// so it serves only calls on that executor, any other or none answering `Error.Device`, and must
+/// be freed before that executor is.
+pub const Arena = struct {
+    /// The opaque `usearch_arena_t` the ABI hands back; null once freed.
+    handle: ?*anyopaque,
+
+    /// The GPU executor that made it, whose stream fills it; null for a host one's.
+    vram_executor: ?*anyopaque = null,
+
+    /// Makes an arena for the calls of `executor`, or of the calling thread when null, `.ram` for a
+    /// CPU or NVMe one; every arena is freed before its executor. `.ram` of a GPU executor is
+    /// page-locked, its calls copying their outputs there before they are final.
+    /// Refuses with `Error.Device` memory the host may not read. Calls `usearch_arena_init`.
+    pub fn init(executor: ?Executor, outputs_residency: Residency) Error!Arena {
+        var arena: Arena = .{ .handle = null };
+        var outcome: Outcome = .{};
+        var arguments: usearch_arena_init_t = .{
+            .arena = &arena.handle,
+            .executor = if (executor) |chosen| chosen.handle else null,
+            .residency = outputs_residency,
+            .outcome = &outcome,
+        };
+        usearch_arena_init(&arguments);
+        errdefer usearch_arena_free(arena.handle);
+        try outcome.check();
+        var device_type: i32 = undefined;
+        var device_id: i64 = undefined;
+        usearch_arena_device(arena.handle, &device_type, &device_id);
+        if (!hostReads(device_type)) return Error.Device;
+        if (executor) |chosen| if (chosen.residency() == .vram) {
+            arena.vram_executor = chosen.handle;
+        };
+        return arena;
+    }
+
+    /// Whether a call on `executor` may fill it, which another GPU executor's never may.
+    pub fn serves(self: Arena, executor: ?*anyopaque) bool {
+        return self.vram_executor == null or self.vram_executor == executor;
+    }
+
+    /// Frees every output in it, waiting for every deferred call naming it. Zig opens no export,
+    /// so none outlives it. Calls `usearch_arena_free`.
+    pub fn deinit(self: *Arena) void {
+        usearch_arena_free(self.handle);
+        self.* = .{ .handle = null };
+    }
+
+    /// The residency it was made with, or null once freed. Calls `usearch_arena_residency`.
+    pub fn residency(self: Arena) ?Residency {
+        return if (self.handle == null) null else usearch_arena_residency(self.handle);
+    }
+};
+
+// endregion: Arenas
+
+// region: Introspection
+
 /// The library's version, as a static null-terminated string. Calls `usearch_version_name`.
 pub fn version() [:0]const u8 {
     return std.mem.span(usearch_version_name());
 }
 
-/// The hardware capabilities this binary was compiled with, comma-separated.
-/// Calls `usearch_capabilities_compiled`.
-pub fn capabilitiesCompiled() [:0]const u8 {
-    return std.mem.span(usearch_capabilities_compiled());
+/// Writes the hardware capabilities this binary was compiled with into `names`, comma-separated and
+/// null-terminated, and answers the part written. At one byte short of `names.len` the list may be
+/// cut, so grow it and call again. Calls `usearch_capabilities_compiled`.
+pub fn capabilitiesCompiled(names: []u8) []u8 {
+    return names[0..usearch_capabilities_compiled(names.ptr, names.len)];
 }
 
-/// The hardware capabilities the current machine offers at runtime, comma-separated.
-/// Calls `usearch_capabilities_available`.
-pub fn capabilitiesAvailable() [:0]const u8 {
-    return std.mem.span(usearch_capabilities_available());
+/// Writes the hardware capabilities the current machine offers at runtime, as
+/// `capabilitiesCompiled` does. Calls `usearch_capabilities_available`.
+pub fn capabilitiesAvailable(names: []u8) []u8 {
+    return names[0..usearch_capabilities_available(names.ptr, names.len)];
 }
 
-/// A mask of the dense storage scalars this binary was compiled with, bit `n` set for the `Scalar`
-/// of value `n`; every other scalar is refused with `Error.Unsupported`.
+/// A mask of the dense storage dtypes this binary was compiled with, bit `n` set for the `DType`
+/// of value `n`; every other dtype is refused with `Error.Unsupported`.
 pub fn denseDTypesCompiled() u64 {
     return usearch_dense_dtypes_compiled();
 }
@@ -1233,7 +1289,7 @@ pub fn shapesMetricsCompiled() u64 {
     return usearch_shapes_metrics_compiled();
 }
 
-/// A mask of the shapes storage widths this binary was compiled with, bit `n` set for the `Scalar`
+/// A mask of the shapes storage widths this binary was compiled with, bit `n` set for the `DType`
 /// of value `n`; zero when it leaves shapes out.
 pub fn shapesDTypesCompiled() u64 {
     return usearch_shapes_dtypes_compiled();
@@ -1251,17 +1307,9 @@ pub fn geospatialRelationsCompiled() u64 {
     return usearch_geospatial_relations_compiled();
 }
 
-/// Every named tag of `Enum` with its underscores spelled as dashes, which is how the C tables spell them.
-fn expectSpellings(comptime Enum: type) !void {
-    inline for (@typeInfo(Enum).@"enum".fields) |field| {
-        const value: Enum = @enumFromInt(field.value);
-        var dashed: [field.name.len]u8 = field.name[0..].*;
-        std.mem.replaceScalar(u8, &dashed, '_', '-');
-        try std.testing.expectEqualStrings(&dashed, value.name());
-        // Every declared enumerator reads back, "unknown" included.
-        try std.testing.expectEqual(@as(?Enum, value), Enum.fromName(&dashed));
-    }
-}
+// endregion: Introspection
+
+// region: Tests
 
 test "statuses lift into the error set one for one" {
     const success: Outcome = .{};
@@ -1281,10 +1329,23 @@ test "statuses lift into the error set one for one" {
     try std.testing.expectError(Error.InvalidArgument, unnamed.check());
 }
 
+/// Every named tag of `Enum` with its underscores spelled as dashes, which is how the C tables
+/// spell them.
+fn expectSpellings(comptime Enum: type) !void {
+    inline for (@typeInfo(Enum).@"enum".fields) |field| {
+        const value: Enum = @enumFromInt(field.value);
+        var dashed: [field.name.len]u8 = field.name[0..].*;
+        std.mem.replaceScalar(u8, &dashed, '_', '-');
+        try std.testing.expectEqualStrings(&dashed, value.name());
+        // Every declared enumerator reads back, "unknown" included.
+        try std.testing.expectEqual(@as(?Enum, value), Enum.fromName(&dashed));
+    }
+}
+
 test "every enumerator keeps the value the linked library spells it by" {
     // A renumbered header shifts the spellings, which is what this catches.
     try expectSpellings(Status);
-    try expectSpellings(Scalar);
+    try expectSpellings(DType);
     try expectSpellings(Traversal);
     try expectSpellings(Mood);
     try expectSpellings(Phase);
@@ -1294,37 +1355,7 @@ test "every enumerator keeps the value the linked library spells it by" {
     try std.testing.expectEqual(@as(?Mood, null), Mood.fromName("chill"));
     try std.testing.expectEqual(@as(?Phase, null), Phase.fromName("stage"));
     try std.testing.expectEqual(@as(?Traversal, null), Traversal.fromName("exact"));
-    try std.testing.expectEqual(@as(?Scalar, null), Scalar.fromName("f128"));
-}
-
-test "host reads refuse memory the host may not read" {
-    try std.testing.expectError(Error.Device, Arena.init(null, .vram));
-    var arena = try Arena.init(null, .ram);
-    defer arena.deinit();
-    try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
-    // Arrow's numbers for CUDA, ROCm, page-locked CUDA and Metal memory.
-    try std.testing.expect(!hostReads(2) and !hostReads(10));
-    try std.testing.expect(hostReads(3) and hostReads(8));
-    arena.deinit();
-    try std.testing.expectEqual(@as(?Residency, null), arena.residency());
-}
-
-test "a GPU executor's outputs read back from page-locked memory" {
-    var executor = Executor.forVram(.{ .devices = &.{0} }) catch return error.SkipZigTest;
-    defer executor.deinit();
-    var arena = try Arena.init(executor, .ram);
-    defer arena.deinit();
-    try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
-    try std.testing.expectEqual(Residency.vram, executor.residency());
-    var other = try Executor.forVram(.{ .devices = &.{0} });
-    defer other.deinit();
-    try std.testing.expect(arena.serves(executor.handle) and !arena.serves(other.handle));
-}
-
-test "GPU names read as positions" {
-    try std.testing.expectError(Error.InvalidArgument, deviceFromName("cuda"));
-    try std.testing.expectError(Error.InvalidArgument, deviceFromName("0"));
-    try std.testing.expectError(Error.Device, deviceFromName("cuda:4096"));
+    try std.testing.expectEqual(@as(?DType, null), DType.fromName("f128"));
 }
 
 test "integer identities park in the low eight bytes" {
@@ -1363,14 +1394,54 @@ test "keys render as dashed UUIDs and read back" {
 }
 
 test "packed kinds count dimensions, never bytes" {
-    const bits = [_]Scalar.U1x8{ .{ .bits = 0x0f }, .{ .bits = 0xf0 }, .{ .bits = 0xff }, .{ .bits = 0x00 } };
-    const rows = try RowsView.of(Scalar.U1x8, &bits, 16);
-    try std.testing.expectEqual(RowsView{ .data = &bits, .rows = 2, .columns = 16, .stride = 2, .scalar = .u1x8 }, rows);
-    try std.testing.expectEqual(@as(usize, 32), (try RowsView.ofRow(Scalar.U1x8, &bits)).columns);
+    const bits = [_]DType.U1x8{ .{ .bits = 0x0f }, .{ .bits = 0xf0 }, .{ .bits = 0xff }, .{ .bits = 0x00 } };
+    const rows = try RowsView.of(DType.U1x8, &bits, 16);
+    try std.testing.expectEqual(RowsView{ .data = &bits, .rows = 2, .columns = 16, .stride = 2, .dtype = .u1x8 }, rows);
+    try std.testing.expectEqual(@as(usize, 32), (try RowsView.ofRow(DType.U1x8, &bits)).columns);
 
     // A width that does not fill whole packed values is no shape at all.
-    try std.testing.expectError(Error.ShapeMismatch, RowsView.of(Scalar.U1x8, &bits, 12));
-    try std.testing.expectError(Error.ShapeMismatch, RowsView.of(Scalar.U1x8, &bits, 24));
+    try std.testing.expectError(Error.ShapeMismatch, RowsView.of(DType.U1x8, &bits, 12));
+    try std.testing.expectError(Error.ShapeMismatch, RowsView.of(DType.U1x8, &bits, 24));
+}
+
+test "GPU names read as positions" {
+    try std.testing.expectError(Error.InvalidArgument, deviceFromName("cuda"));
+    try std.testing.expectError(Error.InvalidArgument, deviceFromName("0"));
+    try std.testing.expectError(Error.Device, deviceFromName("cuda:4096"));
+}
+
+test "host reads refuse memory the host may not read" {
+    try std.testing.expectError(Error.Device, Arena.init(null, .vram));
+    var arena = try Arena.init(null, .ram);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
+    // Arrow's numbers for CUDA, ROCm, page-locked CUDA and Metal memory.
+    try std.testing.expect(!hostReads(2) and !hostReads(10));
+    try std.testing.expect(hostReads(3) and hostReads(8));
+    arena.deinit();
+    try std.testing.expectEqual(@as(?Residency, null), arena.residency());
+}
+
+test "a GPU executor's outputs read back from page-locked memory" {
+    var executor = Executor.forVRAM(.{ .devices = &.{0} }) catch return error.SkipZigTest;
+    defer executor.deinit();
+    var arena = try Arena.init(executor, .ram);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
+    try std.testing.expectEqual(Residency.vram, executor.residency());
+    var other = try Executor.forVRAM(.{ .devices = &.{0} });
+    defer other.deinit();
+    try std.testing.expect(arena.serves(executor.handle) and !arena.serves(other.handle));
+}
+
+test "capability lists fill the buffer they are given" {
+    for ([_]*const @TypeOf(capabilitiesCompiled){ capabilitiesCompiled, capabilitiesAvailable }) |list| {
+        var names = try std.testing.allocator.alloc(u8, 4);
+        defer std.testing.allocator.free(names);
+        try std.testing.expectEqualStrings("ser", list(names));
+        while (list(names).len + 1 >= names.len) names = try std.testing.allocator.realloc(names, 2 * names.len);
+        try std.testing.expect(std.mem.startsWith(u8, list(names), "serial"));
+    }
 }
 
 test { // analyze every declaration, the methods on each handle included
@@ -1379,6 +1450,8 @@ test { // analyze every declaration, the methods on each handle included
     std.testing.refAllDecls(Arena);
     std.testing.refAllDecls(Outcome);
     std.testing.refAllDecls(Key);
-    std.testing.refAllDecls(Scalar);
+    std.testing.refAllDecls(DType);
     std.testing.refAllDecls(BytesView);
 }
+
+// endregion: Tests

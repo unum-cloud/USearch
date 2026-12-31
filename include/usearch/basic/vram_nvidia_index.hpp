@@ -2900,11 +2900,11 @@ struct vram_ragged_graph {
         load_plan_t(load_plan_t const&) = delete;
         load_plan_t& operator=(load_plan_t const&) = delete;
 
-        /** An unfinished plan awaits every copy it queued, a refused call's included, so the next
-         *  grow fills its nodes again, and gives its claim back. */
+        /** An unfinished plan awaits everything it queued, its growth's fill and a refused call's
+         *  copies included, so the next grow fills its nodes again, and gives its claim back. */
         ~load_plan_t() noexcept {
             status_t drained;
-            if (index_ && chunks_) {
+            if (index_) {
                 drained = cuda_set_device(index_->api(), index_->device_.ordinal) == cuda_success_k
                               ? drained_[0].record(stream_)
                               : status_t {status_code_t::device_k};
@@ -3198,14 +3198,14 @@ struct vram_ragged_graph {
 
         auto const [base, claim_status] = claim_(entries);
         if (failed(claim_status)) return {std::move(plan), claim_status};
-        plan.index_ = this, plan.base = base, plan.entries = entries;
         cuda_stream_handle_t const stream = context.stream();
+        plan.index_ = this, plan.base = base, plan.entries = entries, plan.stream_ = stream;
         std::size_t const stored_total = plan.stored_offsets_[entries];
         if (status_t const grown = grow_nodes_(base + entries, stream); failed(grown)) return {std::move(plan), grown};
         if (status_t const mapped = values_tape_.commit(tape_bytes_ + stored_total + tape_margin_k); failed(mapped))
             return {std::move(plan), mapped};
         for (u64_t& offset : plan.stored_offsets_) offset += tape_bytes_;
-        plan.saved_ = saved, plan.stream_ = stream;
+        plan.saved_ = saved;
         plan.graph_kernels_ = graph_kernels, plan.kits_kernels_ = kits_kernels;
         if (!entries) return {std::move(plan), status_code_t::success_k};
 

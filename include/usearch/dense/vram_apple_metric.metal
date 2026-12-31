@@ -79,7 +79,7 @@ inline ushort4 metal_bytes(uint word) {
 /** A stored vector's sum and sum of squares, laid out as the host's @c vector_norms. */
 template <typename scalar_type_>
 struct metal_vector_norms {
-    typename scalar_type_::dot_result_t sum;
+    typename scalar_type_::dot_output_t sum;
     typename scalar_type_::squared_norm_t sumsq;
 };
 

@@ -47,7 +47,7 @@ NAPI_MODULE_INIT() {
 
     // The state goes first: defining a class needs nothing, but instantiating one checks the seal.
     usearch_js_addon_t* const addon = (usearch_js_addon_t*)calloc(1, sizeof(usearch_js_addon_t));
-    napi_value seal = NULL, scalars = NULL;
+    napi_value seal = NULL, dtypes = NULL;
     if (!addon) {
         usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the addon state");
         return NULL;
@@ -95,8 +95,8 @@ NAPI_MODULE_INIT() {
         napi_set_named_property(env, exports, "CompiledSequenceIndex", sequence_index_class) != napi_ok ||
         napi_set_named_property(env, exports, "CompiledShapesIndex", shapes_index_class) != napi_ok ||
         napi_set_named_property(env, exports, "CompiledGeospatialIndex", geospatial_index_class) != napi_ok ||
-        napi_set_named_property(env, exports, "Arena", arena_class) != napi_ok ||
-        !(scalars = usearch_js_scalars(env)) || napi_set_named_property(env, exports, "scalars", scalars) != napi_ok) {
+        napi_set_named_property(env, exports, "Arena", arena_class) != napi_ok || !(dtypes = usearch_js_dtypes(env)) ||
+        napi_set_named_property(env, exports, "dtypes", dtypes) != napi_ok) {
         usearch_js_throw(env, usearch_status_internal_k, "Could not publish the addon exports");
         return NULL;
     }

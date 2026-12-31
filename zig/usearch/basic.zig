@@ -4,7 +4,7 @@
 const types = @import("types.zig");
 
 const Error = types.Error;
-const Scalar = types.Scalar;
+const DType = types.DType;
 const outputSlice = types.outputSlice;
 const ArenaWrite = types.ArenaWrite;
 const refuse = types.refuse;
@@ -25,7 +25,7 @@ pub const usearch_tape_view_t = extern struct {
     data: ?*const anyopaque = null,
     layout: TapeLayout = .u64,
     offsets: extern union { u32: ?[*]const u32, u64: ?[*]const u64 } = .{ .u64 = null },
-    scalar: Scalar = .unknown,
+    dtype: DType = .unknown,
 
     /// The tape the C interface reads; the entry count travels separately, as the call's count.
     pub fn of(tape: TapeView) usearch_tape_view_t {
@@ -36,7 +36,7 @@ pub const usearch_tape_view_t = extern struct {
                 .u32 => .{ .u32 = @ptrCast(@alignCast(tape.offsets)) },
                 .u64 => .{ .u64 = @ptrCast(@alignCast(tape.offsets)) },
             },
-            .scalar = tape.scalar,
+            .dtype = tape.dtype,
         };
     }
 };
@@ -56,8 +56,8 @@ pub const TapeView = struct {
     layout: TapeLayout,
     /// The `entries + 1` non-decreasing offsets, in elements.
     offsets: ?*const anyopaque,
-    /// The scalar type the elements hold, converted on the way in where it differs.
-    scalar: Scalar,
+    /// The dtype the elements hold, converted on the way in where it differs.
+    dtype: DType,
 
     /// Views an Arrow-shaped pair of runs, `Offset` being `u32` or `u64` - `[]const u8` with its
     /// offsets for sequences, `[]const [3]f32` with point offsets for shapes.
@@ -79,14 +79,14 @@ pub const TapeView = struct {
                 else => @compileError("A tape's offsets are `u32` or `u64`, got `" ++ @typeName(Offset) ++ "`"),
             },
             .offsets = offsets.ptr,
-            .scalar = comptime Scalar.of(Value),
+            .dtype = comptime DType.of(Value),
         };
     }
 };
 
 /// The entries a `get` wrote packed into an arena as one tape of `Element`, its offsets as wide
 /// as `usize`, readable until the arena's next call. Mirrors `usearch_tape_view_t`.
-pub fn TapeEntries(comptime Element: type) type {
+pub fn Tape(comptime Element: type) type {
     return struct {
         const Self = @This();
 
@@ -97,24 +97,24 @@ pub fn TapeEntries(comptime Element: type) type {
 
         /// The `written + 1` offsets, in elements; empty for an absent key.
         pub fn offsets(self: Self) Error![]const usize {
-            try self.write.open();
-            defer self.write.close();
+            try self.write.hold();
+            defer self.write.release();
             if (self.written == 0) return &.{};
             return outputSlice(usize, @ptrCast(@alignCast(self.view.offsets.u64)), 0, self.written + 1);
         }
 
         /// One entry's elements, `position` below `written`.
         pub fn entry(self: Self, position: usize) Error![]const Element {
-            try self.write.open();
-            defer self.write.close();
+            try self.write.hold();
+            defer self.write.release();
             const tape = try self.offsets();
             return outputSlice(Element, @ptrCast(@alignCast(self.view.data)), tape[position], tape[position + 1] - tape[position]);
         }
 
         /// Every entry's elements, end to end.
         pub fn elements(self: Self) Error![]const Element {
-            try self.write.open();
-            defer self.write.close();
+            try self.write.hold();
+            defer self.write.release();
             const tape = try self.offsets();
             return if (tape.len == 0) &.{} else outputSlice(Element, @ptrCast(@alignCast(self.view.data)), 0, tape[tape.len - 1]);
         }

@@ -16,7 +16,6 @@ import {
   CompiledMatches,
   CompiledMetadata,
   CompiledPhaseProgress,
-  CompiledPlan,
   CompiledProducts,
   CompiledRefineReport,
   CompiledSearchStream,
@@ -32,8 +31,9 @@ import {
   Matches,
   QueryMatches,
   Monolith,
+  Plan,
   RowsView,
-  Scalar,
+  DType,
   Status,
   Traversal,
   Vector,
@@ -42,7 +42,7 @@ import {
   keyBytes,
   normalizeKey,
   normalizeKeys,
-  scalarCodes,
+  dtypeCodes,
 } from "./types";
 
 /**
@@ -172,8 +172,8 @@ export interface DenseMaxsimConfig {
 
 /** Optional settings of a retrieval. */
 export interface DenseGetConfig {
-  /** The scalar kind to export as, converted from storage; defaults to `f32`. */
-  scalar?: Scalar;
+  /** The dtype to export as, converted from storage; defaults to `f32`. */
+  dtype?: DType;
 }
 
 /** Optional per-call settings of a sparse product. */
@@ -199,7 +199,7 @@ export interface DenseSearchStreamInitConfig {
 }
 
 /** Where a checkpoint loaded into host memory lands. */
-export interface DenseLoadRamConfig {
+export interface DenseLoadRAMConfig {
   /** The workers the read fans out over, one shard per thread; absent reads on the calling thread. */
   executor?: Executor;
   /** NUMA node IDs to place the parts on; absent spreads them over every node. */
@@ -217,11 +217,11 @@ export interface DenseLoadRamConfig {
 }
 
 /** Where a checkpoint loaded into device memory lands. */
-export interface DenseLoadVramConfig {
+export interface DenseLoadVRAMConfig {
   /** The executor the upload runs on, one stream per device; absent uploads on the default stream. */
   executor?: Executor;
-  /** GPU positions to place the parts on; absent takes device zero. */
-  devices?: number[];
+  /** GPU positions to place the parts on; an empty list throws `invalid-argument`. */
+  devices: number[];
   /** The newest GPU class dispatch may pick, by canonical name, capped below the best class every
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
    *  no ceiling. */
@@ -236,7 +236,7 @@ export interface DenseLoadVramConfig {
 }
 
 /** Where a monolith held in memory lands in host memory. */
-export interface DenseLoadRamBufferConfig {
+export interface DenseLoadRAMBufferConfig {
   /** The workers the copy fans out over; absent copies on the calling thread. */
   executor?: Executor;
   /** NUMA node IDs to place the shards on; the monolith lands whole on the first. */
@@ -254,11 +254,12 @@ export interface DenseLoadRamBufferConfig {
 }
 
 /** Where a monolith held in memory lands in device memory. */
-export interface DenseLoadVramBufferConfig {
+export interface DenseLoadVRAMBufferConfig {
   /** The executor the upload runs on, one stream per device; absent uploads on the default stream. */
   executor?: Executor;
-  /** GPU positions to place the shards on; the monolith lands whole on the first. */
-  devices?: number[];
+  /** GPU positions to place the shards on, the monolith whole on the first; an empty list throws
+   *  `invalid-argument`. */
+  devices: number[];
   /** The newest GPU class dispatch may pick, by canonical name, capped below the best class every
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
    *  no ceiling. */
@@ -273,7 +274,7 @@ export interface DenseLoadVramBufferConfig {
 }
 
 /** Where a checkpoint served from NVMe drives is read from. */
-export interface DenseViewNvmeConfig {
+export interface DenseViewNVMEConfig {
   /** The NVMe executor whose rings read the checkpoint's headers. */
   executor?: Executor;
   /** Devices or directories to serve the parts from; absent leaves each where its manifest points. */
@@ -305,8 +306,8 @@ export interface DenseMetadataReadBufferConfig {
 export interface DenseMetadata {
   /** The metric the graph was built for. */
   metric: DenseMetric;
-  /** The scalar type its vectors are stored as. */
-  quantization: Scalar;
+  /** The dtype its vectors are stored as. */
+  quantization: DType;
   /** Scalars per stored vector. */
   dimensions: number;
   /** Connections per node the graph was built with. */
@@ -395,8 +396,8 @@ export interface DenseOptions {
   dimensions: number;
   /** How dissimilarity is scored; defaults to `angular`. */
   metric?: DenseMetric;
-  /** The scalar kind vectors are stored in; defaults to `bf16`. */
-  quantization?: Scalar;
+  /** The dtype vectors are stored in; defaults to `bf16`. */
+  quantization?: DType;
   /** Neighbors per node; absent derives it from the geometry. */
   connectivity?: number;
   /** Entries one key may hold; absent is unbounded. */
@@ -417,7 +418,7 @@ export interface DenseOptions {
 function metadataOf(read: CompiledMetadata): DenseMetadata {
   return {
     metric: read.metric as DenseMetric,
-    quantization: read.quantization as Scalar,
+    quantization: read.quantization as DType,
     dimensions: read.dimensions,
     connectivity: read.connectivity,
   };
@@ -437,16 +438,16 @@ export class DenseVectors {
   readonly columns: number;
   /** Bytes between consecutive rows. */
   readonly stride: number;
-  /** The scalar kind the rows were exported as. */
-  readonly scalar: Scalar;
+  /** The dtype the rows were exported as. */
+  readonly dtype: DType;
 
   /** Made by a verb, never directly. */
-  constructor(outputs: CompiledVectors, scalar: Scalar) {
+  constructor(outputs: CompiledVectors, dtype: DType) {
     this.data = outputs.data as Vector;
     this.rows = outputs.rows;
     this.columns = outputs.columns;
     this.stride = outputs.stride;
-    this.scalar = scalar;
+    this.dtype = dtype;
   }
 }
 
@@ -539,7 +540,7 @@ export class DenseDraws {
   constructor(outputs: CompiledDraws) {
     this.draws = outputs.draws;
     this.parents = new Matches(outputs.parents, outputs.draws);
-    this.coordinates = new DenseVectors(outputs.coordinates, Scalar.F32);
+    this.coordinates = new DenseVectors(outputs.coordinates, DType.F32);
     this.keys = outputs.keys;
     this.entryOrdinals = outputs.entryOrdinals;
   }
@@ -565,7 +566,7 @@ export class DenseCursorBatch {
 /** A walk over an index. Each shard's publication watermark is read as the walk enters it, so an
  *  entry once passed is never revisited.
  *
- *  Holds engine state until `free` is called; a walk left to the garbage collector releases it
+ *  Holds engine state until `close` is called; a walk left to the garbage collector releases it
  *  whenever the collector gets to it. It keeps its index alive and no executor: its pulls run on
  *  the calling thread, or block on the executor `on` names for each of them. */
 export class DenseCursor implements Disposable {
@@ -594,12 +595,17 @@ export class DenseCursor implements Disposable {
   }
 
   /** Releases the scan; a second call does nothing. */
-  free(): void {
+  close(): void {
     this.#compiled.free();
   }
 
+  /** Releases the scan as {@link close} does. */
+  free(): void {
+    this.close();
+  }
+
   [Symbol.dispose](): void {
-    this.free();
+    this.close();
   }
 }
 
@@ -647,12 +653,17 @@ export class DenseSearchStream implements Disposable {
   }
 
   /** Releases the walk state; a second call does nothing. */
-  free(): void {
+  close(): void {
     this.#compiled.free();
   }
 
+  /** Releases the walk state as {@link close} does. */
+  free(): void {
+    this.close();
+  }
+
   [Symbol.dispose](): void {
-    this.free();
+    this.close();
   }
 }
 
@@ -662,41 +673,16 @@ export type DensePhaseProgress = CompiledPhaseProgress;
 
 /** One refine continued across calls: each `refine` naming it runs the next round from the root
  *  the first one drew, and a receiver's `refinePlanFinish` closes it. Until then the index admits
- *  no insertion and no save, and every call names the index and executor that opened it; a plan
- *  dropped unfinished reopens the index once it is collected. */
-export class DenseRefinePlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its round ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): DensePhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  no insertion and no save, and every call names the index and executor that opened it; `close`
+ *  reopens the index without a finish, as the collector does for a plan dropped unfinished. */
+export class DenseRefinePlan extends Plan {}
 
 /** One reshard continued across calls: each `reshard` naming it moves what is still pending and
  *  continues the rounds, and a receiver's `reshardPlanFinish` closes it. Until then every
  *  index it names admits no insertion and no save, and every call names the executor that opened
- *  it; a plan dropped unfinished reopens them once it is collected. */
-export class DenseReshardPlan {
-  /** What the library writes the plan into. */
-  readonly state: CompiledPlan = compiled.CompiledIndex.plan();
-
-  /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
-  get phase(): string {
-    return this.progress.phase;
-  }
-
-  /** The phase the last call stopped in, with its position and its units. */
-  get progress(): DensePhaseProgress {
-    return compiled.CompiledIndex.planProgress(this.state);
-  }
-}
+ *  it; `close` reopens them without a finish, as the collector does for a plan dropped
+ *  unfinished. */
+export class DenseReshardPlan extends Plan {}
 
 /** One verb's native call, given the completion its receiver picks, and how its answer lifts; every
  *  modality's receivers share it. @internal */
@@ -855,10 +841,10 @@ function denseGet(
   config: DenseGetConfig,
 ): DenseCall<DenseVectors> {
   const normalized = normalizeKey(key);
-  const scalar = config.scalar ?? Scalar.F32;
+  const dtype = config.dtype ?? DType.F32;
   return denseCall(
-    (completion) => index.get(executor, completion, normalized, scalarCodes[scalar], arena),
-    (outputs: CompiledVectors) => new DenseVectors(outputs, scalar),
+    (completion) => index.get(executor, completion, normalized, dtypeCodes[dtype], arena),
+    (outputs: CompiledVectors) => new DenseVectors(outputs, dtype),
   );
 }
 
@@ -1181,7 +1167,7 @@ export class DenseIndex implements Disposable {
     if (seal !== indexSeal)
       throw fail(
         Status.InvalidArgument,
-        "A DenseIndex is opened by DenseIndex.initRam, DenseIndex.initVram, or a DenseIndex.load or view verb.",
+        "A DenseIndex is opened by DenseIndex.initRAM, DenseIndex.initVRAM, or a DenseIndex.load or view verb.",
       );
     this.compiled = compiledIndex;
   }
@@ -1343,7 +1329,7 @@ export class DenseIndex implements Disposable {
   /**
    *  Retrieves the vectors stored under one key, one row per entry, in insertion order.
    *
-   *  Rows land in `arena` and come back as a view into it, converted into `scalar`, shaped by the
+   *  Rows land in `arena` and come back as a view into it, converted into `dtype`, shaped by the
    *  width and stride the call reports.
    *
    *  @param key - The identifier whose entries are exported.
@@ -1465,8 +1451,10 @@ export class DenseIndex implements Disposable {
   }
 
   /** Waits out the calls running on the index, then releases its memory and files at once, so every
-   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
-   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`;
+   *  closing again does nothing, and the collector frees the small handle left. Throws
+   *  {@link Status.Device}, the index closed all the same, if a GPU did not finish an earlier
+   *  change to it, or an NVIDIA or AMD one failed a copy out of its host memory. */
   close(): void {
     this.compiled.close();
   }
@@ -1488,13 +1476,13 @@ export class DenseIndex implements Disposable {
    *  @returns An index a RAM executor's verbs run on.
    *  @throws Will throw an error if any option is of incorrect type or invalid value.
    */
-  static initRam(options: DenseOptions, memoryDomains?: number[]): DenseIndex {
+  static initRAM(options: DenseOptions, memoryDomains?: number[]): DenseIndex {
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.initRam(
+      compiled.CompiledIndex.initRAM(
         options.dimensions,
         options.metric ?? DenseMetric.Angular,
-        scalarCodes[options.quantization ?? Scalar.BF16],
+        dtypeCodes[options.quantization ?? DType.BF16],
         options.connectivity,
         options.valuesPerKey,
         memoryDomains,
@@ -1508,17 +1496,17 @@ export class DenseIndex implements Disposable {
    *  Creates an empty, mutable index in device memory, one shard per named GPU.
    *
    *  @param options - The geometry.
-   *  @param devices - GPU positions to shard over; absent takes device zero.
+   *  @param devices - GPU positions to shard over; an empty list throws `invalid-argument`.
    *  @returns An index a VRAM executor's verbs run on.
    *  @throws Will throw an error if any option is of incorrect type or invalid value.
    */
-  static initVram(options: DenseOptions, devices?: number[]): DenseIndex {
+  static initVRAM(options: DenseOptions, devices: number[]): DenseIndex {
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.initVram(
+      compiled.CompiledIndex.initVRAM(
         options.dimensions,
         options.metric ?? DenseMetric.Angular,
-        scalarCodes[options.quantization ?? Scalar.BF16],
+        dtypeCodes[options.quantization ?? DType.BF16],
         options.connectivity,
         options.valuesPerKey,
         devices,
@@ -1536,10 +1524,10 @@ export class DenseIndex implements Disposable {
    *  @param config - The executor, the memory domains, and `valuesPerKey`.
    *  @returns The loaded index.
    */
-  static loadRam(path: string, config: DenseLoadRamConfig = {}): DenseIndex {
+  static loadRAM(path: string, config: DenseLoadRAMConfig = {}): DenseIndex {
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.loadRam(
+      compiled.CompiledIndex.loadRAM(
         path,
         config.executor,
         config.memoryDomains,
@@ -1553,16 +1541,16 @@ export class DenseIndex implements Disposable {
 
   /**
    *  Copies a checkpoint into a new, mutable index in device memory, with the placement rules
-   *  of {@link DenseIndex.loadRam}.
+   *  of {@link DenseIndex.loadRAM}.
    *
    *  @param path - The manifest of a sharded checkpoint, or a single monolith.
    *  @param config - The executor, the devices, and `valuesPerKey`.
    *  @returns The loaded index.
    */
-  static loadVram(path: string, config: DenseLoadVramConfig = {}): DenseIndex {
+  static loadVRAM(path: string, config: DenseLoadVRAMConfig): DenseIndex {
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.loadVram(
+      compiled.CompiledIndex.loadVRAM(
         path,
         config.executor,
         config.devices,
@@ -1581,11 +1569,11 @@ export class DenseIndex implements Disposable {
    *  @param config - The executor, the memory domains, and `valuesPerKey`.
    *  @returns The loaded index.
    */
-  static loadRamBuffer(buffer: Uint8Array | Monolith, config: DenseLoadRamBufferConfig = {}): DenseIndex {
+  static loadRAMBuffer(buffer: Uint8Array | Monolith, config: DenseLoadRAMBufferConfig = {}): DenseIndex {
     const bytes = buffer instanceof Monolith ? buffer.bytes : buffer;
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.loadRamBuffer(
+      compiled.CompiledIndex.loadRAMBuffer(
         bytes,
         config.executor,
         config.memoryDomains,
@@ -1604,11 +1592,11 @@ export class DenseIndex implements Disposable {
    *  @param config - The executor, the devices, and `valuesPerKey`.
    *  @returns The loaded index.
    */
-  static loadVramBuffer(buffer: Uint8Array | Monolith, config: DenseLoadVramBufferConfig = {}): DenseIndex {
+  static loadVRAMBuffer(buffer: Uint8Array | Monolith, config: DenseLoadVRAMBufferConfig): DenseIndex {
     const bytes = buffer instanceof Monolith ? buffer.bytes : buffer;
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.loadVramBuffer(
+      compiled.CompiledIndex.loadVRAMBuffer(
         bytes,
         config.executor,
         config.devices,
@@ -1628,8 +1616,8 @@ export class DenseIndex implements Disposable {
    *  @param config - The CPU class ceiling.
    *  @returns The read-only index.
    */
-  static viewRam(path: string, config: { cpuClassCeiling?: string } = {}): DenseIndex {
-    return new DenseIndex(indexSeal, compiled.CompiledIndex.viewRam(path, config.cpuClassCeiling));
+  static viewRAM(path: string, config: { cpuClassCeiling?: string } = {}): DenseIndex {
+    return new DenseIndex(indexSeal, compiled.CompiledIndex.viewRAM(path, config.cpuClassCeiling));
   }
 
   /**
@@ -1640,10 +1628,10 @@ export class DenseIndex implements Disposable {
    *  @param config - The NVMe executor, the paths to serve the parts from, and the key table.
    *  @returns The read-only index.
    */
-  static viewNvme(path: string, config: DenseViewNvmeConfig = {}): DenseIndex {
+  static viewNVME(path: string, config: DenseViewNVMEConfig = {}): DenseIndex {
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.viewNvme(
+      compiled.CompiledIndex.viewNVME(
         path,
         config.executor,
         config.paths,
@@ -1662,10 +1650,10 @@ export class DenseIndex implements Disposable {
    *  @param config - The NVMe executor and the key table; `paths` must name none.
    *  @returns The writable index.
    */
-  static loadNvme(path: string, config: DenseViewNvmeConfig = {}): DenseIndex {
+  static loadNVME(path: string, config: DenseViewNVMEConfig = {}): DenseIndex {
     return new DenseIndex(
       indexSeal,
-      compiled.CompiledIndex.loadNvme(
+      compiled.CompiledIndex.loadNVME(
         path,
         config.executor,
         config.paths,

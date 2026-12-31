@@ -25,10 +25,10 @@ private let shipsNear = geospatialRelationsCompiled & (UInt64(1) << GeospatialRe
 private let shipsGeospatial = geospatialRelationsCompiled != 0
 
 /// One executor per test, so no test waits behind another's calls.
-private func executor() throws(USearchError) -> Executor { try Executor.forRam() }
+private func executor() throws(USearch.Error) -> Executor { try Executor.forRAM() }
 
 /// The status a call failed with, and nil when it succeeded.
-private func failureStatus<Value>(of body: @autoclosure () throws(USearchError) -> Value) -> USearch.Status? {
+private func failureStatus<Value>(of body: @autoclosure () throws(USearch.Error) -> Value) -> USearch.Status? {
     do {
         _ = try body()
         return nil
@@ -66,12 +66,12 @@ private protocol Modality: AnyObject {
     associatedtype ReshardPlan: AnyObject
     static func makeRefinePlan() -> RefinePlan
     static func makeReshardPlan() -> ReshardPlan
-    static func empty() throws(USearchError) -> Self
-    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearchError)
-    func size() throws(USearchError) -> Int
-    func holds(_ key: Key) throws(USearchError) -> Bool
-    func refine(on executor: Executor?, stop: Bool, plan: RefinePlan?) throws(USearchError) -> DenseRefineReport
-    func finish(_ plan: RefinePlan, on executor: Executor) throws(USearchError) -> DenseRefineReport
+    static func empty() throws(USearch.Error) -> Self
+    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearch.Error)
+    func size() throws(USearch.Error) -> Int
+    func holds(_ key: Key) throws(USearch.Error) -> Bool
+    func refine(on executor: Executor?, stop: Bool, plan: RefinePlan?) throws(USearch.Error) -> DenseRefineReport
+    func finish(_ plan: RefinePlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport
     func reshard(
         _ sources: [Self],
         _ targets: [Self],
@@ -79,8 +79,8 @@ private protocol Modality: AnyObject {
         seed: UInt64,
         stop: Bool,
         plan: ReshardPlan?
-    ) throws(USearchError) -> DenseRefineReport
-    func finishDeferred(_ plan: ReshardPlan, on executor: Executor) throws(USearchError) -> DenseRefineReport
+    ) throws(USearch.Error) -> DenseRefineReport
+    func finishDeferred(_ plan: ReshardPlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport
     static func phase(of plan: RefinePlan) -> PhaseProgress
     static func phase(of plan: ReshardPlan) -> PhaseProgress
 }
@@ -92,7 +92,7 @@ extension Modality {
         from first: Int = 0,
         seed: UInt64 = 0,
         on executor: Executor
-    ) throws(USearchError) -> Self {
+    ) throws(USearch.Error) -> Self {
         let index = try empty()
         try index.fill(count, from: first, seed: seed, on: executor)
         return index
@@ -105,9 +105,9 @@ private let stopping: USearch.Progress = { _, _ in .cancel }
 extension SequenceIndex: Modality {
     static func makeRefinePlan() -> SequenceRefinePlan { SequenceRefinePlan() }
     static func makeReshardPlan() -> SequenceReshardPlan { SequenceReshardPlan() }
-    static func empty() throws(USearchError) -> SequenceIndex { try initRam() }
+    static func empty() throws(USearch.Error) -> SequenceIndex { try initRAM() }
 
-    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearchError) {
+    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearch.Error) {
         var draw = SplitMix(state: seed)
         let sequences = (0 ..< count).map { _ in
             (0 ..< Int.random(in: 8 ... 16, using: &draw)).map { _ in UInt8.random(in: 97 ... 122, using: &draw) }
@@ -115,17 +115,18 @@ extension SequenceIndex: Modality {
         try on(executor).insert(keys: keys(count, from: first), sequences: sequences)
     }
 
-    func size() throws(USearchError) -> Int { try describe().size }
-    func holds(_ key: Key) throws(USearchError) -> Bool { try count(key: key).entries != 0 }
+    func size() throws(USearch.Error) -> Int { try describe().size }
+    func holds(_ key: Key) throws(USearch.Error) -> Bool { try count(key: key).entries != 0 }
 
-    func refine(on executor: Executor?, stop: Bool, plan: SequenceRefinePlan?) throws(USearchError) -> DenseRefineReport
+    func refine(on executor: Executor?, stop: Bool, plan: SequenceRefinePlan?) throws(USearch.Error)
+        -> DenseRefineReport
     {
         let config = SequenceRefineConfig(progress: stop ? stopping : nil, plan: plan)
         guard let executor else { return try refine(config: config) }
         return try on(executor).refine(config: config)
     }
 
-    func finish(_ plan: SequenceRefinePlan, on executor: Executor) throws(USearchError) -> DenseRefineReport {
+    func finish(_ plan: SequenceRefinePlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport {
         try on(executor).finish(plan)
     }
 
@@ -136,12 +137,12 @@ extension SequenceIndex: Modality {
         seed: UInt64,
         stop: Bool,
         plan: SequenceReshardPlan?
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(USearch.Error) -> DenseRefineReport {
         let config = SequenceReshardConfig(seed: seed, progress: stop ? stopping : nil, plan: plan)
         return try on(executor).reshard(sources: sources, targets: targets, config: config)
     }
 
-    func finishDeferred(_ plan: SequenceReshardPlan, on executor: Executor) throws(USearchError) -> DenseRefineReport {
+    func finishDeferred(_ plan: SequenceReshardPlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport {
         try deferred(executor).finish(plan).wait()
     }
 
@@ -152,9 +153,9 @@ extension SequenceIndex: Modality {
 extension ShapesIndex: Modality {
     static func makeRefinePlan() -> ShapesRefinePlan { ShapesRefinePlan() }
     static func makeReshardPlan() -> ShapesReshardPlan { ShapesReshardPlan() }
-    static func empty() throws(USearchError) -> ShapesIndex { try initRam() }
+    static func empty() throws(USearch.Error) -> ShapesIndex { try initRAM() }
 
-    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearchError) {
+    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearch.Error) {
         var draw = SplitMix(state: seed)
         let shapes = (0 ..< count).map { _ in
             (0 ..< 3 * Int.random(in: 4 ... 12, using: &draw)).map { _ in Float.random(in: 0 ..< 1, using: &draw) }
@@ -162,16 +163,17 @@ extension ShapesIndex: Modality {
         try on(executor).insert(keys: keys(count, from: first), shapes: shapes)
     }
 
-    func size() throws(USearchError) -> Int { try describe().size }
-    func holds(_ key: Key) throws(USearchError) -> Bool { try count(key: key).entries != 0 }
+    func size() throws(USearch.Error) -> Int { try describe().size }
+    func holds(_ key: Key) throws(USearch.Error) -> Bool { try count(key: key).entries != 0 }
 
-    func refine(on executor: Executor?, stop: Bool, plan: ShapesRefinePlan?) throws(USearchError) -> DenseRefineReport {
+    func refine(on executor: Executor?, stop: Bool, plan: ShapesRefinePlan?) throws(USearch.Error) -> DenseRefineReport
+    {
         let config = ShapesRefineConfig(progress: stop ? stopping : nil, plan: plan)
         guard let executor else { return try refine(config: config) }
         return try on(executor).refine(config: config)
     }
 
-    func finish(_ plan: ShapesRefinePlan, on executor: Executor) throws(USearchError) -> DenseRefineReport {
+    func finish(_ plan: ShapesRefinePlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport {
         try on(executor).finish(plan)
     }
 
@@ -182,12 +184,12 @@ extension ShapesIndex: Modality {
         seed: UInt64,
         stop: Bool,
         plan: ShapesReshardPlan?
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(USearch.Error) -> DenseRefineReport {
         let config = ShapesReshardConfig(seed: seed, progress: stop ? stopping : nil, plan: plan)
         return try on(executor).reshard(sources: sources, targets: targets, config: config)
     }
 
-    func finishDeferred(_ plan: ShapesReshardPlan, on executor: Executor) throws(USearchError) -> DenseRefineReport {
+    func finishDeferred(_ plan: ShapesReshardPlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport {
         try deferred(executor).finish(plan).wait()
     }
 
@@ -198,9 +200,9 @@ extension ShapesIndex: Modality {
 extension GeospatialIndex: Modality {
     static func makeRefinePlan() -> GeospatialRefinePlan { GeospatialRefinePlan() }
     static func makeReshardPlan() -> GeospatialReshardPlan { GeospatialReshardPlan() }
-    static func empty() throws(USearchError) -> GeospatialIndex { try initRam() }
+    static func empty() throws(USearch.Error) -> GeospatialIndex { try initRAM() }
 
-    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearchError) {
+    func fill(_ count: Int, from first: Int, seed: UInt64, on executor: Executor) throws(USearch.Error) {
         var draw = SplitMix(state: seed)
         let observations = (0 ..< count).map { _ in
             GeospatialObservation(
@@ -211,20 +213,20 @@ extension GeospatialIndex: Modality {
         try on(executor).insert(keys: keys(count, from: first), observations: observations)
     }
 
-    func size() throws(USearchError) -> Int { try describe().size }
-    func holds(_ key: Key) throws(USearchError) -> Bool { try count(key: key) != 0 }
+    func size() throws(USearch.Error) -> Int { try describe().size }
+    func holds(_ key: Key) throws(USearch.Error) -> Bool { try count(key: key) != 0 }
 
     func refine(
         on executor: Executor?,
         stop: Bool,
         plan: GeospatialRefinePlan?
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(USearch.Error) -> DenseRefineReport {
         let config = GeospatialRefineConfig(progress: stop ? stopping : nil, plan: plan)
         guard let executor else { return try refine(config: config) }
         return try on(executor).refine(config: config)
     }
 
-    func finish(_ plan: GeospatialRefinePlan, on executor: Executor) throws(USearchError) -> DenseRefineReport {
+    func finish(_ plan: GeospatialRefinePlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport {
         try on(executor).finish(plan)
     }
 
@@ -235,12 +237,12 @@ extension GeospatialIndex: Modality {
         seed: UInt64,
         stop: Bool,
         plan: GeospatialReshardPlan?
-    ) throws(USearchError) -> DenseRefineReport {
+    ) throws(USearch.Error) -> DenseRefineReport {
         let config = GeospatialReshardConfig(seed: seed, progress: stop ? stopping : nil, plan: plan)
         return try on(executor).reshard(sources: sources, targets: targets, config: config)
     }
 
-    func finishDeferred(_ plan: GeospatialReshardPlan, on executor: Executor) throws(USearchError) -> DenseRefineReport
+    func finishDeferred(_ plan: GeospatialReshardPlan, on executor: Executor) throws(USearch.Error) -> DenseRefineReport
     {
         try deferred(executor).finish(plan).wait()
     }
@@ -289,13 +291,13 @@ private func refinePlanNeedsAnExecutor<Index: Modality>(_ modality: Index.Type) 
 private func reshardGathersEverySource<Index: Modality>(_ modality: Index.Type) throws {
     let executor = try executor()
     let first = try Index.filled(32, on: executor)
-    let donors = try [1, 2].map { (seed) throws(USearchError) in
+    let donors = try [1, 2].map { (seed) throws(USearch.Error) in
         try Index.filled(32, from: 32 * seed, seed: UInt64(seed), on: executor)
     }
     _ = try first.reshard([first] + donors, [first], on: executor, seed: 0, stop: false, plan: nil)
     #expect(try first.size() == 96)
     #expect(try first.holds(40) && first.holds(80))
-    #expect(try donors.map { (donor) throws(USearchError) in try donor.size() } == [0, 0])
+    #expect(try donors.map { (donor) throws(USearch.Error) in try donor.size() } == [0, 0])
 }
 
 /// One source into several targets cuts it between them, and the source stays live but empty.
@@ -304,7 +306,7 @@ private func reshardCutsOneSourceIntoSeveralTargets<Index: Modality>(_ modality:
     let source = try Index.filled(64, on: executor)
     let targets = [try Index.empty(), try Index.empty()]
     _ = try source.reshard([source], targets, on: executor, seed: 7, stop: false, plan: nil)
-    let sizes = try targets.map { (target) throws(USearchError) in try target.size() }
+    let sizes = try targets.map { (target) throws(USearch.Error) in try target.size() }
     #expect(sizes.reduce(0, +) == 64)
     #expect(sizes.allSatisfy { $0 != 0 })
     #expect(try source.size() == 0)
@@ -321,7 +323,7 @@ private func reshardCutRunsThroughAPlan<Index: Modality>(_ modality: Index.Type)
         of: try source.reshard([source], targets, on: executor, seed: 0, stop: true, plan: plan)
     )
     #expect(stopped == nil || stopped == .cancelled)
-    #expect(try targets.map { (target) throws(USearchError) in try target.size() }.reduce(0, +) == 64)
+    #expect(try targets.map { (target) throws(USearch.Error) in try target.size() }.reduce(0, +) == 64)
     #expect(Index.phase(of: plan).phase != .done)
     _ = try source.reshard([source], targets, on: executor, seed: 0, stop: false, plan: plan)
     #expect(Index.phase(of: plan).phase == .done)
@@ -414,7 +416,7 @@ struct SequenceIndexTests {
     /// the `#expect` lines standing in for its `print`.
     @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
     func readmeSnippet() throws {
-        let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
+        let index = try SequenceIndex.initRAM(SequenceOptions(metric: .utf8Containment))
         let texts = ["The quick brown fox", "A lazy dog", "Pack my box"].map { Array($0.utf8) }
         try index.insert(keys: [1, 2, 3], sequences: texts)
 
@@ -425,20 +427,20 @@ struct SequenceIndexTests {
 
     /// A fresh index describes itself as empty, on a CPU class, with the metric it froze, and a
     /// build leaving that metric out refuses it.
-    @Test func initRamStartsEmpty() throws {
+    @Test func initRAMStartsEmpty() throws {
         guard shipsUTF8Containment else {
-            #expect(failureStatus(of: try SequenceIndex.initRam()) == .unsupported)
+            #expect(failureStatus(of: try SequenceIndex.initRAM()) == .unsupported)
             return
         }
-        let described = try SequenceIndex.initRam().describe()
+        let described = try SequenceIndex.initRAM().describe()
         #expect(described.size == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
         #expect(described.metadata.metric == .utf8Containment)
     }
 
     /// A VRAM index either opens on a GPU or forwards the status the library answered.
-    @Test func initVramForwardsTheLibrarysStatus() throws {
-        let status = failureStatus(of: try SequenceIndex.initVram())
+    @Test func initVRAMForwardsTheLibrarysStatus() throws {
+        let status = failureStatus(of: try SequenceIndex.initVRAM(devices: [0]))
         #expect(status == nil || (status != .success && status != .deferred))
     }
 
@@ -446,7 +448,7 @@ struct SequenceIndexTests {
     /// back as it was stored.
     @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
     func searchFindsTheInsertedEntry() throws {
-        let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
+        let index = try SequenceIndex.initRAM(SequenceOptions(metric: .utf8Containment))
         try index.insert(keys: [1, 2, 3], sequences: ["kitten", "sitting", "mitten"].map { Array($0.utf8) })
         #expect(try index.describe().size == 3)
         let arena = try Arena()
@@ -463,14 +465,14 @@ struct SequenceIndexTests {
     /// A checkpoint keeps every entry and the metric, and its metadata reads without loading it.
     @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
     func checkpointRoundTrips() throws {
-        let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
+        let index = try SequenceIndex.initRAM(SequenceOptions(metric: .utf8Containment))
         try index.insert(keys: [1, 2], sequences: [Array("kitten".utf8), Array("sitting".utf8)])
         let path = temporaryPath()
         defer { try? FileManager.default.removeItem(atPath: path) }
         try index.save(path: path)
         let metadata = try SequenceIndex.metadataRead(path)
         #expect(metadata.metric == .utf8Containment)
-        let loaded = try SequenceIndex.loadRam(path)
+        let loaded = try SequenceIndex.loadRAM(path)
         #expect(try loaded.describe().size == 2)
         #expect(try loaded.count(key: 2).entries == 1)
     }
@@ -492,16 +494,16 @@ struct SequenceIndexTests {
         let similarities = Self.nucleotideSimilarities(match: 2, near: 0)
         let costs = SequenceCosts(similarities: similarities, gap: 2)
         let containment = SequenceOptions(metric: .utf8Containment, costs: costs)
-        #expect(failureStatus(of: try SequenceIndex.initRam(containment)) == .configMismatch)
+        #expect(failureStatus(of: try SequenceIndex.initRAM(containment)) == .configMismatch)
         // The table crosses with no count, so the binding counts it.
         let short = SequenceCosts(similarities: [0], gap: 1)
-        #expect(failureStatus(of: try SequenceIndex.initRam(SequenceOptions(costs: short))) == .shapeMismatch)
+        #expect(failureStatus(of: try SequenceIndex.initRAM(SequenceOptions(costs: short))) == .shapeMismatch)
     }
 
     /// A query that is the reverse complement of a read finds that read first, at distance zero.
     @Test(.enabled(if: shipsDNAOverlap, "built without dna-overlap in USEARCH_SEQUENCE_METRICS"))
     func overlapFindsAReverseComplement() throws {
-        let index = try SequenceIndex.initRam(SequenceOptions(metric: .dnaOverlap))
+        let index = try SequenceIndex.initRAM(SequenceOptions(metric: .dnaOverlap))
         let reads = [
             "ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
         ]
@@ -517,7 +519,7 @@ struct SequenceIndexTests {
     @Test(.enabled(if: shipsProteinAlignment, "built without protein-alignment in USEARCH_SEQUENCE_METRICS"))
     func alignmentWeighsCosts() throws {
         let costs = SequenceCosts(similarities: Self.nucleotideSimilarities(match: 4, near: 3), gap: 4)
-        let index = try SequenceIndex.initRam(SequenceOptions(metric: .proteinAlignment, costs: costs))
+        let index = try SequenceIndex.initRAM(SequenceOptions(metric: .proteinAlignment, costs: costs))
         try index.insert(keys: [1, 2], sequences: ["GCGTTGCAACGT", "CCGTTGCAACGT"].map { Array($0.utf8) })
         let matches = try index.search([Array("ACGTTGCAACGT".utf8)], wanted: 2, arena: try Arena())
         #expect(matches[0][0].key == 1)
@@ -527,7 +529,7 @@ struct SequenceIndexTests {
     /// Containment needs no costs: a query held by one text finds it first, whatever the case.
     @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
     func containmentFindsTheHoldingText() throws {
-        let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
+        let index = try SequenceIndex.initRAM(SequenceOptions(metric: .utf8Containment))
         let texts = [
             "the quick brown fox jumps over the lazy dog", "a journey of a thousand miles begins with a single step",
         ]
@@ -550,7 +552,7 @@ struct ShapesIndexTests {
     /// `#expect` lines standing in for its `print`.
     @Test(.enabled(if: shipsHausdorff, "built without hausdorff in USEARCH_SHAPES_METRICS"))
     func readmeSnippet() throws {
-        let index = try ShapesIndex.initRam(ShapesOptions(metric: .hausdorff))
+        let index = try ShapesIndex.initRAM(ShapesOptions(metric: .hausdorff))
         let water: [Float] = [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0]
         let methane: [Float] = [0, 0, 0, 0.63, 0.63, 0.63, -0.63, -0.63, 0.63, -0.63, 0.63, -0.63, 0.63, -0.63, -0.63]
         try index.insert(keys: [1, 2], shapes: [water, methane])
@@ -561,20 +563,20 @@ struct ShapesIndexTests {
 
     /// A fresh index describes itself as empty with the metric it froze, and a build leaving that
     /// metric out refuses it.
-    @Test func initRamStartsEmpty() throws {
+    @Test func initRAMStartsEmpty() throws {
         guard shipsChamfer else {
-            #expect(failureStatus(of: try ShapesIndex.initRam()) == .unsupported)
+            #expect(failureStatus(of: try ShapesIndex.initRAM()) == .unsupported)
             return
         }
-        let described = try ShapesIndex.initRam().describe()
+        let described = try ShapesIndex.initRAM().describe()
         #expect(described.size == 0 && described.totalPoints == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
         #expect(described.metadata.metric == .chamfer)
     }
 
     /// A VRAM index either opens on a GPU or forwards the status the library answered.
-    @Test func initVramForwardsTheLibrarysStatus() throws {
-        let status = failureStatus(of: try ShapesIndex.initVram())
+    @Test func initVRAMForwardsTheLibrarysStatus() throws {
+        let status = failureStatus(of: try ShapesIndex.initVRAM(devices: [0]))
         #expect(status == nil || (status != .success && status != .deferred))
     }
 
@@ -585,7 +587,7 @@ struct ShapesIndexTests {
         var draw = SplitMix(state: 42)
         let shapes = [5, 9, 13].map { points in (0 ..< 3 * points).map { _ in Float.random(in: 0 ..< 1, using: &draw) }
         }
-        let index = try ShapesIndex.initRam()
+        let index = try ShapesIndex.initRAM()
         try index.insert(keys: [1, 2, 3], shapes: shapes)
         #expect(try index.describe().size == 3)
         #expect(try index.describe().totalPoints == 27)
@@ -601,14 +603,14 @@ struct ShapesIndexTests {
     /// A checkpoint keeps every entry and the geometry, and its metadata reads without loading it.
     @Test(.enabled(if: shipsHausdorff, "built without hausdorff in USEARCH_SHAPES_METRICS"))
     func checkpointRoundTrips() throws {
-        let index = try ShapesIndex.initRam(ShapesOptions(metric: .hausdorff))
+        let index = try ShapesIndex.initRAM(ShapesOptions(metric: .hausdorff))
         try index.insert(keys: [1], shapes: [[0, 0, 0, 1, 0, 0, 0, 1, 0] as [Float]])
         let path = temporaryPath()
         defer { try? FileManager.default.removeItem(atPath: path) }
         try index.save(path: path)
         let metadata = try ShapesIndex.metadataRead(path)
         #expect(metadata.metric == .hausdorff && metadata.quantization == .f32)
-        #expect(try ShapesIndex.loadRam(path).count(key: 1).totalPoints == 3)
+        #expect(try ShapesIndex.loadRAM(path).count(key: 1).totalPoints == 3)
     }
 
     /// Every metric spells itself through the library's own table.
@@ -630,7 +632,7 @@ struct GeospatialIndexTests {
     /// for the `#expect` lines standing in for its `print`.
     @Test(.enabled(if: shipsNear, "built without near in USEARCH_GEOSPATIAL_RELATIONS"))
     func readmeSnippet() throws {
-        let index = try GeospatialIndex.initRam()
+        let index = try GeospatialIndex.initRAM()
         let stops = [
             GeospatialObservation(latitudeDegrees: 51.5308, longitudeDegrees: -0.1238, accuracyMetres: 5),
             GeospatialObservation(latitudeDegrees: 51.5320, longitudeDegrees: -0.1233, accuracyMetres: 5),
@@ -645,19 +647,19 @@ struct GeospatialIndexTests {
 
     /// A fresh index describes itself as empty, on a CPU class, and a build leaving every relation
     /// out refuses it.
-    @Test func initRamStartsEmpty() throws {
+    @Test func initRAMStartsEmpty() throws {
         guard shipsGeospatial else {
-            #expect(failureStatus(of: try GeospatialIndex.initRam()) == .unsupported)
+            #expect(failureStatus(of: try GeospatialIndex.initRAM()) == .unsupported)
             return
         }
-        let described = try GeospatialIndex.initRam().describe()
+        let described = try GeospatialIndex.initRAM().describe()
         #expect(described.size == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
     }
 
     /// A VRAM index either opens on a GPU or forwards the status the library answered.
-    @Test func initVramForwardsTheLibrarysStatus() throws {
-        let status = failureStatus(of: try GeospatialIndex.initVram())
+    @Test func initVRAMForwardsTheLibrarysStatus() throws {
+        let status = failureStatus(of: try GeospatialIndex.initVRAM(devices: [0]))
         #expect(status == nil || (status != .success && status != .deferred))
     }
 
@@ -667,7 +669,7 @@ struct GeospatialIndexTests {
         let places = [(48.8566, 2.3522), (52.52, 13.405), (40.7128, -74.006)].map {
             GeospatialObservation(latitudeDegrees: $0.0, longitudeDegrees: $0.1)
         }
-        let index = try GeospatialIndex.initRam()
+        let index = try GeospatialIndex.initRAM()
         try index.insert(keys: [1, 2, 3], observations: places)
         #expect(try index.describe().size == 3)
         let arena = try Arena()
@@ -685,7 +687,7 @@ struct GeospatialIndexTests {
         let places = [(48.8566, 2.3522), (48.8656, 2.3522), (52.52, 13.405)].map {
             GeospatialObservation(latitudeDegrees: $0.0, longitudeDegrees: $0.1)
         }
-        let index = try GeospatialIndex.initRam()
+        let index = try GeospatialIndex.initRAM()
         try index.insert(keys: [1, 2, 3], observations: places)
         let report = try index.within([places[0]], tolerance: GeospatialTolerance(metres: 2000), arena: try Arena())
         #expect(Set(report[0].map(\.key)) == [1, 2])
@@ -694,12 +696,12 @@ struct GeospatialIndexTests {
     /// A checkpoint keeps every observation.
     @Test(.enabled(if: shipsGeospatial, "built without any relation in USEARCH_GEOSPATIAL_RELATIONS"))
     func checkpointRoundTrips() throws {
-        let index = try GeospatialIndex.initRam()
+        let index = try GeospatialIndex.initRAM()
         try index.insert(keys: [1], observations: [GeospatialObservation(latitudeDegrees: 0, longitudeDegrees: 0)])
         let path = temporaryPath()
         defer { try? FileManager.default.removeItem(atPath: path) }
         try index.save(path: path)
         #expect(try GeospatialIndex.metadataRead(path).connectivity != 0)
-        #expect(try GeospatialIndex.loadRam(path).count(key: 1) == 1)
+        #expect(try GeospatialIndex.loadRAM(path).count(key: 1) == 1)
     }
 }

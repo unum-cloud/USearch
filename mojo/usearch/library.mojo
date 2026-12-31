@@ -137,14 +137,16 @@ from usearch.shapes import (
     ShapesViewRAM,
 )
 from usearch.types import (
-    ArenaExportDevice,
+    ArenaDevice,
     ArenaGeneration,
+    ArenaHoldOutputs,
     ArenaInit,
     CPUClass,
     GPUClass,
     GPUDevice,
     GPUDevices,
     GPUDevicesArguments,
+    GPUVendor,
     BytesView,
     CString,
     Error,
@@ -154,6 +156,7 @@ from usearch.types import (
     ExecutorForVRAM,
     FromName,
     Mood,
+    NVMEClass,
     NameOf,
     Outcome,
     OutcomeStatus,
@@ -162,7 +165,6 @@ from usearch.types import (
     ResidencyOf,
     ScalarKind,
     Status,
-    StatusRelease,
     Traversal,
     _cross,
     text_at,
@@ -181,7 +183,10 @@ comptime BINDING_MAJOR = 3
 # region Signatures
 
 comptime StaticText = def() thin abi("C") -> Optional[CString]
-"""`usearch_version_name` and both capability getters: a static C string returned by value."""
+"""`usearch_version_name`: a static C string returned by value."""
+
+comptime ReadNames = def(Pointer[UInt8, MutAnyOrigin], c_size_t) thin abi("C") -> c_size_t
+"""`usearch_capabilities_compiled` and its sibling: a list written into the caller's buffer, cut to fit."""
 
 comptime CompiledMask = def() thin abi("C") -> UInt64
 """The four getters of compiled members: a mask with one bit per member, by its code."""
@@ -220,11 +225,13 @@ struct Symbols:
     on every call, because a concurrent insertion changes its size.
     """
 
+    var version: VersionOf
+    """`usearch_version`."""
     var version_name: StaticText
     """`usearch_version_name`."""
-    var capabilities_compiled: StaticText
+    var capabilities_compiled: ReadNames
     """`usearch_capabilities_compiled`."""
-    var capabilities_available: StaticText
+    var capabilities_available: ReadNames
     """`usearch_capabilities_available`."""
     var dense_dtypes_compiled: CompiledMask
     """`usearch_dense_dtypes_compiled`."""
@@ -245,10 +252,10 @@ struct Symbols:
     """`usearch_status_name`."""
     var status_from_name: FromName
     """`usearch_status_from_name`."""
-    var scalar_name: NameOf
-    """`usearch_scalar_name`."""
-    var scalar_from_name: FromName
-    """`usearch_scalar_from_name`."""
+    var dtype_name: NameOf
+    """`usearch_dtype_name`."""
+    var dtype_from_name: FromName
+    """`usearch_dtype_from_name`."""
     var residency_name: NameOf
     """`usearch_residency_name`."""
     var traversal_name: NameOf
@@ -269,8 +276,16 @@ struct Symbols:
     """`usearch_refine_verdict_from_name`."""
     var cpu_class_name: NameOf
     """`usearch_cpu_class_name`."""
+    var cpu_class_from_name: FromName
+    """`usearch_cpu_class_from_name`."""
     var gpu_class_name: NameOf
     """`usearch_gpu_class_name`."""
+    var gpu_class_from_name: FromName
+    """`usearch_gpu_class_from_name`."""
+    var gpu_vendor_name: NameOf
+    """`usearch_gpu_vendor_name`."""
+    var nvme_class_name: NameOf
+    """`usearch_nvme_class_name`."""
     var gpu_devices: GPUDevices
     """`usearch_gpu_devices`."""
     var device_from_name: FromName
@@ -284,16 +299,16 @@ struct Symbols:
     """`usearch_arena_init`."""
     var arena_free: Release
     """`usearch_arena_free`."""
-    var arena_export_open: StatusRelease
-    """`usearch_arena_export_open`."""
-    var arena_export_close: Release
-    """`usearch_arena_export_close`."""
+    var arena_hold_outputs: ArenaHoldOutputs
+    """`usearch_arena_hold_outputs`."""
+    var arena_release_outputs: Release
+    """`usearch_arena_release_outputs`."""
     var arena_generation: ArenaGeneration
     """`usearch_arena_generation`."""
     var arena_residency: ResidencyOf
     """`usearch_arena_residency`."""
-    var arena_export_device: ArenaExportDevice
-    """`usearch_arena_export_device`."""
+    var arena_device: ArenaDevice
+    """`usearch_arena_device`."""
     var executor_for_ram: ExecutorForRAM
     """`usearch_executor_for_ram`."""
     var executor_for_nvme: ExecutorForNVME
@@ -594,9 +609,10 @@ struct Symbols:
         Raises:
             With `SYMBOL_MISSING`, on the first symbol the loaded library does not export.
         """
+        self.version = _resolve[VersionOf](handle, "usearch_version")
         self.version_name = _resolve[StaticText](handle, "usearch_version_name")
-        self.capabilities_compiled = _resolve[StaticText](handle, "usearch_capabilities_compiled")
-        self.capabilities_available = _resolve[StaticText](handle, "usearch_capabilities_available")
+        self.capabilities_compiled = _resolve[ReadNames](handle, "usearch_capabilities_compiled")
+        self.capabilities_available = _resolve[ReadNames](handle, "usearch_capabilities_available")
         self.dense_dtypes_compiled = _resolve[CompiledMask](handle, "usearch_dense_dtypes_compiled")
         self.shapes_metrics_compiled = _resolve[CompiledMask](handle, "usearch_shapes_metrics_compiled")
         self.shapes_dtypes_compiled = _resolve[CompiledMask](handle, "usearch_shapes_dtypes_compiled")
@@ -607,8 +623,8 @@ struct Symbols:
         self.outcome_status = _resolve[OutcomeStatus](handle, "usearch_outcome_status")
         self.status_name = _resolve[NameOf](handle, "usearch_status_name")
         self.status_from_name = _resolve[FromName](handle, "usearch_status_from_name")
-        self.scalar_name = _resolve[NameOf](handle, "usearch_scalar_name")
-        self.scalar_from_name = _resolve[FromName](handle, "usearch_scalar_from_name")
+        self.dtype_name = _resolve[NameOf](handle, "usearch_dtype_name")
+        self.dtype_from_name = _resolve[FromName](handle, "usearch_dtype_from_name")
         self.residency_name = _resolve[NameOf](handle, "usearch_residency_name")
         self.traversal_name = _resolve[NameOf](handle, "usearch_traversal_name")
         self.traversal_from_name = _resolve[FromName](handle, "usearch_traversal_from_name")
@@ -619,7 +635,11 @@ struct Symbols:
         self.refine_verdict_name = _resolve[NameOf](handle, "usearch_refine_verdict_name")
         self.refine_verdict_from_name = _resolve[FromName](handle, "usearch_refine_verdict_from_name")
         self.cpu_class_name = _resolve[NameOf](handle, "usearch_cpu_class_name")
+        self.cpu_class_from_name = _resolve[FromName](handle, "usearch_cpu_class_from_name")
         self.gpu_class_name = _resolve[NameOf](handle, "usearch_gpu_class_name")
+        self.gpu_class_from_name = _resolve[FromName](handle, "usearch_gpu_class_from_name")
+        self.gpu_vendor_name = _resolve[NameOf](handle, "usearch_gpu_vendor_name")
+        self.nvme_class_name = _resolve[NameOf](handle, "usearch_nvme_class_name")
         self.gpu_devices = _resolve[GPUDevices](handle, "usearch_gpu_devices")
         self.device_from_name = _resolve[FromName](handle, "usearch_device_from_name")
         self.dense_metric_name = _resolve[NameOf](handle, "usearch_dense_metric_name")
@@ -627,11 +647,11 @@ struct Symbols:
 
         self.arena_init = _resolve[ArenaInit](handle, "usearch_arena_init")
         self.arena_free = _resolve[Release](handle, "usearch_arena_free")
-        self.arena_export_open = _resolve[StatusRelease](handle, "usearch_arena_export_open")
-        self.arena_export_close = _resolve[Release](handle, "usearch_arena_export_close")
+        self.arena_hold_outputs = _resolve[ArenaHoldOutputs](handle, "usearch_arena_hold_outputs")
+        self.arena_release_outputs = _resolve[Release](handle, "usearch_arena_release_outputs")
         self.arena_generation = _resolve[ArenaGeneration](handle, "usearch_arena_generation")
         self.arena_residency = _resolve[ResidencyOf](handle, "usearch_arena_residency")
-        self.arena_export_device = _resolve[ArenaExportDevice](handle, "usearch_arena_export_device")
+        self.arena_device = _resolve[ArenaDevice](handle, "usearch_arena_device")
         self.executor_for_ram = _resolve[ExecutorForRAM](handle, "usearch_executor_for_ram")
         self.executor_for_nvme = _resolve[ExecutorForNVME](handle, "usearch_executor_for_nvme")
         self.executor_for_vram = _resolve[ExecutorForVRAM](handle, "usearch_executor_for_vram")
@@ -799,6 +819,15 @@ struct Symbols:
         )
 
 
+def _version(version: VersionOf) -> Tuple[Int, Int, Int]:
+    """The linked library's major, minor and patch, read through `usearch_version`."""
+    var parts = stack_allocation[3, c_int]().unsafe_origin_cast[MutAnyOrigin]()
+    for part in range(3):
+        parts[unsafe_offset=part] = c_int(0)
+    version(parts, parts.unsafe_offset(1), parts.unsafe_offset(2))
+    return (Int(parts[unsafe_offset=0]), Int(parts[unsafe_offset=1]), Int(parts[unsafe_offset=2]))
+
+
 struct _Loaded:
     """The handle and its symbols, kept together so neither outlives the other."""
 
@@ -810,14 +839,21 @@ struct _Loaded:
             self.handle = OwnedDLHandle(String(LIBRARY_FILE))
         except:
             raise Error(Status.LIBRARY_MISSING, LIBRARY_FILE)
-        var version = _resolve[VersionOf](self.handle, "usearch_version")
-        var parts = stack_allocation[3, c_int]().unsafe_origin_cast[MutAnyOrigin]()
-        for part in range(3):
-            parts[unsafe_offset=part] = c_int(0)
-        version(parts, parts.unsafe_offset(1), parts.unsafe_offset(2))
-        if Int(parts[unsafe_offset=0]) != BINDING_MAJOR:
+        var version = _version(_resolve[VersionOf](self.handle, "usearch_version"))
+        if version[0] != BINDING_MAJOR:
             raise Error(Status.VERSION_MISMATCH, "usearch_version")
         self.symbols = Symbols(self.handle)
+
+
+def _read_names(entry: ReadNames) -> String:
+    """The list `entry` writes, in a buffer grown until it fits."""
+    var names = List[UInt8](length=64, fill=0)
+    while True:
+        var length = Int(entry(names.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin](), c_size_t(len(names))))
+        if length + 1 < len(names):
+            names.shrink(length)
+            return String(unsafe_from_utf8=names)
+        names.resize(2 * len(names), 0)
 
 
 struct Library(ImplicitlyCopyable):
@@ -850,32 +886,80 @@ struct Library(ImplicitlyCopyable):
         """
         return self.shared[].symbols
 
-    def version_name(self) -> String:
-        """The loaded engine's own version, which is also the cheapest check that loading worked.
-        Calls `usearch_version_name`.
-
-        Returns:
-            The version string the shared object reports for itself.
+    def status_name(self, status: Status) -> String:
+        """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `usearch_status_name`.
         """
-        return text_at(self.symbols().version_name())
+        return text_at(self.symbols().status_name(c_int(status.code)))
 
-    def capabilities_compiled(self) -> String:
-        """The hardware capabilities this build of the engine was compiled with.
-        Calls `usearch_capabilities_compiled`.
+    def _error(self, outcome: Outcome, symbol: StaticString) -> Error:
+        """The failure a final outcome reports, its status spelled by the engine's own table."""
+        var status = Status.of(outcome.status)
+        return Error(status, symbol, outcome.message, self.symbols().status_name(c_int(status.code)), self)
 
-        Returns:
-            A comma-separated list of capability names.
-        """
-        return text_at(self.symbols().capabilities_compiled())
+    def _check(self, outcome: Outcome, symbol: StaticString) raises Error:
+        """Raises the failure a final outcome reports, and returns on success."""
+        if outcome.status != c_int(0):
+            raise self._error(outcome, symbol)
 
-    def capabilities_available(self) -> String:
-        """The hardware capabilities this machine offers now, which the build does not imply.
-        Calls `usearch_capabilities_available`.
+    def _from_name(self, verb: FromName, name: StringSpan, symbol: StaticString) raises Error -> c_int:
+        """Reads an enumerator through its native name table."""
+        var value = c_int(0)
+        var status = verb(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
+        self._check(Outcome(status, None), symbol)
+        return value
 
-        Returns:
-            A comma-separated list of capability names.
-        """
-        return text_at(self.symbols().capabilities_available())
+    def status_from_name(self, name: StringSpan) raises Error -> Status:
+        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_status_from_name`."""
+        return Status.of(self._from_name(self.symbols().status_from_name, name, "usearch_status_from_name"))
+
+    def dtype_name(self, dtype: ScalarKind) -> String:
+        """The engine's spelling of a dtype, as `F32` spells "f32". Calls `usearch_dtype_name`."""
+        return text_at(self.symbols().dtype_name(dtype.code))
+
+    def dtype_from_name(self, name: StringSpan) raises Error -> ScalarKind:
+        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_dtype_from_name`."""
+        return ScalarKind(self._from_name(self.symbols().dtype_from_name, name, "usearch_dtype_from_name"))
+
+    def traversal_name(self, traversal: Traversal) -> String:
+        """The engine's spelling of a traversal, as `SCAN` spells "scan". Calls `usearch_traversal_name`."""
+        return text_at(self.symbols().traversal_name(traversal.code))
+
+    def traversal_from_name(self, name: StringSpan) raises Error -> Traversal:
+        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_traversal_from_name`."""
+        return Traversal(self._from_name(self.symbols().traversal_from_name, name, "usearch_traversal_from_name"))
+
+    def phase_name(self, phase: Phase) -> String:
+        """The engine's spelling of a plan's phase, as `RESTITCH` spells "restitch". Calls `usearch_phase_name`."""
+        return text_at(self.symbols().phase_name(phase.code))
+
+    def phase_from_name(self, name: StringSpan) raises Error -> Phase:
+        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_phase_from_name`."""
+        return Phase(self._from_name(self.symbols().phase_from_name, name, "usearch_phase_from_name"))
+
+    def cpu_class_name(self, cpu_class: CPUClass) -> String:
+        """The engine's spelling of a CPU class, as dispatch reports it. Calls `usearch_cpu_class_name`."""
+        return text_at(self.symbols().cpu_class_name(cpu_class.code))
+
+    def cpu_class_from_name(self, name: StringSpan) raises Error -> CPUClass:
+        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_cpu_class_from_name`."""
+        return CPUClass(self._from_name(self.symbols().cpu_class_from_name, name, "usearch_cpu_class_from_name"))
+
+    def gpu_class_name(self, gpu_class: GPUClass) -> String:
+        """The engine's spelling of a GPU class, as dispatch reports it. Calls `usearch_gpu_class_name`."""
+        return text_at(self.symbols().gpu_class_name(gpu_class.code))
+
+    def gpu_class_from_name(self, name: StringSpan) raises Error -> GPUClass:
+        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_gpu_class_from_name`."""
+        return GPUClass(self._from_name(self.symbols().gpu_class_from_name, name, "usearch_gpu_class_from_name"))
+
+    def gpu_vendor_name(self, vendor: GPUVendor) -> String:
+        """The engine's spelling of a GPU vendor, as `NVIDIA` spells "nvidia". Calls `usearch_gpu_vendor_name`."""
+        return text_at(self.symbols().gpu_vendor_name(vendor.code))
+
+    def nvme_class_name(self, nvme_class: NVMEClass) -> String:
+        """The engine's spelling of an NVMe I/O engine, as `LINUX_AIO` spells "linux-aio". Calls
+        `usearch_nvme_class_name`."""
+        return text_at(self.symbols().nvme_class_name(nvme_class.code))
 
     def gpu_devices[devices_origin: MutOrigin, //](self, devices: Span[GPUDevice, devices_origin]) raises Error -> Int:
         """Fills `devices` with every GPU this process can drive, in the order whose positions every
@@ -915,85 +999,6 @@ struct Library(ImplicitlyCopyable):
         cannot drive `DEVICE`. Calls `usearch_device_from_name`."""
         return self._from_name(self.symbols().device_from_name, name, "usearch_device_from_name")
 
-    def dense_dtypes_compiled(self) -> UInt64:
-        """The dense storage kinds this build of the engine was compiled with; every other kind is refused
-        with `UNSUPPORTED`.
-
-        Returns:
-            A mask with bit `n` set for the `ScalarKind` of code `n`.
-        """
-        return self.symbols().dense_dtypes_compiled()
-
-    def shapes_metrics_compiled(self) -> UInt64:
-        """The shapes metrics this build of the engine was compiled with.
-
-        Returns:
-            A mask with bit `n` set for the `ShapesMetric` of code `n`; zero when the build leaves shapes out.
-        """
-        return self.symbols().shapes_metrics_compiled()
-
-    def shapes_dtypes_compiled(self) -> UInt64:
-        """The shapes storage widths this build of the engine was compiled with.
-
-        Returns:
-            A mask with bit `n` set for the `ScalarKind` of code `n`; zero when the build leaves shapes out.
-        """
-        return self.symbols().shapes_dtypes_compiled()
-
-    def sequence_metrics_compiled(self) -> UInt64:
-        """The sequence metrics this build of the engine was compiled with.
-
-        Returns:
-            A mask with bit `n` set for the `SequenceMetric` of code `n`; zero when the build leaves sequences out.
-        """
-        return self.symbols().sequence_metrics_compiled()
-
-    def geospatial_relations_compiled(self) -> UInt64:
-        """The geospatial relations this build of the engine was compiled with.
-
-        Returns:
-            A mask with bit `n` set for the `GeospatialRelation` of code `n`; zero when the build leaves
-            geospatial indexes out.
-        """
-        return self.symbols().geospatial_relations_compiled()
-
-    def status_name(self, status: Status) -> String:
-        """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `usearch_status_name`.
-        """
-        return text_at(self.symbols().status_name(c_int(status.code)))
-
-    def status_from_name(self, name: StringSpan) raises Error -> Status:
-        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_status_from_name`."""
-        return Status.of(self._from_name(self.symbols().status_from_name, name, "usearch_status_from_name"))
-
-    def scalar_name(self, scalar: ScalarKind) -> String:
-        """The engine's spelling of a scalar kind, as `F32` spells "f32". Calls `usearch_scalar_name`."""
-        return text_at(self.symbols().scalar_name(scalar.code))
-
-    def scalar_from_name(self, name: StringSpan) raises Error -> ScalarKind:
-        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_scalar_from_name`."""
-        return ScalarKind(self._from_name(self.symbols().scalar_from_name, name, "usearch_scalar_from_name"))
-
-    def residency_name(self, residency: Residency) -> String:
-        """The engine's spelling of a residency, as `RAM` spells "ram". Calls `usearch_residency_name`."""
-        return text_at(self.symbols().residency_name(residency.code))
-
-    def traversal_name(self, traversal: Traversal) -> String:
-        """The engine's spelling of a traversal, as `SCAN` spells "scan". Calls `usearch_traversal_name`."""
-        return text_at(self.symbols().traversal_name(traversal.code))
-
-    def traversal_from_name(self, name: StringSpan) raises Error -> Traversal:
-        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_traversal_from_name`."""
-        return Traversal(self._from_name(self.symbols().traversal_from_name, name, "usearch_traversal_from_name"))
-
-    def cpu_class_name(self, cpu_class: CPUClass) -> String:
-        """The engine's spelling of a CPU class, as dispatch reports it. Calls `usearch_cpu_class_name`."""
-        return text_at(self.symbols().cpu_class_name(cpu_class.code))
-
-    def gpu_class_name(self, gpu_class: GPUClass) -> String:
-        """The engine's spelling of a GPU class, as dispatch reports it. Calls `usearch_gpu_class_name`."""
-        return text_at(self.symbols().gpu_class_name(gpu_class.code))
-
     def mood_name(self, mood: Mood) -> String:
         """The engine's spelling of a mood, as `PARKED` spells "parked". Calls `usearch_mood_name`."""
         return text_at(self.symbols().mood_name(mood.code))
@@ -1002,13 +1007,9 @@ struct Library(ImplicitlyCopyable):
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_mood_from_name`."""
         return Mood(self._from_name(self.symbols().mood_from_name, name, "usearch_mood_from_name"))
 
-    def phase_name(self, phase: Phase) -> String:
-        """The engine's spelling of a plan's phase, as `RESTITCH` spells "restitch". Calls `usearch_phase_name`."""
-        return text_at(self.symbols().phase_name(phase.code))
-
-    def phase_from_name(self, name: StringSpan) raises Error -> Phase:
-        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_phase_from_name`."""
-        return Phase(self._from_name(self.symbols().phase_from_name, name, "usearch_phase_from_name"))
+    def residency_name(self, residency: Residency) -> String:
+        """The engine's spelling of a residency, as `RAM` spells "ram". Calls `usearch_residency_name`."""
+        return text_at(self.symbols().residency_name(residency.code))
 
     def refine_verdict_name(self, verdict: RefineVerdict) -> String:
         """The engine's spelling of a refine verdict, as `STALLED` spells "stalled". Calls
@@ -1057,19 +1058,79 @@ struct Library(ImplicitlyCopyable):
             self._from_name(self.symbols().shapes_metric_from_name, name, "usearch_shapes_metric_from_name")
         )
 
-    def _from_name(self, verb: FromName, name: StringSpan, symbol: StaticString) raises Error -> c_int:
-        """Reads an enumerator through its native name table."""
-        var value = c_int(0)
-        var status = verb(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
-        self._check(Outcome(status, None), symbol)
-        return value
+    def version(self) -> Tuple[Int, Int, Int]:
+        """The loaded engine's major, minor and patch. Calls `usearch_version`.
 
-    def _error(self, outcome: Outcome, symbol: StaticString) -> Error:
-        """The failure a final outcome reports, its status spelled by the engine's own table."""
-        var status = Status.of(outcome.status)
-        return Error(status, symbol, outcome.message, self.symbols().status_name(c_int(status.code)), self)
+        Returns:
+            The three numbers the shared object reports for itself.
+        """
+        return _version(self.symbols().version)
 
-    def _check(self, outcome: Outcome, symbol: StaticString) raises Error:
-        """Raises the failure a final outcome reports, and returns on success."""
-        if outcome.status != c_int(0):
-            raise self._error(outcome, symbol)
+    def version_name(self) -> String:
+        """The loaded engine's own version, which is also the cheapest check that loading worked.
+        Calls `usearch_version_name`.
+
+        Returns:
+            The version string the shared object reports for itself.
+        """
+        return text_at(self.symbols().version_name())
+
+    def capabilities_compiled(self) -> String:
+        """The hardware capabilities this build of the engine was compiled with.
+        Calls `usearch_capabilities_compiled`.
+
+        Returns:
+            A comma-separated list of capability names.
+        """
+        return _read_names(self.symbols().capabilities_compiled)
+
+    def capabilities_available(self) -> String:
+        """The hardware capabilities this machine offers now, which the build does not imply.
+        Calls `usearch_capabilities_available`.
+
+        Returns:
+            A comma-separated list of capability names.
+        """
+        return _read_names(self.symbols().capabilities_available)
+
+    def dense_dtypes_compiled(self) -> UInt64:
+        """The dense storage kinds this build of the engine was compiled with; every other kind is refused
+        with `UNSUPPORTED`.
+
+        Returns:
+            A mask with bit `n` set for the `ScalarKind` of code `n`.
+        """
+        return self.symbols().dense_dtypes_compiled()
+
+    def shapes_metrics_compiled(self) -> UInt64:
+        """The shapes metrics this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `ShapesMetric` of code `n`; zero when the build leaves shapes out.
+        """
+        return self.symbols().shapes_metrics_compiled()
+
+    def shapes_dtypes_compiled(self) -> UInt64:
+        """The shapes storage widths this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `ScalarKind` of code `n`; zero when the build leaves shapes out.
+        """
+        return self.symbols().shapes_dtypes_compiled()
+
+    def sequence_metrics_compiled(self) -> UInt64:
+        """The sequence metrics this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `SequenceMetric` of code `n`; zero when the build leaves sequences out.
+        """
+        return self.symbols().sequence_metrics_compiled()
+
+    def geospatial_relations_compiled(self) -> UInt64:
+        """The geospatial relations this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `GeospatialRelation` of code `n`; zero when the build leaves
+            geospatial indexes out.
+        """
+        return self.symbols().geospatial_relations_compiled()

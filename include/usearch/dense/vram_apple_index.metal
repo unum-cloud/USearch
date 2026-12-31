@@ -1173,7 +1173,7 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
 #pragma region Gathers and Splits
 
 /** Copies the packed row of every listed node into its output row, one simdgroup per entry, as the
- *  stored scalar: a lookup's gather into memory the host reads in place. */
+ *  stored dtype: a lookup's gather into memory the host reads in place. */
 [[host_name("metal_gather_vectors_kernel")]] kernel void metal_gather_vectors_kernel(
     constant metal_arguments_t& arguments [[buffer(metal_arguments_buffer_k)]],
     device uint4 const* vectors [[buffer(metal_vectors_buffer_k)]],

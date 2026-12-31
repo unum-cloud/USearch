@@ -16,6 +16,22 @@
 
 #include "lib.h" // `usearch_js_throw`, `usearch_js_call_t` - errors & calls in flight
 
+bool usearch_js_throw(napi_env env, usearch_status_t status, char const* message) {
+    napi_throw_error(env, usearch_status_name(status), message);
+    return false;
+}
+
+bool usearch_js_throw_field(napi_env env, char const* field, char const* expectation) {
+    char message[usearch_js_message_capacity_k];
+    snprintf(message, sizeof(message), "The '%s' argument %s", field, expectation);
+    return usearch_js_throw(env, usearch_status_invalid_argument_k, message);
+}
+
+bool usearch_js_succeeded(napi_env env, usearch_outcome_t const* outcome) {
+    if (outcome->status == usearch_status_success_k) return true;
+    return usearch_js_throw(env, outcome->status, outcome->message ? outcome->message : "The operation failed");
+}
+
 #pragma region Naming
 
 /** Reads one of a closed set of names through the C reader that parses it, which answers -1 for a
@@ -45,22 +61,11 @@ static int usearch_js_metric_parse(char const* name) {
                                                                                                            : -1;
 }
 
-static int usearch_js_mood_parse(char const* name) {
-    usearch_mood_t mood = usearch_mood_parked_k;
-    return usearch_mood_from_name(usearch_js_name_view(name), &mood) == usearch_status_success_k ? (int)mood : -1;
-}
-
 static int usearch_js_traversal_parse(char const* name) {
     usearch_traversal_t traversal = usearch_traversal_unknown_k;
     return usearch_traversal_from_name(usearch_js_name_view(name), &traversal) == usearch_status_success_k
                ? (int)traversal
                : -1;
-}
-
-static int usearch_js_residency_parse(char const* name) {
-    for (int residency = usearch_residency_ram_k; residency <= usearch_residency_nvme_k; ++residency)
-        if (!strcmp(name, usearch_residency_name((usearch_residency_t)residency))) return residency;
-    return -1;
 }
 
 static int usearch_js_cpu_class_parse(char const* name) {
@@ -74,13 +79,6 @@ static int usearch_js_gpu_class_parse(char const* name) {
     usearch_gpu_class_t gpu_class = usearch_gpu_class_unknown_k;
     return usearch_gpu_class_from_name(usearch_js_name_view(name), &gpu_class) == usearch_status_success_k
                ? (int)gpu_class
-               : -1;
-}
-
-static int usearch_js_nvme_class_parse(char const* name) {
-    usearch_nvme_class_t nvme_class = usearch_nvme_class_unknown_k;
-    return usearch_nvme_class_from_name(usearch_js_name_view(name), &nvme_class) == usearch_status_success_k
-               ? (int)nvme_class
                : -1;
 }
 
@@ -148,50 +146,49 @@ bool usearch_js_metric_from_value(napi_env env, napi_value value, char const* fi
     return true;
 }
 
-bool usearch_js_scalar_from_value(napi_env env, napi_value value, char const* field, usearch_scalar_t* result) {
+bool usearch_js_dtype_from_value(napi_env env, napi_value value, char const* field, usearch_dtype_t* result) {
     uint32_t code = 0;
     if (napi_get_value_uint32(env, value, &code) != napi_ok)
-        return usearch_js_throw_field(env, field, "must name a scalar kind");
-    *result = (usearch_scalar_t)code;
+        return usearch_js_throw_field(env, field, "must name a dtype");
+    *result = (usearch_dtype_t)code;
     return true;
 }
 
-napi_value usearch_js_scalars(napi_env env) {
-    static usearch_scalar_t const scalars[] = {
-        usearch_scalar_f64_k,  usearch_scalar_f32_k,  usearch_scalar_bf16_k,  usearch_scalar_f16_k,
-        usearch_scalar_e5m2_k, usearch_scalar_e4m3_k, usearch_scalar_e3m2_k,  usearch_scalar_e2m3_k,
-        usearch_scalar_i8_k,   usearch_scalar_i4x2_k, usearch_scalar_i32_k,   usearch_scalar_u8_k,
-        usearch_scalar_u4x2_k, usearch_scalar_u1x8_k, usearch_scalar_nvfp4_k,
+napi_value usearch_js_dtypes(napi_env env) {
+    static usearch_dtype_t const dtypes[] = {
+        usearch_dtype_f64_k,  usearch_dtype_f32_k,  usearch_dtype_bf16_k, usearch_dtype_f16_k,  usearch_dtype_e5m2_k,
+        usearch_dtype_e4m3_k, usearch_dtype_e3m2_k, usearch_dtype_e2m3_k, usearch_dtype_i8_k,   usearch_dtype_i4x2_k,
+        usearch_dtype_i32_k,  usearch_dtype_u8_k,   usearch_dtype_u4x2_k, usearch_dtype_u1x8_k, usearch_dtype_nvfp4_k,
     };
     napi_value table = NULL;
     bool mapped = napi_create_object(env, &table) == napi_ok;
-    for (size_t position = 0; mapped && position != usearch_js_table_size_(scalars); ++position)
-        mapped = napi_set_named_property(env, table, usearch_scalar_name(scalars[position]),
-                                         usearch_js_number(env, scalars[position])) == napi_ok;
+    for (size_t position = 0; mapped && position != usearch_js_table_size_(dtypes); ++position)
+        mapped = napi_set_named_property(env, table, usearch_dtype_name(dtypes[position]),
+                                         usearch_js_number(env, dtypes[position])) == napi_ok;
     if (!mapped || napi_object_freeze(env, table) != napi_ok) {
-        usearch_js_throw(env, usearch_status_internal_k, "Could not map the scalar kinds");
+        usearch_js_throw(env, usearch_status_internal_k, "Could not map the dtypes");
         return NULL;
     }
     return table;
 }
 
-size_t usearch_js_row_bytes(usearch_scalar_t scalar, size_t columns) {
-    switch (scalar) {
-    case usearch_scalar_f64_k: return columns * 8;
-    case usearch_scalar_f32_k:
-    case usearch_scalar_i32_k: return columns * 4;
-    case usearch_scalar_bf16_k:
-    case usearch_scalar_f16_k: return columns * 2;
-    case usearch_scalar_e5m2_k:
-    case usearch_scalar_e4m3_k:
-    case usearch_scalar_e3m2_k:
-    case usearch_scalar_e2m3_k:
-    case usearch_scalar_i8_k:
-    case usearch_scalar_u8_k: return columns;
-    case usearch_scalar_i4x2_k:
-    case usearch_scalar_u4x2_k: return (columns + 1) / 2;
-    case usearch_scalar_u1x8_k: return (columns + 7) / 8;
-    case usearch_scalar_nvfp4_k: return columns % 16 == 0 ? columns / 16 * 9 : 0;
+size_t usearch_js_row_bytes(usearch_dtype_t dtype, size_t columns) {
+    switch (dtype) {
+    case usearch_dtype_f64_k: return columns * 8;
+    case usearch_dtype_f32_k:
+    case usearch_dtype_i32_k: return columns * 4;
+    case usearch_dtype_bf16_k:
+    case usearch_dtype_f16_k: return columns * 2;
+    case usearch_dtype_e5m2_k:
+    case usearch_dtype_e4m3_k:
+    case usearch_dtype_e3m2_k:
+    case usearch_dtype_e2m3_k:
+    case usearch_dtype_i8_k:
+    case usearch_dtype_u8_k: return columns;
+    case usearch_dtype_i4x2_k:
+    case usearch_dtype_u4x2_k: return (columns + 1) / 2;
+    case usearch_dtype_u1x8_k: return (columns + 7) / 8;
+    case usearch_dtype_nvfp4_k: return columns % 16 == 0 ? columns / 16 * 9 : 0;
     default: return 0;
     }
 }
@@ -199,22 +196,6 @@ size_t usearch_js_row_bytes(usearch_scalar_t scalar, size_t columns) {
 #pragma endregion Naming
 
 #pragma region Argument Parsing
-
-bool usearch_js_throw(napi_env env, usearch_status_t status, char const* message) {
-    napi_throw_error(env, usearch_status_name(status), message);
-    return false;
-}
-
-bool usearch_js_throw_field(napi_env env, char const* field, char const* expectation) {
-    char message[usearch_js_message_capacity_k];
-    snprintf(message, sizeof(message), "The '%s' argument %s", field, expectation);
-    return usearch_js_throw(env, usearch_status_invalid_argument_k, message);
-}
-
-bool usearch_js_succeeded(napi_env env, usearch_outcome_t const* outcome) {
-    if (outcome->status == usearch_status_success_k) return true;
-    return usearch_js_throw(env, outcome->status, outcome->message ? outcome->message : "The operation failed");
-}
 
 bool usearch_js_value_absent(napi_env env, napi_value value) {
     napi_valuetype kind = napi_undefined;
@@ -306,21 +287,6 @@ bool usearch_js_stats_from_value(napi_env env, napi_value sink, usearch_js_call_
     if (napi_typeof(env, sink, &kind) != napi_ok || kind != napi_object)
         return usearch_js_throw_field(env, "stats", "must be a DenseTraversalStats");
     *stats = &call->stats;
-    return true;
-}
-
-/** Overwrites the reading @p sink with the counters one call reported; an absent one takes none. */
-static bool usearch_js_stats_report(napi_env env, napi_value sink, usearch_traversal_stats_t const* stats) {
-    if (usearch_js_value_absent(env, sink)) return true;
-    if (napi_set_named_property(env, sink, "visitedMembers", usearch_js_number(env, stats->visited_members)) !=
-            napi_ok ||
-        napi_set_named_property(env, sink, "computedDistances", usearch_js_number(env, stats->computed_distances)) !=
-            napi_ok ||
-        napi_set_named_property(env, sink, "restarts", usearch_js_number(env, stats->restarts)) != napi_ok ||
-        napi_set_named_property(env, sink, "missingHints", usearch_js_number(env, stats->missing_hints)) != napi_ok ||
-        napi_set_named_property(env, sink, "seedingDistances", usearch_js_number(env, stats->seeding_distances)) !=
-            napi_ok)
-        return usearch_js_throw(env, usearch_status_internal_k, "Could not publish the telemetry");
     return true;
 }
 
@@ -433,15 +399,15 @@ static size_t usearch_js_typedarray_unit_bytes(napi_typedarray_type type) {
     }
 }
 
-usearch_scalar_t usearch_js_scalar_from_typedarray(napi_typedarray_type type) {
+usearch_dtype_t usearch_js_dtype_from_typedarray(napi_typedarray_type type) {
     switch (type) {
-    case napi_float64_array: return usearch_scalar_f64_k;
-    case napi_float32_array: return usearch_scalar_f32_k;
+    case napi_float64_array: return usearch_dtype_f64_k;
+    case napi_float32_array: return usearch_dtype_f32_k;
 #ifdef NODE_API_HAS_FLOAT16_ARRAY
-    case napi_float16_array: return usearch_scalar_f16_k;
+    case napi_float16_array: return usearch_dtype_f16_k;
 #endif
-    case napi_int8_array: return usearch_scalar_i8_k;
-    default: return usearch_scalar_unknown_k;
+    case napi_int8_array: return usearch_dtype_i8_k;
+    default: return usearch_dtype_unknown_k;
     }
 }
 
@@ -473,9 +439,9 @@ bool usearch_js_rows_from_value(napi_env env, napi_value const* arguments, char 
         !usearch_js_size_from_value(env, arguments[1], "rows", count) ||
         !usearch_js_size_from_value(env, arguments[2], "columns", &view->columns) ||
         !usearch_js_size_from_value(env, arguments[3], "stride", &view->stride) ||
-        !usearch_js_scalar_from_value(env, arguments[4], "scalar", &view->scalar))
+        !usearch_js_dtype_from_value(env, arguments[4], "dtype", &view->dtype))
         return false;
-    if (!usearch_js_rows_fit(*count, view->stride, usearch_js_row_bytes(view->scalar, view->columns), bytes))
+    if (!usearch_js_rows_fit(*count, view->stride, usearch_js_row_bytes(view->dtype, view->columns), bytes))
         return usearch_js_throw(env, usearch_status_shape_mismatch_k, "The rows reach past the end of their array");
     view->data = data;
     return true;
@@ -489,7 +455,7 @@ bool usearch_js_tape_from_value(napi_env env, napi_value const* arguments, char 
     napi_typedarray_type type = napi_int8_array;
     bool is_typedarray = false;
     if (!usearch_js_bytes_from_value(env, arguments[0], field, &data, &bytes) ||
-        !usearch_js_scalar_from_value(env, arguments[2], "scalar", &view->scalar))
+        !usearch_js_dtype_from_value(env, arguments[2], "dtype", &view->dtype))
         return false;
     if (napi_is_typedarray(env, arguments[1], &is_typedarray) != napi_ok || !is_typedarray ||
         napi_get_typedarray_info(env, arguments[1], &type, &offsets_count, &offsets, NULL, NULL) != napi_ok ||
@@ -499,12 +465,12 @@ bool usearch_js_tape_from_value(napi_env env, napi_value const* arguments, char 
     uint64_t const* const offsets_u64 = (uint64_t const*)offsets;
     uint32_t const* const offsets_u32 = (uint32_t const*)offsets;
     uint64_t const last = wide ? offsets_u64[offsets_count - 1] : offsets_u32[offsets_count - 1];
-    size_t const element_bytes = usearch_js_row_bytes(view->scalar, scalars_per_element);
+    size_t const element_bytes = usearch_js_row_bytes(view->dtype, scalars_per_element);
     // The tape holds no length, so only this side can see its last offset overrun the array.
     if (!element_bytes || last > bytes / element_bytes)
         return usearch_js_throw(env, usearch_status_shape_mismatch_k, "The offsets reach past the end of their array");
     view->data = data;
-    view->layout = wide ? usearch_tape_u64_k : usearch_tape_u32_k;
+    view->layout = wide ? usearch_tape_layout_u64_k : usearch_tape_layout_u32_k;
     if (wide) view->offsets.u64 = offsets_u64;
     else view->offsets.u32 = offsets_u32;
     *count = offsets_count - 1;
@@ -513,7 +479,7 @@ bool usearch_js_tape_from_value(napi_env env, napi_value const* arguments, char 
 
 #pragma endregion Argument Parsing
 
-#pragma region Identities
+#pragma region Values
 
 /** Parks an integer identity in the trailing eight bytes, most significant first. */
 static void usearch_js_key_from_integer(uint64_t integer, usearch_key_t* key) {
@@ -589,7 +555,7 @@ napi_value usearch_js_undefined(napi_env env) {
     return undefined;
 }
 
-#pragma endregion Identities
+#pragma endregion Values
 
 #pragma region Classes
 
@@ -672,6 +638,68 @@ static void* usearch_js_self(napi_env env, napi_callback_info info, size_t* argu
 
 #pragma endregion Classes
 
+#pragma region GPU Devices
+
+/** @c gpuDevices() → @c [{vendor, vendorOrdinal, gpuClass, computeUnits, memoryBytes, name}],
+ *  counted first and then filled. */
+napi_value usearch_js_gpu_devices(napi_env env, napi_callback_info info) {
+    (void)info;
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    size_t count = 0;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices_count = &count});
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
+    usearch_gpu_device_t* const devices = (usearch_gpu_device_t*)calloc(count ? count : 1,
+                                                                        sizeof(usearch_gpu_device_t));
+    if (!devices) {
+        usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the device listing");
+        return NULL;
+    }
+    size_t const capacity = count;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
+                                                  .devices = devices,
+                                                  .devices_capacity = capacity,
+                                                  .devices_count = &count});
+    napi_value listing = NULL;
+    bool listed = usearch_js_succeeded(env, &outcome) && napi_create_array(env, &listing) == napi_ok;
+    if (count > capacity) count = capacity;
+    static char const* const names[] = {"vendor", "vendorOrdinal", "gpuClass", "computeUnits", "memoryBytes", "name"};
+    for (size_t position = 0; listed && position != count; ++position) {
+        usearch_gpu_device_t const* const device = &devices[position];
+        napi_value const values[] = {usearch_js_static_string(env, usearch_gpu_vendor_name(device->vendor)),
+                                     usearch_js_number(env, device->vendor_ordinal),
+                                     usearch_js_static_string(env, usearch_gpu_class_name(device->gpu_class)),
+                                     usearch_js_number(env, device->compute_units),
+                                     usearch_js_number(env, (size_t)device->memory_bytes),
+                                     usearch_js_static_string(env, device->name)};
+        napi_value const entry = usearch_js_object(env, sizeof(names) / sizeof(names[0]), names, values);
+        listed = entry && napi_set_element(env, listing, (uint32_t)position, entry) == napi_ok;
+    }
+    free(devices);
+    return listed ? listing : NULL;
+}
+
+/** @c deviceFromName(name) → the position in the device listing of the GPU its vendor's runtime
+ *  calls @c name , like @c "cuda:0" . */
+napi_value usearch_js_device_from_name(napi_env env, napi_callback_info info) {
+    size_t arguments_count = 1;
+    napi_value value = NULL, answer = NULL;
+    usearch_bytes_view_t name = {0};
+    napi_get_cb_info(env, info, &arguments_count, &value, NULL, NULL);
+    char* const text = usearch_js_string_from_value(env, value, "name", &name);
+    if (!text) return NULL;
+    int32_t position = -1;
+    usearch_status_t const status = usearch_device_from_name(name, &position);
+    free(text);
+    if (status != usearch_status_success_k) {
+        usearch_js_throw(env, status, "The name spells no GPU this process drives");
+        return NULL;
+    }
+    napi_create_int32(env, position, &answer);
+    return answer;
+}
+
+#pragma endregion GPU Devices
+
 #pragma region Executor
 
 static void usearch_js_executor_finalize(napi_env env, void* data, void* hint) {
@@ -687,7 +715,7 @@ static napi_value usearch_js_executor_construct(napi_env env, napi_callback_info
     napi_value self = NULL;
     if (!usearch_js_sealed(env, info, &self)) {
         usearch_js_throw(env, usearch_status_invalid_argument_k,
-                         "An Executor is made by Executor.forRam, Executor.forVram or Executor.forNvme");
+                         "An Executor is made by Executor.forRAM, Executor.forVRAM or Executor.forNVME");
         return NULL;
     }
     return self;
@@ -710,6 +738,38 @@ static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t cons
     return instance;
 }
 
+/** Reads up to @p wanted arguments of a static function; missing ones read as @c undefined. */
+static bool usearch_js_arguments(napi_env env, napi_callback_info info, size_t wanted, napi_value* arguments) {
+    size_t arguments_count = wanted;
+    if (napi_get_cb_info(env, info, &arguments_count, arguments, NULL, NULL) != napi_ok)
+        return usearch_js_throw(env, usearch_status_internal_k, "Could not read the arguments");
+    for (size_t position = arguments_count; position < wanted; ++position)
+        arguments[position] = usearch_js_undefined(env);
+    return true;
+}
+
+/** <tt>forRAM({memoryDomains, cpuClassCeiling, threads, scratchLimit})</tt> → host workers. */
+static napi_value usearch_js_executor_for_ram(napi_env env, napi_callback_info info) {
+    napi_value config = NULL;
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    usearch_executor_t handle = NULL;
+    usearch_executor_for_ram_t for_ram = {.executor = &handle, .outcome = &outcome};
+    int32_t* ordinals = NULL;
+    if (!usearch_js_arguments(env, info, 1, &config) ||
+        !usearch_js_size_from_value(env, usearch_js_property(env, config, "threads"), "threads", &for_ram.threads) ||
+        !usearch_js_size_from_value(env, usearch_js_property(env, config, "scratchLimit"), "scratchLimit",
+                                    &for_ram.scratch_limit) ||
+        !usearch_js_cpu_class_from_value(env, usearch_js_property(env, config, "cpuClassCeiling"),
+                                         &for_ram.cpu_class_ceiling) ||
+        !usearch_js_ordinals_from_value(env, usearch_js_property(env, config, "memoryDomains"), "memoryDomains",
+                                        &ordinals, &for_ram.ram.memory_domains_count))
+        return NULL;
+    for_ram.ram.memory_domains = ordinals;
+    usearch_executor_for_ram(&for_ram);
+    free(ordinals);
+    return usearch_js_executor_adopt(env, &outcome, handle);
+}
+
 /** Reads a foreign pointer, crossing as the @c BigInt of its address; absent reads as @c NULL. */
 static bool usearch_js_pointer_from_value(napi_env env, napi_value value, char const* field, void** pointer) {
     *pointer = NULL;
@@ -722,37 +782,7 @@ static bool usearch_js_pointer_from_value(napi_env env, napi_value value, char c
     return true;
 }
 
-/** Reads up to @p wanted arguments of a static function; missing ones read as @c undefined. */
-static bool usearch_js_arguments(napi_env env, napi_callback_info info, size_t wanted, napi_value* arguments) {
-    size_t arguments_count = wanted;
-    if (napi_get_cb_info(env, info, &arguments_count, arguments, NULL, NULL) != napi_ok)
-        return usearch_js_throw(env, usearch_status_internal_k, "Could not read the arguments");
-    for (size_t position = arguments_count; position < wanted; ++position)
-        arguments[position] = usearch_js_undefined(env);
-    return true;
-}
-
-/** <tt>forRam({memoryDomains, threads, cpuClassCeiling})</tt> → host workers over NUMA nodes. */
-static napi_value usearch_js_executor_for_ram(napi_env env, napi_callback_info info) {
-    napi_value config = NULL;
-    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
-    usearch_executor_t handle = NULL;
-    usearch_executor_for_ram_t for_ram = {.executor = &handle, .outcome = &outcome};
-    int32_t* ordinals = NULL;
-    if (!usearch_js_arguments(env, info, 1, &config) ||
-        !usearch_js_size_from_value(env, usearch_js_property(env, config, "threads"), "threads", &for_ram.threads) ||
-        !usearch_js_cpu_class_from_value(env, usearch_js_property(env, config, "cpuClassCeiling"),
-                                         &for_ram.cpu_class_ceiling) ||
-        !usearch_js_ordinals_from_value(env, usearch_js_property(env, config, "memoryDomains"), "memoryDomains",
-                                        &ordinals, &for_ram.ram.memory_domains_count))
-        return NULL;
-    for_ram.ram.memory_domains = ordinals;
-    usearch_executor_for_ram(&for_ram);
-    free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle);
-}
-
-/** <tt>forVram({devices, streams, scratchLimit, gpuClassCeiling})</tt> → one stream per device. */
+/** <tt>forVRAM({devices, gpuClassCeiling, streams, scratchLimit})</tt> → one stream per device. */
 static napi_value usearch_js_executor_for_vram(napi_env env, napi_callback_info info) {
     napi_value config = NULL;
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
@@ -824,6 +854,13 @@ static usearch_js_executor_t* usearch_js_executor_live(napi_env env, napi_value 
     return executor;
 }
 
+static int usearch_js_nvme_class_parse(char const* name) {
+    usearch_nvme_class_t nvme_class = usearch_nvme_class_unknown_k;
+    return usearch_nvme_class_from_name(usearch_js_name_view(name), &nvme_class) == usearch_status_success_k
+               ? (int)nvme_class
+               : -1;
+}
+
 static bool usearch_js_nvme_class_from_value(napi_env env, napi_value value, usearch_nvme_class_t* result) {
     int nvme_class = usearch_nvme_class_unknown_k;
     if (!usearch_js_value_absent(env, value) &&
@@ -833,8 +870,8 @@ static bool usearch_js_nvme_class_from_value(napi_env env, napi_value value, use
     return true;
 }
 
-/** <tt>forNvme({paths, threads, cpuClassCeiling, nvmeClass, memoryDomains})</tt> → one submission ring per
- *  worker. */
+/** <tt>forNVME({paths, memoryDomains, cpuClassCeiling, threads, nvmeClass, scratchLimit})</tt> → one
+ *  submission ring per worker. */
 static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info info) {
     napi_value config = NULL;
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
@@ -844,6 +881,8 @@ static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info 
     int32_t* ordinals = NULL;
     if (!usearch_js_arguments(env, info, 1, &config) ||
         !usearch_js_size_from_value(env, usearch_js_property(env, config, "threads"), "threads", &for_nvme.threads) ||
+        !usearch_js_size_from_value(env, usearch_js_property(env, config, "scratchLimit"), "scratchLimit",
+                                    &for_nvme.scratch_limit) ||
         !usearch_js_cpu_class_from_value(env, usearch_js_property(env, config, "cpuClassCeiling"),
                                          &for_nvme.cpu_class_ceiling) ||
         !usearch_js_nvme_class_from_value(env, usearch_js_property(env, config, "nvmeClass"), &for_nvme.nvme_class) ||
@@ -870,6 +909,11 @@ static napi_value usearch_js_executor_residency(napi_env env, napi_callback_info
     return usearch_js_static_string(env, usearch_residency_name(usearch_executor_residency(executor->handle)));
 }
 
+static int usearch_js_mood_parse(char const* name) {
+    usearch_mood_t mood = usearch_mood_parked_k;
+    return usearch_mood_from_name(usearch_js_name_view(name), &mood) == usearch_status_success_k ? (int)mood : -1;
+}
+
 /** @c drain(mood) - waits until no call holds the executor, then idles in @p mood; absent parks. */
 static napi_value usearch_js_executor_drain(napi_env env, napi_callback_info info) {
     size_t arguments_count = 1;
@@ -892,12 +936,16 @@ static napi_value usearch_js_executor_drain(napi_env env, napi_callback_info inf
     return usearch_js_undefined(env);
 }
 
-/** @c close() - refuses every later call, waits out the holding call, and releases the workers, or
- *  once the last arena made on it is freed; a repeat does nothing, and the collector frees it. */
+/** @c close() - refuses every later call, waits out the holding call, and releases the workers at
+ *  once, open arenas or not, throwing where a device could not finish its work, the executor closed
+ *  all the same, or, with nothing changed, from a callback of the call this thread serves; a repeat
+ *  does nothing, and the collector frees it. */
 static napi_value usearch_js_executor_close(napi_env env, napi_callback_info info) {
     usearch_js_executor_t* const executor = (usearch_js_executor_t*)usearch_js_self(env, info, NULL, NULL, NULL);
     if (!executor) return NULL;
-    usearch_executor_close(executor->handle);
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    usearch_executor_close(&(usearch_executor_close_t) {.executor = executor->handle, .outcome = &outcome});
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
     return usearch_js_undefined(env);
 }
 
@@ -916,9 +964,9 @@ napi_value usearch_js_executor_define(napi_env env) {
         {"drain", NULL, usearch_js_executor_drain, NULL, NULL, NULL, napi_default_method, NULL},
         {"close", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"free", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
-        {"forRam", NULL, usearch_js_executor_for_ram, NULL, NULL, NULL, napi_static, NULL},
-        {"forVram", NULL, usearch_js_executor_for_vram, NULL, NULL, NULL, napi_static, NULL},
-        {"forNvme", NULL, usearch_js_executor_for_nvme, NULL, NULL, NULL, napi_static, NULL},
+        {"forRAM", NULL, usearch_js_executor_for_ram, NULL, NULL, NULL, napi_static, NULL},
+        {"forVRAM", NULL, usearch_js_executor_for_vram, NULL, NULL, NULL, napi_static, NULL},
+        {"forNVME", NULL, usearch_js_executor_for_nvme, NULL, NULL, NULL, napi_static, NULL},
     };
     napi_value executor_class = NULL;
     if (napi_define_class(env, "Executor", NAPI_AUTO_LENGTH, usearch_js_executor_construct, NULL,
@@ -969,6 +1017,12 @@ static void usearch_js_arena_finalize(napi_env env, void* data, void* hint) {
     usearch_arena_free(arena->handle);
     usearch_js_arena_unbind(env, arena);
     free(arena);
+}
+
+static int usearch_js_residency_parse(char const* name) {
+    for (int residency = usearch_residency_ram_k; residency <= usearch_residency_nvme_k; ++residency)
+        if (!strcmp(name, usearch_residency_name((usearch_residency_t)residency))) return residency;
+    return -1;
 }
 
 /** <tt>Arena(executor, residency)</tt> - an empty arena for the executor's calls in the residency
@@ -1049,23 +1103,19 @@ static napi_value usearch_js_arena_release(napi_env env, napi_callback_info info
 
 /** @c close() - refuses every later call naming the arena, waits out the calls writing it, releases
  *  its memory, and detaches every view still held over the outputs, throwing where some could not
- *  be freed, the arena closed all the same, or, with nothing changed, while an export is open;
+ *  be freed, the arena closed all the same, or, with nothing changed, while its outputs are held;
  *  closing again does nothing, and the collector frees the shell that is left. */
 static napi_value usearch_js_arena_close(napi_env env, napi_callback_info info) {
     usearch_js_arena_t* const arena = (usearch_js_arena_t*)usearch_js_self(env, info, NULL, NULL, NULL);
     if (!arena) return NULL;
     if (!arena->handle) return usearch_js_undefined(env);
-    usearch_status_t const released = usearch_arena_close(arena->handle);
-    if (released == usearch_status_contended_k) {
-        usearch_js_throw(env, released, "a view of the arena is still open");
-        return NULL;
+    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
+    usearch_arena_close(&(usearch_arena_close_t) {.arena = arena->handle, .outcome = &outcome});
+    if (outcome.status != usearch_status_contended_k) {
+        usearch_js_arena_detach(env, arena);
+        arena->vram_executor = NULL;
     }
-    usearch_js_arena_detach(env, arena);
-    arena->vram_executor = NULL;
-    if (released != usearch_status_success_k) {
-        usearch_js_throw(env, released, "the arena's memory could not be freed and stays allocated");
-        return NULL;
-    }
+    if (!usearch_js_succeeded(env, &outcome)) return NULL;
     return usearch_js_undefined(env);
 }
 
@@ -1084,7 +1134,6 @@ bool usearch_js_arena_from_value(napi_env env, napi_value value, usearch_executo
         usearch_js_throw(env, usearch_status_device_k, "the arena serves another executor's calls");
         return false;
     }
-    usearch_js_arena_detach(env, arena);
     *handle = arena->handle;
     return true;
 }
@@ -1096,7 +1145,7 @@ static bool usearch_js_arena_host(napi_env env, napi_value arena) {
     if (!unwrapped) return false;
     int32_t device_type = ARROW_DEVICE_CPU;
     int64_t device_id = -1;
-    usearch_arena_export_device(unwrapped->handle, &device_type, &device_id);
+    usearch_arena_device(unwrapped->handle, &device_type, &device_id);
     if (device_type != ARROW_DEVICE_CUDA && device_type != ARROW_DEVICE_ROCM) return true;
     usearch_js_throw(env, usearch_status_device_k, "the outputs are memory the host may not read");
     return false;
@@ -1128,9 +1177,10 @@ napi_value usearch_js_arena_view(napi_env env, napi_value arena, napi_typedarray
         usearch_js_throw(env, usearch_status_internal_k, "Could not view the arena");
         return NULL;
     }
-    // Remember the buffer, empty ones included, so the arena's next call or free detaches it.
+    // Remember the buffer, empty ones included, so the call rewinding it or a free detaches it.
     usearch_js_arena_t* const held = usearch_js_arena_unwrap(env, arena);
     if (!held) return NULL;
+    held->generation = usearch_arena_generation(held->handle);
     if (held->views_count == held->views_capacity) {
         size_t const capacity = held->views_capacity ? held->views_capacity * 2 : 8;
         napi_ref* const grown = (napi_ref*)realloc(held->views, capacity * sizeof(napi_ref));
@@ -1155,18 +1205,18 @@ napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, usearch
     // The total length below is read from the arena itself, so the host must be able to.
     if (!usearch_js_arena_host(env, arena)) return NULL;
     size_t const entries = index_call->written;
-    bool const wide = tape->layout == usearch_tape_u64_k;
+    bool const wide = tape->layout == usearch_tape_layout_u64_k;
     void const* const offsets = wide ? (void const*)tape->offsets.u64 : (void const*)tape->offsets.u32;
     size_t const offsets_count = offsets ? entries + 1 : 0;
     size_t const elements = !offsets_count ? 0
                             : wide         ? (size_t)tape->offsets.u64[entries]
                                            : (size_t)tape->offsets.u32[entries];
     size_t unit_bytes = 1;
-    napi_typedarray_type const type = usearch_js_typedarray_of(index_call->scalar, &unit_bytes);
+    napi_typedarray_type const type = usearch_js_typedarray_of(index_call->dtype, &unit_bytes);
     size_t const scalars = elements * index_call->count;
     napi_value const data = usearch_js_arena_view(env, arena, type, (void*)tape->data,
-                                                  usearch_js_row_bytes(index_call->scalar, scalars),
-                                                  usearch_js_row_bytes(index_call->scalar, scalars) / unit_bytes);
+                                                  usearch_js_row_bytes(index_call->dtype, scalars),
+                                                  usearch_js_row_bytes(index_call->dtype, scalars) / unit_bytes);
     napi_value const offsets_view =
         data ? usearch_js_arena_view(env, arena, wide ? napi_biguint64_array : napi_uint32_array, (void*)offsets,
                                      offsets_count * (wide ? sizeof(uint64_t) : sizeof(uint32_t)), offsets_count)
@@ -1195,7 +1245,7 @@ napi_value usearch_js_arena_define(napi_env env) {
 
 #pragma endregion Arena
 
-#pragma region Deferred Calls and Library Probes
+#pragma region Deferred Calls
 
 /** Takes a strong reference to @p value unless it is absent; false if the engine refused it. */
 static bool usearch_js_held_open(napi_env env, napi_value value, napi_ref* held) {
@@ -1294,17 +1344,33 @@ static bool usearch_js_call_current(napi_env env, usearch_js_call_t const* call,
     if (!call->generation) return true;
     usearch_js_arena_t const* const unwrapped = usearch_js_arena_unwrap(env, arena);
     if (!unwrapped) return false;
-    usearch_status_t opened = usearch_arena_export_open(unwrapped->handle);
-    if (opened == usearch_status_success_k) {
-        if (usearch_arena_generation(unwrapped->handle) != call->generation) opened = usearch_status_contended_k;
-        usearch_arena_export_close(unwrapped->handle);
+    usearch_outcome_t held = {usearch_status_success_k, NULL};
+    usearch_arena_hold_outputs(&(usearch_arena_hold_outputs_t) {.arena = unwrapped->handle, .outcome = &held});
+    if (held.status == usearch_status_success_k) {
+        if (usearch_arena_generation(unwrapped->handle) != call->generation) held.status = usearch_status_contended_k;
+        usearch_arena_release_outputs(unwrapped->handle);
     }
-    if (opened == usearch_status_success_k) return true;
-    usearch_js_throw(env, opened,
-                     opened == usearch_status_uninitialized_k
+    if (held.status == usearch_status_success_k) return true;
+    usearch_js_throw(env, held.status,
+                     held.status == usearch_status_uninitialized_k
                          ? "the arena is closed"
                          : "a later call took the arena since this one wrote into it");
     return false;
+}
+
+/** Overwrites the reading @p sink with the counters one call reported; an absent one takes none. */
+static bool usearch_js_stats_report(napi_env env, napi_value sink, usearch_traversal_stats_t const* stats) {
+    if (usearch_js_value_absent(env, sink)) return true;
+    if (napi_set_named_property(env, sink, "visitedMembers", usearch_js_number(env, stats->visited_members)) !=
+            napi_ok ||
+        napi_set_named_property(env, sink, "computedDistances", usearch_js_number(env, stats->computed_distances)) !=
+            napi_ok ||
+        napi_set_named_property(env, sink, "restarts", usearch_js_number(env, stats->restarts)) != napi_ok ||
+        napi_set_named_property(env, sink, "missingHints", usearch_js_number(env, stats->missing_hints)) != napi_ok ||
+        napi_set_named_property(env, sink, "seedingDistances", usearch_js_number(env, stats->seeding_distances)) !=
+            napi_ok)
+        return usearch_js_throw(env, usearch_status_internal_k, "Could not publish the telemetry");
+    return true;
 }
 
 /** Builds a final call's answer after publishing its telemetry, or throws its failure or the reason
@@ -1392,6 +1458,11 @@ bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call
 
 napi_value usearch_js_call_answer(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
                                   usearch_js_slots_t const* slots, napi_value deferred) {
+    // A running call may rewind the arena at any moment, past which no view may read it
+    usearch_js_arena_t* const arena = slots->arena ? usearch_js_arena_unwrap(env, slots->arena) : NULL;
+    if (arena && (usearch_outcome_status(&call->outcome) == usearch_status_deferred_k ||
+                  usearch_arena_generation(arena->handle) != arena->generation))
+        usearch_js_arena_detach(env, arena);
     if (call != local) return deferred;
     napi_value const result = usearch_js_call_finish(env, call, slots);
     usearch_js_call_release(env, call);
@@ -1404,9 +1475,10 @@ void usearch_js_call_abandon(usearch_js_call_t* call, usearch_js_call_t const* l
     if (call != local) free(call);
 }
 
-/** Frees the engine's plan once the call opening it is final; safe to repeat. An exiting process
- *  finalizes a plan's indexes, executor and calls in an order no reference decides, so this runs
- *  before it finalizes any. */
+/** Frees the engine's plan once the call opening it is final; safe to repeat. The library's free
+ *  waits out every later call naming the plan, but the opening one names no handle yet. An exiting
+ *  process finalizes a plan's indexes, executor and calls in an order no reference decides, so this
+ *  runs before it finalizes any. */
 static void usearch_js_plan_release(void* data) {
     usearch_js_plan_t* const plan = data;
     if (plan->opener) {
@@ -1448,6 +1520,7 @@ bool usearch_js_plan_from_value(napi_env env, napi_value value, void (*release)(
     if (napi_get_value_external(env, value, &data) != napi_ok || !data)
         return usearch_js_throw_field(env, "plan", "must be a plan");
     usearch_js_plan_t* const named = data;
+    if (named->closed) return usearch_js_throw(env, usearch_status_uninitialized_k, "The plan is closed");
     if (named->release && named->release != release)
         return usearch_js_throw_field(env, "plan", "must be a plan of this verb and modality");
     if (named->opener && usearch_outcome_status(&named->opener->outcome) == usearch_status_deferred_k)
@@ -1486,77 +1559,56 @@ napi_value usearch_js_index_plan_progress(napi_env env, napi_callback_info info)
     return usearch_js_object(env, usearch_js_table_size_(names), names, values);
 }
 
+napi_value usearch_js_index_plan_close(napi_env env, napi_callback_info info) {
+    napi_value argument = NULL;
+    void* data = NULL;
+    if (!usearch_js_static_arguments(env, info, 1, &argument)) return NULL;
+    if (napi_get_value_external(env, argument, &data) != napi_ok || !data) {
+        usearch_js_throw_field(env, "plan", "must be a plan");
+        return NULL;
+    }
+    usearch_js_plan_t* const plan = data;
+    plan->closed = true;
+    usearch_js_plan_release(plan);
+    usearch_js_held_release(env, &plan->held);
+    return usearch_js_undefined(env);
+}
+
+#pragma endregion Deferred Calls
+
+#pragma region Library Probes
+
 napi_value usearch_js_version(napi_env env, napi_callback_info info) {
     (void)info;
     return usearch_js_static_string(env, usearch_version_name());
 }
 
+/** The list @p read writes, as a string, in a buffer grown until it fits; @c NULL with an exception
+ *  pending. */
+static napi_value usearch_js_names(napi_env env, size_t (*read)(char*, size_t)) {
+    for (size_t capacity = 64;; capacity *= 2) {
+        char* const names = (char*)malloc(capacity);
+        if (!names) {
+            usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the capability names");
+            return NULL;
+        }
+        size_t const length = read(names, capacity);
+        bool const fits = length + 1 < capacity;
+        napi_value listed = NULL;
+        if (fits) napi_create_string_utf8(env, names, length, &listed);
+        free(names);
+        if (fits) return listed;
+    }
+}
+
 napi_value usearch_js_capabilities_compiled(napi_env env, napi_callback_info info) {
     (void)info;
-    return usearch_js_static_string(env, usearch_capabilities_compiled());
+    return usearch_js_names(env, usearch_capabilities_compiled);
 }
 
 napi_value usearch_js_capabilities_available(napi_env env, napi_callback_info info) {
     (void)info;
-    return usearch_js_static_string(env, usearch_capabilities_available());
-}
-
-/** @c gpuDevices() → @c [{vendor, vendorOrdinal, gpuClass, computeUnits, memoryBytes, name}],
- *  counted first and then filled. */
-napi_value usearch_js_gpu_devices(napi_env env, napi_callback_info info) {
-    (void)info;
-    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
-    size_t count = 0;
-    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices_count = &count});
-    if (!usearch_js_succeeded(env, &outcome)) return NULL;
-    usearch_gpu_device_t* const devices = (usearch_gpu_device_t*)calloc(count ? count : 1,
-                                                                        sizeof(usearch_gpu_device_t));
-    if (!devices) {
-        usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not allocate the device listing");
-        return NULL;
-    }
-    size_t const capacity = count;
-    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
-                                                  .devices = devices,
-                                                  .devices_capacity = capacity,
-                                                  .devices_count = &count});
-    napi_value listing = NULL;
-    bool listed = usearch_js_succeeded(env, &outcome) && napi_create_array(env, &listing) == napi_ok;
-    if (count > capacity) count = capacity;
-    static char const* const names[] = {"vendor", "vendorOrdinal", "gpuClass", "computeUnits", "memoryBytes", "name"};
-    for (size_t position = 0; listed && position != count; ++position) {
-        usearch_gpu_device_t const* const device = &devices[position];
-        napi_value const values[] = {usearch_js_static_string(env, usearch_gpu_vendor_name(device->vendor)),
-                                     usearch_js_number(env, device->vendor_ordinal),
-                                     usearch_js_static_string(env, usearch_gpu_class_name(device->gpu_class)),
-                                     usearch_js_number(env, device->compute_units),
-                                     usearch_js_number(env, (size_t)device->memory_bytes),
-                                     usearch_js_static_string(env, device->name)};
-        napi_value const entry = usearch_js_object(env, sizeof(names) / sizeof(names[0]), names, values);
-        listed = entry && napi_set_element(env, listing, (uint32_t)position, entry) == napi_ok;
-    }
-    free(devices);
-    return listed ? listing : NULL;
-}
-
-/** @c deviceFromName(name) → the position in the device listing of the GPU its vendor's runtime
- *  calls @c name , like @c "cuda:0" . */
-napi_value usearch_js_device_from_name(napi_env env, napi_callback_info info) {
-    size_t arguments_count = 1;
-    napi_value value = NULL, answer = NULL;
-    usearch_bytes_view_t name = {0};
-    napi_get_cb_info(env, info, &arguments_count, &value, NULL, NULL);
-    char* const text = usearch_js_string_from_value(env, value, "name", &name);
-    if (!text) return NULL;
-    int32_t position = -1;
-    usearch_status_t const status = usearch_device_from_name(name, &position);
-    free(text);
-    if (status != usearch_status_success_k) {
-        usearch_js_throw(env, status, "The name spells no GPU this process drives");
-        return NULL;
-    }
-    napi_create_int32(env, position, &answer);
-    return answer;
+    return usearch_js_names(env, usearch_capabilities_available);
 }
 
 /** Answers @p mask as a bigint, since JavaScript's bitwise operators on numbers see 32 bits. */
@@ -1591,4 +1643,4 @@ napi_value usearch_js_geospatial_relations_compiled(napi_env env, napi_callback_
     return usearch_js_mask(env, usearch_geospatial_relations_compiled());
 }
 
-#pragma endregion Deferred Calls and Library Probes
+#pragma endregion Library Probes

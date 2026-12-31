@@ -147,7 +147,7 @@ struct ram_indexes {
     /* Scalars and views */
     using distance_t = typename index_t::distance_t;
     using scalar_t = typename index_t::scalar_t;
-    using dot_result_t = typename scalar_t::dot_result_t;
+    using dot_output_t = typename scalar_t::dot_output_t;
     using vector_view_t = typename index_t::vector_view_t;
     using vectors_view_t = typename index_t::vectors_view_t;
     using vector_norms_t = typename index_t::vector_norms_t;
@@ -173,7 +173,7 @@ struct ram_indexes {
     static_assert(an_index_family<index_t> && an_index_claim<shard_capacity_claim_t>,
                   "The sharded engine reaches its shards and their capacity claims only through these concepts");
 
-    /** The stored scalar vocabulary, re-exported for dispatchers gating crossing rows. */
+    /** The stored dtype vocabulary, re-exported for dispatchers gating crossing rows. */
     inline static constexpr nk_dtype_t vector_dtype_k = index_t::vector_dtype_k;
 
     /** The kits every shard scores and imports through, as @c src/ picked them. */
@@ -337,7 +337,7 @@ struct ram_indexes {
      *  holding the index closed answers @c contended_k.
      *
      *  @param[in] key The caller's identity for the row; several rows may share one.
-     *  @param[in] new_row The row, in the shards' stored scalar type.
+     *  @param[in] new_row The row, in the shards' stored dtype.
      *  @param[in] config The insertion configuration handed to the receiving shard.
      *  @param[in,out] executor The calling thread's context: its scratch & telemetry.
      *  @return The row's node in its shard in @c first_id.
@@ -426,7 +426,7 @@ struct ram_indexes {
      *  call at a time.
      *
      *  @param[in] keys One caller identity per row; several rows may share one.
-     *  @param[in] new_rows One row per entry, in any scalar NumKong casts into the stored one.
+     *  @param[in] new_rows One row per entry, in any dtype NumKong casts into the stored one.
      *  @param[in] config The per-shard insertion configuration, applied uniformly.
      *  @param[in,out] executor The threads and their scratch.
      *
@@ -493,7 +493,7 @@ struct ram_indexes {
         /**
          *  @brief Places rows @p first_row onward of the plan, one per row of @p new_rows under its
          *      key in @p keys, fanned out over the executor's threads, each walking its context of
-         *      the driver's @p traversals and imported into the stored scalar as it is placed.
+         *      the driver's @p traversals and imported into the stored dtype as it is placed.
          *
          *  The first task sizes @p traversals and dispenses every shard's range under the
          *  dispensing mutex, so no two batches' ranges cross order between the shards; a later
@@ -1020,7 +1020,7 @@ struct ram_indexes {
      *  @brief Scatters one query over every shard and gathers the rankings into one, ascending by
      *      distance - the end-to-end multi-shard lookup.
      *
-     *  @param[in] query The query, in the shards' stored scalar type.
+     *  @param[in] query The query, in the shards' stored dtype.
      *  @param[in,out] keys Keys of the merged ranking; its length is the capacity. Resolved through
      *      the shards' keys, so colliding ID spaces still merge into one ranking.
      *  @param[in,out] distances Distances of the same ranking, parallel to @p keys.
@@ -1055,7 +1055,7 @@ struct ram_indexes {
      *      the executor-driven sibling of @ref search, taking the executor exactly where the
      *      single form takes a context.
      *
-     *  @param[in] queries The batch, one query per row, in any scalar NumKong casts into the stored
+     *  @param[in] queries The batch, one query per row, in any dtype NumKong casts into the stored
      *      one; each thread imports its own.
      *  @param[out] matches Merged rankings, one query per row, as many matches as their width:
      *      keys, scores as @p score_type_, and per-query hit counts.
@@ -1215,10 +1215,10 @@ struct ram_indexes {
 
     /**
      *  @brief Graph products of a whole matrix of left-hand rows against every shard: each row keeps
-     *      the pairs its walks scored, keys resolved and dots cast into the products' scalar, or
+     *      the pairs its walks scored, keys resolved and dots cast into the products' dtype, or
      *      under a @c traversal_t::scan_k scan the largest exact dots, largest first.
      *
-     *  @param[in] left The left-hand rows, one walk per row, in any scalar NumKong casts into the
+     *  @param[in] left The left-hand rows, one walk per row, in any dtype NumKong casts into the
      *      stored one; each thread imports its own.
      *  @param[out] products The tape the kept pairs land on, one run per left-hand row from its
      *      offset, each up to the tape's stride of pairs: each pair's key and its dot as
@@ -1317,7 +1317,7 @@ struct ram_indexes {
         return {multiplied, status};
     }
 
-    /** NumKong's aggregation over the stored scalar's dots, what a MaxSim total sums in. */
+    /** NumKong's aggregation over the stored dtype's dots, what a MaxSim total sums in. */
     using total_t = typename scalar_t::reduce_moments_sum_t;
 
     /**
@@ -1599,7 +1599,7 @@ struct ram_indexes {
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c config_mismatch_k @p config does not validate.
      *  - @c invalid_argument_k A part path does not parse.
      *  - @c overflow_k A device ends before a part does.
@@ -1618,7 +1618,7 @@ struct ram_indexes {
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c config_mismatch_k @p config does not validate.
      *  - @c overflow_k @p buffer is shorter than the checkpoint.
      *  - @c contended_k A dispensed batch has yet to publish, or a plan holds the index sealed.
@@ -1681,13 +1681,13 @@ struct ram_indexes {
      *  @param[in] path The monolith's path, or the manifest's.
      *  @param[in] config The alignment, synchronization contract and provenance.
      *  @param[in,out] executor The threads the shard writes fan out over.
-     *  @param[in] on_saved Fires per finished shard with its index; answering @c cancel_k stops
-     *      the remaining shards and reports @c cancelled_k.
+     *  @param[in] on_saved Fires per finished shard with how many finished, of how many; answering
+     *      @c cancel_k stops the remaining shards and reports @c cancelled_k.
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed, or @p executor holds no
      *    pool, arenas or workers.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c config_mismatch_k @p config does not validate, or a header does not fit before its
      *    data.
      *  - @c invalid_argument_k A part or manifest path does not parse.
@@ -1710,7 +1710,7 @@ struct ram_indexes {
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed, or @p executor holds no
      *    pool, arenas or workers.
-     *  - @c unknown_kind_k The stored scalar has no interchange dtype.
+     *  - @c unknown_kind_k The stored dtype has no interchange one.
      *  - @c config_mismatch_k @p config does not validate, or a header does not fit before its
      *    data.
      *  - @c overflow_k @p buffer is shorter than the checkpoint.
@@ -1826,7 +1826,7 @@ struct ram_indexes {
     bool contains(key_t const& key) const noexcept { return shards_.contains(key); }
 
     /**
-     *  @brief Exports up to @p wanted rows stored under @p key into @p vectors in their scalar, and
+     *  @brief Exports up to @p wanted rows stored under @p key into @p vectors in their dtype, and
      *      reports the @b true total under that key - a return above @p wanted means the copy
      *      truncated, so the caller resizes and asks again; zero means absent.
      *
@@ -1887,8 +1887,8 @@ struct ram_indexes {
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
      *  @param[out] vectors @b [keys·wanted,dimensions], the i-th row of key q at q × @p wanted + i,
-     *      in any scalar NumKong casts into; refused with @c config_mismatch_k when they are
-     *      another count or narrower than the index.
+     *      in any dtype NumKong casts into; refused with @c config_mismatch_k when they are another
+     *      count or narrower than the index.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted
      *      when its rows truncated, zero when absent.
      *  @param[in] wanted Rows kept per key.
@@ -2103,7 +2103,7 @@ struct ram_indexes {
             block_ = carve_<byte_t>(staged, block_capacity_ * row_bytes_).data();
             ends_ = carve_<std::size_t>(staged, block_capacity_ + 1);
             keys_ = carve_<key_t>(staged, block_capacity_ + 1);
-            maxima_ = {carve_<dot_result_t>(staged, (block_capacity_ + 1) * columns_).data(), block_capacity_ + 1,
+            maxima_ = {carve_<dot_output_t>(staged, (block_capacity_ + 1) * columns_).data(), block_capacity_ + 1,
                        columns_};
             if constexpr (nk::a_block_scaled_dtype<scalar_t>) scales_ = traversal.step_scales.span();
         }
@@ -2126,8 +2126,8 @@ struct ram_indexes {
         template <typename rank_key_type_>
         void add(key_t const& key, rank_key_type_& rank_key) noexcept {
             keys_[segments_] = key;
-            for (dot_result_t& maximum : to_span(maxima_.row(segments_).as_vector()))
-                maximum = dot_result_t::finite_min();
+            for (dot_output_t& maximum : to_span(maxima_.row(segments_).as_vector()))
+                maximum = dot_output_t::finite_min();
             std::size_t folded = 0;
             // A shard of a shard generation opened past the snapshot holds none of its rows.
             owner_.shards_.find_each(key, watermarks_, [&](index_t const& shard_index, node_id_t node) noexcept {
@@ -2154,7 +2154,7 @@ struct ram_indexes {
         byte_t* block_ = nullptr;
         std::span<std::size_t> ends_;
         std::span<key_t> keys_;
-        nk::matrix_span<dot_result_t> maxima_;
+        nk::matrix_span<dot_output_t> maxima_;
         [[no_unique_address]] block_scales_span<scalar_t> scales_;
         std::size_t gathered_ = 0, segments_ = 0;
 
@@ -2181,7 +2181,7 @@ struct ram_indexes {
         void carry_(rank_key_type_& rank_key) noexcept {
             ends_[segments_] = gathered_;
             fold_(segments_ + 1, rank_key);
-            std::memmove(maxima_.row(0).data(), maxima_.row(segments_).data(), columns_ * sizeof(dot_result_t));
+            std::memmove(maxima_.row(0).data(), maxima_.row(segments_).data(), columns_ * sizeof(dot_output_t));
             keys_[0] = keys_[segments_];
             gathered_ = segments_ = 0;
         }
@@ -2275,7 +2275,7 @@ struct ram_indexes {
         std::size_t const width = nominating == traversal_t::walk_k ? config.expansion_factor : 0;
         std::size_t const bytes = staged_rows_bytes(vector_dtype_k, rows, queries.columns) +
                                   slice_t::reserved_bytes(rows * sizeof(vector_norms_t)) +
-                                  slice_t::reserved_bytes(rows * sizeof(dot_result_t)) +
+                                  slice_t::reserved_bytes(rows * sizeof(dot_output_t)) +
                                   slice_t::reserved_bytes(queries_count * capacity * sizeof(maxsim_ranked<total_t>)) +
                                   slice_t::reserved_bytes(queries_count * capacity * sizeof(key_t)) +
                                   slice_t::reserved_bytes(queries_count * sizeof(std::size_t)) +
@@ -2296,13 +2296,13 @@ struct ram_indexes {
                 std::size_t const block_rows = block_rows_(config.cache_bytes, pack_stride);
                 // A cache hint bounds the block, not its dots against every row of the batch.
                 if (wraps_on_multiply(block_rows + 1, rows) ||
-                    wraps_on_multiply((block_rows + 1) * rows, sizeof(dot_result_t)))
+                    wraps_on_multiply((block_rows + 1) * rows, sizeof(dot_output_t)))
                     return {{}, status_code_t::overflow_k};
                 std::size_t const fold_bytes = slice_t::reserved_bytes(block_rows *
                                                                        packed_bytes(vector_dtype_k, dimensions())) +
                                                slice_t::reserved_bytes((block_rows + 1) * sizeof(std::size_t)) +
                                                slice_t::reserved_bytes((block_rows + 1) * sizeof(key_t)) +
-                                               slice_t::reserved_bytes((block_rows + 1) * rows * sizeof(dot_result_t));
+                                               slice_t::reserved_bytes((block_rows + 1) * rows * sizeof(dot_output_t));
                 std::size_t const packs_bytes = slice_t::reserved_bytes(packs * pack_stride);
                 constexpr std::size_t max_bytes_k = (std::numeric_limits<std::size_t>::max)();
                 if (fold_bytes > max_bytes_k - bytes || packs_bytes > max_bytes_k - bytes - fold_bytes)
@@ -2345,7 +2345,7 @@ struct ram_indexes {
         bytes_span_t staged = to_writable_span(traversal.staged_queries)
                                   .subspan(staged_rows_bytes(vector_dtype_k, rows, queries.columns));
         std::span<vector_norms_t> const norms = carve_<vector_norms_t>(staged, rows);
-        std::span<dot_result_t> const maxima = carve_<dot_result_t>(staged, rows);
+        std::span<dot_output_t> const maxima = carve_<dot_output_t>(staged, rows);
         std::span<maxsim_ranked<total_t>> const best = carve_<maxsim_ranked<total_t>>(staged, queries_count * capacity);
         std::span<key_t> const best_keys = carve_<key_t>(staged, queries_count * capacity);
         std::span<std::size_t> const kept = carve_<std::size_t>(staged, queries_count);
@@ -2364,24 +2364,24 @@ struct ram_indexes {
         std::memset(scored.data(), 0, scored.size_bytes());
 
         // Each query sums its own rows of a key's maxima.
-        auto rank_key = [&](key_t const& key, std::span<dot_result_t const> key_maxima) noexcept {
+        auto rank_key = [&](key_t const& key, std::span<dot_output_t const> key_maxima) noexcept {
             for (std::size_t query = 0; query != queries_count; ++query) {
                 std::size_t const begin = query_offsets[query] - first_row, end = query_offsets[query + 1] - first_row;
                 total_t total {};
-                for (dot_result_t const maximum : key_maxima.subspan(begin, end - begin)) total += total_t(maximum);
+                for (dot_output_t const maximum : key_maxima.subspan(begin, end - begin)) total += total_t(maximum);
                 rank_into_(best.subspan(query * capacity, capacity), best_keys.subspan(query * capacity, capacity),
                            kept[query], worst[query], key, total);
                 ++scored[query];
             }
         };
         auto score_key = [&](key_t const& key) noexcept {
-            for (dot_result_t& maximum : maxima) maximum = dot_result_t::finite_min();
+            for (dot_output_t& maximum : maxima) maximum = dot_output_t::finite_min();
             std::size_t folded = 0;
             shards_.find_each(key, watermarks, [&](index_t const& shard_index, node_id_t node) noexcept {
                 vector_view_t const row = shard_index.vector(node);
                 fold_quads<quads_kit_t>(
                     row, shards_[0].index->norms(row), query_rows, norms, maxima,
-                    [](dot_result_t& maximum, dot_result_t dot) noexcept { maximum = max_of(maximum, dot); });
+                    [](dot_output_t& maximum, dot_output_t dot) noexcept { maximum = max_of(maximum, dot); });
                 ++folded;
             });
             if (!folded) return;
@@ -2900,7 +2900,7 @@ struct ram_indexes {
 
         std::size_t wanted() const noexcept { return tape.stride; }
         std::size_t dots_bytes() const noexcept {
-            return round_up_to_multiple<std::size_t>(wanted() * sizeof(dot_result_t), sizeof(u32_t));
+            return round_up_to_multiple<std::size_t>(wanted() * sizeof(dot_output_t), sizeof(u32_t));
         }
         std::size_t slot_bytes() const noexcept {
             return sizeof(u32_t) + wanted() * (sizeof(node_id_t) + sizeof(f32_t));
@@ -2946,7 +2946,7 @@ struct ram_indexes {
          *  by product, then empties the kept rows for the next shard. */
         status_t close_shard(std::size_t first, rows_view_t block_queries, shard_t const& shard,
                              traversal_context_t& traversal, byte_t* staged) const noexcept {
-            std::span<dot_result_t> const dots {reinterpret_cast<dot_result_t*>(staged), wanted()};
+            std::span<dot_output_t> const dots {reinterpret_cast<dot_output_t*>(staged), wanted()};
             keyed_t const& shard_keys = shard.index->keys();
             for (std::size_t column = 0; column != block_queries.rows; ++column) {
                 u32_t& fill = kept_count_(column, staged);

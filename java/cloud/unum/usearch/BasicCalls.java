@@ -31,7 +31,7 @@ import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.PhaseProgress;
 import cloud.unum.usearch.Types.Progress;
 import cloud.unum.usearch.Types.Status;
-import cloud.unum.usearch.Types.USearchException;
+import cloud.unum.usearch.Types.StatusException;
 import cloud.unum.usearch.Types.Verb;
 
 /**
@@ -129,7 +129,7 @@ final class BasicCalls {
          * Passes the slots of a refine or reshard, which opens a fresh plan over {@code indexes} and the
          * executor of {@code call}.
          *
-         * @throws USearchException CONTENDED while another call is opening the plan.
+         * @throws StatusException CONTENDED while another call is opening the plan.
          */
         void pass(Call call, VarHandle planField, VarHandle phaseField, Object... indexes) {
             claim();
@@ -148,7 +148,7 @@ final class BasicCalls {
         /**
          * Passes the plan to a finish.
          *
-         * @throws USearchException CONTENDED while another call is opening the plan.
+         * @throws StatusException CONTENDED while another call is opening the plan.
          */
         void finish(Call call, VarHandle planField) {
             claim();
@@ -160,7 +160,7 @@ final class BasicCalls {
         /** Claims the plan, unless a call is opening it, as that call writes the handle until it is final. */
         private void claim() {
             if (opening.getAndSet(true)) {
-                throw new USearchException(Status.CONTENDED, "another call is opening the plan");
+                throw new StatusException(Status.CONTENDED, "another call is opening the plan");
             }
         }
 
@@ -188,7 +188,7 @@ final class BasicCalls {
 
             @Override
             public void run() {
-                Library.release(free, opened());
+                Library.invoke(free, opened());
                 Reference.reachabilityFence(indexes);
                 Reference.reachabilityFence(executor);
             }
@@ -309,7 +309,7 @@ final class BasicCalls {
     /**
      * Reads the code of the enumerator {@code reader} spells as {@code name}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a name the library does not spell, and DEVICE on
+     * @throws StatusException INVALID_ARGUMENT on a name the library does not spell, and DEVICE on
      *     a GPU this process cannot drive.
      */
     static int fromName(MethodHandle reader, String name) {
@@ -326,7 +326,7 @@ final class BasicCalls {
                 throw Library.rethrow(failure);
             }
             if (status != Status.SUCCESS.code()) {
-                throw new USearchException(Status.of(status), "no kind or device is spelled \"" + name + "\"");
+                throw new StatusException(Status.of(status), "no kind or device is spelled \"" + name + "\"");
             }
             return code.get(Library.ENUM, 0L);
         }
@@ -355,7 +355,7 @@ final class BasicCalls {
                     Library.ENUM.withName("layout"),
                     Library.padding(),
                     Library.POINTER.withName("offsets"),
-                    Library.ENUM.withName("scalar"),
+                    Library.ENUM.withName("dtype"),
                     Library.padding())
             .withName("usearch_tape_view_t");
 

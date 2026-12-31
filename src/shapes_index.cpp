@@ -39,7 +39,9 @@ USEARCH_EXPORT void usearch_shapes_view_ram(usearch_shapes_view_ram_t* arguments
 USEARCH_EXPORT void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* arguments) {
     route<&serve_basic_view_nvme<usearch_shapes_view_nvme_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_close(usearch_shapes_index_t index) { close_index(index); }
+USEARCH_EXPORT void usearch_shapes_close(usearch_shapes_close_t* arguments) {
+    propagate_error(close_index(arguments->index), arguments->outcome);
+}
 USEARCH_EXPORT void usearch_shapes_free(usearch_shapes_index_t index) { free_index(index); }
 USEARCH_EXPORT void usearch_shapes_reserve(usearch_shapes_reserve_t* arguments) {
     route<&serve_basic_reserve<usearch_shapes_reserve_t>>(arguments);
@@ -47,27 +49,46 @@ USEARCH_EXPORT void usearch_shapes_reserve(usearch_shapes_reserve_t* arguments) 
 USEARCH_EXPORT void usearch_shapes_clear(usearch_shapes_clear_t* arguments) {
     route<&serve_basic_clear<usearch_shapes_clear_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
-    route<&serve_basic_describe<usearch_shapes_describe_t>>(arguments);
-}
-USEARCH_EXPORT void usearch_shapes_count(usearch_shapes_count_t* arguments) {
-    route<&serve_basic_count<usearch_shapes_count_t>>(arguments);
-}
 USEARCH_EXPORT void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
     route<&serve_basic_insert<usearch_shapes_insert_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_refine(usearch_shapes_refine_t* arguments) {
     route<&serve_basic_refine<usearch_shapes_refine_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_shapes_refine_plan_finish(usearch_shapes_refine_plan_finish_t* arguments) {
+    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_shapes_refine_plan_handle_t,
+                                usearch_shapes_refine_plan_finish_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_shapes_refine_plan_free(usearch_shapes_refine_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_shapes_health(usearch_shapes_health_t* arguments) {
     route<&serve_basic_health<usearch_shapes_health_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_search(usearch_shapes_search_t* arguments) {
     route<&serve_basic_search<usearch_shapes_search_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_shapes_count(usearch_shapes_count_t* arguments) {
+    route<&serve_basic_count<usearch_shapes_count_t>>(arguments);
+}
+
 USEARCH_EXPORT void usearch_shapes_get(usearch_shapes_get_t* arguments) {
     route<&serve_basic_get<usearch_shapes_get_t>>(arguments);
 }
+
+USEARCH_EXPORT void usearch_shapes_reshard(usearch_shapes_reshard_t* arguments) {
+    route<&serve_basic_reshard<usearch_shapes_index_handle_t, usearch_shapes_reshard_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_shapes_reshard_plan_finish(usearch_shapes_reshard_plan_finish_t* arguments) {
+    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_shapes_reshard_plan_handle_t,
+                                usearch_shapes_reshard_plan_finish_t>>(arguments);
+}
+
+USEARCH_EXPORT void usearch_shapes_reshard_plan_free(usearch_shapes_reshard_plan_t plan) { free_plan(plan); }
+
 USEARCH_EXPORT void usearch_shapes_cursor_init(usearch_shapes_cursor_init_t* arguments) {
     run_alone<&serve_basic_cursor_init<usearch_shapes_cursor_init_t>>(arguments);
 }
@@ -78,21 +99,6 @@ USEARCH_EXPORT void usearch_shapes_cursor_free(usearch_shapes_cursor_t cursor) {
 USEARCH_EXPORT void usearch_shapes_sample(usearch_shapes_sample_t* arguments) {
     route<&serve_basic_sample<usearch_shapes_sample_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_reshard(usearch_shapes_reshard_t* arguments) {
-    route<&serve_basic_reshard<usearch_shapes_index_handle_t, usearch_shapes_reshard_t>>(arguments);
-}
-USEARCH_EXPORT void usearch_shapes_refine_plan_finish(usearch_shapes_refine_plan_finish_t* arguments) {
-    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_shapes_refine_plan_handle_t,
-                                usearch_shapes_refine_plan_finish_t>>(arguments);
-}
-
-USEARCH_EXPORT void usearch_shapes_refine_plan_free(usearch_shapes_refine_plan_t plan) { free_plan(plan); }
-USEARCH_EXPORT void usearch_shapes_reshard_plan_finish(usearch_shapes_reshard_plan_finish_t* arguments) {
-    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_shapes_reshard_plan_handle_t,
-                                usearch_shapes_reshard_plan_finish_t>>(arguments);
-}
-
-USEARCH_EXPORT void usearch_shapes_reshard_plan_free(usearch_shapes_reshard_plan_t plan) { free_plan(plan); }
 USEARCH_EXPORT void usearch_shapes_save(usearch_shapes_save_t* arguments) {
     route<&serve_basic_save<usearch_shapes_save_t>>(arguments);
 }
@@ -105,6 +111,10 @@ USEARCH_EXPORT void usearch_shapes_metadata_read(usearch_shapes_metadata_read_t*
 USEARCH_EXPORT void usearch_shapes_metadata_read_buffer(usearch_shapes_metadata_read_buffer_t* arguments) {
     route<&serve_basic_metadata_read<shapes_traits_t, usearch_shapes_metadata_read_buffer_t, util::bytes_view_t>>(
         arguments);
+}
+
+USEARCH_EXPORT void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
+    route<&serve_basic_describe<usearch_shapes_describe_t>>(arguments);
 }
 
 } // extern "C"

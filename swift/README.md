@@ -9,19 +9,19 @@ Add the package to the `dependencies` of your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/unum-cloud/USearch", .upToNextMajor(from: "3.0.0-rc.1"))
+    .package(url: "https://github.com/unum-cloud/USearch", revision: "<commit>")
 ]
 ```
 
 It requires Swift 6.4 or newer, on macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, or Linux.
 The package compiles the Swift surface only, and depends on NumKong as a source package for its matrix views and low-precision scalars.
-SwiftPM downloads the engine prebuilt, as the release's `USearchC` XCFramework on Apple platforms and as its artifact bundle on Linux, so no C++ toolchain is needed.
+SwiftPM downloads the engine prebuilt, as the release's `USearchC` artifact bundle, so no C++ toolchain is needed.
 A checkout builds its own with CMake and points `USEARCH_SWIFT_ARTIFACT` at it, relative to the package root, as `NUMKONG_SWIFT_ARTIFACT` points the NumKong package at its own build:
 
 ```sh
 cmake --preset swift
 cmake --build --preset swift
-USEARCH_SWIFT_ARTIFACT=build_swift/USearchC.xcframework swift build # USearchC.artifactbundle off Apple platforms
+USEARCH_SWIFT_ARTIFACT=build_swift/USearchC.artifactbundle swift build
 ```
 
 ## Quickstart
@@ -33,14 +33,14 @@ A single vector is a one-row matrix, so nothing is reshaped and nothing is copie
 import NumKong
 import USearch
 
-let index = try DenseIndex.initRam(DenseOptions(dimensions: 3, metric: .angular, quantization: .bf16))
+let index = try DenseIndex.initRAM(DenseOptions(dimensions: 3, metric: .angular, quantization: .bf16))
 try index.reserve(2)
 
 let vectors = try Tensor.fromArray([Float](arrayLiteral: 0.3, 0.5, 1.2, 0.4, 0.2, 1.2), rows: 2, columns: 3)
 try index.insert(keys: [42, 43], vectors: RowsView(vectors))                // the calling thread
 
 let query = RowsView(try Tensor.fromArray([Float](arrayLiteral: 0.3, 0.5, 1.2), rows: 1, columns: 3))
-let executor = try Executor.forRam()
+let executor = try Executor.forRAM()
 let arena = try Arena(on: executor, residency: .ram)                         // where the matches land
 let matches = try index.on(executor).search(query, wanted: 10, arena: arena) // the same verb, on an executor
 assert(matches[0][0].key == Key(42))
@@ -50,7 +50,7 @@ assert(matches[0][0].key == Key(42))
 
 A `DenseIndex` holds equidimensional vectors under keys, and its verbs below take every receiver above.
 
-### Rows & Scalars
+### Rows & DTypes
 
 A `RowsView` views a NumKong `MatrixView`, or keeps a NumKong `Tensor` alive.
 A matrix view only points at memory it never owns, so it stays valid only for as long as the storage it points into, which is why a call over one sits inside a `withUnsafeBufferPointer`.
@@ -67,13 +67,13 @@ The library checks every row view's width against the index geometry itself, so 
 Sub-byte kinds count logical dimensions rather than stored values, so a `U1x8` view one value wide holds eight dimensions.
 
 The scalar type of what you hand the index is independent of the scalar type it stores: the library converts on ingest and on export.
-`Double`, `Float`, `Int8`, and `UInt8` are native, and the low-precision encodings come from NumKong: `BFloat16`, `E5M2`, `E4M3`, `E3M2`, `E2M3` and `U1x8`, each of which converts from a `Float` rather than only naming a bit pattern.
+`Double`, `Float`, `Int8`, and `UInt8` are native, and the low-precision encodings come from NumKong: `BF16`, `E5M2`, `E4M3`, `E3M2`, `E2M3` and `U1x8`, each of which converts from a `Float` rather than only naming a bit pattern.
 
 ```swift
-let row = [BFloat16(float: 0.3), BFloat16(float: 0.5), BFloat16(float: 1.2)]
+let row = [BF16(float: 0.3), BF16(float: 0.5), BF16(float: 1.2)]
 ```
 
-`Scalar`, `DenseMetric` and `Mood` spell themselves through the library's own name tables, and `Scalar(name: "bf16")` reads one back.
+`DType`, `DenseMetric` and `Mood` spell themselves through the library's own name tables, and `DType(name: "bf16")` reads one back.
 
 ### Search
 
@@ -277,7 +277,7 @@ A `SequenceIndex` searches proteins under `.proteinAlignment`, DNA and RNA under
 A sequence is a `[UInt8]` of raw bytes, and a batch crosses as one Apache Arrow tape the binding packs:
 
 ```swift
-let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
+let index = try SequenceIndex.initRAM(SequenceOptions(metric: .utf8Containment))
 let texts = ["The quick brown fox", "A lazy dog", "Pack my box"].map { Array($0.utf8) }
 try index.insert(keys: [1, 2, 3], sequences: texts)
 
@@ -291,7 +291,7 @@ Optional `SequenceCosts` give 256 × 256 similarities between raw bytes and a ga
 `SequenceOptions.sketchBytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.
 A DNA overlap keeps no sketch and refuses any.
 A checkpoint records the costs, so loads and views take none.
-The verbs, receivers and plans are the dense ones: `refine` and `reshard` take a `SequenceRefinePlan` or `SequenceReshardPlan` in their configs, `get` answers each stored sequence in place as `TapeEntries<UInt8>`, and `count` reports a key's entries with their total and largest byte lengths.
+The verbs, receivers and plans are the dense ones: `refine` and `reshard` take a `SequenceRefinePlan` or `SequenceReshardPlan` in their configs, `get` answers each stored sequence in place as `Tape<UInt8>`, and `count` reports a key's entries with their total and largest byte lengths.
 
 ## Shape Indexes
 
@@ -300,7 +300,7 @@ A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers
 A shape is its coordinates, `x`, `y` and `z` of each point in turn, in any `ScalarValue`, and point counts may differ between shapes:
 
 ```swift
-let index = try ShapesIndex.initRam(ShapesOptions(metric: .hausdorff))
+let index = try ShapesIndex.initRAM(ShapesOptions(metric: .hausdorff))
 let water: [Float] = [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0]
 let methane: [Float] = [0, 0, 0, 0.63, 0.63, 0.63, -0.63, -0.63, 0.63, -0.63, 0.63, -0.63, 0.63, -0.63, -0.63]
 try index.insert(keys: [1, 2], shapes: [water, methane])
@@ -318,7 +318,7 @@ A `GeospatialIndex` searches observations on and above the Earth, like photos, v
 A `GeospatialObservation` holds eleven doubles in natural units, and every field left out is NaN, which only widens the tests that read it:
 
 ```swift
-let index = try GeospatialIndex.initRam()
+let index = try GeospatialIndex.initRAM()
 let stops = [
     GeospatialObservation(latitudeDegrees: 51.5308, longitudeDegrees: -0.1238, accuracyMetres: 5),
     GeospatialObservation(latitudeDegrees: 51.5320, longitudeDegrees: -0.1233, accuracyMetres: 5),
@@ -352,16 +352,16 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Residency
 
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, and an empty list derives the placement from the machine:
+Each takes only the placement its own hardware has, and an empty list derives the placement from the machine, except of devices, which a VRAM index always names:
 
 ```swift
-let inRam = try DenseIndex.initRam(options, memoryDomains: [0, 1])          // one graph per socket
-let inVram = try DenseIndex.initVram(options, devices: [0, 1])              // sharded, never replicated
-let onNvme = try DenseIndex.viewNvme("index.safegraphs.json", config: DenseViewNvmeConfig(paths: ["/mnt/nvme0"]))
+let inRAM = try DenseIndex.initRAM(options, memoryDomains: [0, 1])          // one graph per socket
+let inVRAM = try DenseIndex.initVRAM(options, devices: [0, 1])              // sharded, never replicated
+let onNVME = try DenseIndex.viewNVME("index.safegraphs.json", config: DenseViewNVMEConfig(paths: ["/mnt/nvme0"]))
 ```
 
 A nonzero `keyTableLimit` holds an NVMe view's key table of up to that many bytes; without one, `count`, `get`, `sample`, MaxSim and hinted searches report `unsupported`.
-`loadNvme` takes the same config and opens a manifest writable for `refine`.
+`loadNVME` takes the same config and opens a manifest writable for `refine`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization
@@ -370,12 +370,12 @@ The path extension picks the layout: a `.safegraphs` monolith, or a `.safegraphs
 
 ```swift
 try index.on(executor).save(path: "index.safegraphs")
-let copied = try DenseIndex.loadRam("index.safegraphs", config: DenseLoadRamConfig(executor: executor))
-let mapped = try DenseIndex.viewRam("index.safegraphs")
+let copied = try DenseIndex.loadRAM("index.safegraphs", config: DenseLoadRAMConfig(executor: executor))
+let mapped = try DenseIndex.viewRAM("index.safegraphs")
 let described = try DenseIndex.metadataRead("index.safegraphs")
 let monolith = try index.on(executor).saveBuffer(arena: arena)
 let restored = try monolith.withUnsafeBytes { bytes in
-    try DenseIndex.loadRamBuffer(bytes.bytes, config: DenseLoadRamBufferConfig(executor: executor))
+    try DenseIndex.loadRAMBuffer(bytes.bytes, config: DenseLoadRAMBufferConfig(executor: executor))
 }
 ```
 
@@ -408,16 +408,17 @@ An index says where its payload lives; an `Executor` says who walks it, and one 
 Each factory takes every argument its C constructor has, and only those:
 
 ```swift
-let hostThreads = try Executor.forRam(memoryDomains: [0, 1], threads: 0)
-let submissionRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8)
-let uringRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8, nvmeClass: .linuxUring)
-let deviceStreams = try Executor.forVram(devices: [0, 1], streams: nil, scratchLimit: 1 << 30)
+let hostThreads = try Executor.forRAM(memoryDomains: [0, 1], threads: 0)
+let submissionRings = try Executor.forNVME(paths: ["/mnt/nvme0"], threads: 8)
+let uringRings = try Executor.forNVME(paths: ["/mnt/nvme0"], threads: 8, nvmeClass: .linuxUring)
+let deviceStreams = try Executor.forVRAM(devices: [0, 1], streams: nil, scratchLimit: 1 << 30)
 try hostThreads.drain(mood: .spinning)                                       // waits out the holding call, then keeps spinning
 ```
 
-`forVram` opens one stream per device, or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+`forVRAM` opens one stream per device, or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+Every stream stays yours: the executor waits for it when it closes, and you destroy it after.
 Its `devices` are positions in `gpuDevices`, and `device(named: "rocm:0")` reads one position from its vendor's name for the device.
-`forNvme` takes an `NVMeClass` to submit through, opened exactly or refused, while nil tries io_uring, then AIO, then blocking reads.
+`forNVME` takes an `NVMEClass` to submit through, opened exactly or refused, while nil tries io_uring, then AIO, then blocking reads.
 Index handles stay freely shareable across threads and tasks, while two calls that genuinely overlap take an executor apiece.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
@@ -447,7 +448,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 
 ## Errors
 
-`USearchError` is the only error the SDK throws, and every method says so with `throws(USearchError)`, so a `catch` reads `error.status` with no cast.
+`Error` is the only error the SDK throws, and every method says so with `throws(Error)`, so a `catch` reads `error.status` with no cast.
 `Status` has one constant per `usearch_status_*_k` of the C interface, and its `description` spells it as the library does, like `invalid-argument`.
 
 ```swift
@@ -458,7 +459,7 @@ do {
 }
 ```
 
-NumKong exports a `Status` of its own, so a file importing both spells this one `USearch.Status`.
+NumKong exports a `Status` and an `Error` of its own, so a file importing both spells these `USearch.Status` and `USearch.Error`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound

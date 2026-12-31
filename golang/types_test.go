@@ -18,21 +18,7 @@ import (
 	usearch "github.com/unum-cloud/usearch/golang"
 )
 
-// region: Introspection
-
-func TestPublicSurfaceNamesTheLinkedBuild(t *testing.T) {
-	t.Parallel()
-	if usearch.CapabilitiesCompiled() == "" {
-		t.Error("the build must name the kernels it compiled")
-	}
-	if usearch.CapabilitiesAvailable() == "" {
-		t.Error("the machine must name the kernels it offers")
-	}
-}
-
-// endregion: Introspection
-
-// region: Fuzzing
+// region: Keys
 
 // Parsing is the one place this package reads text a caller did not write, so the corpus is
 // where malformed renderings are cheapest to find.
@@ -67,10 +53,6 @@ func FuzzParseKey(f *testing.F) {
 	})
 }
 
-// endregion: Fuzzing
-
-// region: Benchmarks
-
 func BenchmarkParseKey(b *testing.B) {
 	const rendered = "00112233-4455-6677-8899-aabbccddeeff"
 	b.ReportAllocs()
@@ -89,7 +71,7 @@ func BenchmarkKeyString(b *testing.B) {
 	}
 }
 
-// endregion: Benchmarks
+// endregion: Keys
 
 // region: Allocations
 
@@ -99,7 +81,7 @@ func BenchmarkKeyString(b *testing.B) {
 func TestCallsAllocateOnlyTheirFrames(t *testing.T) {
 	options := usearch.DefaultDenseOptions()
 	options.Dimensions = 4
-	index, err := usearch.DenseInitRam(options, nil)
+	index, err := usearch.DenseInitRAM(options, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
 	}
@@ -109,12 +91,12 @@ func TestCallsAllocateOnlyTheirFrames(t *testing.T) {
 	if err := index.Insert(keys, rows, nil); err != nil {
 		t.Fatalf("the batch must insert: %v", err)
 	}
-	executor, err := usearch.ExecutorForRam(&usearch.ExecutorForRamConfig{Threads: 1})
+	executor, err := usearch.ExecutorForRAM(&usearch.ExecutorForRAMConfig{Threads: 1})
 	if err != nil {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
 	defer executor.Close()
-	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRAM)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
@@ -151,3 +133,13 @@ func TestCallsAllocateOnlyTheirFrames(t *testing.T) {
 }
 
 // endregion: Allocations
+
+func TestPublicSurfaceNamesTheLinkedBuild(t *testing.T) {
+	t.Parallel()
+	if usearch.CapabilitiesCompiled() == "" {
+		t.Error("the build must name the kernels it compiled")
+	}
+	if usearch.CapabilitiesAvailable() == "" {
+		t.Error("the machine must name the kernels it offers")
+	}
+}

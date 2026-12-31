@@ -330,7 +330,7 @@ typedef struct usearch_sequence_init_vram_t {
      *  bound it is given. */
     size_t values_per_key;
 
-    /** The devices to place one shard on apiece; naming none picks device zero. */
+    /** The devices to place one shard on apiece. */
     usearch_vram_options_t vram;
 
     /** The newest class dispatch may pick, capping the best class every named device loads, so a
@@ -351,8 +351,8 @@ typedef struct usearch_sequence_init_vram_t {
  *  or on host pages in a host one.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k Costs without similarities, or a @c gpu_class_ceiling no
- *    class takes.
+ *  - @c usearch_status_invalid_argument_k Costs without similarities, a @c vram naming no device,
+ *    or a @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_unknown_kind_k An unknown @c metric.
  *  - @c usearch_status_config_mismatch_k Costs for a containment, or sketch bytes off a multiple of
  *    four or for a DNA overlap.
@@ -372,7 +372,7 @@ typedef struct usearch_sequence_load_ram_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_sequence_index_t* index;
 
-    /** The executor the read fans out over, one shard per thread. */
+    /** Scheduled: the executor the read fans out over, one shard per thread. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -409,7 +409,7 @@ typedef struct usearch_sequence_load_ram_t {
     /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
     size_t values_per_key;
 
-    /** The @b optional handler, called with parts placed and their count. */
+    /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_ram_t;
 
@@ -443,7 +443,7 @@ typedef struct usearch_sequence_load_ram_buffer_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_sequence_index_t* index;
 
-    /** The executor the read fans out over, one shard per thread. */
+    /** Scheduled: the executor the read fans out over, one shard per thread. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -479,7 +479,7 @@ typedef struct usearch_sequence_load_ram_buffer_t {
     /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
     size_t values_per_key;
 
-    /** The @b optional handler, called with parts placed and their count. */
+    /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_ram_buffer_t;
 
@@ -512,7 +512,7 @@ typedef struct usearch_sequence_load_vram_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_sequence_index_t* index;
 
-    /** The executor the upload runs on, one stream per device. */
+    /** Scheduled: the executor the upload runs on, one stream per device. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -548,7 +548,7 @@ typedef struct usearch_sequence_load_vram_t {
      *  bound it is given. */
     size_t values_per_key;
 
-    /** The @b optional handler, called with parts placed and their count. */
+    /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_vram_t;
 
@@ -558,7 +558,7 @@ typedef struct usearch_sequence_load_vram_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k An empty @c path, a checkpoint or part path that does not
- *    parse, or a @c gpu_class_ceiling no class takes.
+ *    parse, a @c vram naming no device, or a @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header, columns,
  *    sums or recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
@@ -583,7 +583,7 @@ typedef struct usearch_sequence_load_vram_buffer_t {
     /** Output for the new index, written by the time the call is final. */
     usearch_sequence_index_t* index;
 
-    /** The executor the upload runs on, one stream per device. */
+    /** Scheduled: the executor the upload runs on, one stream per device. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -619,7 +619,7 @@ typedef struct usearch_sequence_load_vram_buffer_t {
      *  bound it is given. */
     size_t values_per_key;
 
-    /** The @b optional handler, called with parts placed and their count. */
+    /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_vram_buffer_t;
 
@@ -628,8 +628,8 @@ typedef struct usearch_sequence_load_vram_buffer_t {
  *      reporting and cancelling like @c usearch_sequence_load_vram.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k An empty @c buffer, or a @c gpu_class_ceiling no class
- *    takes.
+ *  - @c usearch_status_invalid_argument_k An empty @c buffer, a @c vram naming no device, or a
+ *    @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_malformed_k The manifest lists no part, or a part, its header, columns, sums
  *    or recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
@@ -680,7 +680,8 @@ typedef struct usearch_sequence_view_nvme_t {
     /** Output for the new, read-only index, written by the time the call is final. */
     usearch_sequence_index_t* index;
 
-    /** The NVMe executor the call is ordered on; the headers come through blocking reads. */
+    /** Scheduled: the NVMe executor the call is ordered on; the headers come through blocking
+     *  reads. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -738,8 +739,18 @@ typedef struct usearch_sequence_view_nvme_t {
  */
 USEARCH_EXPORT void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments);
 
+/** The arguments of @c usearch_sequence_close. */
+typedef struct usearch_sequence_close_t {
+
+    /** The handle to be closed; @c NULL and one already closed succeed. */
+    usearch_sequence_index_t index;
+
+    /** Output for the outcome, final on return. */
+    usearch_outcome_t* outcome;
+} usearch_sequence_close_t;
+
 /**
- *  @brief Closes @p index: every later call on it, or on a cursor, plan or stream made from it,
+ *  @brief Closes @c index: every later call on it, or on a cursor, plan or stream made from it,
  *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
  *      small shell; @c NULL and a second close do nothing.
  *
@@ -750,8 +761,13 @@ USEARCH_EXPORT void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arg
  *  finished or freed. Never call it from a callback of a call naming the index, which it would wait
  *  on. Close exists for languages that share references, where the last owner is unknown; C, C++
  *  and Rust may call @ref usearch_sequence_free alone, which closes first when no close ran.
+ *
+ *  @par Statuses:
+ *  - @c usearch_status_device_k A GPU did not finish an earlier change, health check or save of the
+ *    index, whatever that call answered. The index is closed all the same. A release left to a plan
+ *    reports nothing here.
  */
-USEARCH_EXPORT void usearch_sequence_close(usearch_sequence_index_t index);
+USEARCH_EXPORT void usearch_sequence_close(usearch_sequence_close_t* arguments);
 
 /** Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so takes no
  *  outcome. Does the work of @ref usearch_sequence_close first unless a close ran, then deletes the
@@ -765,7 +781,7 @@ typedef struct usearch_sequence_reserve_t {
     /** The handle to be resized. */
     usearch_sequence_index_t index;
 
-    /** The executor the growth runs on. */
+    /** Scheduled: the executor the growth runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -799,7 +815,7 @@ typedef struct usearch_sequence_clear_t {
     /** The handle to be cleared. */
     usearch_sequence_index_t index;
 
-    /** The executor the erasure runs on. */
+    /** Scheduled: the executor the erasure runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -825,7 +841,7 @@ typedef struct usearch_sequence_insert_t {
     /** The handle to be populated. */
     usearch_sequence_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -882,7 +898,7 @@ typedef struct usearch_sequence_refine_t {
     /** The handle to be refined. */
     usearch_sequence_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -956,7 +972,7 @@ typedef struct usearch_sequence_refine_plan_finish_t {
     /** The handle the plan was opened on. */
     usearch_sequence_index_t index;
 
-    /** The executor the plan was opened with. */
+    /** Scheduled: the executor the plan was opened with. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1001,7 +1017,7 @@ typedef struct usearch_sequence_health_t {
     /** The handle to be audited. */
     usearch_sequence_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1040,7 +1056,7 @@ typedef struct usearch_sequence_search_t {
     /** The handle to be queried. */
     usearch_sequence_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1137,7 +1153,7 @@ typedef struct usearch_sequence_count_t {
     /** The handle to be queried. */
     usearch_sequence_index_t index;
 
-    /** The executor the lookup runs on. */
+    /** Scheduled: the executor the lookup runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1174,7 +1190,7 @@ typedef struct usearch_sequence_get_t {
     /** The handle to be queried. */
     usearch_sequence_index_t index;
 
-    /** The executor whose thread copies the entries. */
+    /** Scheduled: the executor whose thread copies the entries. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1227,11 +1243,11 @@ typedef struct usearch_sequence_reshard_t {
     /** Target handles the entries move into, each named once. */
     size_t targets_count;
 
-    /** Array of @c targets_count handles of the sources' residency, class, scalar, kind and
+    /** Array of @c targets_count handles of the sources' residency, class, dtype, kind and
      *  geometry, each a source itself or empty. */
     usearch_sequence_index_t const* targets;
 
-    /** The executor every move and the closing rounds fan out over. */
+    /** Scheduled: the executor every move and the closing rounds fan out over. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1303,7 +1319,7 @@ typedef struct usearch_sequence_reshard_t {
  *    handle named twice among the sources or among the targets, a @c plan without an executor, a
  *    finished one, or one opened with another executor.
  *  - @c usearch_status_read_only_k A handle is an NVMe view.
- *  - @c usearch_status_config_mismatch_k A handle of another residency, class, scalar, kind or
+ *  - @c usearch_status_config_mismatch_k A handle of another residency, class, dtype, kind or
  *    geometry than the first source, a target neither a source nor empty, or a source cut into
  *    targets that include it.
  *  - @c usearch_status_unsupported_k One handle as its only source and target.
@@ -1317,7 +1333,7 @@ USEARCH_EXPORT void usearch_sequence_reshard(usearch_sequence_reshard_t* argumen
 /** The arguments of @c usearch_sequence_reshard_plan_finish. */
 typedef struct usearch_sequence_reshard_plan_finish_t {
 
-    /** The executor the plan was opened with. */
+    /** Scheduled: the executor the plan was opened with. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1359,24 +1375,24 @@ USEARCH_EXPORT void usearch_sequence_reshard_plan_free(usearch_sequence_reshard_
 /** The arguments of @c usearch_sequence_cursor_init. */
 typedef struct usearch_sequence_cursor_init_t {
 
-    /** The handle to be scanned. */
-    usearch_sequence_index_t index;
-
-    /** The @b optional executor whose first thread's memory domain holds the cursor's state;
-     *  @c NULL keeps it on no domain. */
-    usearch_executor_t executor;
+    /** Output for the new cursor; @c NULL on failure. */
+    usearch_sequence_cursor_t* cursor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
+
+    /** The handle to be scanned. */
+    usearch_sequence_index_t index;
+
+    /** Placement only: the @b optional executor, busy or not, whose first thread's memory domain
+     *  holds the cursor's state; @c NULL keeps it on no domain. */
+    usearch_executor_t executor;
 
     /** The @b optional count of @c starts; zero walks every entry as stored. */
     size_t starts_count;
 
     /** The keys to walk from, in the order the walk begins with them. */
     usearch_key_t const* starts;
-
-    /** Output for the new cursor; @c NULL on failure. */
-    usearch_sequence_cursor_t* cursor;
 } usearch_sequence_cursor_init_t;
 
 /**
@@ -1389,6 +1405,7 @@ typedef struct usearch_sequence_cursor_init_t {
  *  from the first stored.
  *
  *  @par Statuses:
+ *  - @c usearch_status_uninitialized_k A closed @c executor.
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
  */
 USEARCH_EXPORT void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments);
@@ -1396,20 +1413,20 @@ USEARCH_EXPORT void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t*
 /** The arguments of @c usearch_sequence_cursor_next. */
 typedef struct usearch_sequence_cursor_next_t {
 
-    /** The handle the cursor was opened on. */
-    usearch_sequence_index_t index;
-
-    /** The executor the pull runs on. */
-    usearch_executor_t executor;
+    /** The cursor to advance. */
+    usearch_sequence_cursor_t cursor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
 
+    /** The handle the cursor was opened on. */
+    usearch_sequence_index_t index;
+
+    /** Scheduled: the executor the pull runs on. */
+    usearch_executor_t executor;
+
     /** Blocking, the default, or deferred. */
     usearch_completion_t completion;
-
-    /** The cursor to advance. */
-    usearch_sequence_cursor_t cursor;
 
     /** Output for the identities, inside @c arena. */
     usearch_keys_view_t* keys;
@@ -1458,7 +1475,7 @@ typedef struct usearch_sequence_sample_t {
     /** The handle to be sampled. */
     usearch_sequence_index_t index;
 
-    /** The executor the draws run on; its kind must match the handle's residency. */
+    /** Scheduled: the executor the draws run on; its kind must match the handle's residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1475,7 +1492,7 @@ typedef struct usearch_sequence_sample_t {
     /** The keys already shown: never drawn again, and the paths reach toward them. */
     usearch_keys_view_t shown;
 
-    /** Where the @c shown keys sit, @c shown_count rows of three @c usearch_scalar_f32_k values,
+    /** Where the @c shown keys sit, @c shown_count rows of three @c usearch_dtype_f32_k values,
      *  the points later draws are placed against. */
     usearch_rows_view_t shown_coordinates;
 
@@ -1498,7 +1515,7 @@ typedef struct usearch_sequence_sample_t {
      *  a draw with none counting zero, inside @c arena. */
     usearch_matches_view_t* parents;
 
-    /** Output for where each draw is placed, @c written rows of three @c usearch_scalar_f32_k
+    /** Output for where each draw is placed, @c written rows of three @c usearch_dtype_f32_k
      *  values, inside @c arena. */
     usearch_rows_view_t* coordinates;
 
@@ -1541,7 +1558,7 @@ typedef struct usearch_sequence_sample_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c shown or @c focus for a nonzero count, or
- *    @c shown_coordinates not three @c usearch_scalar_f32_k columns.
+ *    @c shown_coordinates not three @c usearch_dtype_f32_k columns.
  *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  */
@@ -1553,7 +1570,7 @@ typedef struct usearch_sequence_save_t {
     /** The handle to be written. */
     usearch_sequence_index_t index;
 
-    /** The executor the write fans out over, one shard per thread. */
+    /** Scheduled: the executor the write fans out over, one shard per thread. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1565,7 +1582,7 @@ typedef struct usearch_sequence_save_t {
     /** Destination path: the monolith of a lone shard, or the manifest beside the parts of many. */
     usearch_bytes_view_t path;
 
-    /** The @b optional handler, called with parts written and their count. */
+    /** The @b optional handler, called with shards written. */
     usearch_progress_t progress;
 } usearch_sequence_save_t;
 
@@ -1598,7 +1615,7 @@ typedef struct usearch_sequence_save_buffer_t {
     /** The handle to be written. */
     usearch_sequence_index_t index;
 
-    /** The executor to fan out over; its kind must match the residency. */
+    /** Scheduled: the executor to fan out over; its kind must match the residency. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1613,7 +1630,7 @@ typedef struct usearch_sequence_save_buffer_t {
     /** Memory for @c monolith, rewound by the call. */
     usearch_arena_t arena;
 
-    /** The @b optional handler, called with parts written and their count. */
+    /** The @b optional handler, called with shards written. */
     usearch_progress_t progress;
 } usearch_sequence_save_buffer_t;
 
@@ -1660,7 +1677,7 @@ typedef struct usearch_sequence_metadata_t {
 /** The arguments of @c usearch_sequence_metadata_read. */
 typedef struct usearch_sequence_metadata_read_t {
 
-    /** The executor the read runs on. */
+    /** Scheduled: the executor the read runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1689,7 +1706,7 @@ USEARCH_EXPORT void usearch_sequence_metadata_read(usearch_sequence_metadata_rea
 /** The arguments of @c usearch_sequence_metadata_read_buffer. */
 typedef struct usearch_sequence_metadata_read_buffer_t {
 
-    /** The executor the read runs on. */
+    /** Scheduled: the executor the read runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
@@ -1754,7 +1771,7 @@ typedef struct usearch_sequence_describe_t {
     /** The handle to be described. */
     usearch_sequence_index_t index;
 
-    /** The executor the report runs on. */
+    /** Scheduled: the executor the report runs on. */
     usearch_executor_t executor;
 
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */

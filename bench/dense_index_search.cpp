@@ -20,7 +20,7 @@
  *  --base-vectors      required                     Base vectors, a RetriEval file or a glob of its parts
  *  --query-vectors     the first 1000 base vectors  Query vectors of the same dimensions
  *  --query-neighbors   none                         Ground truth, an .ibin of global base rows per query
- *  --stored-dtype      the file's, else bf16        Stored scalar, cast on ingest
+ *  --stored-dtype      the file's, else bf16        Stored dtype, cast on ingest
  *  --metric            angular                      Distance kind: inner, angular, euclidean, hamming or jaccard
  *  --connectivity      derived                      Graph degree
  *  --expansion-add     derived                      Insertion breadth
@@ -40,7 +40,7 @@
 
 #include <chrono>     // `std::chrono::steady_clock` - the phase clocks
 #include <filesystem> // `std::filesystem::temp_directory_path` - where an NVMe run saves
-#include <string>     // `std::string` - the checkpoint path
+#include <string>     // `std::string` - the checkpoint path, the capability lists
 #include <utility>    // `std::exchange` - the builder released before a view serves
 
 #include <fmt/format.h>
@@ -74,7 +74,7 @@ inline std::array<flag_t, 17> search_flags(search_settings_t& search) noexcept {
         {"--base-vectors", "path", "base vectors, a RetriEval file or a glob of its parts", &search.base_vectors},
         {"--query-vectors", "path", "query vectors; the first 1000 base vectors by default", &search.query_vectors},
         {"--query-neighbors", "path", "ground truth, an .ibin of global base rows per query", &search.query_neighbors},
-        {"--stored-dtype", "name", "stored scalar, cast on ingest; the file's, else bf16, by default",
+        {"--stored-dtype", "name", "stored dtype, cast on ingest; the file's, else bf16, by default",
          &search.stored_dtype_name},
         {"--metric", "name", "inner, angular, euclidean, hamming or jaccard; angular by default", &search.metric_name},
         {"--connectivity", "degree", "graph degree; derived by default", &search.connectivity},
@@ -137,6 +137,15 @@ inline bool reshard_in_place(handle<dense_verbs_t>& index, std::size_t capacity)
     return true;
 }
 
+/** The capability list @p read writes, in text grown until it fits. */
+inline std::string read_names(std::size_t (*read)(char*, std::size_t)) {
+    std::string names(64, '\0');
+    std::size_t length = 0;
+    while ((length = read(names.data(), names.size())) + 1 >= names.size()) names.resize(names.size() * 2);
+    names.resize(length);
+    return names;
+}
+
 /** Runs the dense search benchmark over the flags in @p argv. */
 int bench_dense_index_search(int argc, char const* const* argv) {
     search_settings_t search;
@@ -145,10 +154,10 @@ int bench_dense_index_search(int argc, char const* const* argv) {
                                               "usearch_bench_dense_index_search --base-vectors <path> [flags]", flags);
     print(settings);
     fmt::println("- Version: {} · compiled for {} · this machine {}", usearch_version_name(),
-                 usearch_capabilities_compiled(), usearch_capabilities_available());
+                 read_names(usearch_capabilities_compiled), read_names(usearch_capabilities_available));
 
     auto [base, base_status] = mapped_rows_t::open(search.base_vectors);
-    if (failed(base_status) || base.scalar() == usearch_scalar_unknown_k)
+    if (failed(base_status) || base.dtype() == usearch_dtype_unknown_k)
         return fmt::println(stderr, "--base-vectors=\"{}\" maps no RetriEval vectors", search.base_vectors), 1;
     std::size_t const first_row = search.first_vector.value;
     if (first_row >= base.rows())
@@ -160,11 +169,11 @@ int bench_dense_index_search(int argc, char const* const* argv) {
     if (!vectors.data)
         return fmt::println(stderr, "--first-vector {} and --max-base-vectors {} span two parts", first_row, rows), 1;
 
-    usearch_scalar_t stored = base.scalar() == usearch_scalar_f32_k || base.scalar() == usearch_scalar_f64_k
-                                  ? usearch_scalar_bf16_k
-                                  : base.scalar();
+    usearch_dtype_t stored = base.dtype() == usearch_dtype_f32_k || base.dtype() == usearch_dtype_f64_k
+                                 ? usearch_dtype_bf16_k
+                                 : base.dtype();
     bool const stored_named = search.stored_dtype_name.empty() ||
-                              usearch_scalar_from_name(bytes_view(search.stored_dtype_name), &stored) ==
+                              usearch_dtype_from_name(bytes_view(search.stored_dtype_name), &stored) ==
                                   usearch_status_success_k;
     usearch_dense_metric_t metric = usearch_dense_metric_unknown_k;
     if (!stored_named ||
@@ -173,7 +182,7 @@ int bench_dense_index_search(int argc, char const* const* argv) {
                             search.metric_name),
                1;
     fmt::println("- Dataset: {} rows from {} · {} columns of {} · stored as {} · {}", humanized(rows), first_row,
-                 base.columns(), usearch_scalar_name(base.scalar()), usearch_scalar_name(stored),
+                 base.columns(), usearch_dtype_name(base.dtype()), usearch_dtype_name(stored),
                  usearch_dense_metric_name(metric));
 
     session_t session = open_session(settings, cpu_class_ceilings_k[settings.cpu_class_ceiling.selected]);
@@ -205,8 +214,7 @@ int bench_dense_index_search(int argc, char const* const* argv) {
     handle<dense_verbs_t> index;
     if (reused) {
         fmt::println("- Reusing {}: a live {} graph of {} columns of {}, so nothing is built or saved", checkpoint,
-                     usearch_dense_metric_name(saved.metric), saved.dimensions,
-                     usearch_scalar_name(saved.quantization));
+                     usearch_dense_metric_name(saved.metric), saved.dimensions, usearch_dtype_name(saved.quantization));
         std::chrono::steady_clock::time_point const reopen_start = std::chrono::steady_clock::now();
         index = reopen<dense_verbs_t>(session, checkpoint, geometry, residencies_k[settings.residency.selected],
                                       settings.shards.value);

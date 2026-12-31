@@ -138,7 +138,7 @@ from .dense import (
 )
 
 # basic
-from .basic import Tape, TapeEntries, TapeLayout, TapeView
+from .basic import Tape, TapeBuilder, TapeLayout, TapeView
 
 # sequence
 from .sequence import (

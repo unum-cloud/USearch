@@ -8,10 +8,10 @@
  */
 
 /** Rows of equal width, as `usearch_rows_view_t` views them. @typedef {{count: number, bytes:
- *  Uint8Array, scalar: string, stride: number, columns: number}} Rows */
+ *  Uint8Array, dtype: string, stride: number, columns: number}} Rows */
 /** Entries end to end around `count + 1` element offsets starting at zero, each element `columns`
  *  scalars wide, as `usearch_tape_view_t` views them. @typedef {{count: number, bytes: Uint8Array,
- *  scalar: string, offsets: Uint32Array, columns: number}} Tape */
+ *  dtype: string, offsets: Uint32Array, columns: number}} Tape */
 /** One C structure per entry, by member name. @typedef {{count: number, records: Record<string, number>[]}} Records */
 /** @typedef {Rows | Tape | Records} Payload */
 /** @typedef {{ink: string, muted: string, paper: string, accent: string, danger: string, partial: string}} Palette */
@@ -109,7 +109,7 @@ export const dense = {
     return {
       options: {
         metric: "usearch_dense_metric_euclidean_k",
-        quantization: "usearch_scalar_u8_k",
+        quantization: "usearch_dtype_u8_k",
         dimensions,
         connectivity: 16,
       },
@@ -117,7 +117,7 @@ export const dense = {
       payload: {
         count: entries,
         bytes: await bytesOf(source, 8, 7 + entries * dimensions),
-        scalar: "usearch_scalar_u8_k",
+        dtype: "usearch_dtype_u8_k",
         stride: dimensions,
         columns: dimensions,
       },
@@ -188,7 +188,7 @@ export const sequence = {
     return {
       options: { metric: "usearch_sequence_metric_utf8_containment_k", connectivity: 16 },
       identities: identitiesUpTo(encoded.length),
-      payload: { count: encoded.length, bytes, scalar: "usearch_scalar_u8_k", offsets, columns: 1 },
+      payload: { count: encoded.length, bytes, dtype: "usearch_dtype_u8_k", offsets, columns: 1 },
     };
   },
 
@@ -256,7 +256,7 @@ export const shapes = {
     return {
       options: {
         metric: "usearch_shapes_metric_chamfer_k",
-        quantization: "usearch_scalar_f32_k",
+        quantization: "usearch_dtype_f32_k",
         connectivity: 16,
         values_per_key: 3,
       },
@@ -264,7 +264,7 @@ export const shapes = {
       payload: {
         count: entries,
         bytes: file.slice(points, points + offsets[entries] * 12),
-        scalar: "usearch_scalar_f32_k",
+        dtype: "usearch_dtype_f32_k",
         offsets,
         columns: 3,
       },

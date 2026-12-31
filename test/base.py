@@ -23,10 +23,10 @@ import usearch
 from usearch import (
     DenseIndex,
     DenseMetric,
+    DType,
     Executor,
     GeospatialRelation,
     On,
-    Scalar,
     SequenceMetric,
     ShapesMetric,
 )
@@ -149,24 +149,24 @@ sweeps no backend axis."""
 BATCH_SIZES: list[int] = [1, 7, 1024]
 """Batch sizes bracketing the internal batching: one row, an odd few, and enough to parallelize."""
 
-QUANTIZATIONS: list[Scalar] = [
-    Scalar.BF16,
-    Scalar.F16,
-    Scalar.E5M2,
-    Scalar.E4M3,
-    Scalar.E3M2,
-    Scalar.E2M3,
-    Scalar.I8,
-    Scalar.U8,
+QUANTIZATIONS: list[DType] = [
+    DType.BF16,
+    DType.F16,
+    DType.E5M2,
+    DType.E4M3,
+    DType.E3M2,
+    DType.E2M3,
+    DType.I8,
+    DType.U8,
 ]
-"""Every scalar type the index stores, widest dynamic range first - floats descending, then
+"""Every dtype the index stores, widest dynamic range first - floats descending, then
 signed integers, then unsigned. The order every dtype-indexed list in the project takes."""
 
 SPATIAL_METRICS: list[DenseMetric] = [DenseMetric.INNER, DenseMetric.ANGULAR, DenseMetric.EUCLIDEAN]
 """The metrics over real-valued rows."""
 
 INPUT_DTYPES: list[type[np.generic]] = [np.float64, np.float32, np.float16, np.int8, np.uint8]
-"""The input scalar types a caller is most likely to hand us, none of which need be the stored one."""
+"""The input dtypes a caller is most likely to hand us, none of which need be the stored one."""
 
 MAX_CASES_PER_TEST = 60
 """The most cases one test function may expand to, today's largest, so a new axis cannot multiply a matrix past it
@@ -176,44 +176,44 @@ unnoticed."""
 
 # region Tolerances
 
-_RECALL_FLOORS: dict[Scalar, float] = {
-    Scalar.BF16: 0.98,
-    Scalar.F16: 0.98,
-    Scalar.E5M2: 0.85,
-    Scalar.E4M3: 0.90,
-    Scalar.E3M2: 0.70,
-    Scalar.E2M3: 0.60,
-    Scalar.I8: 0.90,
-    Scalar.U8: 0.85,
-    Scalar.U1X8: 0.60,
+_RECALL_FLOORS: dict[DType, float] = {
+    DType.BF16: 0.98,
+    DType.F16: 0.98,
+    DType.E5M2: 0.85,
+    DType.E4M3: 0.90,
+    DType.E3M2: 0.70,
+    DType.E2M3: 0.60,
+    DType.I8: 0.90,
+    DType.U8: 0.85,
+    DType.U1X8: 0.60,
 }
 """Recall floors for a self-query at the default expansion over 512 rows. Quantization is the only
 thing that moves them: a stored `e2m3` row keeps three mantissa bits, so ties it cannot distinguish
 are resolved arbitrarily."""
 
 
-def recall_floor(quantization: Scalar) -> float:
-    """The share of true nearest neighbors a build in this scalar type must still return."""
+def recall_floor(quantization: DType) -> float:
+    """The share of true nearest neighbors a build in this dtype must still return."""
     return _RECALL_FLOORS.get(quantization, 0.90)
 
 
-_DISTANCE_TOLERANCES: dict[Scalar, tuple[float, float]] = {
-    Scalar.BF16: (1e-1, 1e-1),
-    Scalar.F16: (1e-2, 1e-2),
-    Scalar.E5M2: (0.3, 0.3),
-    Scalar.E4M3: (0.2, 0.2),
-    Scalar.E3M2: (0.5, 0.5),
-    Scalar.E2M3: (0.5, 0.5),
-    Scalar.I8: (0.1, 0.1),
-    Scalar.U8: (0.1, 0.1),
+_DISTANCE_TOLERANCES: dict[DType, tuple[float, float]] = {
+    DType.BF16: (1e-1, 1e-1),
+    DType.F16: (1e-2, 1e-2),
+    DType.E5M2: (0.3, 0.3),
+    DType.E4M3: (0.2, 0.2),
+    DType.E3M2: (0.5, 0.5),
+    DType.E2M3: (0.5, 0.5),
+    DType.I8: (0.1, 0.1),
+    DType.U8: (0.1, 0.1),
 }
-"""Absolute and relative tolerances for a distance checked against the oracle, by the scalar type
+"""Absolute and relative tolerances for a distance checked against the oracle, by the dtype
 the index stored. Integers get an absolute slack and no relative one, since their error is a
 rounding step rather than a fraction."""
 
 
-def distance_tolerances(quantization: Scalar) -> tuple[float, float]:
-    """The `(atol, rtol)` a distance in this stored scalar type may drift from the oracle."""
+def distance_tolerances(quantization: DType) -> tuple[float, float]:
+    """The `(atol, rtol)` a distance in this stored dtype may drift from the oracle."""
     return _DISTANCE_TOLERANCES.get(quantization, (0.5, 0.5))
 
 
@@ -222,7 +222,7 @@ BF16_EPSILON: float = 2**-7
 
 
 def bf16_words(rows: npt.ArrayLike) -> npt.NDArray[np.uint16]:
-    """*rows* rounded to the nearest even `bf16`, as the `uint16` words a `Scalar.BF16` buffer holds."""
+    """*rows* rounded to the nearest even `bf16`, as the `uint16` words a `DType.BF16` buffer holds."""
     bits = np.ascontiguousarray(rows, dtype=np.float32).view(np.uint32)
     return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
@@ -243,7 +243,7 @@ def requires_capability(codename: str) -> pytest.MarkDecorator:
 
 
 _MEMBER_LISTS: dict[type[IntEnum], tuple[int, str]] = {
-    Scalar: (usearch.dense_dtypes_compiled, "USEARCH_DENSE_DTYPES"),
+    DType: (usearch.dense_dtypes_compiled, "USEARCH_DENSE_DTYPES"),
     ShapesMetric: (usearch.shapes_metrics_compiled, "USEARCH_SHAPES_METRICS"),
     SequenceMetric: (usearch.sequence_metrics_compiled, "USEARCH_SEQUENCE_METRICS"),
     GeospatialRelation: (usearch.geospatial_relations_compiled, "USEARCH_GEOSPATIAL_RELATIONS"),
@@ -285,7 +285,7 @@ def build_index(
     executor: Executor,
     *,
     metric: DenseMetric = DenseMetric.ANGULAR,
-    quantization: Scalar = Scalar.BF16,
+    quantization: DType = DType.BF16,
     seed: int,
     **options,
 ) -> tuple[DenseIndex, npt.NDArray[np.generic]]:
@@ -300,9 +300,9 @@ def build_index(
     index.reserve(count)
     vectors = random_vectors(count, dimensions, metric=metric, seed=seed)
     # Integral storage is a saturating cast, so its rows must already be integers in range.
-    if quantization == Scalar.I8:
+    if quantization == DType.I8:
         vectors = np.round(vectors * 100)
-    elif quantization == Scalar.U8:
+    elif quantization == DType.U8:
         vectors = np.round((vectors + 1) * 100)
     index.on(executor).insert(integers_to_keys(np.arange(count, dtype=np.uint64)), vectors)
     assert len(index) == count

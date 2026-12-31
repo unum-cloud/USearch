@@ -64,7 +64,7 @@ __all__: list[str] = [
     "Matches",
     "Monolith",
     "Mood",
-    "NVMeClass",
+    "NVMEClass",
     "On",
     "OutOfMemoryError",
     "Phase",
@@ -74,7 +74,7 @@ __all__: list[str] = [
     "RefineVerdict",
     "Residency",
     "Sample",
-    "Scalar",
+    "DType",
     "SequenceCursor",
     "SequenceIndex",
     "SequenceIndexDescription",
@@ -107,57 +107,6 @@ __all__: list[str] = [
     "shapes_metrics_compiled",
     "version",
 ]
-
-# region: Library Probes
-
-__version__: str
-
-version: Final[str]
-"""The library's semantic version. Calls `usearch_version_name`."""
-
-capabilities_compiled: Final[str]
-"""The kernel families this build holds. Calls `usearch_capabilities_compiled`."""
-
-capabilities_available: str
-"""The kernel families this machine can run, computed on each read, which asks Linux for the AMX tiles
-dispatch may use. Calls `usearch_capabilities_available`."""
-
-gpu_devices: tuple[GPUDevice, ...]
-"""Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, computed on each read.
-
-A read opens every GPU listed and raises if a vendor's runtime refuses; without a GPU it answers an empty
-tuple. An executor opens only the GPUs it names. Calls `usearch_gpu_devices`.
-
-Example:
-  >>> for device in usearch.gpu_devices:
-  ...     with usearch.Executor.for_vram(devices=[device]):
-  ...         pass
-"""
-
-def device_from_name(name: str, /) -> int:
-    """The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N` or `metal:N`.
-
-    No GPU is opened. Any other spelling raises `InvalidArgumentError`, and a GPU this process cannot drive
-    `DeviceError`. Calls `usearch_device_from_name`.
-    """
-    ...
-
-dense_dtypes_compiled: Final[int]
-"""The quantizations a dense index can store in this build, bit `n` set for `Scalar(n)`."""
-
-shapes_metrics_compiled: Final[int]
-"""The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`, zero without any."""
-
-shapes_dtypes_compiled: Final[int]
-"""The quantizations a shapes index can store in this build, bit `n` set for `Scalar(n)`, zero without any shapes metric."""
-
-sequence_metrics_compiled: Final[int]
-"""The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`, zero without any."""
-
-geospatial_relations_compiled: Final[int]
-"""The geospatial relations this build holds, bit `n` set for `GeospatialRelation(n)`, zero without any."""
-
-# endregion: Library Probes
 
 # region: Shared Vocabulary
 
@@ -221,7 +170,7 @@ class Status(IntEnum):
     UNSUPPORTED_LAYOUT = 4
     """A stride or packing the engine cannot traverse."""
     UNKNOWN_KIND = 5
-    """A scalar, metric, residency, traversal or relation tag this build does not know."""
+    """A dtype, metric, residency, traversal or relation tag this build does not know."""
     READ_ONLY = 6
     """A mutating verb on a handle that serves its checkpoint in place."""
     IO = 7
@@ -247,16 +196,70 @@ class Status(IntEnum):
     INVALID_ARGUMENT = 17
     """An argument breaks the verb's contract."""
 
-class Mood(IntEnum):
-    """What an executor's idle workers do: sleep, or stay hot."""
+class Error(RuntimeError):
+    """The base of every failure the library reports, one subclass per failing `Status`."""
 
-    PARKED = 0
-    """Idle workers sleep; the next call pays a wake-up. The default."""
-    SPINNING = 1
-    """Idle workers stay hot, trading power for the next call's latency."""
+    def __init__(self, status: Status, message: str, /) -> None: ...
+    @property
+    def status(self) -> Status:
+        """The `Status` of the failure."""
+        ...
 
-class Scalar(IntEnum):
-    """A stored or exchanged scalar type, widest dynamic range first."""
+    @property
+    def message(self) -> str:
+        """The detail of the failure."""
+        ...
+
+class OutOfMemoryError(Error, MemoryError):
+    """An allocation or reservation could not be satisfied."""
+
+class ShapeMismatchError(Error, ValueError):
+    """Dimensionality or row counts disagree."""
+
+class UnsupportedLayoutError(Error, ValueError):
+    """A stride or packing the engine cannot traverse."""
+
+class UnknownKindError(Error, ValueError):
+    """A dtype, metric, or residency this build does not know."""
+
+class ReadOnlyError(Error):
+    """A mutating verb on a handle that serves its checkpoint in place."""
+
+class InputOutputError(Error, OSError):
+    """A file could not be opened, read, written, or parsed."""
+
+class DeviceError(Error):
+    """A device could not be selected, or its memory could not be claimed."""
+
+class MalformedError(Error, ValueError):
+    """A representation could not be decoded - a key, a buffer, a checkpoint."""
+
+class InternalError(Error):
+    """The library reported neither success nor a failure - a defect."""
+
+class CapacityOverflowError(Error, OverflowError):
+    """A hard design ceiling was reached; a smaller request cannot help."""
+
+class UninitializedError(Error):
+    """The verb needs a prior successful reservation that never happened."""
+
+class ConfigMismatchError(Error, ValueError):
+    """The request contradicts an already-frozen configuration."""
+
+class ContendedError(Error, BufferError):
+    """An executor, an arena, or a walk is serving another call, or an arena's outputs are still held."""
+
+class CancelledError(Error):
+    """A progress handler stopped the call, which published nothing."""
+
+class UnsupportedError(Error, NotImplementedError):
+    """This residency does not implement the verb; pick another residency."""
+
+class InvalidArgumentError(Error, ValueError):
+    """An argument breaks the verb's contract."""
+
+class DType(IntEnum):
+    """A stored or exchanged dtype, widest dynamic range first."""
 
     F64 = 1
     """IEEE-754 binary64: ±1.80e308, epsilon 2.22e-16, with infinities and NaNs."""
@@ -289,237 +292,6 @@ class Scalar(IntEnum):
     NVFP4 = 30
     """Block-scaled 4-bit floats, 16 dimensions sharing a UE4M3 scale, a row a multiple of 16 wide."""
 
-class Residency(IntEnum):
-    """Where a handle's payload lives."""
-
-    RAM = 1
-    """Host memory, traversed by CPU threads."""
-    VRAM = 2
-    """Accelerator memory, traversed by GPU warps on chosen devices."""
-    NVME = 3
-    """Persisted on drives, traversed through I/O engines and sized past RAM."""
-
-class GPUVendor(IntEnum):
-    """Whose runtime drives a GPU and owns its memory."""
-
-    NVIDIA = 1
-    """NVIDIA, through the CUDA driver."""
-    AMD = 2
-    """AMD, through the HIP runtime."""
-    APPLE = 3
-    """Apple, through Metal."""
-
-class Traversal(IntEnum):
-    """How a search reaches the entries it scores."""
-
-    WALK = 1
-    """Walks the graph, scoring the entries the expansion reaches; approximate, the default."""
-    SCAN = 2
-    """Scores every entry published when the scan starts; exact, the ground truth a walk approximates."""
-
-class RefineVerdict(IntEnum):
-    """What a refine round concluded, so no caller picks a change rate."""
-
-    NONE = 0
-    """No round concluded: a report no round filled yet."""
-    IMPROVED = 1
-    """The round changed some entry's link set, so another round can help."""
-    CONVERGED = 2
-    """The round changed no entry's link set."""
-    STALLED = 3
-    """The round lowered nothing while something stands, as full entries leave no slot."""
-    STOPPED = 4
-    """The caller stopped the round; the phase names where."""
-
-class Phase(IntEnum):
-    """The kind of work a plan is doing, one value shared by refine and reshard in every residency."""
-
-    NONE = 0
-    """No plan, or one that has not started."""
-    COPY = 1
-    """A reshard moving keys and values into a target, with the links it keeps."""
-    BUILD = 2
-    """A reshard on NVMe building blocks of a target's rows in RAM and writing their links."""
-    PARTITION = 3
-    """A reshard cutting a source into one part per target."""
-    SCATTER = 4
-    """A reshard moving each part into its target."""
-    HEALTH = 5
-    """A round's health check, opening or closing it."""
-    HEAL = 6
-    """A round linking each island with the root's component."""
-    HUBS = 7
-    """A round drawing the hubs its gather streams entries past."""
-    GATHER = 8
-    """A round gathering every entry into a neighborhood."""
-    RESTITCH = 9
-    """A round re-stitching each neighborhood."""
-    REACH = 10
-    """A round linking island entries by walks from the root."""
-    WRITE = 11
-    """A round on NVMe rewriting each tile of links from what its restitch changed."""
-    DONE = 12
-    """The plan ended its round, and nothing more is pending."""
-
-class PredicateCost(IntEnum):
-    """How costly one predicate call is, which decides how many keys each call carries, valued as
-    `usearch_predicate_cost_t`."""
-
-    CHEAP = 0
-    """Asked as candidates arrive, a few keys a call, with nothing buffered."""
-    EXPENSIVE = 1
-    """Asked once per traversal round or scan run about every candidate it gathered."""
-
-class CPUClass(IntEnum):
-    """The CPU families dispatch picks from; a placement may cap dispatch at one."""
-
-    SERIAL = 1
-    """The portable floor: no SIMD assumptions."""
-    MONOVERSIONED = 2
-    """The one class of a monoversioned build, holding every capability its floor implies."""
-    INTEL_HASWELL = 3
-    """Haswell-class x86: AVX2 and FMA, the 256-bit floor."""
-    INTEL_SIERRA = 4
-    """Sierra Forest-class x86, the E-core Xeons: AVX-VNNI without AVX-512."""
-    INTEL_SKYLAKE = 5
-    """Skylake-class x86: the AVX-512 foundation tier."""
-    INTEL_ICELAKE = 6
-    """Icelake-class x86: AVX-512 VNNI and VPOPCNT."""
-    AMD_GENOA = 7
-    """Genoa-class x86, Zen 4 and newer: native bf16 dot products over AVX-512."""
-    INTEL_SAPPHIRE = 8
-    """Sapphire Rapids-class x86: the Genoa bundle plus AVX-512 FP16 and AMX tiles."""
-    INTEL_GRANITE = 9
-    """Granite Rapids-class x86: the Sapphire Rapids bundle plus AMX-FP16 tiles."""
-    INTEL_DIAMOND = 10
-    """Diamond Rapids-class x86: the Granite Rapids bundle plus AVX10.2 FP8 conversions."""
-    AWS_G2 = 12
-    """Graviton2-class Arm, Neoverse N1: the bare NEON floor."""
-    APPLE_M2 = 13
-    """Armv8.6 NEON with dot products and bf16 and f16 fused multiplies, as in Apple M2."""
-    APPLE_M4 = 14
-    """Apple M4-class Arm: the Armv8.6 NEON bundle plus SME outer-product tiles."""
-    AWS_G5 = 15
-    """Graviton5-class Arm, Neoverse V3 and Armv9.2: monitored waits."""
-    NVIDIA_VERA = 16
-    """Vera-class Arm: NVIDIA's Armv9.2-generation cores with FP8 dot products."""
-    ALIBABA_C930 = 17
-    """Alibaba C930-class RISC-V, RVA23: vectors with Zvbb, monitored waits."""
-    IBM_POWER10 = 18
-    """IBM POWER10-class Power, ISA 3.1: VSX vectors, MMA accumulators and pause_short waits."""
-    WASM32_V128 = 19
-    """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
-    WASM64_EXTENDED = 20
-    """WebAssembly with relaxed SIMD, shared memory and 64-bit addressing."""
-    LOONGSON_3A6000 = 21
-    """Loongson 3A6000-class LoongArch, LA664 cores: LSX and the 256-bit LASX vectors."""
-
-class GPUClass(IntEnum):
-    """The GPU families dispatch picks from; a placement may cap dispatch at one."""
-
-    NVIDIA_AMPERE = 1
-    """Ampere-class NVIDIA and every NVIDIA GPU without a class of its own: A100, A10, RTX 30."""
-    NVIDIA_ADA = 2
-    """Ada-class NVIDIA: L4, L40S and RTX 40, with fp8 conversions."""
-    NVIDIA_HOPPER = 3
-    """Hopper-class NVIDIA: H100 and H200, with DPX instructions."""
-    NVIDIA_BLACKWELL = 4
-    """Blackwell-class NVIDIA: B200, B300 and GB300, with TMA gather4 fetches."""
-    NVIDIA_BLACKWELLRTX = 5
-    """Consumer Blackwell NVIDIA: RTX 50, RTX PRO 6000 and DGX Spark."""
-    NVIDIA_RUBIN = 6
-    """Rubin-class NVIDIA, the Vera-Rubin platform's device half."""
-    AMD_CDNA3 = 7
-    """CDNA3 AMD: MI300X and MI325X, 64-wide waves, FNUZ fp8."""
-    AMD_CDNA4 = 8
-    """CDNA4 AMD: MI350X and MI355X, OCP fp8."""
-    AMD_CDNA5 = 9
-    """CDNA5 AMD: MI400, 32-wide waves."""
-    APPLE_METAL7 = 10
-    """Apple7-family GPUs and every Apple GPU without a class of its own: M1 and M2."""
-    APPLE_METAL9 = 11
-    """Apple9-family GPUs: M3 and M4."""
-    APPLE_METAL10 = 12
-    """Apple10-family GPUs: M5, with Neural Accelerator matrix units."""
-
-class NVMeClass(IntEnum):
-    """The I/O engines NVMe executors submit through; an executor may pin one."""
-
-    POSIX = 1
-    """Blocking reads on the calling thread."""
-    LINUX_AIO = 2
-    """Linux AIO with direct I/O."""
-    LINUX_URING = 3
-    """io_uring reads on files and block devices."""
-    LINUX_URING_PASSTHROUGH = 4
-    """io_uring NVMe passthrough on namespace character devices, such as "/dev/ng0n1"."""
-    LINUX_SPDK = 5
-    """The SPDK user-space driver, over namespaces named by transport identifiers."""
-    WINDOWS_IORING = 6
-    """I/O Rings, on Windows 11 22H2 and newer."""
-
-class Error(RuntimeError):
-    """The base of every failure the library reports, one subclass per failing `Status`."""
-
-    def __init__(self, status: Status, message: str, /) -> None: ...
-    @property
-    def status(self) -> Status:
-        """The `Status` of the failure."""
-        ...
-
-    @property
-    def message(self) -> str:
-        """The detail of the failure."""
-        ...
-
-class OutOfMemoryError(Error, MemoryError):
-    """An allocation or reservation could not be satisfied."""
-
-class ShapeMismatchError(Error, ValueError):
-    """Dimensionality or row counts disagree."""
-
-class UnsupportedLayoutError(Error, ValueError):
-    """A stride or packing the engine cannot traverse."""
-
-class UnknownKindError(Error, ValueError):
-    """A scalar, metric, or residency this build does not know."""
-
-class ReadOnlyError(Error):
-    """A mutating verb on a handle that serves its checkpoint in place."""
-
-class InputOutputError(Error, OSError):
-    """A file could not be opened, read, written, or parsed."""
-
-class DeviceError(Error):
-    """A device could not be selected, or its memory could not be claimed."""
-
-class MalformedError(Error, ValueError):
-    """A representation could not be decoded - a key, a buffer, a checkpoint."""
-
-class InternalError(Error):
-    """The library reported neither success nor a failure - a defect."""
-
-class CapacityOverflowError(Error, OverflowError):
-    """A hard design ceiling was reached; a smaller request cannot help."""
-
-class UninitializedError(Error):
-    """The verb needs a prior successful reservation that never happened."""
-
-class ConfigMismatchError(Error, ValueError):
-    """The request contradicts an already-frozen configuration."""
-
-class ContendedError(Error, BufferError):
-    """An executor, an arena, or a walk is serving another call, or an arena's output is still exported."""
-
-class CancelledError(Error):
-    """A progress handler stopped the call, which published nothing."""
-
-class UnsupportedError(Error, NotImplementedError):
-    """This residency does not implement the verb; pick another residency."""
-
-class InvalidArgumentError(Error, ValueError):
-    """An argument breaks the verb's contract."""
-
 @final
 class Key:
     """A 128-bit entry identity, rendered as a lowercase dashed UUID."""
@@ -540,187 +312,6 @@ class Key:
     def __gt__(self, other: Key | int | uuid.UUID, /) -> bool: ...
     def __ge__(self, other: Key | int | uuid.UUID, /) -> bool: ...
     def __reduce__(self) -> tuple[type[Key], tuple[builtins.bytes]]: ...
-
-@final
-class Batch:
-    """A `predicate=` answering many keys per call, for handlers that pay per call.
-
-    `handler(keys, admissions)` reads a `(count, 16)` memoryview of key bytes and writes 1 into a
-    `(count,)` memoryview of admissions for every key it admits; both are valid only for the call.
-
-    Example:
-      >>> def even(keys, admissions):
-      ...     for row in range(len(admissions)):
-      ...         admissions[row] = keys[row, 15] % 2 == 0
-      >>> index.search(queries, 10, predicate=usearch.Batch(even))
-    """
-
-    def __init__(
-        self,
-        handler: Callable[[memoryview, memoryview], object],
-        /,
-        *,
-        cost: PredicateCost = PredicateCost.EXPENSIVE,
-    ) -> None: ...
-    @property
-    def handler(self) -> Callable[[memoryview, memoryview], object]: ...
-    @property
-    def cost(self) -> PredicateCost: ...
-
-@final
-class Executor:
-    """The workers a verb runs on, shared across indexes and named by `on` and `deferred`."""
-
-    def __new__(cls, _factory_token: Never, /) -> Self: ...
-    @classmethod
-    def for_ram(
-        cls,
-        threads: int = 0,
-        *,
-        memory_domains: Sequence[int] | None = None,
-        cpu_class_ceiling: CPUClass | None = None,
-        scratch_limit: int = 0,
-    ) -> Executor:
-        """Spawns host worker threads for a RAM-resident index."""
-        ...
-
-    @classmethod
-    def for_vram(
-        cls,
-        *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
-        gpu_class_ceiling: GPUClass | None = None,
-        scratch_limit: int = 0,
-    ) -> Executor:
-        """Opens one non-blocking stream per device for a VRAM-resident index, created and destroyed with it."""
-        ...
-
-    @classmethod
-    def for_nvme(
-        cls,
-        threads: int = 0,
-        *,
-        paths: Sequence[_PathLike] | None = None,
-        memory_domains: Sequence[int] | None = None,
-        nvme_class: NVMeClass | None = None,
-        cpu_class_ceiling: CPUClass | None = None,
-        scratch_limit: int = 0,
-    ) -> Executor:
-        """Opens one submission ring per worker for an NVMe-resident index."""
-        ...
-
-    @property
-    def residency(self) -> Residency:
-        """Where its calls compute, closed or not: `Residency.VRAM` when it drives GPUs, else `Residency.RAM`."""
-        ...
-
-    def drain(self, mood: Mood = ...) -> None:
-        """Waits until no call holds the executor, then sets what idle workers do."""
-        ...
-
-    def close(self) -> None:
-        """Closes it for verbs, which raise `UninitializedError` afterwards, and releases its threads once its arenas are gone."""
-        ...
-
-    def __enter__(self) -> Self: ...
-    def __exit__(
-        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
-    ) -> None:
-        """Closes it, as `close` does."""
-        ...
-
-    def __repr__(self) -> str: ...
-
-@final
-class Arena:
-    """The memory outputs land in, rewound by each call handed it; a verb given none makes one in RAM its result owns.
-
-    A result of an earlier call raises `ValueError` once a later call rewound the arena, and a call naming it
-    or `close` while a view of a result is exported raises `ContendedError`. It holds its executor, whose threads live as long as it does.
-    """
-
-    @overload
-    def __new__(cls, executor: None = None, /, *, residency: Residency | None = None) -> Self:
-        """Makes host pages for the calling thread, which `Residency.RAM` names too.
-
-        Without an executor `Residency.VRAM` raises `DeviceError`, and `Residency.NVME` `InvalidArgumentError`.
-        """
-        ...
-
-    @overload
-    def __new__(cls, executor: Executor, /, *, residency: Residency) -> Self:
-        """Makes memory for the calls of `executor`, in the residency it names.
-
-        `Residency.RAM` is host pages, page-locked for a GPU executor, which NumPy reads in place, and
-        `Residency.VRAM` leaves a GPU executor's outputs on the device.
-        """
-        ...
-
-    def close(self) -> None:
-        """Refuses later calls naming the arena, waits out the calls writing it, and frees its memory.
-
-        Reading an earlier result in it raises `UninitializedError`. Raises `ContendedError`, also a `BufferError`,
-        while a NumPy view, `memoryview` or DLPack tensor of one is alive, and leaves the arena open then. It stays
-        open too if its stream could not wait for a dropped export's consumer, raising why, as `UninitializedError`
-        once its executor closed. Raises `DeviceError`, the arena closed all the same, if page-locked memory could
-        not be freed.
-        """
-        ...
-
-    def __enter__(self) -> Self: ...
-    def __exit__(
-        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
-    ) -> None:
-        """Closes it, as `close` does."""
-        ...
-
-    @property
-    def residency(self) -> Residency:
-        """The residency it was made with, RAM or VRAM."""
-        ...
-
-@final
-class GPUDevice(structseq[Any], tuple[GPUVendor, int, GPUClass | None, int, int, str]):
-    """One GPU this process can drive, as `gpu_devices` lists it, which a `devices` option takes."""
-
-    __match_args__: Final = (
-        "vendor",
-        "vendor_ordinal",
-        "gpu_class",
-        "compute_units",
-        "memory_bytes",
-        "name",
-    )
-
-    @property
-    def vendor(self) -> GPUVendor:
-        """The vendor whose runtime drives the device."""
-        ...
-
-    @property
-    def vendor_ordinal(self) -> int:
-        """The device's ordinal in its vendor's runtime, as nvidia-smi or rocm-smi list it."""
-        ...
-
-    @property
-    def gpu_class(self) -> GPUClass | None:
-        """The class whose kernels run on it, or None for one this build has no kernels for."""
-        ...
-
-    @property
-    def compute_units(self) -> int:
-        """Streaming multiprocessors, compute units or GPU cores."""
-        ...
-
-    @property
-    def memory_bytes(self) -> int:
-        """Device memory in bytes, or the working set Metal recommends for unified memory."""
-        ...
-
-    @property
-    def name(self) -> str:
-        """The vendor's own name for the device."""
-        ...
 
 class ArenaBuffer:
     """One output a call left in an `Arena`, readable until a later call rewinds it, and the base of every result over one."""
@@ -844,6 +435,393 @@ class Matches(_ArrowOutput):
     def __getitem__(self, query_index: int, /) -> tuple[Match, ...]: ...
     def __repr__(self) -> str: ...
 
+class Traversal(IntEnum):
+    """How a search reaches the entries it scores."""
+
+    WALK = 1
+    """Walks the graph, scoring the entries the expansion reaches; approximate, the default."""
+    SCAN = 2
+    """Scores every entry published when the scan starts; exact, the ground truth a walk approximates."""
+
+class RefineVerdict(IntEnum):
+    """What a refine round concluded, so no caller picks a change rate."""
+
+    NONE = 0
+    """No round concluded: a report no round filled yet."""
+    IMPROVED = 1
+    """The round changed some entry's link set, so another round can help."""
+    CONVERGED = 2
+    """The round changed no entry's link set."""
+    STALLED = 3
+    """The round lowered nothing while something stands, as full entries leave no slot."""
+    STOPPED = 4
+    """The caller stopped the round; the phase names where."""
+
+class Phase(IntEnum):
+    """The kind of work a plan is doing, one value shared by refine and reshard in every residency."""
+
+    NONE = 0
+    """No plan, or one that has not started."""
+    COPY = 1
+    """A reshard moving keys and values into a target, with the links it keeps."""
+    BUILD = 2
+    """A reshard on NVMe building blocks of a target's rows in RAM and writing their links."""
+    PARTITION = 3
+    """A reshard cutting a source into one part per target."""
+    SCATTER = 4
+    """A reshard moving each part into its target."""
+    HEALTH = 5
+    """A round's health check, opening or closing it."""
+    HEAL = 6
+    """A round linking each island with the root's component."""
+    HUBS = 7
+    """A round drawing the hubs its gather streams entries past."""
+    GATHER = 8
+    """A round gathering every entry into a neighborhood."""
+    RESTITCH = 9
+    """A round re-stitching each neighborhood."""
+    REACH = 10
+    """A round linking island entries by walks from the root."""
+    WRITE = 11
+    """A round on NVMe rewriting each tile of links from what its restitch changed."""
+    DONE = 12
+    """The plan ended its round, and nothing more is pending."""
+
+class PredicateCost(IntEnum):
+    """How costly one predicate call is, which decides how many keys each call carries, valued as
+    `usearch_predicate_cost_t`."""
+
+    CHEAP = 0
+    """Asked as candidates arrive, a few keys a call, with nothing buffered."""
+    EXPENSIVE = 1
+    """Asked once per traversal round or scan run about every candidate it gathered."""
+
+@final
+class Batch:
+    """A `predicate=` answering many keys per call, for handlers that pay per call.
+
+    `handler(keys, admissions)` reads a `(count, 16)` memoryview of key bytes and writes 1 into a
+    `(count,)` memoryview of admissions for every key it admits; both are valid only for the call.
+
+    Example:
+      >>> def even(keys, admissions):
+      ...     for row in range(len(admissions)):
+      ...         admissions[row] = keys[row, 15] % 2 == 0
+      >>> index.search(queries, 10, predicate=usearch.Batch(even))
+    """
+
+    def __init__(
+        self,
+        handler: Callable[[memoryview, memoryview], object],
+        /,
+        *,
+        cost: PredicateCost = PredicateCost.EXPENSIVE,
+    ) -> None: ...
+    @property
+    def handler(self) -> Callable[[memoryview, memoryview], object]: ...
+    @property
+    def cost(self) -> PredicateCost: ...
+
+class CPUClass(IntEnum):
+    """The CPU families dispatch picks from; a placement may cap dispatch at one."""
+
+    SERIAL = 1
+    """The portable floor: no SIMD assumptions."""
+    MONOVERSIONED = 2
+    """The one class of a monoversioned build, holding every capability its floor implies."""
+    INTEL_HASWELL = 3
+    """Haswell-class x86: AVX2 and FMA, the 256-bit floor."""
+    INTEL_SIERRA = 4
+    """Sierra Forest-class x86, the E-core Xeons: AVX-VNNI without AVX-512."""
+    INTEL_SKYLAKE = 5
+    """Skylake-class x86: the AVX-512 foundation tier."""
+    INTEL_ICELAKE = 6
+    """Icelake-class x86: AVX-512 VNNI and VPOPCNT."""
+    AMD_GENOA = 7
+    """Genoa-class x86, Zen 4 and newer: native bf16 dot products over AVX-512."""
+    INTEL_SAPPHIRE = 8
+    """Sapphire Rapids-class x86: the Genoa bundle plus AVX-512 FP16 and AMX tiles."""
+    INTEL_GRANITE = 9
+    """Granite Rapids-class x86: the Sapphire Rapids bundle plus AMX-FP16 tiles."""
+    INTEL_DIAMOND = 10
+    """Diamond Rapids-class x86: the Granite Rapids bundle plus AVX10.2 FP8 conversions."""
+    AWS_G2 = 12
+    """Graviton2-class Arm, Neoverse N1: the bare NEON floor."""
+    APPLE_M2 = 13
+    """Armv8.6 NEON with dot products and bf16 and f16 fused multiplies, as in Apple M2."""
+    APPLE_M4 = 14
+    """Apple M4-class Arm: the Armv8.6 NEON bundle plus SME outer-product tiles."""
+    AWS_G5 = 15
+    """Graviton5-class Arm, Neoverse V3 and Armv9.2: monitored waits."""
+    NVIDIA_VERA = 16
+    """Vera-class Arm: NVIDIA's Armv9.2-generation cores with FP8 dot products."""
+    ALIBABA_C930 = 17
+    """Alibaba C930-class RISC-V, RVA23: vectors with Zvbb, monitored waits."""
+    IBM_POWER10 = 18
+    """IBM POWER10-class Power, ISA 3.1: VSX vectors, MMA accumulators and pause_short waits."""
+    WASM32_V128 = 19
+    """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
+    WASM64_EXTENDED = 20
+    """WebAssembly with relaxed SIMD, shared memory and 64-bit addressing."""
+    LOONGSON_3A6000 = 21
+    """Loongson 3A6000-class LoongArch, LA664 cores: LSX and the 256-bit LASX vectors."""
+
+class GPUClass(IntEnum):
+    """The GPU families dispatch picks from; a placement may cap dispatch at one."""
+
+    NVIDIA_AMPERE = 1
+    """Ampere-class NVIDIA and every NVIDIA GPU without a class of its own: A100, A10, RTX 30."""
+    NVIDIA_ADA = 2
+    """Ada-class NVIDIA: L4, L40S and RTX 40, with fp8 conversions."""
+    NVIDIA_HOPPER = 3
+    """Hopper-class NVIDIA: H100 and H200, with DPX instructions."""
+    NVIDIA_BLACKWELL = 4
+    """Blackwell-class NVIDIA: B200, B300 and GB300, with TMA gather4 fetches."""
+    NVIDIA_BLACKWELLRTX = 5
+    """Consumer Blackwell NVIDIA: RTX 50, RTX PRO 6000 and DGX Spark."""
+    NVIDIA_RUBIN = 6
+    """Rubin-class NVIDIA, the Vera-Rubin platform's device half."""
+    AMD_CDNA3 = 7
+    """CDNA3 AMD: MI300X and MI325X, 64-wide waves, FNUZ fp8."""
+    AMD_CDNA4 = 8
+    """CDNA4 AMD: MI350X and MI355X, OCP fp8."""
+    AMD_CDNA5 = 9
+    """CDNA5 AMD: MI400, 32-wide waves."""
+    APPLE_METAL7 = 10
+    """Apple7-family GPUs and every Apple GPU without a class of its own: M1 and M2."""
+    APPLE_METAL9 = 11
+    """Apple9-family GPUs: M3 and M4."""
+    APPLE_METAL10 = 12
+    """Apple10-family GPUs: M5, with Neural Accelerator matrix units."""
+
+class NVMEClass(IntEnum):
+    """The I/O engines NVMe executors submit through; an executor may pin one."""
+
+    POSIX = 1
+    """Blocking reads on the calling thread."""
+    LINUX_AIO = 2
+    """Linux AIO with direct I/O."""
+    LINUX_URING = 3
+    """io_uring reads on files and block devices."""
+    LINUX_URING_PASSTHROUGH = 4
+    """io_uring NVMe passthrough on namespace character devices, such as "/dev/ng0n1"."""
+    LINUX_SPDK = 5
+    """The SPDK user-space driver, over namespaces named by transport identifiers."""
+    WINDOWS_IORING = 6
+    """I/O Rings, on Windows 11 22H2 and newer."""
+
+class GPUVendor(IntEnum):
+    """Whose runtime drives a GPU and owns its memory."""
+
+    NVIDIA = 1
+    """NVIDIA, through the CUDA driver."""
+    AMD = 2
+    """AMD, through the HIP runtime."""
+    APPLE = 3
+    """Apple, through Metal."""
+
+@final
+class GPUDevice(structseq[Any], tuple[GPUVendor, int, GPUClass | None, int, int, str]):
+    """One GPU this process can drive, as `gpu_devices` lists it, which a `devices` option takes."""
+
+    __match_args__: Final = (
+        "vendor",
+        "vendor_ordinal",
+        "gpu_class",
+        "compute_units",
+        "memory_bytes",
+        "name",
+    )
+
+    @property
+    def vendor(self) -> GPUVendor:
+        """The vendor whose runtime drives the device."""
+        ...
+
+    @property
+    def vendor_ordinal(self) -> int:
+        """The device's ordinal in its vendor's runtime, as nvidia-smi or rocm-smi list it."""
+        ...
+
+    @property
+    def gpu_class(self) -> GPUClass | None:
+        """The class whose kernels run on it, or None for one this build has no kernels for."""
+        ...
+
+    @property
+    def compute_units(self) -> int:
+        """Streaming multiprocessors, compute units or GPU cores."""
+        ...
+
+    @property
+    def memory_bytes(self) -> int:
+        """Device memory in bytes, or the working set Metal recommends for unified memory."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """The vendor's own name for the device."""
+        ...
+
+gpu_devices: tuple[GPUDevice, ...]
+"""Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, computed on each read.
+
+A read opens every GPU listed and raises if a vendor's runtime refuses; without a GPU it answers an empty
+tuple. An executor opens only the GPUs it names. Calls `usearch_gpu_devices`.
+
+Example:
+  >>> for device in usearch.gpu_devices:
+  ...     with usearch.Executor.for_vram(devices=[device]):
+  ...         pass
+"""
+
+def device_from_name(name: str, /) -> int:
+    """The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N` or `metal:N`.
+
+    No GPU is opened. Any other spelling raises `InvalidArgumentError`, and a GPU this process cannot drive
+    `DeviceError`. Calls `usearch_device_from_name`.
+    """
+    ...
+
+class Mood(IntEnum):
+    """What an executor's idle workers do: sleep, or stay hot."""
+
+    PARKED = 0
+    """Idle workers sleep; the next call pays a wake-up. The default."""
+    SPINNING = 1
+    """Idle workers stay hot, trading power for the next call's latency."""
+
+@final
+class Executor:
+    """The workers a verb runs on, shared across indexes and named by `on` and `deferred`."""
+
+    def __new__(cls, _factory_token: Never, /) -> Self: ...
+    @classmethod
+    def for_ram(
+        cls,
+        threads: int = 0,
+        *,
+        memory_domains: Sequence[int] | None = None,
+        cpu_class_ceiling: CPUClass | None = None,
+        scratch_limit: int = 0,
+    ) -> Executor:
+        """Spawns host worker threads for a RAM-resident index."""
+        ...
+
+    @classmethod
+    def for_vram(
+        cls,
+        *,
+        devices: Sequence[int | str | GPUDevice] | None = None,
+        gpu_class_ceiling: GPUClass | None = None,
+        scratch_limit: int = 0,
+    ) -> Executor:
+        """Opens one non-blocking stream per device for a VRAM-resident index, created and destroyed with it."""
+        ...
+
+    @classmethod
+    def for_nvme(
+        cls,
+        threads: int = 0,
+        *,
+        paths: Sequence[_PathLike] | None = None,
+        memory_domains: Sequence[int] | None = None,
+        cpu_class_ceiling: CPUClass | None = None,
+        nvme_class: NVMEClass | None = None,
+        scratch_limit: int = 0,
+    ) -> Executor:
+        """Opens one submission ring per worker for an NVMe-resident index."""
+        ...
+
+    @property
+    def residency(self) -> Residency:
+        """Where its calls compute, closed or not: `Residency.VRAM` when it drives GPUs, else `Residency.RAM`."""
+        ...
+
+    def drain(self, mood: Mood = ...) -> None:
+        """Waits until no call holds the executor, then sets what idle workers do."""
+        ...
+
+    def close(self) -> None:
+        """Closes it for verbs, which raise `UninitializedError` afterwards, and releases its threads at once.
+
+        Raises `DeviceError`, the executor closed all the same, if a device could not finish its work. Never close it
+        from a callback of its own call: the thread serving that call raises `ContendedError`, the executor left open,
+        and any other waits forever.
+        """
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
+        ...
+
+    def __repr__(self) -> str: ...
+
+class Residency(IntEnum):
+    """Where a handle's payload lives."""
+
+    RAM = 1
+    """Host memory, traversed by CPU threads."""
+    VRAM = 2
+    """Accelerator memory, traversed by GPU warps on chosen devices."""
+    NVME = 3
+    """Persisted on drives, traversed through I/O engines and sized past RAM."""
+
+@final
+class Arena:
+    """The memory outputs land in, rewound by each call handed it; a verb given none makes one in RAM its result owns.
+
+    A result of an earlier call raises `ValueError` once a later call rewound the arena, and a call naming it
+    or `close` while a view of a result is exported raises `ContendedError`. It holds its executor, whose threads live as long as it does.
+    """
+
+    @overload
+    def __new__(cls, executor: None = None, /, *, residency: Residency | None = None) -> Self:
+        """Makes host pages for the calling thread, which `Residency.RAM` names too.
+
+        Without an executor `Residency.VRAM` raises `DeviceError`, and `Residency.NVME` `InvalidArgumentError`.
+        """
+        ...
+
+    @overload
+    def __new__(cls, executor: Executor, /, *, residency: Residency) -> Self:
+        """Makes memory for the calls of `executor`, in the residency it names.
+
+        `Residency.RAM` is host pages, page-locked for a GPU executor, which NumPy reads in place, and
+        `Residency.VRAM` leaves a GPU executor's outputs on the device.
+        """
+        ...
+
+    def close(self) -> None:
+        """Refuses later calls naming the arena, waits out the calls writing it, and frees its memory.
+
+        Reading an earlier result in it raises `UninitializedError`. Raises `ContendedError`, also a `BufferError`,
+        while a NumPy view, `memoryview` or DLPack tensor of one is alive, and leaves the arena open then. It stays
+        open too if its stream could not wait for a dropped export's consumer, raising why, as `UninitializedError`
+        once its executor closed. Raises `DeviceError`, the arena closed all the same, if page-locked memory could
+        not be freed.
+        """
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
+        ...
+
+    @property
+    def residency(self) -> Residency:
+        """The residency it was made with, RAM or VRAM."""
+        ...
+
+# endregion: Shared Vocabulary
+
+# region: Receivers
+
 @final
 class Deferred[AnswerT]:
     """A call a `DeferredOn` submitted: `await` it, or `wait()` for it; dropping it waits."""
@@ -931,7 +909,7 @@ class On[TargetT]:
         /,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -945,7 +923,7 @@ class On[TargetT]:
           keys (Sequence[Key | int] | buffer): One key per row, or an (N, 16) buffer.
           vectors (buffer): An (N, dimensions) matrix; only the row stride may vary.
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it.
-          dtype (Scalar, optional): Names the input scalar type when the buffer cannot; it
+          dtype (DType, optional): Names the input dtype when the buffer cannot; it
             must be as wide as the buffer's items.
           progress (callable, optional): Called with (completed, total) entries. It reports and
             cannot stop the batch, every entry being claimed before the first report; what it
@@ -983,7 +961,7 @@ class On[TargetT]:
         /,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -1117,7 +1095,7 @@ class On[TargetT]:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -1133,7 +1111,7 @@ class On[TargetT]:
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it.
           traversal (Traversal, optional): `Traversal.WALK`, the default, walks the graph;
             `Traversal.SCAN` scores every entry exactly, on RAM and NVMe handles.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
+          dtype (DType, optional): Names the query dtype when the buffer cannot.
           predicate (callable, optional): Admits a Key when it returns truthy. Non-matching
             entries still route the traversal, so recall survives low selectivity. The
             callback re-enters Python, so it runs under the GIL and serializes the walk.
@@ -1185,7 +1163,7 @@ class On[TargetT]:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -1236,14 +1214,14 @@ class On[TargetT]:
     def count(self: On[GeospatialIndex], key: _KeyLike, /) -> int: ...
     @overload
     def get(
-        self: On[DenseIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
+        self: On[DenseIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: DType = ...
     ) -> DenseVectors:
         """Every vector stored under `key`, in insertion order, and none when the key is absent.
 
         Args:
           key (Key | int | str): The identity to retrieve.
           arena (Arena, optional): Where the rows land, rewound by the call; None makes one the result owns.
-          outputs_dtype (Scalar, optional): The scalar type to export as; converted from storage.
+          outputs_dtype (DType, optional): The dtype to export as; converted from storage.
 
         Returns:
           DenseVectors: A writable (count, dimensions) matrix in the arena, for the kinds
@@ -1259,7 +1237,7 @@ class On[TargetT]:
     ) -> tuple[ArenaBuffer, ArenaBuffer]: ...
     @overload
     def get(
-        self: On[ShapesIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
+        self: On[ShapesIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: DType = ...
     ) -> tuple[ArenaBuffer, ArenaBuffer]: ...
     @overload
     def get(self: On[GeospatialIndex], key: _KeyLike, /, arena: Arena | None = None) -> ArenaBuffer: ...
@@ -1271,7 +1249,7 @@ class On[TargetT]:
         arena: Arena | None = None,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -1288,7 +1266,7 @@ class On[TargetT]:
           arena (Arena, optional): Where the pairs and their offsets land, rewound by the call; None makes one the result owns.
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it. A wider
             factor widens the emitted pattern, being what the walk's breadth decides.
-          dtype (Scalar, optional): Names the left-hand scalar type when the buffer cannot.
+          dtype (DType, optional): Names the left-hand dtype when the buffer cannot.
           progress (callable, optional): Called with (completed, total) rows; returning False
             stops the batch and raises `CancelledError`, None continues.
           progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.
@@ -1312,7 +1290,7 @@ class On[TargetT]:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -1338,7 +1316,7 @@ class On[TargetT]:
             nominates more documents, each still scored exactly.
           traversal (Traversal, optional): `Traversal.WALK`, the default, nominates documents by
             walking the graph; `Traversal.SCAN` nominates every document, on RAM and NVMe.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
+          dtype (DType, optional): Names the query dtype when the buffer cannot.
           predicate (callable, optional): Admits a Key when it returns truthy, asked before any
             of its vectors are scored, so a rejected document never scores.
             A `Batch` answers many keys per call instead.
@@ -1576,7 +1554,7 @@ class On[TargetT]:
 
         Args:
           arena (Arena, optional): Where the monolith lands, rewound by the call; None makes one the result owns.
-          progress (callable, optional): Called with (completed, total) bytes; returning
+          progress (callable, optional): Called with (completed, total) shards; returning
             False stops the write and raises `CancelledError`, None continues.
           progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.
 
@@ -1646,7 +1624,7 @@ class On[TargetT]:
         ...
 
     def search_stream(
-        self: On[DenseIndex], query: _Tensor, /, *, expansion_factor: int = 0, dtype: Scalar | None = None
+        self: On[DenseIndex], query: _Tensor, /, *, expansion_factor: int = 0, dtype: DType | None = None
     ) -> DenseSearchStream:
         """Opens a resumable nearest-neighbor stream for one query, which `next` pulls for as
         long as the caller wants more, each pull into the arena it names. Every pull blocks,
@@ -1655,7 +1633,7 @@ class On[TargetT]:
         Args:
           query (buffer): One vector of `dimensions` scalars.
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
+          dtype (DType, optional): Names the query dtype when the buffer cannot.
 
         Example:
           >>> from array import array
@@ -1750,7 +1728,7 @@ class DeferredOn[TargetT]:
         /,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -1764,7 +1742,7 @@ class DeferredOn[TargetT]:
           keys (Sequence[Key | int] | buffer): One key per row, or an (N, 16) buffer.
           vectors (buffer): An (N, dimensions) matrix; only the row stride may vary.
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it.
-          dtype (Scalar, optional): Names the input scalar type when the buffer cannot; it
+          dtype (DType, optional): Names the input dtype when the buffer cannot; it
             must be as wide as the buffer's items.
           progress (callable, optional): Called with (completed, total) entries. It reports and
             cannot stop the batch, every entry being claimed before the first report; what it
@@ -1802,7 +1780,7 @@ class DeferredOn[TargetT]:
         /,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -1936,7 +1914,7 @@ class DeferredOn[TargetT]:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -1952,7 +1930,7 @@ class DeferredOn[TargetT]:
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it.
           traversal (Traversal, optional): `Traversal.WALK`, the default, walks the graph;
             `Traversal.SCAN` scores every entry exactly, on RAM and NVMe handles.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
+          dtype (DType, optional): Names the query dtype when the buffer cannot.
           predicate (callable, optional): Admits a Key when it returns truthy. Non-matching
             entries still route the traversal, so recall survives low selectivity. The
             callback re-enters Python, so it runs under the GIL and serializes the walk.
@@ -2004,7 +1982,7 @@ class DeferredOn[TargetT]:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -2055,14 +2033,14 @@ class DeferredOn[TargetT]:
     def count(self: DeferredOn[GeospatialIndex], key: _KeyLike, /) -> Deferred[int]: ...
     @overload
     def get(
-        self: DeferredOn[DenseIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
+        self: DeferredOn[DenseIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: DType = ...
     ) -> Deferred[DenseVectors]:
         """Every vector stored under `key`, in insertion order, and none when the key is absent.
 
         Args:
           key (Key | int | str): The identity to retrieve.
           arena (Arena, optional): Where the rows land, rewound by the call; None makes one the result owns.
-          outputs_dtype (Scalar, optional): The scalar type to export as; converted from storage.
+          outputs_dtype (DType, optional): The dtype to export as; converted from storage.
 
         Returns:
           DenseVectors: A writable (count, dimensions) matrix in the arena, for the kinds
@@ -2078,7 +2056,7 @@ class DeferredOn[TargetT]:
     ) -> Deferred[tuple[ArenaBuffer, ArenaBuffer]]: ...
     @overload
     def get(
-        self: DeferredOn[ShapesIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
+        self: DeferredOn[ShapesIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: DType = ...
     ) -> Deferred[tuple[ArenaBuffer, ArenaBuffer]]: ...
     @overload
     def get(
@@ -2092,7 +2070,7 @@ class DeferredOn[TargetT]:
         arena: Arena | None = None,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -2109,7 +2087,7 @@ class DeferredOn[TargetT]:
           arena (Arena, optional): Where the pairs and their offsets land, rewound by the call; None makes one the result owns.
           expansion_factor (int, optional): Breadth of the candidates; 0 derives it. A wider
             factor widens the emitted pattern, being what the walk's breadth decides.
-          dtype (Scalar, optional): Names the left-hand scalar type when the buffer cannot.
+          dtype (DType, optional): Names the left-hand dtype when the buffer cannot.
           progress (callable, optional): Called with (completed, total) rows; returning False
             stops the batch and raises `CancelledError`, None continues.
           progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.
@@ -2133,7 +2111,7 @@ class DeferredOn[TargetT]:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -2159,7 +2137,7 @@ class DeferredOn[TargetT]:
             nominates more documents, each still scored exactly.
           traversal (Traversal, optional): `Traversal.WALK`, the default, nominates documents by
             walking the graph; `Traversal.SCAN` nominates every document, on RAM and NVMe.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
+          dtype (DType, optional): Names the query dtype when the buffer cannot.
           predicate (callable, optional): Admits a Key when it returns truthy, asked before any
             of its vectors are scored, so a rejected document never scores.
             A `Batch` answers many keys per call instead.
@@ -2416,7 +2394,7 @@ class DeferredOn[TargetT]:
 
         Args:
           arena (Arena, optional): Where the monolith lands, rewound by the call; None makes one the result owns.
-          progress (callable, optional): Called with (completed, total) bytes; returning
+          progress (callable, optional): Called with (completed, total) shards; returning
             False stops the write and raises `CancelledError`, None continues.
           progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.
 
@@ -2476,7 +2454,7 @@ class DeferredOn[TargetT]:
         stats: DenseTraversalStats | None = None,
     ) -> Deferred[DenseProducts]: ...
 
-# endregion: Shared Vocabulary
+# endregion: Receivers
 
 # region: Dense Index
 
@@ -2495,7 +2473,7 @@ class DenseMetric(IntEnum):
     """Differing bits over union bits in [0, 1], ignoring the zeros both vectors share."""
 
 @final
-class DenseMetadata(structseq[Any], tuple[int, DenseMetric, Scalar, int]):
+class DenseMetadata(structseq[Any], tuple[int, DenseMetric, DType, int]):
     """The geometry and metric a checkpoint froze."""
 
     __match_args__: Final = ("dimensions", "metric", "quantization", "connectivity")
@@ -2511,8 +2489,8 @@ class DenseMetadata(structseq[Any], tuple[int, DenseMetric, Scalar, int]):
         ...
 
     @property
-    def quantization(self) -> Scalar:
-        """The `Scalar` its vectors are stored and quantized into."""
+    def quantization(self) -> DType:
+        """The `DType` its vectors are stored and quantized into."""
         ...
 
     @property
@@ -2839,7 +2817,7 @@ class DenseIndex:
         cls,
         dimensions: int,
         metric: DenseMetric = ...,
-        quantization: Scalar = ...,
+        quantization: DType = ...,
         *,
         connectivity: int = 0,
         values_per_key: int = 0,
@@ -2855,11 +2833,11 @@ class DenseIndex:
         cls,
         dimensions: int,
         metric: DenseMetric = ...,
-        quantization: Scalar = ...,
+        quantization: DType = ...,
         *,
         connectivity: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
     ) -> DenseIndex:
@@ -2908,7 +2886,7 @@ class DenseIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -2926,7 +2904,7 @@ class DenseIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -2993,7 +2971,8 @@ class DenseIndex:
         """Waits out the calls in flight, then releases the index's memory and files at once.
 
         Later calls on it, and on cursors, plans and streams made from it, raise `UninitializedError`;
-        closing twice is safe, and it never raises."""
+        closing twice is safe. Raises `DeviceError`, the index closed all the same, if a GPU did not
+        finish an earlier change to it, or an NVIDIA or AMD one failed a copy out of its host memory."""
         ...
 
     def __enter__(self) -> Self: ...
@@ -3022,7 +3001,7 @@ class DenseIndex:
         /,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -3056,7 +3035,7 @@ class DenseIndex:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -3069,7 +3048,7 @@ class DenseIndex:
         """How many entries share `key`."""
         ...
 
-    def get(self, key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...) -> DenseVectors:
+    def get(self, key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: DType = ...) -> DenseVectors:
         """Every vector stored under `key`, empty when it is absent."""
         ...
 
@@ -3081,7 +3060,7 @@ class DenseIndex:
         arena: Arena | None = None,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -3099,7 +3078,7 @@ class DenseIndex:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -3173,7 +3152,7 @@ class DenseIndex:
         ...
 
     def search_stream(
-        self, query: _Tensor, /, *, expansion_factor: int = 0, dtype: Scalar | None = None
+        self, query: _Tensor, /, *, expansion_factor: int = 0, dtype: DType | None = None
     ) -> DenseSearchStream:
         """A resumable stream of matches for one query."""
         ...
@@ -3369,7 +3348,7 @@ class SequenceIndex:
         connectivity: int = 0,
         sketch_bytes: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
     ) -> SequenceIndex:
@@ -3420,7 +3399,7 @@ class SequenceIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3439,7 +3418,7 @@ class SequenceIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3500,7 +3479,8 @@ class SequenceIndex:
         """Waits out the calls in flight, then releases the index's memory and files at once.
 
         Later calls on it, and on cursors and plans made from it, raise `UninitializedError`;
-        closing twice is safe, and it never raises."""
+        closing twice is safe. Raises `DeviceError`, the index closed all the same, if a GPU did not
+        finish an earlier change, health check or save of it."""
         ...
 
     def __enter__(self) -> Self: ...
@@ -3672,7 +3652,7 @@ class ShapesMetric(IntEnum):
     """Ordered RNA C3' traces, as the protein kind at US-align's RNA scale."""
 
 @final
-class ShapesMetadata(structseq[Any], tuple[ShapesMetric, Scalar, int, int]):
+class ShapesMetadata(structseq[Any], tuple[ShapesMetric, DType, int, int]):
     """The metric and geometry a checkpoint froze."""
 
     __match_args__: Final = ("metric", "quantization", "points", "connectivity")
@@ -3680,7 +3660,7 @@ class ShapesMetadata(structseq[Any], tuple[ShapesMetric, Scalar, int, int]):
     @property
     def metric(self) -> ShapesMetric: ...
     @property
-    def quantization(self) -> Scalar: ...
+    def quantization(self) -> DType: ...
     @property
     def points(self) -> int: ...
     @property
@@ -3748,7 +3728,7 @@ class ShapesIndex:
     def init_ram(
         cls,
         metric: ShapesMetric = ...,
-        quantization: Scalar = ...,
+        quantization: DType = ...,
         *,
         points: int = 0,
         connectivity: int = 0,
@@ -3764,12 +3744,12 @@ class ShapesIndex:
     def init_vram(
         cls,
         metric: ShapesMetric = ...,
-        quantization: Scalar = ...,
+        quantization: DType = ...,
         *,
         points: int = 0,
         connectivity: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
     ) -> ShapesIndex:
@@ -3818,7 +3798,7 @@ class ShapesIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3836,7 +3816,7 @@ class ShapesIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -3889,7 +3869,8 @@ class ShapesIndex:
         """Waits out the calls in flight, then releases the index's memory and files at once.
 
         Later calls on it, and on cursors and plans made from it, raise `UninitializedError`;
-        closing twice is safe, and it never raises."""
+        closing twice is safe. Raises `DeviceError`, the index closed all the same, if a GPU did not
+        finish an earlier change, health check or save of it."""
         ...
 
     def __enter__(self) -> Self: ...
@@ -3918,7 +3899,7 @@ class ShapesIndex:
         /,
         *,
         expansion_factor: int = 0,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         stats: DenseTraversalStats | None = None,
@@ -3952,7 +3933,7 @@ class ShapesIndex:
         *,
         expansion_factor: int = 0,
         traversal: Traversal = ...,
-        dtype: Scalar | None = None,
+        dtype: DType | None = None,
         predicate: _Predicate | None = None,
         progress: _Progress | None = None,
         progress_steps: int = 0,
@@ -3966,7 +3947,7 @@ class ShapesIndex:
         ...
 
     def get(
-        self, key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
+        self, key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: DType = ...
     ) -> tuple[ArenaBuffer, ArenaBuffer]:
         """The (offsets, points) tape of every shape stored under `key`."""
         ...
@@ -4167,7 +4148,7 @@ class GeospatialIndex:
         *,
         connectivity: int = 0,
         values_per_key: int = 0,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
         terrain: _GeospatialTerrain | None = None,
@@ -4219,7 +4200,7 @@ class GeospatialIndex:
         path: _PathLike,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -4238,7 +4219,7 @@ class GeospatialIndex:
         buffer: Buffer,
         /,
         *,
-        devices: Sequence[int | str | GPUDevice] | None = None,
+        devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
         values_per_key: int = 0,
         progress: _Progress | None = None,
@@ -4300,7 +4281,8 @@ class GeospatialIndex:
         """Waits out the calls in flight, then releases the index's memory and files at once.
 
         Later calls on it, and on cursors and plans made from it, raise `UninitializedError`;
-        closing twice is safe, and it never raises."""
+        closing twice is safe. Raises `DeviceError`, the index closed all the same, if a GPU did not
+        finish an earlier change, health check or save of it."""
         ...
 
     def __enter__(self) -> Self: ...
@@ -4475,3 +4457,34 @@ class GeospatialIndex:
     def __contains__(self, key: _KeyLike, /) -> bool: ...
 
 # endregion: Other Modalities
+
+# region: Library Probes
+
+__version__: str
+
+version: Final[str]
+"""The library's semantic version. Calls `usearch_version_name`."""
+
+capabilities_compiled: Final[str]
+"""The kernel families this build holds. Calls `usearch_capabilities_compiled`."""
+
+capabilities_available: str
+"""The kernel families this machine can run, computed on each read, which asks Linux for the AMX tiles
+dispatch may use. Calls `usearch_capabilities_available`."""
+
+dense_dtypes_compiled: Final[int]
+"""The quantizations a dense index can store in this build, bit `n` set for `DType(n)`."""
+
+shapes_metrics_compiled: Final[int]
+"""The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`, zero without any."""
+
+shapes_dtypes_compiled: Final[int]
+"""The quantizations a shapes index can store in this build, bit `n` set for `DType(n)`, zero without any shapes metric."""
+
+sequence_metrics_compiled: Final[int]
+"""The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`, zero without any."""
+
+geospatial_relations_compiled: Final[int]
+"""The geospatial relations this build holds, bit `n` set for `GeospatialRelation(n)`, zero without any."""
+
+# endregion: Library Probes

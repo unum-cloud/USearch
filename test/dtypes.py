@@ -44,9 +44,9 @@ def test_capabilities_are_reported():
 @pytest.mark.parametrize(
     ("compiled", "members"),
     [
-        (usearch.dense_dtypes_compiled, usearch.Scalar),
+        (usearch.dense_dtypes_compiled, usearch.DType),
         (usearch.shapes_metrics_compiled, usearch.ShapesMetric),
-        (usearch.shapes_dtypes_compiled, usearch.Scalar),
+        (usearch.shapes_dtypes_compiled, usearch.DType),
         (usearch.sequence_metrics_compiled, usearch.SequenceMetric),
         (usearch.geospatial_relations_compiled, usearch.GeospatialRelation),
     ],
@@ -64,7 +64,7 @@ def test_extension_names_itself():
     assert usearch.DenseIndex.__module__ == "usearch"
 
 
-@pytest.mark.parametrize("name", ["Status", "Mood", "DenseMetric", "Scalar", "Residency", "Traversal"])
+@pytest.mark.parametrize("name", ["Status", "Mood", "DenseMetric", "DType", "Residency", "Traversal"])
 def test_modes_are_int_enums_of_the_package(name: str):
     """Statuses and modes mirror the C enumerators value for value, so nothing compares as a string."""
     enum = getattr(usearch, name)
