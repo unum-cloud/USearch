@@ -36,6 +36,18 @@ def test_matrix_round_trip(tmp_path, seed: int, extension: str, dtype, ndim: int
     os.remove(path)
 
 
+@pytest.mark.parametrize("view", [False, True])
+def test_matrix_slice_numpy_indices(tmp_path, view: bool):
+    """Row indices can fit in int16 while their byte offsets and element counts do not."""
+    matrix = np.arange(258 * 64, dtype=np.float32).reshape(258, 64)
+    path = str(tmp_path / "matrix.fbin")
+    save_matrix(matrix, path)
+    loaded = load_matrix(path, start_row=np.int16(256), count_rows=np.int16(2), view=view)
+    assert np.array_equal(loaded, matrix[256:])
+    loaded = load_matrix(path, count_rows=np.int8(64), view=view)
+    assert np.array_equal(loaded, matrix[:64])
+
+
 @pytest.mark.parametrize("count", BATCH_SIZES)
 def test_key_columns_round_trip(tmp_path, seed: int, count: int):
     """Keys save as one column of 64-bit or 128-bit little-endian integers, the files `--keys` reads."""
