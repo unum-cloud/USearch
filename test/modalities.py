@@ -54,6 +54,7 @@ from usearch import (
     ShapesRefinePlan,
     ShapesReshardPlan,
     Status,
+    Traversal,
     UninitializedError,
     UnsupportedError,
 )
@@ -630,6 +631,54 @@ def test_gathers_beside_insertions_keep_every_entry(modality: type, residency: R
     target.on(executors[0]).reshard([target, source], [target])
     assert len(source) == 0
     assert [target.count(key) for key in (0, 1, 2)] == [4, 64, 64]
+
+
+@requires_member(GeospatialRelation.NEAR)
+@pytest.mark.parametrize("traversal", list(Traversal), ids=attrgetter("name"))
+def test_within_beside_insertions_and_clears_returns_whole_batches(traversal: Traversal, seed: int):
+    """A containment beside insertions and clears sees every batch on all its shards or on none.
+
+    A walk promises this only here: a shard holds 12 entries at most, so the 24 candidates a walk keeps never fill, and
+    it goes on until it saw every entry.
+    """
+    # One accurate entry a batch stands on the query, and the rest are in reach by accuracy alone.
+    batch = observations([48.86] + [48.861] * 7, [2.34] * 8)
+    batch[:, 3] = [0.0] + [500.0] * 7
+    queries, executor, partial = batch[[0] * 64], Executor.for_ram(threads=1), []
+
+    def change(index: GeospatialIndex):
+        for _ in range(3):
+            with contextlib.suppress(ContendedError):
+                index.on(executor).insert([1] * 8, batch)
+            with contextlib.suppress(ContendedError):
+                index.clear()
+
+    for _ in range(300):
+        index = GeospatialIndex.init_ram(memory_domains=[0, 0])
+        changes = Thread(target=change, args=(index,), daemon=True)
+        changes.start()
+        while changes.is_alive():
+            with contextlib.suppress(ContendedError):
+                found = index.within(queries, Arena(), metres=10.0, traversal=traversal)
+                partial += [len(found.query(row)[0]) for row in range(len(queries)) if len(found.query(row)[0]) % 8]
+    assert not partial
+
+
+@requires_member(GeospatialRelation.NEAR)
+def test_within_reaches_the_inaccurate_entries_a_reshard_moved(executor):
+    """Entries 111 m away, within 10 m by their 500 m accuracy alone, stay in reach once gathered and once cut."""
+    batch = observations([48.86] + [48.861] * 8, [2.34] * 9)
+    batch[:, 3] = [0.0] + [500.0] * 8
+    source, gathered, *parts = (GeospatialIndex.init_ram() for _ in range(4))
+
+    def reached(index: GeospatialIndex) -> int:
+        return len(index.within(batch[:1], Arena(), metres=10.0, traversal=Traversal.SCAN).query(0)[0])
+
+    source.on(executor).insert(np.arange(8), batch[1:])
+    gathered.on(executor).reshard([gathered, source], [gathered])
+    assert reached(gathered) == 8
+    gathered.on(executor).reshard([gathered], parts)
+    assert sum(map(reached, parts)) == 8
 
 
 # endregion Iteration

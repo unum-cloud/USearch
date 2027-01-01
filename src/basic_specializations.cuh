@@ -1479,10 +1479,6 @@ util::expected<std::size_t> get_entries(variant_type_&, usearch_key_t, typename 
 
 #pragma region Variant Bodies
 
-/** What a basic reshard moves before its rounds: other sources packed into one target, or the
- *  first source, with every other gathered into it, split into several targets. */
-enum class reshard_shape_t : util::u8_t { pack_k, split_k };
-
 /** A refine plan in flight: the variant whose rounds it drives, and the engine plan, which also
  *  says where the calls stand. */
 template <typename variant_type_, typename plan_type_>
@@ -1491,19 +1487,11 @@ struct basic_refine_plan {
     plan_type_ plan;
 };
 
-/**
- *  @brief A reshard plan in flight: the variant whose rounds it drives, the variants whose entries
- *      move into it or out of it, and the engine plan, which also says where the calls stand.
- *
- *  A pack moves every other source into the driven target, and a split moves every other source
- *  into the driven one and it into every target; once the plan closes, every variant's own counts
- *  follow the entries it holds.
- */
+/** A reshard plan in flight: the variant whose rounds it drives, and the engine plan, which also
+ *  says where the calls stand. */
 template <typename variant_type_, typename plan_type_>
 struct basic_reshard_plan {
     variant_type_* driven = nullptr;
-    util::growing_buffer<variant_type_*, util::forkunion_allocator_t> moved_variants;
-    reshard_shape_t shape = reshard_shape_t::pack_k;
     plan_type_ plan;
 };
 
@@ -1527,27 +1515,17 @@ util::expected<std::span<usearch_key_t const>> pull_entries(variant_type_& varia
     return {{keys, written}, status};
 }
 
-/** Whether a reshard plan of @p plan_type_ tells which variant of @p variant_type_ it emptied. */
-template <typename plan_type_, typename variant_type_>
-concept an_emptied_naming_plan = requires(plan_type_ const& plan, variant_type_ const& variant) {
-    plan.moved(&variant.index);
-};
-
-/** Whether a variant of @p variant_type_ folds the counts of a source a pack emptied into it. */
+/** Whether variants of @p variant_type_ keep a summary of their entries, which a reshard's targets
+ *  need before the entries behind it arrive. */
 template <typename variant_type_>
-concept a_pack_folding_variant = requires(variant_type_& driven, variant_type_& source) {
-    driven.count_packed_source(source);
+concept a_variant_preparing_reshards = requires(std::span<variant_type_* const> sources,
+                                                std::span<variant_type_* const> targets) {
+    variant_type_::prepare_reshard(sources, targets);
 };
 
 /** Whether a variant of @p variant_type_ names the case folding of its class. */
 template <typename variant_type_>
 concept a_variant_folding_texts = requires { variant_type_::fold_texts; };
-
-/** Whether a variant of @p variant_type_ counts the part each target of its split took. */
-template <typename variant_type_>
-concept a_split_counting_variant = requires(variant_type_& driven, variant_type_& target) {
-    driven.count_split_target(target);
-};
 
 /** Whether a variant of @p variant_type_ pins one dtype, which its verb table reports. */
 template <typename variant_type_>
@@ -1778,26 +1756,23 @@ struct specialized_variant {
         return {opened.release(), util::status_code_t::success_k};
     }
 
-    /** Opens the engine reshard of @p shape over @p driven, moving the variants of @p moved in or
-     *  out of it: a RAM variant's own plan over the whole lists @p sources and @p targets, or a GPU
-     *  one's sharded index's on the streams of @p executor. */
-    static util::expected<void*> open_reshard(variant_t& driven, std::span<variant_t* const> moved,
-                                              std::span<variant_t* const> sources, std::span<variant_t* const> targets,
-                                              reshard_shape_t shape, reshard_options_t options,
+    /** Opens the engine reshard of @p sources into @p targets over @p driven: a RAM variant's own
+     *  plan, or a GPU one's sharded index's on the streams of @p executor. */
+    static util::expected<void*> open_reshard(variant_t& driven, std::span<variant_t* const> sources,
+                                              std::span<variant_t* const> targets, reshard_options_t options,
                                               executor_t& executor) noexcept {
         using index_t = typename variant_t::index_t;
         using held_t = basic_reshard_plan<variant_t, typename index_t::reshard_plan_t>;
         util::forkunion_allocator_t const allocator {util::no_memory_domain_k};
-        util::growing_buffer<variant_t*, util::forkunion_allocator_t> moved_variants {allocator};
         util::growing_buffer<index_t*, util::forkunion_allocator_t> source_indexes {allocator};
         util::growing_buffer<index_t*, util::forkunion_allocator_t> target_indexes {allocator};
-        if (failed(moved_variants.reserve_exactly(moved.size())) ||
-            failed(source_indexes.reserve_exactly(sources.size())) ||
+        if (failed(source_indexes.reserve_exactly(sources.size())) ||
             failed(target_indexes.reserve_exactly(targets.size())))
             return {nullptr, util::status_code_t::out_of_memory_k};
-        for (variant_t* const variant : moved) moved_variants.push_back_reserved(variant);
         for (variant_t* const variant : sources) source_indexes.push_back_reserved(&variant->index);
         for (variant_t* const variant : targets) target_indexes.push_back_reserved(&variant->index);
+        // A GPU gather publishes while its plan opens, so its targets get ready ahead of that.
+        if constexpr (a_variant_preparing_reshards<variant_t>) variant_t::prepare_reshard(sources, targets);
         auto [plan, status] = [&]() noexcept -> util::expected<typename index_t::reshard_plan_t> {
             if constexpr (is_vram_index<variant_t>) {
                 typename index_t::refine_config_t const refine_config {options.refine.cache_bytes,
@@ -1812,9 +1787,11 @@ struct specialized_variant {
                 return driven.plan_reshard(to_span(source_indexes), to_span(target_indexes), sized, options.seed);
             }
         }();
+        // Again for what a source took in until the plan closed it.
+        if constexpr (a_variant_preparing_reshards<variant_t>) variant_t::prepare_reshard(sources, targets);
         if (failed(status)) return {nullptr, status};
         util::allocated_pointer<held_t, st::default_allocator_t> opened = util::allocate_unique<held_t>(
-            st::default_allocator_t {}, &driven, std::move(moved_variants), shape, std::move(plan));
+            st::default_allocator_t {}, &driven, std::move(plan));
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
         return {opened.release(), util::status_code_t::success_k};
     }
@@ -1835,10 +1812,8 @@ struct specialized_variant {
             util::forkunion_allocator_t const allocator {util::no_memory_domain_k};
             util::growing_buffer<variant_t*, util::forkunion_allocator_t> listed_sources {allocator};
             util::growing_buffer<variant_t*, util::forkunion_allocator_t> listed_targets {allocator};
-            util::growing_buffer<variant_t*, util::forkunion_allocator_t> moved {allocator};
             if (failed(listed_sources.reserve_exactly(sources.size())) ||
-                failed(listed_targets.reserve_exactly(targets.size())) ||
-                failed(moved.reserve_exactly(sources.size() + targets.size())))
+                failed(listed_targets.reserve_exactly(targets.size())))
                 return {nullptr, util::status_code_t::out_of_memory_k};
             for (std::size_t source = 0; source != sources.size(); ++source)
                 listed_sources.push_back_reserved(&of(sources[source]));
@@ -1846,20 +1821,14 @@ struct specialized_variant {
                 listed_targets.push_back_reserved(&of(targets[target]));
             if (targets.size() == 1) {
                 variant_t& target = *listed_targets[0];
-                for (variant_t* const source : listed_sources)
-                    if (source != &target) moved.push_back_reserved(source);
-                if (moved.empty()) return {nullptr, util::status_code_t::unsupported_k};
-                return open_reshard(target, to_span(moved), to_span(listed_sources), to_span(listed_targets),
-                                    reshard_shape_t::pack_k, options, executor);
+                if (sources.size() == 1 && listed_sources[0] == &target)
+                    return {nullptr, util::status_code_t::unsupported_k};
+                return open_reshard(target, to_span(listed_sources), to_span(listed_targets), options, executor);
             }
-            variant_t& source = *listed_sources[0];
-            // The gathered sources lead, so their counts fold into the first before the split's.
-            for (variant_t* const gathered : to_span(listed_sources).subspan(1)) moved.push_back_reserved(gathered);
             if (util::lists_share(to_span(listed_sources), to_span(listed_targets)))
                 return {nullptr, util::status_code_t::config_mismatch_k};
-            for (variant_t* const target : listed_targets) moved.push_back_reserved(target);
-            return open_reshard(source, to_span(moved), to_span(listed_sources), to_span(listed_targets),
-                                reshard_shape_t::split_k, options, executor);
+            return open_reshard(*listed_sources[0], to_span(listed_sources), to_span(listed_targets), options,
+                                executor);
         }
     }
 
@@ -1868,48 +1837,6 @@ struct specialized_variant {
         held_type_& held = *static_cast<held_type_*>(opened);
         if constexpr (is_vram_index<variant_t>) return held.plan.run(executor, ticks);
         else return held.driven->drive(held.plan, executor, ticks);
-    }
-
-    /** Counts nothing, as a refine moves no entry between variants. */
-    template <typename plan_type_>
-    static void count_moved(basic_refine_plan<variant_t, plan_type_>&) noexcept {}
-
-    /** Hands each variant a reshard moved in or out what its entries count: the driven index folds
-     *  every emptied source's, and every target of a split counts its part once all moved. */
-    template <typename plan_type_>
-    static void count_moved(basic_reshard_plan<variant_t, plan_type_>& held) noexcept {
-        for (variant_t* const moved : held.moved_variants) {
-            if (emptied_by_(held.plan, *moved)) fold_packed_(*held.driven, *moved);
-            else if (held.shape == reshard_shape_t::split_k && !held.plan.moving()) count_split_(*held.driven, *moved);
-        }
-    }
-
-    /** Whether @p plan moved @p variant 's entries out and left it empty; never, for a plan that
-     *  empties none it could name. */
-    template <typename plan_type_>
-    static bool emptied_by_(plan_type_ const&, variant_t const&) noexcept {
-        return false;
-    }
-    template <typename plan_type_>
-        requires an_emptied_naming_plan<plan_type_, variant_t>
-    static bool emptied_by_(plan_type_ const& plan, variant_t const& variant) noexcept {
-        return plan.moved(&variant.index);
-    }
-
-    /** Folds the counts of @p source, which @p driven took in, into @p driven 's own. */
-    static void fold_packed_(variant_t&, variant_t&) noexcept {}
-    static void fold_packed_(variant_t& driven, variant_t& source) noexcept
-        requires a_pack_folding_variant<variant_t>
-    {
-        driven.count_packed_source(source);
-    }
-
-    /** Counts the part @p target took from @p driven 's split. */
-    static void count_split_(variant_t&, variant_t&) noexcept {}
-    static void count_split_(variant_t& driven, variant_t& target) noexcept
-        requires a_split_counting_variant<variant_t>
-    {
-        driven.count_split_target(target);
     }
 
     /** Stops the round at the barrier it stands at, runs the closing health check, or a round after
@@ -1943,12 +1870,9 @@ struct specialized_variant {
         else return held.plan.finish().value;
     }
 
-    /** Counts what a reshard moved, whether it was finished or not, then frees the plan. */
     template <typename held_type_>
     static void free_plan(void* opened) noexcept {
-        held_type_& held = *static_cast<held_type_*>(opened);
-        count_moved(held);
-        util::allocated_pointer<held_type_, st::default_allocator_t> {&held}.reset();
+        util::allocated_pointer<held_type_, st::default_allocator_t> {static_cast<held_type_*>(opened)}.reset();
     }
 
     /** The entries every plan of @p operation_ runs through; none on a view, whose openings refuse

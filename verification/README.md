@@ -52,6 +52,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - `finish` refuses until every position is placed, and a refused fan-out places on the caller: [`basic_ram_index_batches/planned.pml`](basic_ram_index_batches/planned.pml).
 - A short walk waits only for its own batch's rows, or two batches crossed between two shards wait for each other forever: [`basic_ram_index_batches/sharded.pml`](basic_ram_index_batches/sharded.pml).
 - A basic batch across two shards publishes whole, even when two batches cross between them: [`basic_ram_index_batches/sharded.pml`](basic_ram_index_batches/sharded.pml).
+- A radius search reads how inaccurate entries get only after its snapshot, or returns part of a batch: [`basic_ram_index_batches/sharded.pml`](basic_ram_index_batches/sharded.pml).
 - `back_link_` revalidates the relocked row slot by slot: [`basic_ram_index_back_link.pml`](basic_ram_index_back_link.pml).
 - The load path's `finish` stores the counters before the watermark's release: [`basic_ram_index_steps.pml`](basic_ram_index_steps.pml).
 - A failed load wipes the keys it registered, and `insert` clears its row before wiring: [`test/basic/sentences.cpp`](../test/basic/sentences.cpp).

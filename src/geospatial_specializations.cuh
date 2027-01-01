@@ -42,6 +42,22 @@ struct geospatial_within_match_t {
     usearch_distance_t score;
 };
 
+/** Raises the largest deviation of every one of @p targets to the largest among @p sources, so a
+ *  radius search reaches the entries a reshard moves there from the first one on. */
+template <template <typename> class atomic_ref_template_, typename variant_type_>
+void raise_target_deviations(std::span<variant_type_* const> sources,
+                             std::span<variant_type_* const> targets) noexcept {
+    util::u32_t largest = 0;
+    for (variant_type_ const* const source : sources)
+        largest = util::max_of(
+            largest,
+            atomic_ref_template_<util::u32_t const>(source->largest_deviation_metres).load(std::memory_order_relaxed));
+    // A split gathers every other source into the first one before it cuts that one.
+    if (targets.size() > 1) raise_to<atomic_ref_template_>(sources[0]->largest_deviation_metres, largest);
+    for (variant_type_* const target : targets)
+        raise_to<atomic_ref_template_>(target->largest_deviation_metres, largest);
+}
+
 /** One thread's line-of-sight scratch, kept across quads and calls. */
 struct line_of_sight_buffers_t {
     util::growing_buffer<util::f32_t, thread_allocator_t> window_heights;
@@ -203,15 +219,11 @@ struct geospatial_ram_variant {
     template <typename plan_type_>
     util::status_t drive(plan_type_& plan, executor_t& executor, progress_ticks_t& ticks) noexcept;
 
-    /** Widens the largest deviation to an emptied @p source 's, whose nodes this index holds. */
-    void count_packed_source(geospatial_ram_variant const& source) noexcept {
-        raise_to<atomic_ref>(
-            largest_deviation_metres,
-            atomic_ref<util::u32_t const>(source.largest_deviation_metres).load(std::memory_order_relaxed));
+    /** Readies a reshard's targets for radius searches through @ref raise_target_deviations. */
+    static void prepare_reshard(std::span<geospatial_ram_variant* const> sources,
+                                std::span<geospatial_ram_variant* const> targets) noexcept {
+        raise_target_deviations<atomic_ref>(sources, targets);
     }
-
-    /** Bounds the deviation of the part @p target now holds by this index's, which held it. */
-    void count_split_target(geospatial_ram_variant& target) const noexcept { target.count_packed_source(*this); }
 
     util::expected<traversal_stats_t> within(geospatial_queries_t query_batch, within_outputs_t& outputs,
                                              search_config_t search, predicate_t const& predicate,
@@ -280,13 +292,13 @@ struct geospatial_ram_variant {
     };
 
     /** Writes @p ball of @p shard, ascending, into the matches of query @p query_index in @p share
-     *  as far as the relation and @p admits let in; an aggregating @p admits answers at most
-     *  @p round_capacity candidates a call. */
+     *  below @p watermark, as far as the relation and @p admits let in; an aggregating @p admits
+     *  answers at most @p round_capacity candidates a call. */
     template <typename admits_type_>
     util::status_t write_related_matches_(shard_t const& shard, relation_t relation,
                                           usearch_geospatial_tolerance_t tolerance, value_t const& query,
                                           std::size_t query_index, std::span<scored_node_t const> ball,
-                                          admits_type_&& admits, std::size_t round_capacity,
+                                          node_id_t watermark, admits_type_&& admits, std::size_t round_capacity,
                                           within_share_t& share) const noexcept;
 };
 
@@ -474,8 +486,8 @@ template <cpu_class_t cpu_class_>
 template <typename admits_type_>
 util::status_t geospatial_ram_variant<cpu_class_>::write_related_matches_(
     shard_t const& shard, relation_t relation, usearch_geospatial_tolerance_t tolerance, value_t const& query,
-    std::size_t query_index, std::span<scored_node_t const> ball, admits_type_&& admits, std::size_t round_capacity,
-    within_share_t& share) const noexcept {
+    std::size_t query_index, std::span<scored_node_t const> ball, node_id_t watermark, admits_type_&& admits,
+    std::size_t round_capacity, within_share_t& share) const noexcept {
     relation_predicate_t const related {*this, shard, relation, tolerance, query, share.sight};
     util::status_t appended = util::status_code_t::success_k;
     auto const write_match = [&](scored_node_t const& match) noexcept {
@@ -494,7 +506,7 @@ util::status_t geospatial_ram_variant<cpu_class_>::write_related_matches_(
         std::array<scored_node_t, extent_> kept_scored;
         std::size_t kept = 0;
         for (std::size_t lane = 0; lane != extent_; ++lane) {
-            if (related_admissions[lane] != util::admission_t::admit_k) continue;
+            if (related_admissions[lane] != util::admission_t::admit_k || ids[lane] >= watermark) continue;
             kept_ids[kept] = ids[lane];
             kept_scored[kept] = scored[lane];
             ++kept;
@@ -774,6 +786,9 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::within(
     if (failed(shares.reserve_exactly(executor.size()))) return {{}, util::status_code_t::out_of_memory_k};
     for (std::size_t thread = 0; thread != executor.size(); ++thread)
         shares.push_back_reserved(within_share_t {thread_allocator_t {executor.arena(thread)}});
+    util::growing_buffer<node_id_t, thread_allocator_t> watermarks {thread_allocator_t {executor.arena(0)}};
+    if (util::status_t const taken = snapshot_shards(index, watermarks); failed(taken)) return {{}, taken};
+    // Read past the snapshot, so it covers every entry below the watermarks.
     util::f64_t const largest_deviation =
         atomic_ref<util::u32_t>(largest_deviation_metres).load(std::memory_order_relaxed);
 
@@ -800,7 +815,8 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::within(
                     context.random_generator = util::seeded_stream(util::u64_t(query_index) + 1);
                     admits_t admits = admits_of(thread);
                     // Each shard's ball appends to the query's matches, ascending within the shard.
-                    for (shard_t& one : index.live_shards()) {
+                    std::size_t const matches_before = share.found.size();
+                    auto const append_ball = [&](shard_t& one, node_id_t watermark) noexcept -> util::status_t {
                         // A walk leaves the ball at the front of the candidates; a scan collects it
                         // from every entry.
                         std::span<scored_node_t const> ball;
@@ -809,8 +825,8 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::within(
                             ball_fold_t fold {share.ball, static_cast<distance_t>(reach) * reach};
                             auto const [found_entries, status] = one.scan(query.position, fold, scratch.metrics[thread],
                                                                           context);
-                            if (failed(status)) return keep_first_failure<atomic_ref>(walked, status);
-                            if (failed(fold.status)) return keep_first_failure<atomic_ref>(walked, fold.status);
+                            if (failed(status)) return status;
+                            if (failed(fold.status)) return fold.status;
                             util::partial_sort(to_writable_span(share.ball), share.ball.size(),
                                                typename scored_node_t::closer_t {});
                             ball = to_span(share.ball);
@@ -819,15 +835,41 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::within(
                             us::geospatial::radius_result_t const walked_ball = us::geospatial::within(
                                 one, query.position, reach, us::geospatial::radius_margin_t::spanner_k, widest_list(),
                                 scratch.metrics[thread], context);
-                            if (!walked_ball) return keep_first_failure<atomic_ref>(walked, walked_ball.status);
+                            if (!walked_ball) return walked_ball.status;
                             ball = to_span(context.results).first(walked_ball.count);
                         }
                         auto const key_of = [&one](node_id_t node_id) noexcept { return one.key_of(node_id).value; };
-                        keep_first_failure<atomic_ref>(
-                            walked, write_related_matches_(one, relation, tolerance, query, query_index, ball,
-                                                           util::node_predicate {admits, key_of},
-                                                           scratch.round_capacity, share));
+                        return write_related_matches_(one, relation, tolerance, query, query_index, ball, watermark,
+                                                      util::node_predicate {admits, key_of}, scratch.round_capacity,
+                                                      share);
+                    };
+                    auto const append_shards = [&]() noexcept -> util::status_t {
+                        typename index_t::shards_t::template indexes_range<shard_t> const live = index.live_shards();
+                        std::size_t shard = 0;
+                        // A shard retired since the snapshot leaves the watermark it had there.
+                        for (; shard != util::min_of(live.first, watermarks.size()); ++shard)
+                            if (watermarks[shard]) return util::status_code_t::contended_k;
+                        for (shard_t& one : live) {
+                            if (shard == watermarks.size()) break;
+                            node_id_t const watermark = watermarks[shard++];
+                            if (watermark > one.size()) return util::status_code_t::contended_k;
+                            if (!watermark) continue;
+                            if (util::status_t const appended = append_ball(one, watermark); failed(appended))
+                                return appended;
+                        }
+                        return shard == watermarks.size() ? util::status_code_t::success_k
+                                                          : util::status_code_t::contended_k;
+                    };
+                    // A clear or a reshard overlapping the walk makes it start over once.
+                    util::status_t appended = util::status_code_t::contended_k;
+                    for (std::size_t attempt = 0; attempt != 2; ++attempt) {
+                        util::u64_t const epoch = index.read_epoch();
+                        share.found.resize_reserved(matches_before);
+                        appended = append_shards();
+                        if (index.still_valid(epoch)) break;
+                        appended = util::status_code_t::contended_k;
                     }
+                    keep_first_failure<atomic_ref>(walked, appended);
                     if (ticks(query_index) == util::continuation_t::cancel_k)
                         keep_first_failure<atomic_ref>(walked, util::status_code_t::cancelled_k);
                 });
@@ -1348,16 +1390,10 @@ struct geospatial_vram_nvidia_variant {
      *  the largest deviation stays, as an insertion may have raised it since. */
     util::status_t clear() noexcept { return index.clear(); }
 
-    /** Widens the largest deviation to an emptied @p source 's, whose nodes this index holds. */
-    void count_packed_source(geospatial_vram_nvidia_variant const& source) noexcept {
-        raise_to<fu::standard_atomic_ref>(largest_deviation_metres,
-                                          fu::standard_atomic_ref<util::u32_t const>(source.largest_deviation_metres)
-                                              .load(std::memory_order_relaxed));
-    }
-
-    /** Bounds the deviation of the part @p target now holds by this index's, which held it. */
-    void count_split_target(geospatial_vram_nvidia_variant& target) const noexcept {
-        target.count_packed_source(*this);
+    /** Readies a reshard's targets for radius searches through @ref raise_target_deviations. */
+    static void prepare_reshard(std::span<geospatial_vram_nvidia_variant* const> sources,
+                                std::span<geospatial_vram_nvidia_variant* const> targets) noexcept {
+        raise_target_deviations<fu::standard_atomic_ref>(sources, targets);
     }
 
     /** Sampling answers @c unsupported_k until the shards sample on their devices. */
@@ -1556,17 +1592,6 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
     util::f64_t* const covering_chords = carve<util::f64_t>(pages, count);
     if (!covering_chords) return {{}, util::status_code_t::out_of_memory_k};
     value_t const* const encoded = reinterpret_cast<value_t const*>(queries.elements);
-    util::f64_t const largest_deviation =
-        fu::standard_atomic_ref<util::u32_t>(largest_deviation_metres).load(std::memory_order_relaxed);
-    for (std::size_t query = 0; query != count; ++query) {
-        util::f64_t const query_deviation = encoded[query].deviation_metres;
-        util::f64_t const deviations = std::sqrt(query_deviation * query_deviation +
-                                                 largest_deviation * largest_deviation);
-        util::f64_t const reach = std::ceil((query_batch.tolerance.metres + 3 * deviations) *
-                                            us::geospatial::centimetres_per_metre_k);
-        util::f64_t const widened = reach * (1.0 + 2.0 * us::geospatial::cone_graph_stretch_k);
-        covering_chords[query] = widened * widened;
-    }
     // The fan-out's own rankings stay one entry wide and empty, since every shard keeps its run.
     util::uuid128_t* const unused_keys = carve<util::uuid128_t>(pages, count);
     util::f64_t* const unused_scores = carve<util::f64_t>(pages, count);
@@ -1575,7 +1600,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
     auto const aligned = [](std::size_t bytes) noexcept {
         return util::round_up_to_multiple(bytes, util::default_alignment_k);
     };
-    std::size_t const published = index.size();
+    std::size_t published = index.size();
     std::size_t breadth = search.expansion_factor ? search.expansion_factor
                                                   : util::default_expansion_factor(geometry.connectivity);
     std::size_t listed_count = 0, walked = 0;
@@ -1608,6 +1633,8 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
                          std::size_t) noexcept -> util::status_t {
             for (std::size_t& counted : host_counts) counted = 0;
             if (face.device_specs().ordinal != device) return util::status_code_t::unsupported_k;
+            // A shard opened since the runs were sized has no run to fill.
+            if (walked == shards) return util::status_code_t::contended_k;
             std::size_t const run = walked++;
             runs_faces[run] = &face;
             util::u64_t* const run_offsets = runs_offsets + run * (count + 1);
@@ -1671,6 +1698,19 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
         stats.computed_distances += found.computed_distances;
         stats.visited_members += found.visited_members;
         stats.restarts += found.restarts;
+        // Both read past the search's snapshot, so they cover every entry the walks saw.
+        published = index.size();
+        util::f64_t const largest_deviation =
+            fu::standard_atomic_ref<util::u32_t>(largest_deviation_metres).load(std::memory_order_relaxed);
+        for (std::size_t query = 0; query != count; ++query) {
+            util::f64_t const query_deviation = encoded[query].deviation_metres;
+            util::f64_t const deviations = std::sqrt(query_deviation * query_deviation +
+                                                     largest_deviation * largest_deviation);
+            util::f64_t const reach = std::ceil((query_batch.tolerance.metres + 3 * deviations) *
+                                                us::geospatial::centimetres_per_metre_k);
+            util::f64_t const widened = reach * (1.0 + 2.0 * us::geospatial::cone_graph_stretch_k);
+            covering_chords[query] = widened * widened;
+        }
         // A candidate past the walk's end ranks infinitely far, as nothing else can be reached.
         bool covered = true;
         for (std::size_t run = 0; run != walked; ++run)
@@ -1892,15 +1932,11 @@ struct geospatial_vram_amd_variant {
      *  the largest deviation stays, as an insertion may have raised it since. */
     util::status_t clear() noexcept { return index.clear(); }
 
-    /** Widens the largest deviation to an emptied @p source 's, whose nodes this index holds. */
-    void count_packed_source(geospatial_vram_amd_variant const& source) noexcept {
-        raise_to<fu::standard_atomic_ref>(largest_deviation_metres,
-                                          fu::standard_atomic_ref<util::u32_t const>(source.largest_deviation_metres)
-                                              .load(std::memory_order_relaxed));
+    /** Readies a reshard's targets for radius searches through @ref raise_target_deviations. */
+    static void prepare_reshard(std::span<geospatial_vram_amd_variant* const> sources,
+                                std::span<geospatial_vram_amd_variant* const> targets) noexcept {
+        raise_target_deviations<fu::standard_atomic_ref>(sources, targets);
     }
-
-    /** Bounds the deviation of the part @p target now holds by this index's, which held it. */
-    void count_split_target(geospatial_vram_amd_variant& target) const noexcept { target.count_packed_source(*this); }
 
     /** Sampling answers @c unsupported_k until the shards sample on their devices. */
     util::expected<util::sample_result_t> sample(basic_sample_inputs_t, basic_sample_outputs_t, util::sample_config_t,
@@ -2096,17 +2132,6 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
     util::f64_t* const covering_chords = carve<util::f64_t>(pages, count);
     if (!covering_chords) return {{}, util::status_code_t::out_of_memory_k};
     value_t const* const encoded = reinterpret_cast<value_t const*>(queries.elements);
-    util::f64_t const largest_deviation =
-        fu::standard_atomic_ref<util::u32_t>(largest_deviation_metres).load(std::memory_order_relaxed);
-    for (std::size_t query = 0; query != count; ++query) {
-        util::f64_t const query_deviation = encoded[query].deviation_metres;
-        util::f64_t const deviations = std::sqrt(query_deviation * query_deviation +
-                                                 largest_deviation * largest_deviation);
-        util::f64_t const reach = std::ceil((query_batch.tolerance.metres + 3 * deviations) *
-                                            us::geospatial::centimetres_per_metre_k);
-        util::f64_t const widened = reach * (1.0 + 2.0 * us::geospatial::cone_graph_stretch_k);
-        covering_chords[query] = widened * widened;
-    }
     // The fan-out's own rankings stay one entry wide and empty, since every shard keeps its run.
     util::uuid128_t* const unused_keys = carve<util::uuid128_t>(pages, count);
     util::f64_t* const unused_scores = carve<util::f64_t>(pages, count);
@@ -2115,7 +2140,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
     auto const aligned = [](std::size_t bytes) noexcept {
         return util::round_up_to_multiple(bytes, util::default_alignment_k);
     };
-    std::size_t const published = index.size();
+    std::size_t published = index.size();
     std::size_t breadth = search.expansion_factor ? search.expansion_factor
                                                   : util::default_expansion_factor(geometry.connectivity);
     std::size_t listed_count = 0, walked = 0;
@@ -2149,6 +2174,8 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
                          std::size_t) noexcept -> util::status_t {
             for (std::size_t& counted : host_counts) counted = 0;
             if (face.device_specs().ordinal != device) return util::status_code_t::unsupported_k;
+            // A shard opened since the runs were sized has no run to fill.
+            if (walked == shards) return util::status_code_t::contended_k;
             std::size_t const run = walked++;
             runs_faces[run] = &face;
             util::u64_t* const run_offsets = runs_offsets + run * (count + 1);
@@ -2212,6 +2239,19 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
         stats.computed_distances += found.computed_distances;
         stats.visited_members += found.visited_members;
         stats.restarts += found.restarts;
+        // Both read past the search's snapshot, so they cover every entry the walks saw.
+        published = index.size();
+        util::f64_t const largest_deviation =
+            fu::standard_atomic_ref<util::u32_t>(largest_deviation_metres).load(std::memory_order_relaxed);
+        for (std::size_t query = 0; query != count; ++query) {
+            util::f64_t const query_deviation = encoded[query].deviation_metres;
+            util::f64_t const deviations = std::sqrt(query_deviation * query_deviation +
+                                                     largest_deviation * largest_deviation);
+            util::f64_t const reach = std::ceil((query_batch.tolerance.metres + 3 * deviations) *
+                                                us::geospatial::centimetres_per_metre_k);
+            util::f64_t const widened = reach * (1.0 + 2.0 * us::geospatial::cone_graph_stretch_k);
+            covering_chords[query] = widened * widened;
+        }
         // A candidate past the walk's end ranks infinitely far, as nothing else can be reached.
         bool covered = true;
         for (std::size_t run = 0; run != walked; ++run)
