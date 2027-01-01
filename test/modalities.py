@@ -565,6 +565,43 @@ def test_emptied_source_takes_entries_again(modality: type, residency: Residency
     assert (len(source), source.count(7)) == (2, 1)
 
 
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_refused_reshard_leaves_its_sources_readable(modality: type, executor, seed: int):
+    """A gather refused over its second source, which a live refine holds, leaves the first one answering searches."""
+    target, source, held = (build(modality, 8, executor, first_key=8 * first, seed=seed) for first in range(3))
+    plan = PLANS[modality][0]()
+    with contextlib.suppress(CancelledError):
+        held.on(executor).refine(plan=plan, progress=lambda completed, total: False)
+    with pytest.raises(ContendedError):
+        target.on(executor).reshard([target, source, held], [target])
+    answers: list[int] = []
+    search = Thread(
+        target=lambda: answers.append(len(source.search(entries(modality, 8, seed), 1, Arena()))), daemon=True
+    )
+    search.start()
+    search.join(timeout=30)
+    assert answers == [8]
+    assert [len(index) for index in (target, source, held)] == [8, 8, 8]
+
+
+@pytest.mark.parametrize("residency", INSERTABLE_RESIDENCIES)
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_refilled_source_reuses_its_shards(modality: type, residency: Residency, seed: int):
+    """An index filled over several shard generations and then emptied by a gather, again and again, keeps its
+    shards."""
+    batch, executor = entries(modality, 8, seed), executor_on(residency)
+    source, target = init_on(residency, modality, shard_capacity=8), init_on(residency, modality)
+    target.on(executor).insert([0] * 8, batch)
+    shards = []
+    for _ in range(3):
+        for _ in range(5):
+            source.on(executor).insert([1] * 8, batch)
+        target.on(executor).reshard([target, source], [target])
+        shards.append(source.describe().shards_count)
+    assert (len(source), len(target)) == (0, 8 + 3 * 40)
+    assert shards == [2, 2, 2]
+
+
 # endregion Iteration
 
 # region Terrain

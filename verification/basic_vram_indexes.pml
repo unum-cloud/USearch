@@ -12,10 +12,18 @@
  *  watermark. The clearer closes every shard and seals the set, opens a generation of its own past
  *  the seal, retires the older ones and reopens what is left.
  *
+ *  With @c emptying , a reshard that moved the entries out of two full shards drops the second one
+ *  instead, beside one batch that may have read the count before.
+ *
  *  - A shard has one holder from its claim to its turn, and nobody reopens or retires it meanwhile.
+ *  - A batch claims only a shard some opener built.
  *
  *  @budget 4096
  *  @verify pass sc,rc11
+ *  @verify pass sc,rc11 emptying=true
+ *  @verify fail sc emptying=true lower_refuses=false: a batch reading two full shards waits to open
+ *      the third, the reshard lowers the count to one, and as any other count passes for a higher
+ *      one, the batch claims a third shard nobody built
  *  @verify fail sc seal_first=false: sealed after its shards closed, a set whose batch is opening a
  *      generation gets a shard nobody closed, and the clearer reopens it under the batch it runs
  */
@@ -39,9 +47,16 @@
 #define held(word) ((word) >= held_bit)
 #define row_limit 1
 
-/** The knob: the header's choice, overridden by a @c @verify line replaying its counterexample. */
+/** The knobs: the header's choices, each overridden by a @c @verify line replaying its
+ *  counterexample, and the scenario. */
 #ifndef seal_first
 #define seal_first true
+#endif
+#ifndef lower_refuses
+#define lower_refuses true
+#endif
+#ifndef emptying
+#define emptying false
 #endif
 
 byte holders[shards];     // batches between their claim and their turn, a ghost
@@ -56,14 +71,17 @@ inline open_generation(t, first, seal, opened) {
         compare_exchange(t, shards_count, order_acquire, observed, first + seal + opening, won);
         if
         :: won ->
-            atomic { assert(!constructed[first]); constructed[first] = true };
+            // the idle shard an emptied set kept opens again
+            atomic { assert(emptying || !constructed[first]); constructed[first] = true };
             store(t, last_visible_id(first), order_relaxed, 0);
             store(t, claim_word(first), order_relaxed, (seal != 0) * held_bit);
             atomic { store(t, shards_count, order_release, first + 1 + seal); wake(shards_count) };
             opened = true;
             break
         :: !won && (observed >= sealed) != (seal != 0) -> opened = false; break
-        :: !won && (observed >= sealed) == (seal != 0) && counted(observed) != first -> opened = true; break
+        :: !won && (observed >= sealed) == (seal != 0) && counted(observed) != first ->
+            opened = counted(observed) > first || !lower_refuses;
+            break
         :: else -> wait_on(t, shards_count, observed, false)
         fi
     od
@@ -87,6 +105,7 @@ proctype inserter(byte t) {
         fi
     :: else
     fi;
+    assert(constructed[shard]);
     atomic {
         read_modify_write(t, claim_word(shard), order_acquire, first_id,
                           first_id + (1 - held(first_id)) * held_bit);
@@ -206,14 +225,65 @@ refused:
     skip
 }
 
+/** @c forget_moved_entries after a gather emptied the two shards: the set closed, unless a batch
+ *  holds a shard, its count lowered to the first one where no batch published since, and then
+ *  every counted shard reopened. */
+proctype emptier(byte t) {
+    byte shard, count;
+    int observed;
+    atomic {
+        read_modify_write(t, shards_count, order_acquire, observed, observed + (observed < opening) * sealed);
+        wake(shards_count)
+    };
+    if
+    :: observed >= opening -> goto refused
+    :: else
+    fi;
+    count = counted(observed);
+    do
+    :: shard == count -> break
+    :: else ->
+        read_modify_write(t, claim_word(shard), order_acquire, observed,
+                          observed + (1 - held(observed)) * held_bit);
+        if
+        :: held(observed) -> reopen_down(t, shard); unseal(t); goto refused
+        :: else -> shard++
+        fi
+    od;
+    store(t, last_visible_id(0), order_release, 0);
+    store(t, last_visible_id(1), order_release, 0);
+    observed = 0;
+    if
+    :: count > 2 -> load(t, last_visible_id(2), order_acquire, observed)
+    :: else
+    fi;
+    if
+    :: observed == 0 -> store(t, shards_count, order_release, 1 + sealed); count = 1
+    :: else
+    fi;
+    reopen_down(t, count);
+    unseal(t);
+refused:
+    skip
+}
+
 init {
     atomic {
-        seed(shards_count, 1);
+        seed(shards_count, 1 + emptying);
         seed(claim_word(0), 1);
         seed(last_visible_id(0), 1);
         constructed[0] = true;
-        run inserter(0);
-        run inserter(1);
-        run clearer(2)
+        if
+        :: emptying ->
+            seed(claim_word(1), 1);
+            seed(last_visible_id(1), 1);
+            constructed[1] = true;
+            run inserter(0);
+            run emptier(1)
+        :: else ->
+            run inserter(0);
+            run inserter(1);
+            run clearer(2)
+        fi
     }
 }

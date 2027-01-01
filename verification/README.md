@@ -87,6 +87,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - The MaxSim scan's `leads_` nominate each key at exactly one row of a snapshot: [`dense_ram_indexes_gate/leading.pml`](dense_ram_indexes_gate/leading.pml).
 - An absorb closes and seals its donors at plan time: [`dense_ram_indexes_gate/absorbing_seal.pml`](dense_ram_indexes_gate/absorbing_seal.pml), [`dense_ram_indexes_gate/absorbing_donors.pml`](dense_ram_indexes_gate/absorbing_donors.pml).
 - A destructive window makes the epoch odd with a relaxed add and a release fence: [`dense_ram_indexes_gate/epoch.pml`](dense_ram_indexes_gate/epoch.pml).
+- A reshard refused before it opens a window ends none, or the epoch stays odd and every later reader waits forever: [`dense_ram_indexes_gate/epoch.pml`](dense_ram_indexes_gate/epoch.pml).
 - A cursor's read re-checks the epoch it recorded at construction: [`dense_ram_indexes_gate/cursor.pml`](dense_ram_indexes_gate/cursor.pml).
 - An in-place compaction moves an entry's key between the shards' `keyed_nodes` inside one epoch window, its `finish` and `forget_moved_` both, so a count of the key stays exact: [`dense_ram_indexes_gate/compacting.pml`](dense_ram_indexes_gate/compacting.pml).
 - The CUDA index's host side claims and reserves by setting one bit of the claim word: [`dense_vram_index_claims.pml`](dense_vram_index_claims.pml).

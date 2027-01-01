@@ -435,7 +435,8 @@ struct shard_set {
      *  one's claims refused with @c overflow_k, and a failed shard generation answers its status.
      *
      *  @par Statuses:
-     *  - @c contended_k The set is sealed while a fresh shard generation must open.
+     *  - @c contended_k The set is sealed while a fresh shard generation must open, or a reshard
+     *    dropped the shard generation the batch was split over.
      *  - @c out_of_memory_k @p build answers a null index.
      */
     template <typename build_type_>
@@ -463,10 +464,11 @@ struct shard_set {
      *
      *  One caller opens it while the others wait on the count word, and a caller finding it opened
      *  already answers success untouched; a sealed set answers @c contended_k, since only its
-     *  closer may grow it. The new shards stay invisible to every reader until the release store
-     *  that counts them, and a failed build publishes none. @p build is called as <tt>build(like)</tt> and
-     *  answers a @c shard_t whose index is reserved with @ref shard_capacity as the ceiling, a null
-     *  index refusing with @c out_of_memory_k.
+     *  closer may grow it, and so does a set whose @ref forget_entries dropped @p full since. The
+     *  new shards stay invisible to every reader until the release store that counts them, and a
+     *  failed build publishes none. @p build is called as <tt>build(like)</tt> and answers a @c shard_t
+     *  whose index is reserved with @ref shard_capacity as the ceiling, a null index refusing the
+     *  whole call with @c out_of_memory_k.
      */
     template <typename build_type_>
     status_t open_shard_generation_(shard_generation_t full, build_type_&& build) noexcept {
@@ -605,9 +607,9 @@ struct shard_set {
      *      generation through @p open when none has room.
      *
      *  The source shards number in move order, the @p own shards of this set first when it packs in
-     *  place. In place, an own shard no kept shard takes stays where it is, a shard whose own
-     *  entries are still pending takes nothing, and one they moved out of takes only other sources'
-     *  shards; otherwise the entries already here count against the bound.
+     *  place. In place, an own shard no kept shard takes stays where it is, and one whose own
+     *  entries are still pending or move out takes nothing; otherwise the entries already here
+     *  count against the bound.
      *
      *  @param[out] moves One per source shard, @c from naming it in move order.
      *  @param[in] own How many shards of this set are sources themselves, packing in place.
@@ -650,7 +652,8 @@ struct shard_set {
                 std::size_t into = unplaced, best_rank = unplaced;
                 for (std::size_t bin = retired_shards(), shards = size(); bin != shards; ++bin) {
                     std::size_t const kept = bin < own ? moves[bin].into : bin;
-                    if (kept != bin && (kept == unplaced || from < own)) continue;
+                    // A shard moving out takes nothing in.
+                    if (kept != bin) continue;
                     std::size_t const load = load_of(bin);
                     if (load + entries > bound) continue;
                     placement_match_t const match = placement_of(at_(bin)) == placement_of(source_shard(from))
@@ -870,7 +873,8 @@ struct shard_set {
                                               std::memory_order_acquire))
                 break;
             if ((observed & sealed_k) != seal) return status_code_t::contended_k;
-            if ((observed & ~(opening_k | sealed_k)) != first) return status_code_t::success_k;
+            std::size_t const published = observed & ~(opening_k | sealed_k);
+            if (published != first) return published > first ? status_code_t::success_k : status_code_t::contended_k;
             wait_type_ {}(&shards_count_, observed, 0u);
         }
         // Idle shards a forget kept are whole shard generations, closed, and already reserved.

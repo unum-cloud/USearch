@@ -445,8 +445,8 @@ struct [[nodiscard]] ram_reshard_plan {
     }
 
     /** Moves every pending source into @p target under the executor's claim: the target's own
-     *  shards first when it repacks, vacating the shards other sources may move into; a split's
-     *  target is its first source. */
+     *  shards first when it repacks, which leaves the vacated ones empty; for a split, the target
+     *  is the plan's first source. */
     status_t move_in_(indexes_t& target, executor_t& executor) noexcept {
         if (!pending_sources_()) return status_code_t::success_k;
         auto [executor_claim, claim_status] = executor.claim();

@@ -949,7 +949,11 @@ struct ram_indexes {
             for (shard_reshard_plan_t& shard_plan : shard_plans_) follows += shard_plan.advance();
             if (moving_before) for_each_receiving_([](shards_t& shards) noexcept { shards.end_commit(); });
             if (moving_before && !moving_()) {
-                if (emptying_owner_()) owner_->shards_.end_window();
+                if (emptying_owner_()) {
+                    // A split empties every shard of this index, a repack only those that moved.
+                    if (targets_.size() > 1) owner_->shards_.forget_entries();
+                    owner_->shards_.end_window();
+                }
                 release_emptied_sources_();
             }
             return follows != 0;
@@ -1069,7 +1073,11 @@ struct ram_indexes {
          *  this index, and drops every hold. */
         void release_() noexcept {
             for (std::size_t held = 0; held != source_holds_.size(); ++held)
-                if (source_holds_[held]) sources_[held]->shards_.end_window();
+                // A refused plan opened no shard plan, and so no window.
+                if (source_holds_[held] && !shard_plans_.empty()) {
+                    if (emptied_(*sources_[held])) sources_[held]->shards_.forget_entries();
+                    sources_[held]->shards_.end_window();
+                }
             if (owner_ && emptying_owner_() && moving_()) owner_->shards_.end_window();
             for (std::size_t held = 0; held != source_holds_.size(); ++held)
                 if (source_holds_[held] && emptied_(*sources_[held])) source_holds_[held].unlock();
@@ -1090,6 +1098,7 @@ struct ram_indexes {
         void release_emptied_sources_() noexcept {
             for (std::size_t held = 0; held != source_holds_.size(); ++held)
                 if (source_holds_[held] && emptied_(*sources_[held])) {
+                    sources_[held]->shards_.forget_entries();
                     sources_[held]->shards_.end_window();
                     source_holds_[held].unlock();
                 }
@@ -1481,7 +1490,7 @@ struct ram_indexes {
             // Dropped, the shard plans move nothing, so a refused plan closes no window it opened.
             if (failed(status)) return plan.shard_plans_.clear(), expected<reshard_plan_t> {{}, status};
         }
-        if (plan.moving_()) plan.begin_windows_();
+        plan.begin_windows_();
         return {std::move(plan), status_code_t::success_k};
     }
 

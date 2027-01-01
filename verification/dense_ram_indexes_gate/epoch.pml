@@ -3,16 +3,26 @@
  *  @author Ash Vardanian
  *  @date October 22, 2026
  *  @brief A reader bracketing its call with the epoch alone beside an in-place writer moving a row
- *      between two shards inside a destructive window.
+ *      between two shards inside a destructive window, or a reshard refused before it opens one.
  *
  *  Each shard holds one row. The writer takes the unique side, makes the epoch odd, moves shard 1's
  *  row onto shard 0 by storing both watermarks, the way in-place compaction places a row and forgets
  *  its source, and makes the epoch even. The reader acquires an even epoch, reads both watermarks,
  *  and validates; a moved epoch retries once, then refuses.
  *
+ *  With @c refusing , the writer is a reshard of the basic sharded CPU index, whose epoch lives in
+ *  the same @c shard_set , and this index is the first of its two sources. It locks them one by one
+ *  before it opens a window on either. When the second is busy, the reshard is refused and releases
+ *  this index; otherwise it moves the row as above.
+ *
  *  - A validated read counts the row once: both watermarks old or both new.
+ *  - A reader always ends, and a refused reshard leaves the epoch even and both rows in place.
  *
  *  @verify pass sc,rc11
+ *  @verify pass sc,rc11 refusing=true
+ *  @verify fail sc,rc11 refusing=true ends_opened_windows_only=false: the reshard takes this index,
+ *      finds the second source busy and gives up, its cleanup ends a window that never began, and
+ *      the epoch stays odd, so every later reader waits forever
  *  @verify fail rc11 exit_fence=false: without it, a reader that read the writer's new shard-1
  *      watermark still re-reads the even epoch it started at and validates the old shard-0
  *      watermark beside it, counting the row on neither shard
@@ -32,6 +42,15 @@
 #define history_depth 3
 #include <dense_ram_indexes_gate/protocol.pml>
 
+/** The knobs: the reshard whose second source may be busy, and its cleanup ending only the windows
+ *  the plan opened. */
+#ifndef refusing
+#define refusing false
+#endif
+#ifndef ends_opened_windows_only
+#define ends_opened_windows_only true
+#endif
+
 byte object;   // which allocation the shard pointer names, a ghost
 bool freed[2]; // an allocation returned to the allocator, a ghost
 
@@ -40,6 +59,15 @@ proctype writer(byte t) {
     bool succeeded;
     try_lock(t, gate, observed, succeeded);
     if
+    // under `refusing`, this branch and the next are both ready: the second source is busy or free
+    :: succeeded && refusing ->
+        if
+        :: !ends_opened_windows_only -> end_window(t, epoch_seen)
+        :: else
+        fi;
+        unlock(t, gate, observed);
+        assert(newest_value(epoch) % 2 == 0);
+        assert(newest_value(watermark(0)) == 1 && newest_value(watermark(1)) == 1)
     :: succeeded ->
         begin_window(t, epoch_seen);
         if

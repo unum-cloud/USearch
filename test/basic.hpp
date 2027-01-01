@@ -2489,9 +2489,10 @@ void test_basic_sharded(u64_t seed, metric_type_& metric, codec_type_ const& cod
                        metric, context, selector);
     expect_equal(source_plan.finish(), status_code_t::success_k);
     std::array<indexes_type_*, 1> sources {&source};
-    {
-        auto [gathering, gather_status] = indexes.plan_reshard(sources, basic_alone(indexes), {}, selector, codec,
-                                                               context);
+    auto gather = [&](std::span<indexes_type_* const> from, indexes_type_& into, std::size_t bound) {
+        typename indexes_type_::reshard_config_t config {};
+        config.shard_capacity = bound;
+        auto [gathering, gather_status] = into.plan_reshard(from, basic_alone(into), config, selector, codec, context);
         expect_equal(gather_status, status_code_t::success_k);
         if (failed(gather_status)) return;
         expect_equal(gathering.reserve(context), status_code_t::success_k);
@@ -2500,7 +2501,8 @@ void test_basic_sharded(u64_t seed, metric_type_& metric, codec_type_ const& cod
                 expect_equal(gathering.run(task, metric, context, selector), status_code_t::success_k);
         while (gathering.advance());
         expect_equal(gathering.finish().status, status_code_t::success_k);
-    }
+    };
+    gather(sources, indexes, 0);
     expect_equal(indexes.size(), entries + source_entries);
     expect_equal(source.size(), std::size_t {0});
     // A consumed source ends empty and live once the plan dies, so it takes inserts and clears.
@@ -2508,6 +2510,30 @@ void test_basic_sharded(u64_t seed, metric_type_& metric, codec_type_ const& cod
     expect_equal(source.clear(), status_code_t::success_k);
     miscounted = 0;
     for (key_t const& key : source_keys) miscounted += indexes.count(key) != 1;
+    expect_equal(miscounted, std::size_t {0});
+
+    // Two shards of five pack into one under a bound of ten, and a source of three finds room only
+    // in a fresh shard, as the one just vacated runs no moves of its own.
+    indexes_type_ packed {allocator}, incoming {allocator};
+    for (std::size_t shard = 0; shard != placed_shards_k; ++shard)
+        expect_equal(packed.emplace(forkunion_allocator_t {no_memory_domain_k}), status_code_t::success_k);
+    expect_equal(incoming.emplace(forkunion_allocator_t {no_memory_domain_k}), status_code_t::success_k);
+    std::vector<value_t> packing_values = make_values();
+    auto fill = [&](indexes_type_& filled, std::size_t first, std::size_t count) {
+        auto [filling, filling_status] = filled.plan_insert(count);
+        expect_equal(filling_status, status_code_t::success_k);
+        filling.insert(0, std::span<value_t>(packing_values).subspan(first, count), keys.subspan(first, count), metric,
+                       context, selector);
+        expect_equal(filling.finish(), status_code_t::success_k);
+    };
+    fill(packed, 0, 10);
+    fill(incoming, 10, 3);
+    std::array<indexes_type_*, 2> const packing {&packed, &incoming};
+    gather(packing, packed, 10);
+    expect_equal(packed.size(), std::size_t {13});
+    expect_equal(incoming.size(), std::size_t {0});
+    miscounted = 0;
+    for (key_t const& key : keys.first(13)) miscounted += packed.count(key) != 1;
     expect_equal(miscounted, std::size_t {0});
 
     expect_equal(indexes.clear(), status_code_t::success_k);
