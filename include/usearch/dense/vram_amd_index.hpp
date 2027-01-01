@@ -84,7 +84,7 @@ constexpr u32_t hip_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) noe
     case vram_dense_kernel_t::attend_k: return slots <= 4 ? 4 : 3;
     case vram_dense_kernel_t::split_nodes_k:
     case vram_dense_kernel_t::derive_norms_k:
-    case vram_dense_kernel_t::rmscast_k: return 8;
+    case vram_dense_kernel_t::narrow_vectors_k: return 8;
     default: return 1;
     }
 }
@@ -115,7 +115,7 @@ inline constexpr vram_rung<vram_dense_kernel_t> amd_dense_rungs[] = {
     {vram_dense_kernel_t::derive_norms_k, 0},
     {vram_dense_kernel_t::resolve_matches_k, 0},
     {vram_dense_kernel_t::merge_matches_k, 0},
-    {vram_dense_kernel_t::rmscast_k, 0},
+    {vram_dense_kernel_t::narrow_vectors_k, 0},
     {vram_dense_kernel_t::split_nodes_k, 0},
     {vram_dense_kernel_t::gather_vectors_k, 0},
     {vram_dense_kernel_t::resolve_products_k, 0},

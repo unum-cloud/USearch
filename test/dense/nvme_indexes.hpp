@@ -46,7 +46,7 @@ using nvme_indexes_for =
     nvme_indexes<key_type_, typename quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
                  typename tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
                  typename elementwise_ladder<caps_>::kit_t,
-                 typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+                 typename narrowing_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
                  typename visits_hash_set_ladder<caps_>::kit_t, queue_type_, fu::pool_t, fu::standard_atomic_ref,
                  fu::standard_yield_t>;
 
@@ -137,7 +137,7 @@ struct nvme_reference {
     using key_t = typename nvme_t::key_t;
     using scalar_t = typename nvme_t::scalar_t;
     using ram_t = ram_indexes<key_t, typename nvme_t::quads_kit_t, typename nvme_t::tiles_kit_t,
-                              typename nvme_t::elementwise_kit_t, typename nvme_t::rmscast_kit_t,
+                              typename nvme_t::elementwise_kit_t, typename nvme_t::narrowing_kit_t,
                               typename nvme_t::visits_kit_t, dummy_waiter_t, fu::standard_atomic_ref,
                               dummy_cache_hints_t, std::hash<key_t>, ram_executor<fu::pool_t>>;
 
@@ -2018,7 +2018,7 @@ void test_nvme_rewrites_build(u64_t seed) {
     using ram_t = typename rewrite_fixture<nvme_type_>::ram_t;
     using workspace_allocator_t = arena_allocator<byte_t, caller_span_allocator<byte_t>>;
     using block_index_t = ram_index<typename nvme_type_::quads_kit_t, typename nvme_type_::tiles_kit_t,
-                                    typename nvme_type_::elementwise_kit_t, typename nvme_type_::rmscast_kit_t,
+                                    typename nvme_type_::elementwise_kit_t, typename nvme_type_::narrowing_kit_t,
                                     typename nvme_type_::visits_kit_t, fu::standard_yield_t, fu::standard_atomic_ref,
                                     dummy_cache_hints_t, workspace_allocator_t, workspace_allocator_t,
                                     arena_allocator<byte_t, forkunion_allocator_t>, node_id_t>;

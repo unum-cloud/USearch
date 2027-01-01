@@ -86,7 +86,7 @@ template <                                                                    //
     typename quads_kit_type_ = bf16_serial_quads_kit_t,                       //
     typename tiles_kit_type_ = no_tiles_kit_t,                                //
     typename elementwise_kit_type_ = serial_elementwise_kit_t,                //
-    typename rmscast_kit_type_ = no_rmscast_kit_t,                            //
+    typename narrowing_kit_type_ = no_narrowing_kit_t,                        //
     typename visits_kit_type_ = serial_visits_hash_set_kit_t,                 //
     typename wait_type_ = dummy_waiter_t,                                     //
     template <typename> class atomic_ref_template_ = fu::standard_atomic_ref, //
@@ -109,7 +109,7 @@ struct ram_indexes {
     /** The shard type - geometry parameters in the shard's own order, so the two can never
      *  disagree. */
     using index_t =
-        ram_index<quads_kit_type_, tiles_kit_type_, elementwise_kit_type_, rmscast_kit_type_, visits_kit_type_,
+        ram_index<quads_kit_type_, tiles_kit_type_, elementwise_kit_type_, narrowing_kit_type_, visits_kit_type_,
                   wait_type_, atomic_ref_template_, cache_hints_type_, forkunion_allocator_t, forkunion_allocator_t,
                   arena_allocator<byte_t, forkunion_allocator_t>, key_type_, key_hash_type_>;
 

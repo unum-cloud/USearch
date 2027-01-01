@@ -4248,7 +4248,9 @@ mod tests {
         if empty_index_if_supported(DIMENSIONS, DenseMetric::Euclidean, DType::I8).unwrap().is_none() {
             return skipped("built without i8");
         }
-        let (index, _, _) = populated_index(8, DIMENSIONS, DenseMetric::Euclidean, DType::I8).unwrap();
+        let index = empty_index(DIMENSIONS, DenseMetric::Euclidean, DType::I8).unwrap();
+        let slab: Vec<i8> = (0..8 * DIMENSIONS).map(|value| value as i8).collect();
+        index.insert(&sequential_keys(8), &rows(&slab, DIMENSIONS).unwrap()).unwrap();
         index.save(&path).unwrap();
 
         let described = DenseIndex::metadata(&path).unwrap();

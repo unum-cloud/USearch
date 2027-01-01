@@ -1275,7 +1275,7 @@ func TestEveryMetricAndQuantizationCrosses(t *testing.T) {
 		quantization DType
 	}{
 		{DenseMetricInner, DTypeBF16}, {DenseMetricEuclidean, DTypeBF16}, {DenseMetricAngular, DTypeF16},
-		{DenseMetricEuclidean, DTypeE5M2}, {DenseMetricAngular, DTypeE4M3}, {DenseMetricInner, DTypeI8}, {DenseMetricAngular, DTypeU8},
+		{DenseMetricEuclidean, DTypeE5M2}, {DenseMetricAngular, DTypeE4M3}, {DenseMetricAngular, DTypeI8}, {DenseMetricAngular, DTypeU8},
 	}
 	for _, single := range dtypes {
 		t.Run(single.metric.String()+"/"+single.quantization.String(), func(t *testing.T) {
@@ -1679,7 +1679,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 	const dimensions = 16
 	options := angularBF16(dimensions)
 	options.Metric = DenseMetricEuclidean
-	options.Quantization = DTypeI8
+	options.Quantization = DTypeE4M3
 	options.Connectivity = 32
 	options.ValuesPerKey = 2
 
@@ -1731,7 +1731,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 			// The four fields a checkpoint froze, and no more: the placement and ValuesPerKey
 			// are the reader's to choose.
 			if metadata.Dimensions != dimensions || metadata.Metric != DenseMetricEuclidean ||
-				metadata.Quantization != DTypeI8 || metadata.Connectivity != 32 {
+				metadata.Quantization != DTypeE4M3 || metadata.Connectivity != 32 {
 				t.Errorf("the checkpoint describes %+v", metadata)
 			}
 

@@ -647,7 +647,7 @@ using ram_index_for =
     ram_index<typename quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
               typename tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
               typename elementwise_ladder<caps_>::kit_t,
-              typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+              typename narrowing_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
               typename visits_hash_set_ladder<caps_>::kit_t, waiter_type_, atomic_ref_, dummy_cache_hints_t,
               counting_allocator_t, counting_allocator_t, scratch_allocator_type_>;
 

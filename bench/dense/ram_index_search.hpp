@@ -462,7 +462,7 @@ int stage_and_run(bench_launch<dataset_scalar_type_> const& launch, nk_kernel_ki
     using index_t = ram_index<typename quads_ladder<typename nk::type_for<stored_dtype_>::type, capability_>::kit_t,
                               typename tiles_ladder<typename nk::type_for<stored_dtype_>::type, capability_>::kit_t,
                               typename elementwise_ladder<capability_>::kit_t,
-                              typename rmscast_ladder<typename nk::type_for<stored_dtype_>::type, capability_>::kit_t,
+                              typename narrowing_ladder<typename nk::type_for<stored_dtype_>::type, capability_>::kit_t,
                               typename visits_hash_set_ladder<capability_>::kit_t, wait_type_, fu::preferred_atomic_ref,
                               fu::preferred_cache_hints_t, allocator_t, allocator_t, allocator_t>;
     using bench_context_type_ = bench_context<index_t>;

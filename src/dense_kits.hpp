@@ -108,8 +108,8 @@ using tiles_kit_of =
 template <cpu_class_t cpu_class_>
 using elementwise_kit_of = typename us::dense::elementwise_ladder<numkong_capabilities_of(cpu_class_)>::kit_t;
 template <nk_dtype_t dtype_, cpu_class_t cpu_class_>
-using rmscast_kit_of =
-    typename us::dense::rmscast_ladder<typename nk::type_for<dtype_>::type, numkong_capabilities_of(cpu_class_)>::kit_t;
+using narrowing_kit_of = typename us::dense::narrowing_ladder<typename nk::type_for<dtype_>::type,
+                                                              numkong_capabilities_of(cpu_class_)>::kit_t;
 template <cpu_class_t cpu_class_>
 using visits_kit_of = typename us::dense::visits_hash_set_ladder<numkong_capabilities_of(cpu_class_)>::kit_t;
 

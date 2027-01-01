@@ -2553,48 +2553,65 @@ struct elementwise_ladder {
         >::type;
 };
 
-/** The empty rmscast kit: the scalar has no narrowing kit, or keeps f32's exponent range as bf16
+/** The empty narrowing kit: the scalar needs none, or keeps f32's exponent range as bf16
  *  does, so rows cast plainly. */
-struct no_rmscast_kit_t {
+struct no_narrowing_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
 };
 
-/** The kit narrowing f32 rows at unit RMS into @p scalar_type_, whose dot products accumulate in
- *  f32; @c no_rmscast_kit_t for a scalar without one. */
+/** The kit narrowing f32 rows into @p scalar_type_: an RMS-cast for narrow floats, whose exponents
+ *  leave outliers room, a scale to the largest magnitude for integers, which would clip them, and
+ *  the sign for bits; @c no_narrowing_kit_t for a scalar without one. */
 template <typename scalar_type_, nk_capability_t caps_>
-struct rmscast_ladder {
-    using kit_t = no_rmscast_kit_t;
+struct narrowing_ladder {
+    using kit_t = no_narrowing_kit_t;
 };
 
 struct f16_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast = nk_each_rmscast_f16_serial;
+    static constexpr auto narrow = nk_each_rmscast_f16_serial;
 };
 struct e4m3_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast = nk_each_rmscast_e4m3_serial;
+    static constexpr auto narrow = nk_each_rmscast_e4m3_serial;
 };
 struct e5m2_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast = nk_each_rmscast_e5m2_serial;
+    static constexpr auto narrow = nk_each_rmscast_e5m2_serial;
 };
 struct e2m3_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast = nk_each_rmscast_e2m3_serial;
+    static constexpr auto narrow = nk_each_rmscast_e2m3_serial;
 };
 struct e3m2_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast = nk_each_rmscast_e3m2_serial;
+    static constexpr auto narrow = nk_each_rmscast_e3m2_serial;
 };
 struct nvfp4_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast = nk_each_rmscast_nvfp4_serial;
+    static constexpr auto narrow = nk_each_rmscast_nvfp4_serial;
+};
+
+/** Sets the bits of values above zero, the one thing a bit metric reads. */
+struct u1_serial_sign_cast_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_serial_k;
+    static nk_status_t narrow(nk_f32_t const* x, nk_f32_t const*, nk_u1x8_t* y, nk_size_t rows, nk_size_t,
+                              nk_size_t columns, nk_size_t x_stride, nk_size_t y_stride, nk_f32_t,
+                              nk_stream_t) noexcept {
+        for (nk_size_t row = 0; row != rows; ++row) {
+            nk_f32_t const* const from = advance_bytes<nk_f32_t>(x, row * x_stride);
+            nk_u1x8_t* const to = advance_bytes<nk_u1x8_t>(y, row * y_stride);
+            std::memset(to, 0, packed_bytes(nk_u1_k, columns));
+            for (nk_size_t column = 0; column != columns; ++column) to[column / 8] |= (from[column] > 0) << column % 8;
+        }
+        return nk_success_k;
+    }
 };
 
 #if NUMKONG_TARGET_HASWELL
 struct e4m3_haswell_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr auto rmscast = nk_each_rmscast_e4m3_haswell;
+    static constexpr auto narrow = nk_each_rmscast_e4m3_haswell;
 };
 #else
 using e4m3_haswell_rmscast_kit_t = uncompiled_kit_t;
@@ -2603,7 +2620,7 @@ using e4m3_haswell_rmscast_kit_t = uncompiled_kit_t;
 #if NUMKONG_TARGET_SKYLAKE
 struct e4m3_skylake_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr auto rmscast = nk_each_rmscast_e4m3_skylake;
+    static constexpr auto narrow = nk_each_rmscast_e4m3_skylake;
 };
 #else
 using e4m3_skylake_rmscast_kit_t = uncompiled_kit_t;
@@ -2612,11 +2629,11 @@ using e4m3_skylake_rmscast_kit_t = uncompiled_kit_t;
 #if NUMKONG_TARGET_NEON
 struct f16_neon_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr auto rmscast = nk_each_rmscast_f16_neon;
+    static constexpr auto narrow = nk_each_rmscast_f16_neon;
 };
 struct e4m3_neon_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr auto rmscast = nk_each_rmscast_e4m3_neon;
+    static constexpr auto narrow = nk_each_rmscast_e4m3_neon;
 };
 #else
 using f16_neon_rmscast_kit_t = uncompiled_kit_t;
@@ -2667,9 +2684,9 @@ nk_status_t cast_from(nk::vector_view<scalar_type_> source, void* to, nk_dtype_t
  *  zeros. NumKong RMS-casts into integers only from integer dots, so each rung composes its own
  *  reduction, scale and cast through a stack block, whose even length keeps 4-bit offsets whole. */
 template <typename scalar_type_, auto minmax_, auto scale_, auto cast_>
-nk_status_t rmscast_f32_to_integer(nk_f32_t const* x, nk_f32_t const*, typename scalar_type_::raw_t* y, nk_size_t rows,
-                                   nk_size_t, nk_size_t columns, nk_size_t x_stride, nk_size_t y_stride, nk_f32_t,
-                                   nk_stream_t) noexcept {
+nk_status_t absmax_cast_f32_to_integer(nk_f32_t const* x, nk_f32_t const*, typename scalar_type_::raw_t* y,
+                                       nk_size_t rows, nk_size_t, nk_size_t columns, nk_size_t x_stride,
+                                       nk_size_t y_stride, nk_f32_t, nk_stream_t) noexcept {
     constexpr nk_f32_t top_k = [] {
         if constexpr (scalar_type_::bits_per_dimension() == 8) return nk_f32_t(scalar_type_::finite_max().raw_);
         else return nk_f32_t(scalar_type_::component_max().raw_);
@@ -2709,74 +2726,74 @@ nk_status_t rmscast_f32_to_integer(nk_f32_t const* x, nk_f32_t const*, typename 
 }
 
 template <typename scalar_type_>
-struct integer_serial_rmscast_kit {
+struct integer_serial_absmax_cast_kit {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
-    static constexpr auto rmscast =
-        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_serial, nk_each_scale_f32_serial, nk_cast_serial>;
+    static constexpr auto narrow =
+        absmax_cast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_serial, nk_each_scale_f32_serial, nk_cast_serial>;
 };
 
 #if NUMKONG_TARGET_HASWELL
 template <typename scalar_type_>
-struct integer_haswell_rmscast_kit {
+struct integer_haswell_absmax_cast_kit {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr auto rmscast =
-        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_haswell, nk_each_scale_f32_haswell, nk_cast_haswell>;
+    static constexpr auto narrow = absmax_cast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_haswell,
+                                                              nk_each_scale_f32_haswell, nk_cast_haswell>;
 };
 #else
 template <typename scalar_type_>
-using integer_haswell_rmscast_kit = uncompiled_kit_t;
+using integer_haswell_absmax_cast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
 template <typename scalar_type_>
-struct integer_skylake_rmscast_kit {
+struct integer_skylake_absmax_cast_kit {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr auto rmscast =
-        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_skylake, nk_each_scale_f32_skylake, nk_cast_skylake>;
+    static constexpr auto narrow = absmax_cast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_skylake,
+                                                              nk_each_scale_f32_skylake, nk_cast_skylake>;
 };
 #else
 template <typename scalar_type_>
-using integer_skylake_rmscast_kit = uncompiled_kit_t;
+using integer_skylake_absmax_cast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_NEON
 template <typename scalar_type_>
-struct integer_neon_rmscast_kit {
+struct integer_neon_absmax_cast_kit {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr auto rmscast =
-        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_neon, nk_each_scale_f32_neon, nk_cast_neon>;
+    static constexpr auto narrow =
+        absmax_cast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_neon, nk_each_scale_f32_neon, nk_cast_neon>;
 };
 #else
 template <typename scalar_type_>
-using integer_neon_rmscast_kit = uncompiled_kit_t;
+using integer_neon_absmax_cast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_RVV
 template <typename scalar_type_>
-struct integer_rvv_rmscast_kit {
+struct integer_rvv_absmax_cast_kit {
     static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
-    static constexpr auto rmscast =
-        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_rvv, nk_each_scale_f32_rvv, nk_cast_rvv>;
+    static constexpr auto narrow =
+        absmax_cast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_rvv, nk_each_scale_f32_rvv, nk_cast_rvv>;
 };
 #else
 template <typename scalar_type_>
-using integer_rvv_rmscast_kit = uncompiled_kit_t;
+using integer_rvv_absmax_cast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
 
 #if NUMKONG_TARGET_V128RELAXED
 template <typename scalar_type_>
-struct integer_v128relaxed_rmscast_kit {
+struct integer_v128relaxed_absmax_cast_kit {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr auto rmscast = rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_v128relaxed,
-                                                           nk_each_scale_f32_v128relaxed, nk_cast_v128relaxed>;
+    static constexpr auto narrow = absmax_cast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_v128relaxed,
+                                                              nk_each_scale_f32_v128relaxed, nk_cast_v128relaxed>;
 };
 #else
 template <typename scalar_type_>
-using integer_v128relaxed_rmscast_kit = uncompiled_kit_t;
+using integer_v128relaxed_absmax_cast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 template <nk_capability_t caps_>
-struct rmscast_ladder<nk::f16_t, caps_> {
+struct narrowing_ladder<nk::f16_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
         f16_serial_rmscast_kit_t,       //
@@ -2785,7 +2802,7 @@ struct rmscast_ladder<nk::f16_t, caps_> {
 };
 
 template <nk_capability_t caps_>
-struct rmscast_ladder<nk::e4m3_t, caps_> {
+struct narrowing_ladder<nk::e4m3_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
         e4m3_serial_rmscast_kit_t,      //
@@ -2797,64 +2814,68 @@ struct rmscast_ladder<nk::e4m3_t, caps_> {
 
 /** The rungs an angular index climbs to narrow into an integer scalar, from the serial one. */
 template <typename scalar_type_, nk_capability_t caps_>
-using integer_rmscast_kit = typename highest_kit< //
-    caps_,                                        //
-    integer_serial_rmscast_kit<scalar_type_>,     //
-    integer_skylake_rmscast_kit<scalar_type_>,    //
-    integer_haswell_rmscast_kit<scalar_type_>,    //
-    integer_neon_rmscast_kit<scalar_type_>,       //
-    integer_rvv_rmscast_kit<scalar_type_>,        //
-    integer_v128relaxed_rmscast_kit<scalar_type_> //
+using integer_absmax_cast_kit = typename highest_kit< //
+    caps_,                                            //
+    integer_serial_absmax_cast_kit<scalar_type_>,     //
+    integer_skylake_absmax_cast_kit<scalar_type_>,    //
+    integer_haswell_absmax_cast_kit<scalar_type_>,    //
+    integer_neon_absmax_cast_kit<scalar_type_>,       //
+    integer_rvv_absmax_cast_kit<scalar_type_>,        //
+    integer_v128relaxed_absmax_cast_kit<scalar_type_> //
     >::type;
 
 template <typename scalar_type_, nk_capability_t caps_>
     requires(std::is_same_v<scalar_type_, nk::i8_t> || std::is_same_v<scalar_type_, nk::u8_t> ||
              std::is_same_v<scalar_type_, nk::i4x2_t> || std::is_same_v<scalar_type_, nk::u4x2_t>)
-struct rmscast_ladder<scalar_type_, caps_> {
-    using kit_t = integer_rmscast_kit<scalar_type_, caps_>;
+struct narrowing_ladder<scalar_type_, caps_> {
+    using kit_t = integer_absmax_cast_kit<scalar_type_, caps_>;
 };
 
 template <nk_capability_t caps_>
-struct rmscast_ladder<nk::e5m2_t, caps_> {
+struct narrowing_ladder<nk::e5m2_t, caps_> {
     using kit_t = e5m2_serial_rmscast_kit_t;
 };
 
 template <nk_capability_t caps_>
-struct rmscast_ladder<nk::e2m3_t, caps_> {
+struct narrowing_ladder<nk::e2m3_t, caps_> {
     using kit_t = e2m3_serial_rmscast_kit_t;
 };
 
 template <nk_capability_t caps_>
-struct rmscast_ladder<nk::e3m2_t, caps_> {
+struct narrowing_ladder<nk::e3m2_t, caps_> {
     using kit_t = e3m2_serial_rmscast_kit_t;
 };
 
 template <nk_capability_t caps_>
-struct rmscast_ladder<nk::nvfp4_t, caps_> {
+struct narrowing_ladder<nk::nvfp4_t, caps_> {
     using kit_t = nvfp4_serial_rmscast_kit_t;
 };
 
-/** RMS-casts the f32 @p row of @p dimensions into @p target through @p rmscast_kit_type_: a plain
+template <nk_capability_t caps_>
+struct narrowing_ladder<nk::u1x8_t, caps_> {
+    using kit_t = u1_serial_sign_cast_kit_t;
+};
+
+/** Narrows the f32 @p row of @p dimensions into @p target through @p narrowing_kit_type_: a plain
  *  row as its values, a block-scaled one as its reference, strided alike by its code bytes. */
-template <typename rmscast_kit_type_, nk::a_dtype scalar_type_>
-nk_status_t rmscast_row(f32_t const* row, nk::vector_span<scalar_type_> target, std::size_t dimensions) noexcept {
+template <typename narrowing_kit_type_, nk::a_dtype scalar_type_>
+nk_status_t narrow_f32_row(f32_t const* row, nk::vector_span<scalar_type_> target, std::size_t dimensions) noexcept {
     std::size_t const target_stride = scales_offset(scalar_type_::dtype(), dimensions);
     if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
         typename scalar_type_::ref_t const planar = target.ref();
-        return rmscast_kit_type_::rmscast(row, nullptr, &planar, 1, 1, dimensions, dimensions * sizeof(f32_t),
-                                          target_stride, (std::numeric_limits<f32_t>::min)(), nullptr);
+        return narrowing_kit_type_::narrow(row, nullptr, &planar, 1, 1, dimensions, dimensions * sizeof(f32_t),
+                                           target_stride, (std::numeric_limits<f32_t>::min)(), nullptr);
     }
     else
-        return rmscast_kit_type_::rmscast(row, nullptr, target.raw_values_data(), 1, 1, dimensions,
-                                          dimensions * sizeof(f32_t), target_stride,
-                                          (std::numeric_limits<f32_t>::min)(), nullptr);
+        return narrowing_kit_type_::narrow(row, nullptr, target.raw_values_data(), 1, 1, dimensions,
+                                           dimensions * sizeof(f32_t), target_stride,
+                                           (std::numeric_limits<f32_t>::min)(), nullptr);
 }
 
 /** Writes row @p row of @p source into @p target in @p scalar_type_: a byte move when the scalars
- *  agree, else a cast, at unit RMS from @c f32 or @c f64 when @p kernel is angular and some kit
- *  narrows into the scalar, as an angular index is blind to magnitude and narrow floats spend their
- *  range on direction. NumKong narrows only from @c f32, so @c f64 rows widen into @p widened. */
-template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_dtype scalar_type_>
+ *  agree, else a narrowing where @ref narrows_through_f32 lets the scale go and the scalar has a
+ *  kit, else a cast. The kits read only @c f32, so other dtypes widen into @p widened first. */
+template <typename elementwise_kit_type_, typename narrowing_kit_type_, nk::a_dtype scalar_type_>
 void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk::vector_span<scalar_type_> target,
                 nk::vector_span<f32_t> widened) noexcept {
     byte_t const* const from = source.row(row);
@@ -2865,15 +2886,16 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
         return;
     }
     [[maybe_unused]] nk_status_t status = nk_success_k;
-    if constexpr (!std::is_same_v<rmscast_kit_type_, no_rmscast_kit_t>)
-        if (kernel == nk_kernel_angular_k && (source.dtype == nk_f32_k || source.dtype == nk_f64_k)) {
+    if constexpr (!std::is_same_v<narrowing_kit_type_, no_narrowing_kit_t>)
+        if (narrows_through_f32(kernel, source.dtype)) {
             f32_t const* wide = reinterpret_cast<f32_t const*>(from);
-            if (source.dtype == nk_f64_k) {
-                status = elementwise_kit_type_::cast(from, nk_f64_k, widened.data(), nk_f32_k, columns, nullptr);
+            if (source.dtype != nk_f32_k) {
+                nk::vector_span<nk::f32_t> const wide_row {reinterpret_cast<nk::f32_t*>(widened.data()), columns};
+                status = cast_into<elementwise_kit_type_>(from, source.dtype, wide_row);
                 wide = widened.data();
             }
-            status = rmscast_row<rmscast_kit_type_>(wide, target, columns);
-            assert(status == nk_success_k && "Every kit RMS-casts from f32");
+            status = narrow_f32_row<narrowing_kit_type_>(wide, target, columns);
+            assert(status == nk_success_k && "Every kit narrows from f32");
             return;
         }
     status = cast_into<elementwise_kit_type_>(from, source.dtype, target);
@@ -2882,14 +2904,14 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
 
 /** Rows @b [first,first+count) of @p source in @p scalar_type_: viewed when they already are,
  *  else imported through @ref import_row into the leading rows of @p staging. */
-template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_dtype scalar_type_>
+template <typename elementwise_kit_type_, typename narrowing_kit_type_, nk::a_dtype scalar_type_>
 nk::matrix_view<scalar_type_> import_rows(rows_view_t source, std::size_t first, std::size_t count,
                                           nk_kernel_kind_t kernel, nk::matrix_span<scalar_type_> staging,
                                           nk::vector_span<f32_t> widened) noexcept {
     if (source.template holds<scalar_type_>()) return source.slice(first, count).template as<scalar_type_>();
     for (std::size_t row = 0; row != count; ++row)
-        import_row<elementwise_kit_type_, rmscast_kit_type_>(source, first + row, kernel, staging.row(row).as_vector(),
-                                                             widened);
+        import_row<elementwise_kit_type_, narrowing_kit_type_>(source, first + row, kernel,
+                                                               staging.row(row).as_vector(), widened);
     return staging[nk::range(0, count), nk::slice];
 }
 

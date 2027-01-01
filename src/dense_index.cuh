@@ -660,14 +660,32 @@ inline static nk_dtype_t rows_dtype_of(usearch_dtype_t const& dtype, std::size_t
     return rows_dtype;
 }
 
-/** Refuses @p count rows of @p columns values unless that is the dimensions @p index was built
- *  with. */
-inline static bool rejects_columns(usearch_dense_index_handle_t const& index, std::size_t count, std::size_t columns,
-                                   usearch_outcome_t* outcome) noexcept {
+/** Whether @p handle takes @p count of the caller's @p rows: storage as wide as the index, each row
+ *  at least one packed row apart, in a dtype its metric can score. */
+inline static bool accepts_rows(usearch_dense_index_handle_t const& handle, usearch_rows_view_t const& rows,
+                                std::size_t count, usearch_outcome_t* outcome) noexcept {
+    if (!count) return true;
     std::size_t dimensions = 0;
-    std::visit([&](auto const* verbs) noexcept { dimensions = verbs->geometry(index.index).dimensions; }, index.tables);
-    return count && columns != dimensions &&
-           !propagate_error(usearch_status_shape_mismatch_k, outcome, "The rows' width differs from the index's");
+    nk_kernel_kind_t kernel = nk_kernel_unknown_k;
+    nk_dtype_t stored_dtype = nk_dtype_unknown_k;
+    std::visit(
+        [&](auto const* verbs) noexcept {
+            dimensions = verbs->geometry(handle.index).dimensions;
+            kernel = verbs->kernel(handle.index);
+            stored_dtype = verbs->dtype;
+        },
+        handle.tables);
+    if (rows.columns != dimensions)
+        return propagate_error(usearch_status_shape_mismatch_k, outcome, "The rows' width differs from the index's");
+    if (!rows.data) return propagate_error(usearch_status_invalid_argument_k, outcome, "The rows must name storage");
+    nk_dtype_t const source_dtype = rows_dtype_of(rows.dtype, rows.columns, outcome);
+    if (source_dtype == nk_dtype_unknown_k) return false;
+    if (rows.stride && rows.stride < us::dense::packed_bytes(source_dtype, rows.columns))
+        return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row");
+    if (us::dense::loses_magnitude(kernel, source_dtype, stored_dtype))
+        return propagate_error(usearch_status_unsupported_k, outcome,
+                               "Inner and Euclidean distances need float rows scaled into integers by the caller");
+    return true;
 }
 
 /** @p count rows of the C view @p rows as the engines take them, their dtype riding along. */
@@ -691,28 +709,23 @@ inline static prepared_call_t serve_dense_insert(usearch_dense_insert_t& argumen
         return propagate_error(usearch_status_unsupported_layout_k, outcome, "The key stride is shorter than a key"),
                prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome) ||
-        rejects_columns(*arguments.index, count, vectors.columns, outcome))
+        !accepts_rows(*arguments.index, vectors, count, outcome))
         return prepared;
-    visit_punned(*arguments.index, [&]<vendored_residency_t residency_>(
-                                       punned_dense_index<residency_> punned) noexcept {
-        nk_dtype_t const source_dtype = rows_dtype_of(vectors.dtype, vectors.columns, outcome);
-        if (source_dtype == nk_dtype_unknown_k) return;
-        typename punned_dense_index<residency_>::executor_t call_executor;
-        typename punned_dense_index<residency_>::executor_t* const executor = executor_of(punned, arguments.executor,
-                                                                                          call_executor, outcome);
-        if (!executor) return;
-        using key_t = typename dense_verbs<residency_>::key_t;
-        static_assert(sizeof(key_t) == sizeof(usearch_key_t), "The engine reads the caller's keys in place");
-        if (vectors.stride && vectors.stride < us::dense::packed_bytes(source_dtype, vectors.columns))
-            return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row"),
-                   void();
-        nk::vector_view<key_t> const uuids {reinterpret_cast<nk::byte_t const*>(keys.data), count, keys.stride};
-        progress_ticks_t ticks {arguments.progress, count};
-        insert_config_t const config {static_cast<candidates_count_t>(arguments.expansion_factor)};
-        if (crossed(punned.verbs.insert(punned.index, uuids, rows_of(vectors, count), config, *executor, ticks), stats,
-                    outcome))
-            propagate_error(usearch_status_success_k, outcome, nullptr);
-    });
+    visit_punned(
+        *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+            typename punned_dense_index<residency_>::executor_t call_executor;
+            typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
+                punned, arguments.executor, call_executor, outcome);
+            if (!executor) return;
+            using key_t = typename dense_verbs<residency_>::key_t;
+            static_assert(sizeof(key_t) == sizeof(usearch_key_t), "The engine reads the caller's keys in place");
+            nk::vector_view<key_t> const uuids {reinterpret_cast<nk::byte_t const*>(keys.data), count, keys.stride};
+            progress_ticks_t ticks {arguments.progress, count};
+            insert_config_t const config {static_cast<candidates_count_t>(arguments.expansion_factor)};
+            if (crossed(punned.verbs.insert(punned.index, uuids, rows_of(vectors, count), config, *executor, ticks),
+                        stats, outcome))
+                propagate_error(usearch_status_success_k, outcome, nullptr);
+        });
     return prepared;
 }
 
@@ -759,17 +772,6 @@ inline static prepared_call_t serve_dense_health(usearch_dense_health_t& argumen
     return prepared;
 }
 
-/** Whether @p rows name storage of a dtype the engines cast, each row in whole bytes and at least
- *  one packed row apart; false once @p outcome records why not. */
-inline static bool accepts_rows(usearch_rows_view_t const& rows, usearch_outcome_t* outcome) noexcept {
-    if (!rows.data) return propagate_error(usearch_status_invalid_argument_k, outcome, "The rows must name storage");
-    nk_dtype_t const source_dtype = rows_dtype_of(rows.dtype, rows.columns, outcome);
-    if (source_dtype == nk_dtype_unknown_k) return false;
-    if (rows.stride && rows.stride < us::dense::packed_bytes(source_dtype, rows.columns))
-        return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row");
-    return true;
-}
-
 /**
  *  @brief The one loop every row verb drives on a variant that serves it: hands @p rows to @p sink
  *      chunk by chunk, each variant importing its rows into its own dtype.
@@ -788,7 +790,6 @@ inline static bool for_each_dense_chunk(punned_dense_index<residency_> punned, u
                                         sink_type_&& sink) noexcept {
     if (stats) *stats = {};
     if (!rows_count) return true;
-    if (!accepts_rows(rows, outcome)) return false;
     typename punned_dense_index<residency_>::executor_t call_executor;
     typename punned_dense_index<residency_>::executor_t* const executor = executor_of(punned, executor_handle,
                                                                                       call_executor, outcome);
@@ -859,7 +860,6 @@ inline static bool hands_search_to_stream(punned_dense_index<residency_> punned,
     executor_t* const executor = residency_executor<executor_t>(*arguments.executor);
     if (!executor) return false;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    if (!accepts_rows(arguments.queries, outcome)) return true;
     std::size_t const count = arguments.count, wanted = outputs.wanted;
     nk::matrix_span<util::uuid128_t> const keys {reinterpret_cast<util::uuid128_t*>(outputs.keys), count, wanted};
     nk::matrix_span<util::f64_t> const scores {outputs.scores, count, wanted};
@@ -897,7 +897,7 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
     std::size_t const count = arguments.count, wanted = arguments.wanted;
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal) ||
-        rejects_columns(*arguments.index, count, arguments.queries.columns, outcome))
+        !accepts_rows(*arguments.index, arguments.queries, count, outcome))
         return prepared;
     predicate_t const predicate = predicate_of(arguments.predicate);
     visit_punned(
@@ -1500,7 +1500,7 @@ inline static prepared_call_t serve_dense_multiply(usearch_dense_multiply_t& arg
     std::size_t const count = arguments.count;
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal) ||
-        rejects_columns(*arguments.index, count, arguments.left.columns, outcome))
+        !accepts_rows(*arguments.index, arguments.left, count, outcome))
         return prepared;
     predicate_t const predicate = predicate_of(arguments.predicate);
     visit_punned(
@@ -1597,15 +1597,8 @@ inline static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& argumen
                        void();
             longest = util::max_of(longest, query_offsets[query + 1] - query_offsets[query]);
         }
-        if (rejects_columns(*arguments.index, query_offsets.back(), arguments.queries.columns, outcome)) return;
         usearch_rows_view_t const& rows = arguments.queries;
-        if (!rows.data)
-            return propagate_error(usearch_status_invalid_argument_k, outcome, "The rows must name storage"), void();
-        nk_dtype_t const source_dtype = rows_dtype_of(rows.dtype, rows.columns, outcome);
-        if (source_dtype == nk_dtype_unknown_k) return;
-        if (rows.stride && rows.stride < us::dense::packed_bytes(source_dtype, rows.columns))
-            return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row"),
-                   void();
+        if (!accepts_rows(*arguments.index, rows, query_offsets.back(), outcome)) return;
         typename punned_dense_index<residency_>::executor_t call_executor;
         typename punned_dense_index<residency_>::executor_t* const executor = executor_of(punned, arguments.executor,
                                                                                           call_executor, outcome);

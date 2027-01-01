@@ -28,7 +28,7 @@
 #include <forkunion/types.hpp>   // `fu::wait_capped_t` - the watermark's turn
 
 #include <numkong/cast/serial.h> // `nk_cast_plan_serial_` - the device casts' plans
-#include <numkong/each/serial.h> // `nk_each_rmsnorm_arguments_t` - the unit-RMS import's record
+#include <numkong/each/serial.h> // `nk_each_rmsnorm_arguments_t` - the narrowing import's record
 #include <numkong/tensor.hpp>    // `nk::matrix_span` - the batches' views
 #include <numkong/types.hpp>     // `nk::type_for` - the stored scalar of a dtype
 #include <numkong/vector.hpp>    // `nk::vector_view` - one row
@@ -437,11 +437,25 @@ struct vram_maxsim_t {
     u32_t key_bytes = 0;
 };
 
-/** The one argument every dense kernel takes, each reading the records its kernel names: the casts
- *  read NumKong's own plans, and @c matches holds a sharded search's rankings - a shard's
- *  @c walked IDs and distances per query resolve through its device @c keys into @c ranking, and
- *  the first shard merges @c shards rankings, gathered @c block_bytes apart from @c gathered, into
- *  it. */
+/** A sharded search's rankings: a shard's @c walked IDs and distances per query resolve through its
+ *  device @c keys into @c ranking, and the first shard merges @c shards rankings, gathered
+ *  @c block_bytes apart from @c gathered, into it. */
+struct vram_matches_t {
+    node_id_t const* ids = nullptr;
+    distance_t const* distances = nullptr;
+    byte_t const* keys = nullptr;
+    vram_ranking_t gathered;
+    vram_ranking_t ranking;
+    std::size_t block_bytes = 0;
+    u32_t walked = 0;
+    u32_t queries_count = 0;
+    u32_t shards = 0;
+};
+
+/** One import's f32 rows and the stored rows they narrow into, as NumKong's kernels take them. */
+using vram_narrow_t = nk_each_rmsnorm_arguments_t;
+
+/** The one argument every dense kernel takes, each reading the records its kernel names. */
 struct vram_arguments_t {
     vram_build_t build;
     vram_search_t search;
@@ -454,19 +468,8 @@ struct vram_arguments_t {
     vram_gather_neighborhoods_t gather_neighborhoods;
     vram_restitch_t restitch;
     vram_attend_t attend;
-    struct matches_t {
-        node_id_t const* ids = nullptr;
-        distance_t const* distances = nullptr;
-        byte_t const* keys = nullptr;
-        vram_ranking_t gathered;
-        vram_ranking_t ranking;
-        std::size_t block_bytes = 0;
-        u32_t walked = 0;
-        u32_t queries_count = 0;
-        u32_t shards = 0;
-    };
-    matches_t matches;
-    nk_each_rmsnorm_arguments_t rmscast;
+    vram_matches_t matches;
+    vram_narrow_t narrow;
     vram_gather_t gather;
     vram_sum_counts_t counts;
     vram_multiply_t products;
@@ -659,13 +662,13 @@ struct vram_shard_core {
     /** Bytes every kit loads at once, the stride the vector rows pad to. */
     inline static constexpr std::size_t fragment_bytes_k = 16;
 
-    /** Whether f32 and f64 rows narrow into the stored dtype at unit RMS on an angular index: the
-     *  narrow floats spend their range on direction, the one thing such an index reads. */
-    inline static constexpr bool unit_rms_dtype_k = vector_dtype_ == nk_f16_k || vector_dtype_ == nk_e4m3_k ||
-                                                    vector_dtype_ == nk_e5m2_k || vector_dtype_ == nk_e2m3_k ||
-                                                    vector_dtype_ == nk_e3m2_k || vector_dtype_ == nk_i8_k ||
-                                                    vector_dtype_ == nk_u8_k || vector_dtype_ == nk_i4_k ||
-                                                    vector_dtype_ == nk_u4_k || nk::a_block_scaled_dtype<scalar_t>;
+    /** Whether the stored dtype has a narrowing kernel, as the CPU's @ref narrowing_ladder has. */
+    inline static constexpr bool narrowing_dtype_k = vector_dtype_ == nk_f16_k || vector_dtype_ == nk_e4m3_k ||
+                                                     vector_dtype_ == nk_e5m2_k || vector_dtype_ == nk_e2m3_k ||
+                                                     vector_dtype_ == nk_e3m2_k || vector_dtype_ == nk_i8_k ||
+                                                     vector_dtype_ == nk_u8_k || vector_dtype_ == nk_i4_k ||
+                                                     vector_dtype_ == nk_u4_k || vector_dtype_ == nk_u1_k ||
+                                                     nk::a_block_scaled_dtype<scalar_t>;
 
     /** The caller-visible identity of every node. */
     using key_t = key_type_;
@@ -1180,8 +1183,8 @@ struct vram_shard_core {
      *  @brief Finds the nearest published neighbors of every query row, ascending by distance with
      *      sentinel IDs marking absent matches. Safe to overlap with insertions on other streams.
      *
-     *  @param[in] queries The query rows, in any dtype NumKong casts, imported on the device; f32
-     *      and f64 rows narrow at unit RMS where @c unit_rms_dtype_k says.
+     *  @param[in] queries The query rows, in any dtype NumKong casts, imported on the device; those
+     *      @ref narrows_through_f32 names narrow where @c narrowing_dtype_k says.
      *  @param[out] node_ids IDs of the matches, @b [queries,width] with sentinel fills, in host or
      *      device memory; its width is the matches each query keeps.
      *  @param[out] distances Distances of the same matches, in host or device memory, or empty to
@@ -3355,17 +3358,17 @@ struct vram_shard_core {
         return status_code_t::success_k;
     }
 
-    /** Whether rows in @p dtype narrow into the stored dtype at unit RMS rather than cast. */
-    bool narrows_at_unit_rms_(nk_dtype_t dtype) const noexcept {
-        return unit_rms_dtype_k && kernel_ == nk_kernel_angular_k && (dtype == nk_f32_k || dtype == nk_f64_k);
+    /** Whether rows in @p dtype narrow into the stored dtype rather than cast. */
+    bool narrows_through_f32_(nk_dtype_t dtype) const noexcept {
+        return narrowing_dtype_k && narrows_through_f32(kernel_, dtype);
     }
 
     /** Bytes of the window @p rows rows in @p dtype import through, in whole fragments: up to
-     *  @c import_window_rows_k of them packed, then the f32 rows f64 ones widen through on their
-     *  way to unit RMS; none for rows already in the stored dtype. */
+     *  @c import_window_rows_k of them packed, then the f32 rows other dtypes widen through on
+     *  their way; none for rows already in the stored dtype. */
     std::size_t import_bytes_(std::size_t rows, nk_dtype_t dtype) const noexcept {
         if (dtype == vector_dtype_ || !rows) return 0;
-        std::size_t const widened_bytes = dtype == nk_f64_k && narrows_at_unit_rms_(dtype)
+        std::size_t const widened_bytes = dtype != nk_f32_k && narrows_through_f32_(dtype)
                                               ? dimensions() * sizeof(f32_t)
                                               : 0;
         return round_up_to_multiple<std::size_t>(
@@ -3375,8 +3378,8 @@ struct vram_shard_core {
     /** Imports @p rows into @p staging at the vectors matrix pitch in the stored dtype on
      *  @p stream, over @p staging and @p window already zeroed, casting through @p kernels. Rows in
      *  the stored dtype take one pitched copy. Others cross a window at a time, packed: the gather
-     *  casts each row as itself into the stored dtype, its pad left zero, or a unit-RMS narrowing
-     *  does. Repeated rows import once and double on the device. */
+     *  casts each row as itself into the stored dtype, its pad left zero, or a narrowing does.
+     *  Repeated rows import once and double on the device. */
     status_t import_rows_(kernel_table_t const& kernels, byte_t* staging, rows_view_t rows, byte_t* window,
                           stream_handle_t stream) const noexcept {
         std::size_t const distinct = rows.stride ? rows.rows : 1;
@@ -3398,7 +3401,7 @@ struct vram_shard_core {
                                              source_row_bytes, count, stream)))
                     return status_code_t::device_k;
                 status_t cast = status_code_t::success_k;
-                if (!narrows_at_unit_rms_(rows.dtype))
+                if (!narrows_through_f32_(rows.dtype))
                     cast = launch_gather_(kernels,
                                           {.source = window,
                                            .outputs = window_staging,
@@ -3407,8 +3410,8 @@ struct vram_shard_core {
                                            .count = static_cast<u32_t>(count)},
                                           rows.dtype, vector_dtype_, stream);
                 else if (rows.dtype == nk_f32_k)
-                    cast = launch_rmscast_(kernels, reinterpret_cast<f32_t const*>(window), window_row_bytes,
-                                           window_staging, count, stream);
+                    cast = launch_narrowing_(kernels, reinterpret_cast<f32_t const*>(window), window_row_bytes,
+                                             window_staging, count, stream);
                 else {
                     cast = launch_gather_(kernels,
                                           {.source = window,
@@ -3416,10 +3419,11 @@ struct vram_shard_core {
                                            .source_stride = window_row_bytes,
                                            .output_stride = dimensions() * sizeof(f32_t),
                                            .count = static_cast<u32_t>(count)},
-                                          nk_f64_k, nk_f32_k, stream);
-                    cast = failed(cast) ? cast
-                                        : launch_rmscast_(kernels, reinterpret_cast<f32_t const*>(widened),
-                                                          dimensions() * sizeof(f32_t), window_staging, count, stream);
+                                          rows.dtype, nk_f32_k, stream);
+                    cast = failed(cast)
+                               ? cast
+                               : launch_narrowing_(kernels, reinterpret_cast<f32_t const*>(widened),
+                                                   dimensions() * sizeof(f32_t), window_staging, count, stream);
                 }
                 if (failed(cast)) return cast;
             }
@@ -4879,28 +4883,28 @@ struct vram_shard_core {
     }
 
     /** Narrows @p rows rows of the index's columns at @p from, @p from_stride bytes apart, into
-     *  @p to at the vectors matrix pitch at unit RMS on @p stream through @p kernels, one block
-     *  per row narrowed. */
-    status_t launch_rmscast_(kernel_table_t const& kernels, f32_t const* from, std::size_t from_stride, byte_t* to,
-                             std::size_t rows, stream_handle_t stream) const noexcept {
+     *  @p to at the vectors matrix pitch on @p stream through @p kernels, one block per row. */
+    status_t launch_narrowing_(kernel_table_t const& kernels, f32_t const* from, std::size_t from_stride, byte_t* to,
+                               std::size_t rows, stream_handle_t stream) const noexcept {
         vram_arguments_t arguments {};
-        nk_each_rmsnorm_arguments_t& rmscast = arguments.rmscast;
-        rmscast.x = reinterpret_cast<unsigned char const*>(from);
-        rmscast.y = reinterpret_cast<unsigned char*>(to);
-        rmscast.groups = 1;
-        rmscast.columns = dimensions();
-        rmscast.vectors = rows;
-        rmscast.x_stride = from_stride;
-        rmscast.y_stride = row_bytes();
-        rmscast.epsilon = (std::numeric_limits<f32_t>::min)();
+        vram_narrow_t& narrow = arguments.narrow;
+        narrow.x = reinterpret_cast<unsigned char const*>(from);
+        narrow.y = reinterpret_cast<unsigned char*>(to);
+        narrow.groups = 1;
+        narrow.columns = dimensions();
+        narrow.vectors = rows;
+        narrow.x_stride = from_stride;
+        narrow.y_stride = row_bytes();
+        narrow.epsilon = (std::numeric_limits<f32_t>::min)();
         // Each row keeps its scales after its own codes, so they step by whole rows too.
         if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
-            rmscast.y_scales = reinterpret_cast<nk_byte_t*>(to + scales_offset(vector_dtype_, dimensions()));
-            rmscast.y_scales_stride = row_bytes();
+            narrow.y_scales = reinterpret_cast<nk_byte_t*>(to + scales_offset(vector_dtype_, dimensions()));
+            narrow.y_scales_stride = row_bytes();
         }
         u32_t const blocks = static_cast<u32_t>(min_of<std::size_t>(
-            rows, device_.multiprocessor_count * kernels_type_::resident_blocks_(vram_dense_kernel_t::rmscast_k, 0)));
-        return kernels_.launch_(kernels, vram_dense_kernel_t::rmscast_k, 0, blocks, 0, stream, arguments);
+            rows,
+            device_.multiprocessor_count * kernels_type_::resident_blocks_(vram_dense_kernel_t::narrow_vectors_k, 0)));
+        return kernels_.launch_(kernels, vram_dense_kernel_t::narrow_vectors_k, 0, blocks, 0, stream, arguments);
     }
 
 #pragma endregion Launches

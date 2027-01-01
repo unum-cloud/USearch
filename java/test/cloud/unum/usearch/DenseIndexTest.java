@@ -1062,7 +1062,7 @@ public class DenseIndexTest {
 
             try (DenseIndex other = emptyOrSkip(twoDimensional().quantization(DType.I8))) {
                 other.reserve(1);
-                other.insert(new Key[] {Key.of(30)}, RowsView.of(new float[] {1, 1}, 2));
+                other.insert(new Key[] {Key.of(30)}, RowsView.of(new byte[] {1, 1}, 2, DType.I8));
                 try {
                     index.on(POOL).reshard(new DenseIndex[] {index, other}, target, config);
                 } catch (StatusException refused) {

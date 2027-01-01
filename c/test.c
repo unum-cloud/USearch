@@ -4758,32 +4758,30 @@ void test_multiply_packed(void) {
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
 
     // Zeros and ones survive the cast into `u1x8` exactly, so every product is known up front.
-    float data[rows_count * dimensions];
+    int8_t data[rows_count * dimensions];
     usearch_key_t keys[rows_count];
     for (size_t row = 0; row != rows_count; ++row) {
         keys[row] = key_of(row);
         for (size_t column = 0; column != dimensions; ++column)
-            data[row * dimensions + column] = (float)((row + column) % 3 == 0);
+            data[row * dimensions + column] = (row + column) % 3 == 0;
     }
-    usearch_dense_insert(
-        &(usearch_dense_insert_t) {.index = index,
-                                   .executor = executor,
-                                   .outcome = &outcome,
-                                   .count = rows_count,
-                                   .keys = {keys, sizeof(usearch_key_t)},
-                                   .vectors = {data, dimensions * sizeof(float), dimensions, usearch_dtype_f32_k}});
+    usearch_dense_insert(&(usearch_dense_insert_t) {.index = index,
+                                                    .executor = executor,
+                                                    .outcome = &outcome,
+                                                    .count = rows_count,
+                                                    .keys = {keys, sizeof(usearch_key_t)},
+                                                    .vectors = {data, dimensions, dimensions, usearch_dtype_i8_k}});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
 
     usearch_matches_tape_view_t products = {0};
     usearch_arena_t const arena = create_arena(executor);
-    usearch_dense_multiply(
-        &(usearch_dense_multiply_t) {.index = index,
-                                     .executor = executor,
-                                     .outcome = &outcome,
-                                     .count = rows_count,
-                                     .left = {data, dimensions * sizeof(float), dimensions, usearch_dtype_f32_k},
-                                     .products = &products,
-                                     .arena = arena});
+    usearch_dense_multiply(&(usearch_dense_multiply_t) {.index = index,
+                                                        .executor = executor,
+                                                        .outcome = &outcome,
+                                                        .count = rows_count,
+                                                        .left = {data, dimensions, dimensions, usearch_dtype_i8_k},
+                                                        .products = &products,
+                                                        .arena = arena});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
 
     for (size_t row = 0; row != rows_count; ++row) {
@@ -4799,13 +4797,12 @@ void test_multiply_packed(void) {
     }
 
     // A NULL executor runs the call on this thread, and a row still inside the arena it rewinds is refused.
-    usearch_dense_multiply(
-        &(usearch_dense_multiply_t) {.index = index,
-                                     .outcome = &outcome,
-                                     .count = 1,
-                                     .left = {data, dimensions * sizeof(float), dimensions, usearch_dtype_f32_k},
-                                     .products = &products,
-                                     .arena = arena});
+    usearch_dense_multiply(&(usearch_dense_multiply_t) {.index = index,
+                                                        .outcome = &outcome,
+                                                        .count = 1,
+                                                        .left = {data, dimensions, dimensions, usearch_dtype_i8_k},
+                                                        .products = &products,
+                                                        .arena = arena});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_dense_multiply(
         &(usearch_dense_multiply_t) {.index = index,

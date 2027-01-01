@@ -47,14 +47,14 @@ static_assert(sizeof(shard_node_t) == 8,
 template <nk::a_dtype scalar_, nk_capability_t caps_>
 struct quads_ladder;
 
-/** The tiles, values, RMS-cast and visited-set cascades, which @c ram_metric.hpp defines, declared
+/** The tiles, values, narrowing and visited-set cascades, which @c ram_metric.hpp defines, declared
  *  here so a kit pick can be named without the CPU kits. */
 template <nk::a_dtype scalar_, nk_capability_t caps_>
 struct tiles_ladder;
 template <nk_capability_t caps_>
 struct elementwise_ladder;
 template <typename scalar_type_, nk_capability_t caps_>
-struct rmscast_ladder;
+struct narrowing_ladder;
 template <nk_capability_t caps_>
 struct visits_hash_set_ladder;
 
@@ -92,8 +92,8 @@ enum class vram_dense_kernel_t : u32_t {
     /** Merges the rankings of several shards' walks per query. */
     merge_matches_k,
 
-    /** Casts rows into the stored dtype, scaled to unit RMS. */
-    rmscast_k,
+    /** Narrows f32 rows into the stored dtype, by the method it favors. */
+    narrow_vectors_k,
 
     /** Moves every node's vector, norms and key into its part's target, a split's last pass. */
     split_nodes_k,
@@ -715,6 +715,24 @@ expected<search_result_type_> for_each_window(std::size_t rows, std::size_t wind
 template <typename index_type_>
 bool same_geometry(index_type_ const& first, index_type_ const& second) noexcept {
     return first.kernel() == second.kernel() && first.geometry() == second.geometry();
+}
+
+/** Whether @p kernel scores by the length of its rows, rather than by direction or signs. */
+inline bool reads_magnitude(nk_kernel_kind_t kernel) noexcept {
+    return kernel == nk_kernel_dot_k || kernel == nk_kernel_euclidean_k;
+}
+
+/** Whether rows in @p source narrow through f32 for @p kernel : floats scaled by an angular one,
+ *  and every number a bit metric keeps the sign of. */
+inline bool narrows_through_f32(nk_kernel_kind_t kernel, nk_dtype_t source) noexcept {
+    if (kernel == nk_kernel_angular_k) return nk_dtype_family(source) == nk_dtype_family_float_k;
+    return (kernel == nk_kernel_hamming_k || kernel == nk_kernel_jaccard_k) && source != nk_u1_k;
+}
+
+/** Whether a cast from @p source into @p stored rounds away the magnitude @p kernel scores by. */
+inline bool loses_magnitude(nk_kernel_kind_t kernel, nk_dtype_t source, nk_dtype_t stored) noexcept {
+    return reads_magnitude(kernel) && nk_dtype_family(source) == nk_dtype_family_float_k &&
+           nk_dtype_family(stored) != nk_dtype_family_float_k;
 }
 
 /** Bytes @p dimensions of @p dtype span packed back to back, a block-scaled dtype's scales

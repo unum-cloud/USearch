@@ -1305,6 +1305,44 @@ def test_integer_rows_keep_their_direction_at_any_magnitude(quantization: DType,
     np.testing.assert_array_equal(stored[0], stored[1])
 
 
+def test_angular_integer_rows_scale_from_any_float():
+    """A `bf16` row keeps its direction in an `i8` index as its `f32` twin does."""
+    index = init_ram_or_skip(dimensions=16, metric=DenseMetric.ANGULAR, quantization=DType.I8)
+    row = np.sin(np.arange(1, 17, dtype=np.float32)).reshape(1, 16) / 64
+    truncated = (row.view(np.uint32) >> 16).astype(np.uint16)
+    index.insert([0], truncated, dtype=DType.BF16)
+    index.insert([1], (truncated.astype(np.uint32) << 16).view(np.float32))
+    stored = [np.asarray(index.get(key, Arena(), outputs_dtype=DType.I8)) for key in (0, 1)]
+    assert np.abs(stored[0].astype(int)).max() == 127
+    np.testing.assert_array_equal(stored[0], stored[1])
+
+
+@pytest.mark.parametrize(
+    ("metric", "quantization"),
+    [(DenseMetric.INNER, DType.I8), (DenseMetric.EUCLIDEAN, DType.I8), (DenseMetric.INNER, DType.U1X8)],
+)
+def test_magnitude_metrics_refuse_floats_into_integers(metric: DenseMetric, quantization: DType):
+    """Inserts and searches refuse float rows, and take rows already in the stored dtype."""
+    index = init_ram_or_skip(dimensions=16, metric=metric, quantization=quantization)
+    floats = np.full((1, 16), 0.25, np.float32)
+    integers = np.ones((1, 2), np.uint8) if quantization is DType.U1X8 else np.ones((1, 16), np.int8)
+    with pytest.raises(UnsupportedError):
+        index.insert([0], floats)
+    index.insert([1], integers, dtype=quantization)
+    with pytest.raises(UnsupportedError):
+        index.search(floats, 1)
+    assert index.search(integers, 1, dtype=quantization)[0][0].key == 1
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int8, np.int32])
+def test_bits_are_set_above_zero(dtype: type):
+    """Negative values and zeros clear their bit, whatever the input dtype."""
+    index = init_ram_or_skip(dimensions=8, metric=DenseMetric.HAMMING, quantization=DType.U1X8)
+    index.insert([0], np.array([[-3, 0, 1, 0, 2, -1, 0, 5]], dtype))
+    stored = np.frombuffer(bytes(index.get(0, Arena(), outputs_dtype=DType.U1X8)), np.uint8)
+    assert np.unpackbits(stored, bitorder="little").tolist() == [0, 0, 1, 0, 1, 0, 0, 1]
+
+
 def test_expansion_rides_the_call(executor, seed: int):
     """The breadth of the candidates is a per-call setting, so one immutable index serves a whole sweep."""
     index, vectors = build_index(512, 64, executor, seed=seed)
@@ -1768,7 +1806,8 @@ def test_metadata_round_trips_through_a_factory(executor, tmp_path, seed: int):
     """The metadata fields are the geometry every factory takes, so they rebuild the handle."""
     index = init_ram_or_skip(dimensions=48, metric=DenseMetric.EUCLIDEAN, quantization=DType.I8, connectivity=32)
     index.reserve(8)
-    index.on(executor).insert(np.arange(8), random_vectors(8, 48, seed=seed))
+    rows = np.random.default_rng(seed).integers(-128, 128, (8, 48), np.int8)
+    index.on(executor).insert(np.arange(8), rows)
     path = str(tmp_path / "typed.safegraphs")
     index.on(executor).save(path)
 

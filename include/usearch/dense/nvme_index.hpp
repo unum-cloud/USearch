@@ -123,7 +123,7 @@ struct nvme_part_t {
 template <                                                                    //
     typename quads_kit_type_ = bf16_serial_quads_kit_t,                       //
     typename elementwise_kit_type_ = serial_elementwise_kit_t,                //
-    typename rmscast_kit_type_ = no_rmscast_kit_t,                            //
+    typename narrowing_kit_type_ = no_narrowing_kit_t,                        //
     typename visits_kit_type_ = serial_visits_hash_set_kit_t,                 //
     typename queue_type_ = default_io_queue<dummy_waiter_t>,                  //
     typename threads_type_ = fu::dummy_pool_t,                                //
@@ -178,7 +178,7 @@ struct nvme_index {
     /** The kits @c src/ picked: distances, and the casts importing rows of another dtype. */
     using quads_kit_t = quads_kit_type_;
     using elementwise_kit_t = elementwise_kit_type_;
-    using rmscast_kit_t = rmscast_kit_type_;
+    using narrowing_kit_t = narrowing_kit_type_;
 
     /** The strongest @c synchronization_t contract this design honors: the payload is immutable, so
      *  arbitrary readers share one instance with no fences at all. */
@@ -1159,8 +1159,8 @@ struct nvme_index {
         }
         void prime_query(std::size_t new_query_index) noexcept {
             row = new_query_index;
-            query = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(inputs.queries, row, 1,
-                                                                                   inputs.kernel, staged.data())
+            query = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(inputs.queries, row, 1,
+                                                                                     inputs.kernel, staged.data())
                         .row(0)
                         .as_vector();
         }
@@ -1239,9 +1239,9 @@ struct nvme_index {
         }
         void prime_query(std::size_t new_query_index) noexcept {
             row = new_query_index;
-            // A product walks by dot, which never narrows at unit RMS.
-            query = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(inputs.left, row, 1, nk_kernel_dot_k,
-                                                                                   staged.data())
+            // A product walks by dot, which keeps every row's scale.
+            query = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(inputs.left, row, 1,
+                                                                                     nk_kernel_dot_k, staged.data())
                         .row(0)
                         .as_vector();
             pairs = fold_t {to_span(inputs.node_ids.row(row).as_vector()),
@@ -1347,8 +1347,8 @@ struct nvme_index {
             using slice_t = arena_allocator<byte_t>;
             token = new_token;
             std::size_t const heads_count = inputs.heads_count;
-            // Attention walks by dot, which never narrows at unit RMS.
-            rescoring.heads = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(
+            // Attention walks by dot, which keeps every row's scale.
+            rescoring.heads = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(
                 inputs.queries, token * heads_count, heads_count, nk_kernel_dot_k, staged.data());
             query = rescoring.heads.row(0).as_vector();
             std::size_t const scratch_offset = staged_rows_bytes(vector_dtype_k, heads_count, inputs.queries.columns) +

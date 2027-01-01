@@ -218,7 +218,7 @@ concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtyp
  *  positive value, so negatives saturate at zero; a row of zeros or holding an infinity narrows to
  *  zeros, and NaNs to zero. Each thread stores a byte of a packed 4-bit row, even column low. */
 template <a_vram_warp warp_type_, nk_dtype_t dtype_>
-__device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
+__device__ __forceinline__ void vram_absmax_cast(vram_narrow_t const& arguments) noexcept {
     constexpr bool packed_k = dtype_ == nk_i4_k || dtype_ == nk_u4_k;
     constexpr f32_t bottom_k = dtype_ == nk_i8_k ? -128.0f : dtype_ == nk_i4_k ? -8.0f : 0.0f;
     constexpr f32_t top_k = dtype_ == nk_i8_k ? 127.0f : dtype_ == nk_u8_k ? 255.0f : dtype_ == nk_i4_k ? 7.0f : 15.0f;
@@ -243,6 +243,21 @@ __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t con
         else {
             for (nk_size_t column = threadIdx.x; column < arguments.columns; column += blockDim.x)
                 y[column] = nk_u8_t(code(column));
+        }
+    }
+}
+
+/** Narrows one launch's f32 rows into bits set where a value is above zero, one block per row, as
+ *  the CPU kits do. */
+__device__ __forceinline__ void vram_sign_cast(vram_narrow_t const& arguments) noexcept {
+    for (nk_size_t row = blockIdx.x; row < arguments.vectors; row += gridDim.x) {
+        f32_t const* const x = advance_bytes<f32_t>(arguments.x, row * arguments.x_stride);
+        nk_u8_t* const y = advance_bytes<nk_u8_t>(arguments.y, row * arguments.y_stride);
+        for (nk_size_t byte = threadIdx.x; byte * 8 < arguments.columns; byte += blockDim.x) {
+            u32_t bits = 0;
+            for (nk_size_t bit = 0; bit != 8 && byte * 8 + bit < arguments.columns; ++bit)
+                bits |= u32_t(x[byte * 8 + bit] > 0.0f) << bit;
+            y[byte] = nk_u8_t(bits);
         }
     }
 }
@@ -277,7 +292,7 @@ concept a_unit_rms_dtype = dtype_ == nk_f16_k || dtype_ == nk_e4m3_k || dtype_ =
  *  call. Its sums may round otherwise, so a value on an edge may land one code away. */
 template <a_vram_warp warp_type_, nk_dtype_t dtype_>
     requires a_unit_rms_dtype<dtype_>
-__device__ __forceinline__ void vram_rms_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
+__device__ __forceinline__ void vram_rms_cast(vram_narrow_t const& arguments) noexcept {
     using raw_t = typename nk::type_for<dtype_>::type::raw_t;
     for (nk_size_t row = blockIdx.x; row < arguments.vectors; row += gridDim.x) {
         f32_t const* const x = advance_bytes<f32_t>(arguments.x, row * arguments.x_stride);

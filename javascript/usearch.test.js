@@ -400,7 +400,7 @@ test("A reshard gathers its sources into the target, leaving the rest empty and 
   const other = initRAMOrSkip(t, { metric: DenseMetric.Euclidean, dimensions: 2, quantization: DType.I8 });
   if (!other) return;
   other.reserve(1);
-  other.insert(3n, new Float32Array([3, 3]));
+  other.insert(3n, new Int8Array([3, 3]));
   assert.throws(() => index.on(EXECUTOR).reshard([index, other], [index]), { code: Status.ConfigMismatch });
   assert.equal(other.count(3n), 1, "a refusal moves nothing");
 });

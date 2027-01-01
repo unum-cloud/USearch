@@ -39,7 +39,7 @@ namespace util = unum::usearch::utilities;
 template <nk_dtype_t dtype_, cpu_class_t cpu_class_>
 using ram_indexes =
     dense::ram_indexes<util::uuid128_t, quads_kit_of<dtype_, cpu_class_>, tiles_kit_of<dtype_, cpu_class_>,
-                       elementwise_kit_of<cpu_class_>, rmscast_kit_of<dtype_, cpu_class_>, visits_kit_of<cpu_class_>,
+                       elementwise_kit_of<cpu_class_>, narrowing_kit_of<dtype_, cpu_class_>, visits_kit_of<cpu_class_>,
                        waiter_of<cpu_class_>, atomic_ref_for_cpu_class<cpu_class_>::template type,
                        typename cache_hints_for_cpu_class<cpu_class_>::type, std::hash<util::uuid128_t>,
                        util::ram_executor<fu::pool_t>>;
@@ -49,7 +49,7 @@ using ram_indexes =
 template <nk_dtype_t dtype_, cpu_class_t cpu_class_>
 using nvme_indexes =
     dense::nvme_indexes<util::uuid128_t, quads_kit_of<dtype_, cpu_class_>, tiles_kit_of<dtype_, cpu_class_>,
-                        elementwise_kit_of<cpu_class_>, rmscast_kit_of<dtype_, cpu_class_>, visits_kit_of<cpu_class_>,
+                        elementwise_kit_of<cpu_class_>, narrowing_kit_of<dtype_, cpu_class_>, visits_kit_of<cpu_class_>,
                         default_io_queue_t, fu::pool_t, atomic_ref_for_cpu_class<cpu_class_>::template type,
                         waiter_of<cpu_class_>>;
 
@@ -801,7 +801,7 @@ static consteval bool variant_advances() noexcept {
                 !std::is_same_v<quads_kit_of<dtype_, class_>, quads_kit_of<dtype_, parent_k>> ||
                 !std::is_same_v<tiles_kit_of<dtype_, class_>, tiles_kit_of<dtype_, parent_k>> ||
                 !std::is_same_v<elementwise_kit_of<class_>, elementwise_kit_of<parent_k>> ||
-                !std::is_same_v<rmscast_kit_of<dtype_, class_>, rmscast_kit_of<dtype_, parent_k>> ||
+                !std::is_same_v<narrowing_kit_of<dtype_, class_>, narrowing_kit_of<dtype_, parent_k>> ||
                 !std::is_same_v<visits_kit_of<class_>, visits_kit_of<parent_k>>;
             if constexpr (residency_ == vendored_residency_t::nvme_k) return kits_differ;
             else return kits_differ || forkunion_capabilities_of<class_>() != forkunion_capabilities_of<parent_k>();

@@ -86,7 +86,7 @@ constexpr u32_t cuda_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) no
     // An attend's sink keeps per-head state, which spills at 8 slots under four blocks' budget.
     case vram_dense_kernel_t::attend_k: return slots <= 4 ? 4 : 3;
     case vram_dense_kernel_t::derive_norms_k:
-    case vram_dense_kernel_t::rmscast_k:
+    case vram_dense_kernel_t::narrow_vectors_k:
     case vram_dense_kernel_t::split_nodes_k: return 8;
     default: return 1;
     }
@@ -111,7 +111,7 @@ inline constexpr vram_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
     {vram_dense_kernel_t::derive_norms_k, 0},
     {vram_dense_kernel_t::resolve_matches_k, 0},
     {vram_dense_kernel_t::merge_matches_k, 0},
-    {vram_dense_kernel_t::rmscast_k, 0},
+    {vram_dense_kernel_t::narrow_vectors_k, 0},
     {vram_dense_kernel_t::split_nodes_k, 0},
     {vram_dense_kernel_t::gather_vectors_k, 0},
     {vram_dense_kernel_t::resolve_products_k, 0},

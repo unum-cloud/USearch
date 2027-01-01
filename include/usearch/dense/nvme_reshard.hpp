@@ -753,7 +753,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     /** The RAM index a block build or a whole-part refine places inside the workspace, each node
      *  keyed by its row in the block. */
     using ram_index_t = ram_index<typename indexes_t::quads_kit_t, typename indexes_t::tiles_kit_t,
-                                  typename indexes_t::elementwise_kit_t, typename indexes_t::rmscast_kit_t,
+                                  typename indexes_t::elementwise_kit_t, typename indexes_t::narrowing_kit_t,
                                   typename indexes_t::visits_kit_t, wait_t, indexes_t::template atomic_ref,
                                   dummy_cache_hints_t, workspace_allocator_t, workspace_allocator_t,
                                   arena_allocator<byte_t, forkunion_allocator_t>, node_id_t>;

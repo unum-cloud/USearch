@@ -2972,7 +2972,7 @@ struct vram_apple_index {
         return status_code_t::success_k;
     }
 
-    /** Bytes of the f32 row an import widens f64 rows through before narrowing them at unit RMS. */
+    /** Bytes of the f32 row an import widens other dtypes through before narrowing them. */
     std::size_t widened_bytes_() const noexcept { return dimensions() * sizeof(f32_t); }
 
     /** Bytes of the back-link chains of @p rows rows that leave @p total_nodes behind, in @p waves:
@@ -2982,8 +2982,8 @@ struct vram_apple_index {
     }
 
     /** Imports @p rows into @p staging at the vectors matrix pitch in the stored dtype, the
-     *  fragment padding zeroed, widening through the f32 row at @p widened where they narrow at
-     *  unit RMS from f64. */
+     *  fragment padding zeroed, widening through the f32 row at @p widened where they narrow
+     *  from another dtype. */
     void stage_rows_(byte_t* staging, rows_view_t rows, byte_t* widened) const noexcept {
         nk::vector_span<f32_t> const widened_row {reinterpret_cast<f32_t*>(widened), dimensions()};
         for (std::size_t row = 0; row != rows.rows; ++row) {
@@ -2991,7 +2991,7 @@ struct vram_apple_index {
             // Zeroed whole, not past the packed bytes, as packed casts write whole bytes only.
             std::memset(staged_row, 0, row_bytes());
             import_row<typename elementwise_ladder<import_capability_k>::kit_t,
-                       typename rmscast_ladder<scalar_t, import_capability_k>::kit_t>(
+                       typename narrowing_ladder<scalar_t, import_capability_k>::kit_t>(
                 rows, row, kernel_, nk::vector_span<scalar_t> {reinterpret_cast<scalar_t*>(staged_row), dimensions()},
                 widened_row);
         }

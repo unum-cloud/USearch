@@ -301,13 +301,15 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
         vram_fold<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.fold));
     else if constexpr (kernel_ == vram_dense_kernel_t::derive_norms_k)
         vram_derive_norms<kit_t, warp_t, scan_t>(vram_view<kit_t>(graph.storage), graph.first_id, graph.rows_count);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && an_absmax_integer_dtype<dtype_>)
-        vram_absmax_cast<warp_t, dtype_>(arguments.rmscast);
-    // Narrow floats and block-scaled formats import at unit RMS; other dtypes never launch theirs.
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && a_unit_rms_dtype<dtype_>)
-        vram_rms_cast<warp_t, dtype_>(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_nvfp4_k)
-        nk_each_rmscast_vectors_nvfp4_rocm_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::narrow_vectors_k && an_absmax_integer_dtype<dtype_>)
+        vram_absmax_cast<warp_t, dtype_>(arguments.narrow);
+    else if constexpr (kernel_ == vram_dense_kernel_t::narrow_vectors_k && dtype_ == nk_u1_k)
+        vram_sign_cast(arguments.narrow);
+    // Narrow floats and block-scaled formats narrow at unit RMS; `bf16` never launches its own.
+    else if constexpr (kernel_ == vram_dense_kernel_t::narrow_vectors_k && a_unit_rms_dtype<dtype_>)
+        vram_rms_cast<warp_t, dtype_>(arguments.narrow);
+    else if constexpr (kernel_ == vram_dense_kernel_t::narrow_vectors_k && dtype_ == nk_nvfp4_k)
+        nk_each_rmscast_vectors_nvfp4_rocm_(arguments.narrow);
     else if constexpr (kernel_ == vram_dense_kernel_t::resolve_matches_k)
         vram_resolve_matches<warp_t>(arguments.matches.ids, arguments.matches.distances, arguments.matches.walked,
                                      arguments.matches.keys, arguments.matches.queries_count,

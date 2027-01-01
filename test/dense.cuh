@@ -5798,7 +5798,7 @@ void test_dense_nvfp4(u64_t seed, placement_types_&... placement) {
     for (std::size_t row = 0; row != rows; ++row) {
         // Use NumKong's planar references so the oracle bypasses the import and export adapters.
         f32_t const* const input = vectors.view().row(row).as_vector().raw_values_data();
-        if (!expect_equal(rmscast_ladder<nk::nvfp4_t, nk_cap_any_k>::kit_t::rmscast(
+        if (!expect_equal(narrowing_ladder<nk::nvfp4_t, nk_cap_any_k>::kit_t::narrow(
                               input, nullptr, &expected_planar, 1, 1, dimensions, decoded_bytes, code_bytes,
                               (std::numeric_limits<f32_t>::min)(), nullptr),
                           nk_success_k))

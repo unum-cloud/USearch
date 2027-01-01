@@ -88,7 +88,7 @@ template <                                                                    //
     typename quads_kit_type_ = bf16_serial_quads_kit_t,                       //
     typename tiles_kit_type_ = no_tiles_kit_t,                                //
     typename elementwise_kit_type_ = serial_elementwise_kit_t,                //
-    typename rmscast_kit_type_ = no_rmscast_kit_t,                            //
+    typename narrowing_kit_type_ = no_narrowing_kit_t,                        //
     typename visits_kit_type_ = serial_visits_hash_set_kit_t,                 //
     typename wait_type_ = dummy_waiter_t,                                     //
     template <typename> class atomic_ref_template_ = fu::standard_atomic_ref, //
@@ -695,12 +695,12 @@ inline std::size_t staged_rows_bytes(nk_dtype_t dtype, std::size_t rows, std::si
 
 /** Rows @b [first,first+count) of @p source as @p scalar_type_, through @ref import_rows into
  *  @p staged laid out as @ref staged_rows_bytes counts it. */
-template <typename elementwise_kit_type_, typename rmscast_kit_type_, nk::a_dtype scalar_type_>
+template <typename elementwise_kit_type_, typename narrowing_kit_type_, nk::a_dtype scalar_type_>
 nk::matrix_view<scalar_type_> import_staged_rows(rows_view_t source, std::size_t first, std::size_t count,
                                                  nk_kernel_kind_t kernel, byte_t* staged) noexcept {
     std::size_t const columns = source.columns;
     byte_t* const rows = staged + staged_rows_bytes(scalar_type_::dtype(), 0, columns);
-    return import_rows<elementwise_kit_type_, rmscast_kit_type_>(
+    return import_rows<elementwise_kit_type_, narrowing_kit_type_>(
         source, first, count, kernel,
         nk::matrix_span<scalar_type_> {reinterpret_cast<nk::byte_t*>(rows),
                                        rows_shape_of<scalar_type_>(count, 0, columns)},
@@ -1077,7 +1077,7 @@ struct traversal_context {
 
 template <                                                                              //
     typename quads_kit_type_, typename tiles_kit_type_, typename elementwise_kit_type_, //
-    typename rmscast_kit_type_, typename visits_kit_type_,                              //
+    typename narrowing_kit_type_, typename visits_kit_type_,                            //
     typename wait_type_, template <typename> class atomic_ref_template_,                //
     typename cache_hints_type_, typename vectors_allocator_type_, typename neighbors_allocator_type_,
     typename traversals_allocator_type_, typename key_type_, typename key_hash_type_> //
@@ -1159,10 +1159,10 @@ struct ram_index {
     /** The scorer every exact-scan block takes, from the kits the class picked. */
     using scan_scorer_t = typename scan_scorer<tiles_kit_t, quads_kit_t>::scorer_t;
 
-    /** The casts, scales and blends rows import and export through, and the unit-RMS narrowing an
-     *  angular import from wide floats takes. */
+    /** The casts, scales and blends rows import and export through, and the narrowing of rows
+     *  whose scale the metric ignores. */
     using elementwise_kit_t = elementwise_kit_type_;
-    using rmscast_kit_t = rmscast_kit_type_;
+    using narrowing_kit_t = narrowing_kit_type_;
 
     /** The visited set's kit. */
     using visits_kit_t = visits_kit_type_;
@@ -5994,8 +5994,8 @@ struct ram_index {
         vector_span_t const owned_vector = vector_span_for(new_location);
         nk::vector_span<f32_t> const widened {reinterpret_cast<f32_t*>(context.staged_queries.data()),
                                               geometry_.dimensions};
-        import_row<elementwise_kit_t, rmscast_kit_t>(new_rows, new_row, kernel_,
-                                                     owned_vector[nk::range(0, geometry_.dimensions)], widened);
+        import_row<elementwise_kit_t, narrowing_kit_t>(new_rows, new_row, kernel_,
+                                                       owned_vector[nk::range(0, geometry_.dimensions)], widened);
         vector_norms_t const new_norms = norms(owned_vector);
         if (stores_norms()) norm_ref_for(new_location) = new_norms;
 
@@ -6462,8 +6462,8 @@ struct ram_index {
                                 traversal_context_t& context) const noexcept {
         assert(context.staged_queries.numel() >= staged_rows_bytes(vector_dtype_k, count, rows.columns) &&
                "The staged queries are sized before rows import into them");
-        return import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(rows, first, count, kernel_,
-                                                                              context.staged_queries.data());
+        return import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(rows, first, count, kernel_,
+                                                                                context.staged_queries.data());
     }
 
     /** Queries one exact-scan group takes: an even share of @p queries_count over @p threads, so

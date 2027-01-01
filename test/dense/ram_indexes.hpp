@@ -37,7 +37,7 @@ template <nk_dtype_t dtype_, cpu_class_t cpu_class_, typename waiter_type_ = fu:
           template <typename> class atomic_ref_ = fu::standard_atomic_ref>
 using ram_indexes_for =
     ram_indexes<uuid128_t, quads_kit_of<dtype_, cpu_class_>, tiles_kit_of<dtype_, cpu_class_>,
-                elementwise_kit_of<cpu_class_>, rmscast_kit_of<dtype_, cpu_class_>, visits_kit_of<cpu_class_>,
+                elementwise_kit_of<cpu_class_>, narrowing_kit_of<dtype_, cpu_class_>, visits_kit_of<cpu_class_>,
                 waiter_type_, atomic_ref_, dummy_cache_hints_t, std::hash<uuid128_t>, ram_executor<fu::pool_t>>;
 
 /** Reshards @p source into @p target, which leads its own sources and keeps its shards. */

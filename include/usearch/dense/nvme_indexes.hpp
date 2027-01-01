@@ -81,7 +81,7 @@ template <                                                                    //
     typename quads_kit_type_ = bf16_serial_quads_kit_t,                       //
     typename tiles_kit_type_ = no_tiles_kit_t,                                //
     typename elementwise_kit_type_ = serial_elementwise_kit_t,                //
-    typename rmscast_kit_type_ = no_rmscast_kit_t,                            //
+    typename narrowing_kit_type_ = no_narrowing_kit_t,                        //
     typename visits_kit_type_ = serial_visits_hash_set_kit_t,                 //
     typename queue_type_ = default_io_queue<dummy_waiter_t>,                  //
     typename threads_type_ = fu::dummy_pool_t,                                //
@@ -99,8 +99,8 @@ struct nvme_indexes {
     using key_t = key_type_;
 
     /** The one-part index, whose walks every verb drives over all parts at once. */
-    using index_t = nvme_index<quads_kit_type_, elementwise_kit_type_, rmscast_kit_type_, visits_kit_type_, queue_type_,
-                               threads_type_, atomic_ref_template_, wait_type_>;
+    using index_t = nvme_index<quads_kit_type_, elementwise_kit_type_, narrowing_kit_type_, visits_kit_type_,
+                               queue_type_, threads_type_, atomic_ref_template_, wait_type_>;
 
     /** The CPU class's reference over the words one call's threads share, and its waiter. */
     template <typename word_type_>
@@ -142,7 +142,7 @@ struct nvme_indexes {
     using quads_kit_t = quads_kit_type_;
     using tiles_kit_t = tiles_kit_type_;
     using elementwise_kit_t = elementwise_kit_type_;
-    using rmscast_kit_t = rmscast_kit_type_;
+    using narrowing_kit_t = narrowing_kit_type_;
     using visits_kit_t = visits_kit_type_;
 
     /** Every index names the host allocator its catalog of parts sits on. */
@@ -993,8 +993,8 @@ struct nvme_indexes {
         growing_buffer<vector_norms_t, scratch_allocator_t> query_norms {scratch};
         if (failed(staged.resize_uninitialized(staged_bytes)) || failed(query_norms.resize_uninitialized(rows_count)))
             return {{}, status_code_t::out_of_memory_k};
-        // A product walks by dot, which never narrows at unit RMS.
-        vectors_view_t const query_rows = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(
+        // A product walks by dot, which keeps every row's scale.
+        vectors_view_t const query_rows = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(
             queries, query_offsets.front(), rows_count, nk_kernel_dot_k, staged.data());
         for (std::size_t row = 0; row != rows_count; ++row)
             query_norms[row] = index_t::norms_(kernel_, query_rows.row(row).as_vector());
@@ -1499,8 +1499,8 @@ struct nvme_indexes {
         void prime_query(std::size_t new_query_index) noexcept {
             row = new_query_index;
             found = 0;
-            query = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(inputs.queries, row, 1,
-                                                                                   inputs.kernel, staged)
+            query = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(inputs.queries, row, 1,
+                                                                                     inputs.kernel, staged)
                         .row(0)
                         .as_vector();
             inputs.counts[row] = 0;
@@ -1650,9 +1650,9 @@ struct nvme_indexes {
         }
         void prime_query(std::size_t new_query_index) noexcept {
             row = new_query_index;
-            // A product walks by dot, which never narrows at unit RMS.
-            query = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(inputs.left, row, 1, nk_kernel_dot_k,
-                                                                                   staged)
+            // A product walks by dot, which keeps every row's scale.
+            query = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(inputs.left, row, 1,
+                                                                                     nk_kernel_dot_k, staged)
                         .row(0)
                         .as_vector();
             inputs.scored[row] = 0;
@@ -2126,7 +2126,7 @@ struct nvme_indexes {
             carve(first_arena, queries_count * sizeof(vector_norms_t)));
         auto* const shares = reinterpret_cast<scan_share_t*>(carve(first_arena, threads * sizeof(scan_share_t)));
         if (!staged || !packs || !norms || !shares) return {{}, status_code_t::out_of_memory_k};
-        vectors_view_t const queries = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(
+        vectors_view_t const queries = import_staged_rows<elementwise_kit_t, narrowing_kit_t, scalar_t>(
             query_rows, 0, queries_count, kernel_, staged);
         std::span<vector_norms_t> const query_norms {norms, queries_count};
         for (std::size_t query = 0; query != queries_count; ++query)
