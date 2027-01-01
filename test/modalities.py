@@ -19,12 +19,14 @@ from threading import Thread
 import numpy as np
 import numpy.typing as npt
 import pytest
-from base import built_without, requires_member, stream_key
+from base import INSERTABLE_RESIDENCIES, built_without, executor_on, init_on, requires_member, stream_key
 
 from usearch import (
     Arena,
     CancelledError,
+    CapacityOverflowError,
     ConfigMismatchError,
+    ContendedError,
     Error,
     Executor,
     GeospatialIndex,
@@ -515,6 +517,53 @@ def test_nvme_view_counts_keys_only_with_a_key_table(modality: type, executor, t
     with pytest.raises(UnsupportedError):
         modality.view_nvme(path, executor=disk).on(disk).count(3)
     assert modality.view_nvme(path, executor=disk, key_table_limit=1 << 20).on(disk).count(3) == 1
+
+
+@pytest.mark.parametrize("residency", INSERTABLE_RESIDENCIES)
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_clear_beside_batches_opening_shards(modality: type, residency: Residency, seed: int):
+    """A clear racing batches that outgrow their shards leaves an index that empties and fills again."""
+    batch, executors = entries(modality, 8, seed), [executor_on(residency) for _ in range(4)]
+    failures: list[Error] = []
+
+    def insert(index, executor: Executor):
+        for _ in range(12):
+            try:
+                index.on(executor).insert([1] * 8, batch)
+            except (CapacityOverflowError, ContendedError):
+                continue
+            except Error as error:
+                failures.append(error)
+
+    for _ in range(3 if residency is Residency.VRAM else 20):
+        index = init_on(residency, modality, shard_capacity=8)
+        threads = [Thread(target=insert, args=(index, executor), daemon=True) for executor in executors]
+        for thread in threads:
+            thread.start()
+        while any(thread.is_alive() for thread in threads):
+            with contextlib.suppress(ContendedError):
+                index.clear()
+        assert not failures
+        index.clear()
+        assert len(index) == 0
+        index.on(executors[0]).insert([2] * 8, batch)
+        assert (len(index), index.count(2)) == (8, 8)
+
+
+@pytest.mark.parametrize("residency", INSERTABLE_RESIDENCIES)
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_emptied_source_takes_entries_again(modality: type, residency: Residency, seed: int):
+    """An index cleared, refilled and then resharded into another one still takes insertions."""
+    batch, executor = entries(modality, 2, seed), executor_on(residency)
+    target, source = (init_on(residency, modality) for _ in range(2))
+    source.on(executor).insert([1, 2], batch)
+    source.clear()
+    source.on(executor).insert([3, 4], batch)
+    target.on(executor).insert([5, 6], batch)
+    target.on(executor).reshard([target, source], [target])
+    assert (len(target), len(source)) == (4, 0)
+    source.on(executor).insert([7, 8], batch)
+    assert (len(source), source.count(7)) == (2, 1)
 
 
 # endregion Iteration

@@ -81,9 +81,6 @@ struct sequence_index_options_t {
     /** Bytes of the sketch the handle was built with; zero for the metric's default. */
     std::size_t sketch_bytes = 0;
 
-    /** Upper bound on entries sharing one key. */
-    std::size_t values_per_key = 0;
-
     /** Row-major similarities, @c alphabet_k rows of @c alphabet_k; empty for a containment. */
     std::vector<util::i8_t> similarities;
 
@@ -246,8 +243,7 @@ static bool parse_prefix(sequence_checkpoint_prefix_t& prefix, util::bytes_view_
     return fits_blob(blob, sizeof(sequence_checkpoint_prefix_t) + table, prefix.payload_bytes, 1, outcome);
 }
 
-/** Adopts a checkpoint's configuration, answering whether its metric is one we know. The bound
- *  on entries per key is the loader's to choose, since no checkpoint records it. */
+/** Adopts a checkpoint's configuration, answering whether its metric is one we know. */
 static bool adopt(sequence_index_options_t& options, sequence_checkpoint_prefix_t const& prefix) {
     if (!known_metric(prefix.metric)) return false;
     options.metric = prefix.metric;
@@ -723,7 +719,6 @@ void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
     index->options.metric = metric;
     index->options.connectivity = arguments->connectivity ? arguments->connectivity : util::connectivity_16_k;
     index->options.sketch_bytes = arguments->sketch_bytes;
-    index->options.values_per_key = arguments->values_per_key;
     // Copied rather than viewed, so a binding whose tables die after this call still scores.
     std::vector<util::i8_t>& similarities = index->options.similarities;
     if (costs) {
@@ -766,7 +761,6 @@ void usearch_sequence_load_ram(usearch_sequence_load_ram_t* arguments) {
         [&](util::bytes_view_t part) { return open_checkpoint<usearch_sequence_index_handle_t>(part, outcome); },
         outcome);
     if (!index) return;
-    index->options.values_per_key = arguments->values_per_key;
     if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
@@ -879,7 +873,6 @@ void usearch_sequence_insert(usearch_sequence_insert_t* arguments) {
 
     std::unique_lock writers(index.mutex);
     if (reject_refining(index, outcome)) return;
-    if (reject_oversubscribed(index, arguments->keys, count, index.options.values_per_key, outcome)) return;
     if (reject_if(!index.accommodate(index.entries.size() + count), usearch_status_out_of_memory_k,
                   "The batch could not be accommodated", outcome))
         return;

@@ -317,7 +317,6 @@ public final class GeospatialIndex implements AutoCloseable {
 
         private @Nullable GeospatialTerrain terrain = null;
         private long connectivity = 0;
-        private long valuesPerKey = 0;
         private long shardCapacity = 0;
         private @Nullable CPUClass cpuClassCeiling = null;
         private @Nullable GPUClass gpuClassCeiling = null;
@@ -334,12 +333,6 @@ public final class GeospatialIndex implements AutoCloseable {
         /** The connections-per-node bound of the graph; zero derives. */
         public GeospatialOptions connectivity(long connectivity) {
             this.connectivity = connectivity;
-            return this;
-        }
-
-        /** The upper bound on entries sharing one key, like a camera's frames; zero is unbounded. */
-        public GeospatialOptions valuesPerKey(long valuesPerKey) {
-            this.valuesPerKey = valuesPerKey;
             return this;
         }
 
@@ -365,7 +358,6 @@ public final class GeospatialIndex implements AutoCloseable {
         void fill(Call call) {
             GeospatialTerrain.fill(call, INIT_TERRAIN, terrain);
             call.size(INIT_CONNECTIVITY, connectivity);
-            call.size(INIT_VALUES_PER_KEY, valuesPerKey);
         }
     }
 
@@ -1006,8 +998,8 @@ public final class GeospatialIndex implements AutoCloseable {
      * Inserts observations under their keys - all-or-nothing per call. Calls
      * {@code usearch_geospatial_insert}.
      *
-     * @throws StatusException SHAPE_MISMATCH when the key count and the observations disagree,
-     *     READ_ONLY on a view, and OVERFLOW when a key already holds {@code valuesPerKey} entries.
+     * @throws StatusException SHAPE_MISMATCH when the key count and the observations disagree, and
+     *     READ_ONLY on a view.
      */
     public void insert(Key[] keys, Observation[] observations, DenseInsertConfig config) {
         block(inserting(keys, observations, config));
@@ -1203,7 +1195,6 @@ public final class GeospatialIndex implements AutoCloseable {
             String path,
             @Nullable Executor executor,
             int[] memoryDomains,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable GeospatialTerrain terrain,
@@ -1212,7 +1203,7 @@ public final class GeospatialIndex implements AutoCloseable {
                 LOAD_RAM,
                 executor,
                 terrain,
-                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, terrain, progress)
+                call -> loading(call, true, memoryDomains, shardCapacity, connectivity, terrain, progress)
                         .path(LOAD_SOURCE, path));
     }
 
@@ -1221,7 +1212,6 @@ public final class GeospatialIndex implements AutoCloseable {
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] memoryDomains,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable GeospatialTerrain terrain,
@@ -1230,7 +1220,7 @@ public final class GeospatialIndex implements AutoCloseable {
                 LOAD_RAM_BUFFER,
                 executor,
                 terrain,
-                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, terrain, progress)
+                call -> loading(call, true, memoryDomains, shardCapacity, connectivity, terrain, progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
@@ -1239,7 +1229,6 @@ public final class GeospatialIndex implements AutoCloseable {
             String path,
             @Nullable Executor executor,
             int[] devices,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable GeospatialTerrain terrain,
@@ -1248,7 +1237,7 @@ public final class GeospatialIndex implements AutoCloseable {
                 LOAD_VRAM,
                 executor,
                 terrain,
-                call -> loading(call, false, devices, valuesPerKey, shardCapacity, connectivity, terrain, progress)
+                call -> loading(call, false, devices, shardCapacity, connectivity, terrain, progress)
                         .path(LOAD_SOURCE, path));
     }
 
@@ -1257,7 +1246,6 @@ public final class GeospatialIndex implements AutoCloseable {
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] devices,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable GeospatialTerrain terrain,
@@ -1266,7 +1254,7 @@ public final class GeospatialIndex implements AutoCloseable {
                 LOAD_VRAM_BUFFER,
                 executor,
                 terrain,
-                call -> loading(call, false, devices, valuesPerKey, shardCapacity, connectivity, terrain, progress)
+                call -> loading(call, false, devices, shardCapacity, connectivity, terrain, progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
@@ -1467,12 +1455,11 @@ public final class GeospatialIndex implements AutoCloseable {
         return BasicCalls.resharding(FAMILY, from, into, sources, targets, config.seed, config.rounds());
     }
 
-    /** Fills the placement, bound, terrain and handler every load shares, answering the call for its source. */
+    /** Fills the placement, terrain and handler every load shares, answering the call for its source. */
     private static Call loading(
             Call call,
             boolean ram,
             int[] placement,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable GeospatialTerrain terrain,
@@ -1484,7 +1471,6 @@ public final class GeospatialIndex implements AutoCloseable {
         }
         call.size((ram ? LOAD_RAM : LOAD_VRAM).field("shard_capacity"), shardCapacity);
         call.size((ram ? LOAD_RAM : LOAD_VRAM).field("connectivity"), connectivity);
-        call.size(ram ? LOAD_RAM_VALUES_PER_KEY : LOAD_VRAM_VALUES_PER_KEY, valuesPerKey);
         GeospatialTerrain.fill(call, ram ? LOAD_RAM.at("terrain") : LOAD_VRAM.at("terrain"), terrain);
         call.progress(ram ? LOAD_RAM.at("progress") : LOAD_VRAM.at("progress"), progress);
         return call;
@@ -1567,8 +1553,7 @@ public final class GeospatialIndex implements AutoCloseable {
             Library.POINTER.withName("index"),
             Library.POINTER.withName("outcome"),
             TERRAIN.withName("terrain"),
-            Library.SIZE.withName("connectivity"),
-            Library.SIZE.withName("values_per_key"));
+            Library.SIZE.withName("connectivity"));
 
     private static final Verb INIT_RAM = new Verb(
             "usearch_geospatial_init_ram",
@@ -1589,7 +1574,6 @@ public final class GeospatialIndex implements AutoCloseable {
                     Library.SIZE.withName("shard_capacity")));
     private static final long INIT_TERRAIN = INIT_RAM.at("terrain");
     private static final VarHandle INIT_CONNECTIVITY = Library.field(INIT_SHARED, "connectivity");
-    private static final VarHandle INIT_VALUES_PER_KEY = Library.field(INIT_SHARED, "values_per_key");
 
     /** {@code usearch_geospatial_load_ram_t} and its buffer twin, reading {@code source}. */
     private static final StructLayout LOADING_RAM = Library.opening(
@@ -1601,7 +1585,6 @@ public final class GeospatialIndex implements AutoCloseable {
             Library.SIZE.withName("shard_capacity"),
             Library.SIZE.withName("memory_limit"),
             Library.SIZE.withName("connectivity"),
-            Library.SIZE.withName("values_per_key"),
             TERRAIN.withName("terrain"),
             Library.PROGRESS);
 
@@ -1614,7 +1597,6 @@ public final class GeospatialIndex implements AutoCloseable {
             Library.padding(),
             Library.SIZE.withName("shard_capacity"),
             Library.SIZE.withName("connectivity"),
-            Library.SIZE.withName("values_per_key"),
             TERRAIN.withName("terrain"),
             Library.PROGRESS);
 
@@ -1623,8 +1605,6 @@ public final class GeospatialIndex implements AutoCloseable {
     private static final Verb LOAD_VRAM = new Verb("usearch_geospatial_load_vram", LOADING_VRAM);
     private static final Verb LOAD_VRAM_BUFFER = new Verb("usearch_geospatial_load_vram_buffer", LOADING_VRAM);
     private static final long LOAD_SOURCE = LOAD_RAM.at("source");
-    private static final VarHandle LOAD_RAM_VALUES_PER_KEY = LOAD_RAM.field("values_per_key");
-    private static final VarHandle LOAD_VRAM_VALUES_PER_KEY = LOAD_VRAM.field("values_per_key");
 
     private static final Verb VIEW_RAM = new Verb(
             "usearch_geospatial_view_ram",

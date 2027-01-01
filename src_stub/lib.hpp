@@ -999,28 +999,6 @@ void free_index(handle_* handle) {
     delete handle;
 }
 
-/**
- *  @brief Refuses a batch that would hold any key past @p values_per_key entries, as the tape
- *      modalities' headers promise. A zeroed bound is none.
- *
- *  The whole batch is refused rather than the offending entry, since a smaller retry cannot help,
- *  and the count spans both the entries already stored and the duplicates the batch itself brings.
- */
-template <typename handle_>
-bool reject_oversubscribed(handle_ const& index, usearch_keys_view_t keys, std::size_t count,
-                           std::size_t values_per_key, usearch_outcome_t* outcome) {
-    if (!values_per_key) return false;
-    std::unordered_map<util::uuid128_t, std::size_t> admitted;
-    for (std::size_t offset = 0; offset != count; ++offset) {
-        util::uuid128_t const key = uuid_of(key_at(keys, offset));
-        std::size_t const held = index.by_key.count(key) + ++admitted[key];
-        if (reject_if(held > values_per_key, usearch_status_overflow_k,
-                      "A key would hold more entries than the index admits", outcome))
-            return true;
-    }
-    return false;
-}
-
 /** Refuses a mutating verb on a handle that serves its checkpoint in place. */
 template <typename handle_>
 bool reject_read_only(handle_ const& index, usearch_outcome_t* outcome) {
@@ -2482,7 +2460,6 @@ void load_ram_buffer(arguments_* arguments, open_ const& open) {
         return;
     auto* const index = open(as_readable_bytes(arguments->buffer), outcome);
     if (!index) return;
-    index->options.values_per_key = arguments->values_per_key;
     if (!keep_going(arguments->progress, 1, 1)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");

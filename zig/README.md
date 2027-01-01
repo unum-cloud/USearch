@@ -267,7 +267,7 @@ for (0..products.queries) |row| {
 ### Late Interaction
 
 `maxsim` is late interaction: every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, which is what a `values_per_key` above one exists for, and the outputs are sized over documents rather than rows.
+A document is one key holding its token rows, and the outputs are sized over documents rather than rows.
 The keys land as a `DenseProducts`, one run per query, largest score first, and a zero `wanted` keeps every key a query scored.
 
 ```zig
@@ -427,7 +427,7 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 
 ```zig
 try index.on(executor).save("index.safegraphs", .{});
-var copy = try usearch.DenseIndex.loadRAM("index.safegraphs", .{ .executor = executor, .values_per_key = 1 });
+var copy = try usearch.DenseIndex.loadRAM("index.safegraphs", .{ .executor = executor });
 var uploaded = try usearch.DenseIndex.loadVRAM("index.safegraphs", &.{0}, .{ .executor = gpu });
 var mapped = try usearch.DenseIndex.viewRAM("index.safegraphs");               // read-only, served in place
 const metadata = try usearch.DenseIndex.metadataRead("index.safegraphs", .{}); // without loading a shard
@@ -435,7 +435,7 @@ const monolith = try index.saveBuffer(&arena, .{});                            /
 var restored = try usearch.DenseIndex.loadRAMBuffer(monolith.bytes(), .{});
 ```
 
-The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
+The metadata holds only the four fields a checkpoint froze, so the placement stays yours to set in the load config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

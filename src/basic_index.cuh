@@ -250,8 +250,6 @@ util::allocated_pointer<handle_type_, st::default_allocator_t> make_basic_vram_h
     typename handle_type_::traits_t::geometry_t& geometry, arguments_type_ const& arguments, usearch_outcome_t* outcome,
     fill_type_&& fill) noexcept {
     using traits_t = typename handle_type_::traits_t;
-    if (arguments.values_per_key)
-        return propagate_error(usearch_status_unsupported_k, outcome, "A GPU index bounds no key's entries"), nullptr;
     usearch_vram_options_t const& vram = arguments.vram;
     auto const [placement, placed_status] = resolve_placement(vram, arguments.gpu_class_ceiling);
     if (failed(placed_status)) return propagate_error(placed_status, outcome), nullptr;

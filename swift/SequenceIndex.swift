@@ -98,8 +98,6 @@ public struct SequenceOptions: Sendable {
     /// The bytes of the sketch in front of each stored sequence, a multiple of four; zero takes the
     /// metric's default, and `dnaOverlap` keeps none and refuses any.
     public var sketchBytes: Int
-    /// The bound on entries sharing one key; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs; nil means no
@@ -114,7 +112,6 @@ public struct SequenceOptions: Sendable {
         costs: SequenceCosts? = nil,
         connectivity: Int = 0,
         sketchBytes: Int = 0,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
@@ -123,7 +120,6 @@ public struct SequenceOptions: Sendable {
         self.costs = costs
         self.connectivity = connectivity
         self.sketchBytes = sketchBytes
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
@@ -299,7 +295,6 @@ public final class SequenceIndex: @unchecked Sendable {
                     costs: costs,
                     connectivity: options.connectivity,
                     sketch_bytes: options.sketchBytes,
-                    values_per_key: options.valuesPerKey,
                     ram: ramOptions(domains, memoryDomains.count),
                     cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
                     shard_capacity: options.shardCapacity,
@@ -328,7 +323,6 @@ public final class SequenceIndex: @unchecked Sendable {
                     costs: costs,
                     connectivity: options.connectivity,
                     sketch_bytes: options.sketchBytes,
-                    values_per_key: options.valuesPerKey,
                     vram: vramOptions(passedDevices, devices.count),
                     gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     shard_capacity: options.shardCapacity
@@ -363,7 +357,6 @@ public final class SequenceIndex: @unchecked Sendable {
                     memory_limit: 0,
                     connectivity: config.connectivity,
                     sketch_bytes: sketchBytes,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_sequence_load_ram(&arguments)
@@ -394,7 +387,6 @@ public final class SequenceIndex: @unchecked Sendable {
                     shard_capacity: config.shardCapacity,
                     connectivity: config.connectivity,
                     sketch_bytes: sketchBytes,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_sequence_load_vram(&arguments)
@@ -426,7 +418,6 @@ public final class SequenceIndex: @unchecked Sendable {
                     memory_limit: 0,
                     connectivity: config.connectivity,
                     sketch_bytes: sketchBytes,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_sequence_load_ram_buffer(&arguments)
@@ -458,7 +449,6 @@ public final class SequenceIndex: @unchecked Sendable {
                     shard_capacity: config.shardCapacity,
                     connectivity: config.connectivity,
                     sketch_bytes: sketchBytes,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_sequence_load_vram_buffer(&arguments)

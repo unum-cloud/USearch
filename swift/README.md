@@ -242,7 +242,7 @@ for pair in products[0] { print(pair.key, pair.distance) }
 ### Late Interaction
 
 `maxsim` is late interaction: every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, which is what a `valuesPerKey` above one exists for, and the outputs are sized over documents rather than rows.
+A document is one key holding its token rows, and the outputs are sized over documents rather than rows.
 The call returns the same `DenseProducts` as `multiply`, one ragged run per whole query with its documents largest score first, and a zero `wanted` keeps every document the query scored.
 
 ```swift
@@ -379,7 +379,7 @@ let restored = try monolith.withUnsafeBytes { bytes in
 }
 ```
 
-`metadataRead` answers a `DenseMetadata` naming dimensions, metric, quantization and connectivity alone, so `valuesPerKey` and the placement stay yours to set in the load config.
+`metadataRead` answers a `DenseMetadata` naming dimensions, metric, quantization and connectivity alone, so the placement stays yours to set in the load config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

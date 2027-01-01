@@ -197,7 +197,7 @@ row_keys, row_scores = products.query(0)     # one left row's pairs
 It answers the ragged run `multiply` does, one run of documents per query, largest first, and a zero `wanted` keeps every document scored.
 
 ```python
-tokens = DenseIndex.init_ram(dimensions=128, metric=DenseMetric.INNER, values_per_key=32)
+tokens = DenseIndex.init_ram(dimensions=128, metric=DenseMetric.INNER)
 documents = tokens.on(pool).maxsim(query_tokens, 32, 10)  # 32 token rows per query, up to 10 documents
 ```
 

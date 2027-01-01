@@ -35,7 +35,7 @@ Set `points` only when every entry has one count, like a fixed-length backbone o
 ## Construction & Search
 
 Every batch is a tape: all clouds' `x, y, z` triples end to end, and `count + 1` offsets counting points around them.
-Keys need not be unique, so the conformers of one molecule share its key under a `values_per_key` bound, and refinement spends its breadth where one comparison scores a whole shape.
+Keys need not be unique, so the conformers of one molecule share its key, and refinement spends its breadth where one comparison scores a whole shape.
 The [C guide](../../../c/README.md#shape-indexes) builds, refines and searches such an index through the C ABI.
 
 ## Moving From Other Tools

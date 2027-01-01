@@ -341,7 +341,7 @@ struct ResultTests {
 
     @Test func rowsStopAtTheCellsWritten() throws {
         let index = try DenseIndex.initRAM(
-            DenseOptions(dimensions: 2, metric: .euclidean, valuesPerKey: 3)
+            DenseOptions(dimensions: 2, metric: .euclidean)
         )
         let arena = try Arena()
         try index.reserve(3)

@@ -132,8 +132,6 @@ export function observationsOf(observations: ReadonlyArray<GeospatialObservation
 export interface GeospatialOptions {
   /** Neighbors per node; absent derives it. */
   connectivity?: number;
-  /** Entries one key may hold; absent is unbounded. */
-  valuesPerKey?: number;
   /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
   cpuClassCeiling?: string;
   /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
@@ -162,8 +160,6 @@ export interface GeospatialLoadRAMConfig {
   executor?: Executor;
   /** NUMA node IDs to place the parts on; absent spreads them over every node. */
   memoryDomains?: number[];
-  /** Entries one key may hold; absent is unbounded. */
-  valuesPerKey?: number;
   /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
   cpuClassCeiling?: string;
   /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
@@ -887,7 +883,6 @@ export class GeospatialIndex implements Disposable {
       indexSeal,
       compiled.CompiledGeospatialIndex.initRAM(
         options.connectivity,
-        options.valuesPerKey,
         memoryDomains,
         options.cpuClassCeiling,
         options.shardCapacity,
@@ -905,7 +900,6 @@ export class GeospatialIndex implements Disposable {
       indexSeal,
       compiled.CompiledGeospatialIndex.initVRAM(
         options.connectivity,
-        options.valuesPerKey,
         devices,
         options.gpuClassCeiling,
         options.shardCapacity,
@@ -921,7 +915,6 @@ export class GeospatialIndex implements Disposable {
         path,
         config.executor,
         config.memoryDomains,
-        config.valuesPerKey,
         config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -937,7 +930,6 @@ export class GeospatialIndex implements Disposable {
         path,
         config.executor,
         config.devices,
-        config.valuesPerKey,
         config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -953,7 +945,6 @@ export class GeospatialIndex implements Disposable {
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
         config.memoryDomains,
-        config.valuesPerKey,
         config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -969,7 +960,6 @@ export class GeospatialIndex implements Disposable {
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
         config.devices,
-        config.valuesPerKey,
         config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,

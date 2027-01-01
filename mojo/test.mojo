@@ -287,7 +287,7 @@ def _basis(library: Library) raises -> DenseIndex:
     Returns:
         An index holding `[1, 0]` under key zero and `[0, 1]` under key one.
     """
-    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER, values_per_key=2))
+    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER))
     index.reserve(2)
     var rows = [Float32(1), 0, Float32(0), 1]
     var keys = [Key(integer=0), Key(integer=1)]
@@ -647,7 +647,7 @@ def test_get_exports_every_entry_under_a_key() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var index = DenseIndex.init_ram(library, DenseOptions(2, values_per_key=3))
+    var index = DenseIndex.init_ram(library, DenseOptions(2))
     index.reserve(3)
 
     var rows = [Float32(1), 0, Float32(2), 0, Float32(3), 0]
@@ -1002,7 +1002,7 @@ def test_reshard_gathers_its_sources() raises:
         return
     var library = Library()
     var executor = Executor.for_ram(library, threads=2)
-    var shard = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER, values_per_key=2))
+    var shard = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER))
     shard.reserve(1)
     var rows = [Float32(1), 1]
     var keys = [Key(integer=3)]
@@ -1053,7 +1053,7 @@ def test_reshard_cuts_and_sample_draws() raises:
     var parts = List[DenseIndex]()
     parts.append(index^)
     for _ in range(2):
-        var target = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER, values_per_key=2))
+        var target = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER))
         target.reserve(2)
         parts.append(target^)
     var shards = Span(parts)

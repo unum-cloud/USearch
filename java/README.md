@@ -262,12 +262,12 @@ for (int row = 0; row < products.queries(); ++row) {
 ### Late Interaction
 
 `maxsim` scores multi-row queries against multi-vector documents: every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, so `valuesPerKey` bounds how many rows share a key and the wanted count is the "k" over documents rather than over rows.
+A document is one key holding its token rows, so the wanted count is the "k" over documents rather than over rows.
 Every query holds the same number of rows, so a padded token batch applies as is.
 Each query's keys land largest score first in the same ragged `DenseProducts` that `multiply` returns, and a wanted count of zero keeps every key the query scored.
 
 ```java
-DenseOptions tokens = new DenseOptions().dimensions(128).metric(DenseMetric.INNER).valuesPerKey(512);
+DenseOptions tokens = new DenseOptions().dimensions(128).metric(DenseMetric.INNER);
 try (DenseIndex index = DenseIndex.initRAM(tokens, new int[0])) {
     DenseProducts documents = index.on(pool).maxsim(queryTokens, 32, 10, arena);
     for (long rank = 0; rank < documents.count(0); ++rank) {
@@ -402,8 +402,8 @@ Each takes only the placement its own hardware has, as memory domains, devices o
 ```java
 DenseIndex inRAM = DenseIndex.initRAM(options, new int[] {0, 1});             // one graph per socket
 DenseIndex inVRAM = DenseIndex.initVRAM(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
-DenseIndex copied = DenseIndex.loadRAM("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
-DenseIndex uploaded = DenseIndex.loadVRAM("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
+DenseIndex copied = DenseIndex.loadRAM("index.safegraphs", pool, new int[0], null, 0, 0, null);
+DenseIndex uploaded = DenseIndex.loadVRAM("index.safegraphs", gpu, new int[] {0}, null, 0, 0, null);
 DenseIndex mapped = DenseIndex.viewRAM("index.safegraphs");
 DenseIndex served = DenseIndex.viewNVME("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
 ```
@@ -428,7 +428,7 @@ DenseIndex copied = DenseIndex.loadRAMBuffer(monolith.segment());
 ```
 
 Only the call can size a monolith, so `saveBuffer` lands it in an arena, and `segment` reads it in place.
-`DenseMetadata` holds the four fields a checkpoint froze, so the placement and `valuesPerKey` stay the constructor's to set.
+`DenseMetadata` holds the four fields a checkpoint froze, so the placement stays the constructor's to set.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

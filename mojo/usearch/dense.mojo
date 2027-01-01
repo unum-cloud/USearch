@@ -394,8 +394,6 @@ struct DenseOptions(ImplicitlyCopyable):
     """Dimensions in the indexed vectors."""
     var connectivity: c_size_t
     """The connections-per-node bound; zero derives."""
-    var values_per_key: c_size_t
-    """Upper bound on entries sharing one key; zero is unbounded."""
 
     def __init__(
         out self,
@@ -403,7 +401,6 @@ struct DenseOptions(ImplicitlyCopyable):
         metric: DenseMetric = DenseMetric.ANGULAR,
         quantization: ScalarKind = ScalarKind.BF16,
         connectivity: Int = 0,
-        values_per_key: Int = 0,
     ):
         """Describes an index by its geometry, angular over `BF16` vectors unless told otherwise.
 
@@ -412,13 +409,11 @@ struct DenseOptions(ImplicitlyCopyable):
             metric: The metric kind the graph is frozen under.
             quantization: The dtype vectors are stored as.
             connectivity: The connections-per-node bound; zero derives.
-            values_per_key: Upper bound on entries sharing one key; zero is unbounded.
         """
         self.metric = metric
         self.quantization = quantization
         self.dimensions = c_size_t(dimensions)
         self.connectivity = c_size_t(connectivity)
-        self.values_per_key = c_size_t(values_per_key)
 
 
 @fieldwise_init
@@ -427,8 +422,7 @@ struct DenseMetadata(Defaultable, ImplicitlyCopyable):
 
     Everything a reader learns without opening the checkpoint, and nothing a reader must choose for
     itself. Placement is absent because a checkpoint records where it was written rather than where
-    a reader must keep it, and `values_per_key` is absent because it bounds a live handle's mutable
-    state rather than anything the serialized form holds.
+    a reader must keep it.
 
     Never marked register-passable: its address crosses to C, and Mojo mislays a struct once it is,
     so the probes would read back nothing.
@@ -1203,7 +1197,6 @@ struct DenseInitRAMArguments(ImplicitlyCopyable):
     var quantization: ScalarKind
     var dimensions: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
@@ -1220,7 +1213,6 @@ struct DenseInitVRAMArguments(ImplicitlyCopyable):
     var quantization: ScalarKind
     var dimensions: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
@@ -1240,7 +1232,6 @@ struct DenseLoadRAMArguments(ImplicitlyCopyable):
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var progress: ProgressArguments[MutUntrackedOrigin]
 
 
@@ -1257,7 +1248,6 @@ struct DenseLoadVRAMArguments(ImplicitlyCopyable):
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var progress: ProgressArguments[MutUntrackedOrigin]
 
 
@@ -2534,7 +2524,6 @@ struct DenseIndex(DenseVerbs, Movable):
                 options.quantization,
                 options.dimensions,
                 options.connectivity,
-                options.values_per_key,
                 ram.arguments(),
                 cpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -2585,7 +2574,6 @@ struct DenseIndex(DenseVerbs, Movable):
                 options.quantization,
                 options.dimensions,
                 options.connectivity,
-                options.values_per_key,
                 vram.arguments(),
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -2602,7 +2590,6 @@ struct DenseIndex(DenseVerbs, Movable):
         executor: Executor,
         path: StringSpan[path_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -2622,7 +2609,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor: The executor the read fans out over, one shard per thread; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -2638,7 +2624,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor.shared[].library.symbols().dense_load_ram,
             BytesView.of(path).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             cpu_class_ceiling,
             shard_capacity,
@@ -2652,7 +2637,6 @@ struct DenseIndex(DenseVerbs, Movable):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -2668,7 +2652,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor: The executor the copy fans out over; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -2684,7 +2667,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor.shared[].library.symbols().dense_load_ram_buffer,
             BytesView.of(buffer).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             cpu_class_ceiling,
             shard_capacity,
@@ -2697,7 +2679,6 @@ struct DenseIndex(DenseVerbs, Movable):
         verb: DenseLoadRAM,
         source: BytesView[ImmUntrackedOrigin],
         ram: RAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         cpu_class_ceiling: CPUClass,
         shard_capacity: Int,
@@ -2720,7 +2701,6 @@ struct DenseIndex(DenseVerbs, Movable):
                 c_size_t(shard_capacity),
                 c_size_t(0),
                 c_size_t(connectivity),
-                c_size_t(values_per_key),
                 ProgressArguments(),
             ),
             verb,
@@ -2735,7 +2715,6 @@ struct DenseIndex(DenseVerbs, Movable):
         executor: Executor,
         path: StringSpan[path_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -2751,7 +2730,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor: The executor the upload runs on, one stream per device; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The devices to place the parts on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -2767,7 +2745,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor.shared[].library.symbols().dense_load_vram,
             BytesView.of(path).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             gpu_class_ceiling,
             shard_capacity,
@@ -2781,7 +2758,6 @@ struct DenseIndex(DenseVerbs, Movable):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -2797,7 +2773,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor: The executor the upload runs on, one stream per device; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             vram: The devices to place shards on; the monolith lands whole on the first.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -2813,7 +2788,6 @@ struct DenseIndex(DenseVerbs, Movable):
             executor.shared[].library.symbols().dense_load_vram_buffer,
             BytesView.of(buffer).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             gpu_class_ceiling,
             shard_capacity,
@@ -2826,7 +2800,6 @@ struct DenseIndex(DenseVerbs, Movable):
         verb: DenseLoadVRAM,
         source: BytesView[ImmUntrackedOrigin],
         vram: VRAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         gpu_class_ceiling: GPUClass,
         shard_capacity: Int,
@@ -2848,7 +2821,6 @@ struct DenseIndex(DenseVerbs, Movable):
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
                 c_size_t(connectivity),
-                c_size_t(values_per_key),
                 ProgressArguments(),
             ),
             verb,
@@ -3438,9 +3410,9 @@ trait DenseVerbs:
         """Late-interaction scoring: every query row takes its best match within a key, and those
         maxima sum to that key's score, written in a passed arena. Calls `usearch_dense_maxsim`.
 
-        This is what `values_per_key` above one exists for. A document is one key holding its token
-        rows, and the walk stays over individual tokens under a plain inner product. Approximate in
-        the usual direction: a key can score below its exact value but never above it.
+        A document is one key holding its token rows, and the walk stays over individual tokens
+        under a plain inner product. Approximate in the usual direction: a key can score below its
+        exact value but never above it.
 
         Parameters:
             queries_origin: The query rows' origin, inferred from the argument.

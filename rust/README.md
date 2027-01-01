@@ -61,7 +61,7 @@ Every verb but `clear`, `cursor` and `search_stream` comes from the `DenseVerbs`
 
 ## Dense Indexes
 
-A `DenseIndex` holds equidimensional dense vectors, built from `DenseOptions`: `dimensions`, `metric`, the stored `quantization`, and the `connectivity` and `values_per_key` bounds, where zero derives.
+A `DenseIndex` holds equidimensional dense vectors, built from `DenseOptions`: `dimensions`, `metric`, the stored `quantization`, and the `connectivity` bound, where zero derives.
 Every metric derives from a single inner-product kernel with pre-computed magnitudes; arbitrary metrics belong to the C++ baseline tier, forfeiting the SIMD kernel chains and the magnitude cache both.
 
 - `DenseMetric::Inner` - inner product.
@@ -341,7 +341,7 @@ for row in products.iter()? {
 ### Late Interaction
 
 `maxsim` is late interaction - every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, which is what a `values_per_key` above one exists for, and the wanted count is over documents rather than rows.
+A document is one key holding its token rows, and the wanted count is over documents rather than rows.
 Each query lands its best documents, largest score first, in the same ragged `DenseProducts` run `multiply` returns, and a `wanted` of zero keeps every document the query scored.
 
 ```rust
@@ -506,7 +506,7 @@ let monolith = index.on(&executor).save_buffer(&mut arena)?;     // one monolith
 let restored = DenseIndex::load_ram_buffer(monolith.view()?)?;
 ```
 
-The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
+The metadata holds only the four fields a checkpoint froze, so the placement stays yours to set in the load config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

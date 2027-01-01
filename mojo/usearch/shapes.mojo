@@ -132,8 +132,6 @@ struct ShapesOptions(ImplicitlyCopyable):
     """The frozen point count when every entry has one; zero admits any count."""
     var connectivity: c_size_t
     """The connections-per-node bound; zero derives."""
-    var values_per_key: c_size_t
-    """Upper bound on entries sharing one key; zero is unbounded."""
 
     def __init__(
         out self,
@@ -141,7 +139,6 @@ struct ShapesOptions(ImplicitlyCopyable):
         quantization: ScalarKind = ScalarKind.F32,
         points: Int = 0,
         connectivity: Int = 0,
-        values_per_key: Int = 0,
     ):
         """Describes an index by its kind and storage, Chamfer over `f32` points unless told otherwise.
 
@@ -150,13 +147,11 @@ struct ShapesOptions(ImplicitlyCopyable):
             quantization: The dtype points are stored in: `F16` or `F32`.
             points: The frozen point count when every entry has one; zero admits any count.
             connectivity: The connections-per-node bound; zero derives.
-            values_per_key: Upper bound on entries sharing one key; zero is unbounded.
         """
         self.metric = metric
         self.quantization = quantization
         self.points = c_size_t(points)
         self.connectivity = c_size_t(connectivity)
-        self.values_per_key = c_size_t(values_per_key)
 
 
 @fieldwise_init
@@ -459,7 +454,6 @@ struct ShapesInitRAMArguments(ImplicitlyCopyable):
     var quantization: ScalarKind
     var points: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
@@ -476,7 +470,6 @@ struct ShapesInitVRAMArguments(ImplicitlyCopyable):
     var quantization: ScalarKind
     var points: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
@@ -496,7 +489,6 @@ struct ShapesLoadRAMArguments(ImplicitlyCopyable):
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var progress: ProgressArguments[MutUntrackedOrigin]
 
 
@@ -513,7 +505,6 @@ struct ShapesLoadVRAMArguments(ImplicitlyCopyable):
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var progress: ProgressArguments[MutUntrackedOrigin]
 
 
@@ -1313,7 +1304,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
                 options.quantization,
                 options.points,
                 options.connectivity,
-                options.values_per_key,
                 ram.arguments(),
                 cpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -1365,7 +1355,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
                 options.quantization,
                 options.points,
                 options.connectivity,
-                options.values_per_key,
                 vram.arguments(),
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -1382,7 +1371,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
         executor: Executor,
         path: StringSpan[path_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -1397,7 +1385,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor: The executor the read fans out over; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -1413,7 +1400,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor.shared[].library.symbols().shapes_load_ram,
             BytesView.of(path).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             cpu_class_ceiling,
             shard_capacity,
@@ -1427,7 +1413,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -1443,7 +1428,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor: The executor the copy fans out over; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -1459,7 +1443,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor.shared[].library.symbols().shapes_load_ram_buffer,
             BytesView.of(buffer).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             cpu_class_ceiling,
             shard_capacity,
@@ -1472,7 +1455,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
         verb: ShapesLoadRAM,
         source: BytesView[ImmUntrackedOrigin],
         ram: RAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         cpu_class_ceiling: CPUClass,
         shard_capacity: Int,
@@ -1495,7 +1477,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
                 c_size_t(shard_capacity),
                 c_size_t(0),
                 c_size_t(connectivity),
-                c_size_t(values_per_key),
                 ProgressArguments(),
             ),
             verb,
@@ -1510,7 +1491,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
         executor: Executor,
         path: StringSpan[path_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -1525,7 +1505,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor: The executor the upload runs on; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The device to place the index on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -1541,7 +1520,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor.shared[].library.symbols().shapes_load_vram,
             BytesView.of(path).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             gpu_class_ceiling,
             shard_capacity,
@@ -1555,7 +1533,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
         shard_capacity: Int = 0,
@@ -1571,7 +1548,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor: The executor the upload runs on; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             vram: The device to place the index on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
             shard_capacity: Entries one shard holds before the index opens another; zero derives.
@@ -1587,7 +1563,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
             executor.shared[].library.symbols().shapes_load_vram_buffer,
             BytesView.of(buffer).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             gpu_class_ceiling,
             shard_capacity,
@@ -1600,7 +1575,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
         verb: ShapesLoadVRAM,
         source: BytesView[ImmUntrackedOrigin],
         vram: VRAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         gpu_class_ceiling: GPUClass,
         shard_capacity: Int,
@@ -1622,7 +1596,6 @@ struct ShapesIndex(Movable, ShapesVerbs):
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
                 c_size_t(connectivity),
-                c_size_t(values_per_key),
                 ProgressArguments(),
             ),
             verb,
@@ -1857,8 +1830,8 @@ trait ShapesVerbs:
             config: The breadth of the candidates and the telemetry slot.
 
         Raises:
-            `Error` with `SHAPE_MISMATCH` when the keys and shapes differ in count, `OVERFLOW` past
-            `values_per_key`, or `READ_ONLY` for a view.
+            `Error` with `SHAPE_MISMATCH` when the keys and shapes differ in count, or `READ_ONLY` for
+            a view.
         """
         _ = self._route(_insert_call(keys, shapes, config))
 

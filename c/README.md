@@ -103,7 +103,7 @@ Every call here blocks, so its outcome is final by the time it returns.
 
 ## Dense Indexes
 
-A dense index holds fixed-width vectors under one metric, with the `dimensions`, `quantization`, `connectivity` and `values_per_key` its constructor froze.
+A dense index holds fixed-width vectors under one metric, with the `dimensions`, `quantization` and `connectivity` its constructor froze.
 
 ### Rows & DTypes
 
@@ -343,7 +343,7 @@ The linear-algebra verbs run on `usearch_dense_metric_inner_k` alone, since prod
 
 ### Late Interaction
 
-`usearch_dense_maxsim` is ColBERT scoring, and it is what `values_per_key` above one is for: a document is one key holding its token rows, and its score sums each query row's best match among them.
+`usearch_dense_maxsim` is ColBERT scoring: a document is one key holding its token rows, and its score sums each query row's best match among them.
 The graph stays over individual tokens, so no set-to-set metric is evaluated during the walk, and documents need not share a row count.
 Queries share one `rows_per_query`, or `query_offsets` gives each its own run of rows:
 
@@ -429,7 +429,6 @@ Protein alignments and containments keep a sketch in front of every sequence, `s
 Builds link the graph by sketches, and every search walks twice on every residency: by the sketches first, then by the score from the nearest nodes that walk found, a neighbor list's worth, which `stats.seeding_distances` counts apart.
 `search` takes `hints` from an earlier search on RAM, ahead of the sketch walk's nodes, as shapes do.
 The verbs mirror the dense ones: `init_ram`, `init_vram`, `load_ram`, `load_vram`, `view_ram`, `reserve`, `clear`, `insert`, `refine`, `search` with a predicate, `get` writing tapes into an arena, `cursor_next` writing keys and their links, `reshard`, `save`, `metadata_read`, the `_buffer` forms of `load_ram`, `save` and `metadata_read`, and `describe`, while `count` also reports a key's total and largest byte lengths.
-A key already holding `values_per_key` entries rejects the whole insertion with `usearch_status_overflow_k`.
 The engine serves every kind in RAM, on NVMe and on NVIDIA, AMD and Apple GPUs, and answers `view_ram` with `usearch_status_unsupported_k`; `refine` and `reshard` serve every mutable index, while `sample`, `health` and cursors with `starts` and `links` serve RAM indexes and NVMe views.
 The stand-in serves every score by a full scan over textbook kernels, aligns in quadratic time, and reports costed alignments as negated similarities.
 
@@ -437,7 +436,7 @@ The stand-in serves every score by a full scan over textbook kernels, aligns in 
 
 A shape index searches 3D point clouds of any size, like molecules, conformers and protein backbones, in RAM or VRAM.
 Its tape is points end to end, `x`, `y` and `z` interleaved, with offsets that count points rather than scalars.
-Keys need not be unique, so the conformers of one molecule share its key under a `values_per_key` bound:
+Keys need not be unique, so the conformers of one molecule share its key:
 
 ```c
 float const points[] = {
@@ -453,7 +452,7 @@ usearch_tape_view_t const tape = {
 usearch_shapes_index_t index = NULL;
 usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {
     .index = &index, .outcome = &outcome, .metric = usearch_shapes_metric_wasserstein_procrustes_k,
-    .quantization = usearch_dtype_f16_k, .values_per_key = 64});
+    .quantization = usearch_dtype_f16_k});
 usearch_shapes_insert(&(usearch_shapes_insert_t) {
     .index = index, .executor = executor, .outcome = &outcome, .count = 3,
     .keys = {keys, sizeof(usearch_key_t)}, .shapes = tape});
@@ -487,7 +486,7 @@ The stand-in scores Chamfer and Hausdorff in the frame the points arrive in, ref
 A geospatial index searches observations on and above the Earth, like photos, video frames, drone footage and sensor fixes, in RAM, on NVMe or on NVIDIA and AMD GPUs.
 Each entry is one `usearch_geospatial_observation_t` of eleven doubles in natural units: latitude and longitude in WGS-84 degrees, altitude in metres above the ellipsoid, the horizontal accuracy, the heading, pitch, heading accuracy and field of view of the device's view cone, how far it saw, and the first and last Unix second it covers.
 A device that recorded nothing for a field leaves it NaN, never zero, and each NaN only widens the tests that read it: an unknown accuracy counts as exact, an unknown view as looking everywhere, an unknown time as always.
-A key may hold several observations, up to the `values_per_key` its creation froze, like a camera's frames or a vehicle's fixes:
+A key may hold any number of observations, like a camera's frames or a vehicle's fixes:
 
 ```c
 #include <math.h> // `NAN` - a field no device recorded
@@ -541,7 +540,7 @@ usearch_key_t key_of(uint64_t value) {
 }
 ```
 
-Keys need not be unique: an index admits up to its `values_per_key` entries under one key, unbounded by default, and the count verbs report how many a key holds.
+Keys need not be unique: an index admits any number of entries under one key, and the count verbs report how many a key holds.
 A batch passes its keys as a `usearch_keys_view_t`, a pointer and a byte stride, where a zero stride repeats the first key for every row.
 
 ## Residency

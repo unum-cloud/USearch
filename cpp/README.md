@@ -67,7 +67,7 @@ The index itself runs its verbs on the calling thread, and an arena made without
 
 ## Dense Indexes
 
-A `dense_index_t` holds equidimensional dense vectors, built from `usearch_dense_init_ram_t`: `dimensions`, `metric`, the stored `quantization`, and the `connectivity` and `values_per_key` bounds, where zero derives.
+A `dense_index_t` holds equidimensional dense vectors, built from `usearch_dense_init_ram_t`: `dimensions`, `metric`, the stored `quantization`, and the `connectivity` bound, where zero derives.
 Every metric derives from a single inner-product kernel with pre-computed magnitudes; arbitrary metrics belong to the C++ baseline tier, forfeiting the SIMD kernel chains and the magnitude cache both.
 
 - `usearch_dense_metric_inner_k` - inner product.
@@ -316,7 +316,7 @@ for (std::size_t row = 0; row != rows; ++row)
 ### Late Interaction
 
 `maxsim` is late interaction: every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, which is what a `values_per_key` above one exists for, and the wanted count is over documents rather than rows.
+A document is one key holding its token rows, and the wanted count is over documents rather than rows.
 Each query lands its best documents, largest score first, in the same ragged `dense_products_t` run `multiply` answers, and a `wanted` of zero keeps every document the query scored.
 
 ```cpp
@@ -474,7 +474,7 @@ auto [monolith, monolith_status] = index.on(executor).save_buffer(arena);       
 auto [restored, restored_status] = us::dense_index_t::load_ram_buffer({.buffer = monolith});
 ```
 
-The metadata carries only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load arguments.
+The metadata carries only the four fields a checkpoint froze, so the placement stays yours to set in the load arguments.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

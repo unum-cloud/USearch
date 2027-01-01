@@ -64,8 +64,6 @@ public struct ShapesOptions: Sendable {
     public var points: Int
     /// The bound on connections per node in the graph; zero derives.
     public var connectivity: Int
-    /// The bound on entries sharing one key; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs; nil means no
@@ -80,7 +78,6 @@ public struct ShapesOptions: Sendable {
         quantization: DType = .f32,
         points: Int = 0,
         connectivity: Int = 0,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
@@ -89,7 +86,6 @@ public struct ShapesOptions: Sendable {
         self.quantization = quantization
         self.points = points
         self.connectivity = connectivity
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
@@ -265,7 +261,6 @@ public final class ShapesIndex: @unchecked Sendable {
                 quantization: options.quantization.raw,
                 points: options.points,
                 connectivity: options.connectivity,
-                values_per_key: options.valuesPerKey,
                 ram: ramOptions(domains, memoryDomains.count),
                 cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
                 shard_capacity: options.shardCapacity,
@@ -292,7 +287,6 @@ public final class ShapesIndex: @unchecked Sendable {
                 quantization: options.quantization.raw,
                 points: options.points,
                 connectivity: options.connectivity,
-                values_per_key: options.valuesPerKey,
                 vram: vramOptions(passedDevices, devices.count),
                 gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                 shard_capacity: options.shardCapacity
@@ -324,7 +318,6 @@ public final class ShapesIndex: @unchecked Sendable {
                     shard_capacity: config.shardCapacity,
                     memory_limit: 0,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_shapes_load_ram(&arguments)
@@ -353,7 +346,6 @@ public final class ShapesIndex: @unchecked Sendable {
                     gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     shard_capacity: config.shardCapacity,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_shapes_load_vram(&arguments)
@@ -383,7 +375,6 @@ public final class ShapesIndex: @unchecked Sendable {
                     shard_capacity: config.shardCapacity,
                     memory_limit: 0,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_shapes_load_ram_buffer(&arguments)
@@ -413,7 +404,6 @@ public final class ShapesIndex: @unchecked Sendable {
                     gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     shard_capacity: config.shardCapacity,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_shapes_load_vram_buffer(&arguments)

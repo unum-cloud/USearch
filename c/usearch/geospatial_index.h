@@ -9,10 +9,9 @@
  *  sensor fixes - under nearness, line of sight, and view-cone relations.
  *
  *  Every entry is one @b observation, a @c usearch_geospatial_observation_t of eleven doubles in
- *  natural units, and a key may hold several, up to the @c values_per_key bound its creation
- *  froze: a camera's frames, a vehicle's fixes, or a photo and the subject it shows. A device
- *  that recorded nothing for a field leaves it NaN, and each field documents where its value
- *  comes from in the metadata real devices write.
+ *  natural units, and a key may hold any number of them: a camera's frames, a vehicle's fixes, or
+ *  a photo and the subject it shows. A device that recorded nothing for a field leaves it NaN, and
+ *  each field documents where its value comes from in the metadata real devices write.
  *
  *  Handles live in RAM or VRAM, created empty by @c usearch_geospatial_init_ram or
  *  @c usearch_geospatial_init_vram, copied from a checkpoint by @c usearch_geospatial_load_ram
@@ -67,8 +66,7 @@
  *  right after, so a key lookup only finds entries a search already sees.
  *
  *  Entries are permanent. No verb removes one, so an index only ever grows until it is
- *  cleared wholesale, and a key's entries accumulate up to the @c values_per_key bound its
- *  creation froze.
+ *  cleared wholesale, and a key may hold any number of entries.
  *
  *  The executor, not the handle, is what serializes: a handle admits any number of concurrent
  *  callers, while an executor runs one call at a time, and a call submitted meanwhile finishes
@@ -276,9 +274,6 @@ typedef struct usearch_geospatial_init_ram_t {
      *  tangent-plane cones and four long-range links. */
     size_t connectivity;
 
-    /** Upper bound on observations sharing one key; zero is unbounded. */
-    size_t values_per_key;
-
     /** The memory domains to place one shard on apiece. */
     usearch_ram_options_t ram;
 
@@ -322,9 +317,6 @@ typedef struct usearch_geospatial_init_vram_t {
     /** The @b optional connections-per-node bound; zero derives to twelve. */
     size_t connectivity;
 
-    /** Upper bound on observations sharing one key; zero is unbounded. */
-    size_t values_per_key;
-
     /** The devices to place one shard on apiece. */
     usearch_vram_options_t vram;
 
@@ -345,8 +337,8 @@ typedef struct usearch_geospatial_init_vram_t {
  *  - @c usearch_status_invalid_argument_k A terrain both pointing at @c heights and naming a
  *    @c callback, a @c vram naming no device, or a @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a
- *    terrain @c path or @c callback, a @c values_per_key bound, devices that load no class under @c
- *    gpu_class_ceiling, or an Apple GPU.
+ *    terrain @c path or @c callback, devices that load no class under @c gpu_class_ceiling, or an
+ *    Apple GPU.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, or a terrain whose row or column
  *    step is not positive.
  *  - @c usearch_status_device_k A device past the listing.
@@ -388,9 +380,6 @@ typedef struct usearch_geospatial_load_ram_t {
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
     size_t connectivity;
-
-    /** Observations one key may hold at most, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
 
     /** The @b optional terrain lines of sight are tested over, which no checkpoint holds. */
     usearch_geospatial_terrain_t terrain;
@@ -461,9 +450,6 @@ typedef struct usearch_geospatial_load_ram_buffer_t {
     /** Neighbor IDs per node, as @c usearch_geospatial_load_ram takes it. */
     size_t connectivity;
 
-    /** Observations one key may hold at most, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional terrain lines of sight are tested over, which no checkpoint holds. */
     usearch_geospatial_terrain_t terrain;
 
@@ -531,9 +517,6 @@ typedef struct usearch_geospatial_load_vram_t {
      *  is not one loads too. */
     size_t connectivity;
 
-    /** Observations one key may hold at most, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional terrain lines of sight are tested over, which no checkpoint holds. */
     usearch_geospatial_terrain_t terrain;
 
@@ -552,8 +535,8 @@ typedef struct usearch_geospatial_load_vram_t {
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header, columns or
  *    sums do not parse.
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a
- *    terrain @c path or @c callback, a @c values_per_key bound, devices that load no class under @c
- *    gpu_class_ceiling, or an Apple GPU.
+ *    terrain @c path or @c callback, devices that load no class under @c gpu_class_ceiling, or an
+ *    Apple GPU.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a terrain whose row or column
  *    step is not positive, the executor driving no stream on some shard's device, a
  *    @c connectivity narrower than the checkpoint's, or the checkpoint's columns differing from
@@ -601,9 +584,6 @@ typedef struct usearch_geospatial_load_vram_buffer_t {
     /** Neighbor IDs per node, as @c usearch_geospatial_load_vram takes it. */
     size_t connectivity;
 
-    /** Observations one key may hold at most, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional terrain lines of sight are tested over, which no checkpoint holds. */
     usearch_geospatial_terrain_t terrain;
 
@@ -622,8 +602,8 @@ typedef struct usearch_geospatial_load_vram_buffer_t {
  *  - @c usearch_status_malformed_k The manifest lists no part, or a part, its header, columns or
  *    sums do not parse.
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
- *    buffer in device memory, a terrain @c path or @c callback, a @c values_per_key bound, devices
- *    that load no class under @c gpu_class_ceiling, or an Apple GPU.
+ *    buffer in device memory, a terrain @c path or @c callback, devices that load no class under
+ *    @c gpu_class_ceiling, or an Apple GPU.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a terrain whose row or column
  *    step is not positive, the executor driving no stream on some shard's device, a
  *    @c connectivity narrower than the checkpoint's, or the checkpoint's columns differing from
@@ -895,9 +875,6 @@ typedef struct usearch_geospatial_insert_t {
  *  On a VRAM handle a failure on a later shard can leave earlier shards' entries and keys visible.
  *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
  *  counts equal to the batch length regardless of @c steps.
- *
- *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
- *  cannot help.
  *
  *  @par Statuses:
  *  - @c usearch_status_read_only_k The handle is a view.

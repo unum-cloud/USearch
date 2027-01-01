@@ -39,7 +39,6 @@ DenseOptions options = DenseOptions.Default with  // Angular metric, BF16 quanti
     Quantization = DType.BF16,                    // Or F16, E5M2, E4M3, E3M2, E2M3, I8, U8, U1x8
     Dimensions = 3,                               // Frozen at init; zero is refused
     Connectivity = 16,                            // Connections per node in the graph, optional
-    ValuesPerKey = 1,                             // Upper bound on entries sharing one key, optional
 };
 
 using DenseIndex index = DenseIndex.InitRAM(options);
@@ -229,7 +228,6 @@ DenseOptions colbert = DenseOptions.Default with
     Dimensions = 128,
     Metric = DenseMetric.Inner,      // Only the inner-product kinds score logits
     Quantization = DType.BF16,
-    ValuesPerKey = 32,               // A document is one key holding its token rows
 };
 
 DenseProducts scored = index.On(pool).Maxsim(RowsView.RowsOf<float>(queryTokens, dimensions: 128), rowsPerQuery: 32, wanted: 10, arena);
@@ -239,7 +237,7 @@ ReadOnlySpan<double> totals = scored.Scores(0);       // Each document's summed 
 
 Every query row takes its best match within a key, and those maxima sum to that key's score, so the wanted count is the "k" over documents rather than over rows.
 Each query lands a ragged run in the arena, the same `DenseProducts` that `Multiply` returns, and a wanted count of zero keeps every document the query scored.
-That is what a values-per-key bound above one exists for, and a graph frozen under a distance kind refuses with `Status.ConfigMismatch`.
+A document is one key holding its token rows, and a graph frozen under a distance kind refuses with `Status.ConfigMismatch`.
 
 ### Introspection
 
@@ -373,7 +371,7 @@ Monolith buffer = index.On(pool).SaveBuffer(arena);                         // O
 using DenseIndex copied = DenseIndex.LoadRAMBuffer(buffer.Bytes, executor: pool);
 ```
 
-`DenseMetadata` holds the four fields a checkpoint froze, so the placement and `ValuesPerKey` stay the constructor's to set.
+`DenseMetadata` holds the four fields a checkpoint froze, so the placement stays the constructor's to set.
 A monolith reports its `Length` as a `long`, and one past 2 GiB refuses to expose its `Bytes` as one run of memory with `Status.Overflow`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 

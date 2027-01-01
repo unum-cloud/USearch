@@ -136,8 +136,6 @@ const (
 type GeospatialOptions struct {
 	// Connectivity bounds the connections per node in the graph; zero derives.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains or devices; zero derives it.
 	ShardCapacity uint
@@ -226,9 +224,6 @@ type GeospatialLoadRAMConfig struct {
 	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
 	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key, which no checkpoint records; zero
-	// is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to; a stopped load creates no
 	// index.
 	Progress ProgressCallback
@@ -249,8 +244,6 @@ type GeospatialLoadVRAMConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -272,8 +265,6 @@ type GeospatialLoadRAMBufferConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -293,8 +284,6 @@ type GeospatialLoadVRAMBufferConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -531,7 +520,6 @@ func GeospatialInitRAM(options GeospatialOptions, memoryDomains []int32) (*Geosp
 		index:             call.result,
 		outcome:           call.outcome(),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		ram:               call.ram(memoryDomains),
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -550,7 +538,6 @@ func GeospatialInitVRAM(options GeospatialOptions, devices []int32) (*Geospatial
 		index:             call.result,
 		outcome:           call.outcome(),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -578,7 +565,6 @@ func GeospatialLoadRAM(path string, config *GeospatialLoadRAMConfig) (*Geospatia
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_ram(arguments)
@@ -604,7 +590,6 @@ func GeospatialLoadVRAM(path string, devices []int32, config *GeospatialLoadVRAM
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_vram(arguments)
@@ -630,7 +615,6 @@ func GeospatialLoadRAMBuffer(buffer []byte, config *GeospatialLoadRAMBufferConfi
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_ram_buffer(arguments)
@@ -656,7 +640,6 @@ func GeospatialLoadVRAMBuffer(buffer []byte, devices []int32, config *Geospatial
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_vram_buffer(arguments)

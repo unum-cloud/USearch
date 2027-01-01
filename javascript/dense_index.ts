@@ -207,8 +207,6 @@ export interface DenseLoadRAMConfig {
   /** The newest CPU class dispatch may pick, by canonical name, intersected with what the machine
    *  runs, so a class it lacks narrows rather than refuses; absent means no ceiling. */
   cpuClassCeiling?: string;
-  /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
-  valuesPerKey?: number;
   /** Entries one shard may hold before another opens on the same domains; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -226,8 +224,6 @@ export interface DenseLoadVRAMConfig {
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
    *  no ceiling. */
   gpuClassCeiling?: string;
-  /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
-  valuesPerKey?: number;
   /** Entries one shard may hold before another opens on the same devices; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -244,8 +240,6 @@ export interface DenseLoadRAMBufferConfig {
   /** The newest CPU class dispatch may pick, by canonical name, intersected with what the machine
    *  runs, so a class it lacks narrows rather than refuses; absent means no ceiling. */
   cpuClassCeiling?: string;
-  /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
-  valuesPerKey?: number;
   /** Entries one shard may hold before another opens on the same domains; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -264,8 +258,6 @@ export interface DenseLoadVRAMBufferConfig {
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
    *  no ceiling. */
   gpuClassCeiling?: string;
-  /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
-  valuesPerKey?: number;
   /** Entries one shard may hold before another opens on the same devices; absent holds 2^32 - 2. */
   shardCapacity?: number;
   /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -301,8 +293,7 @@ export interface DenseMetadataReadBufferConfig {
 
 /** The geometry and metric a checkpoint froze.
  *
- *  Where it was written is never recorded, and neither is `valuesPerKey`, which bounds a live
- *  handle rather than the file - both stay the caller's to choose when loading. */
+ *  Where it was written is never recorded - it stays the caller's to choose when loading. */
 export interface DenseMetadata {
   /** The metric the graph was built for. */
   metric: DenseMetric;
@@ -400,8 +391,6 @@ export interface DenseOptions {
   quantization?: DType;
   /** Neighbors per node; absent derives it from the geometry. */
   connectivity?: number;
-  /** Entries one key may hold; absent is unbounded. */
-  valuesPerKey?: number;
   /** The newest CPU class dispatch may pick, by canonical name, intersected with what the machine
    *  runs, so a class it lacks narrows rather than refuses; absent means no ceiling. */
   cpuClassCeiling?: string;
@@ -1306,8 +1295,8 @@ export class DenseIndex implements Disposable {
    *  Late-interaction scoring of multi-row queries: every query row takes its best match within a
    *  key, and those maxima sum to that key's score.
    *
-   *  The run is over keys rather than rows, which is what an index built with `valuesPerKey`
-   *  above one exists for. Runs on the inner-product kinds alone.
+   *  The run is over keys rather than rows: a document is one key holding its token rows. Runs on
+   *  the inner-product kinds alone.
    *
    *  @param queries - The token rows of every query, end to end.
    *  @param rowsPerQuery - Rows in every query; uniform, so padded queries apply as is.
@@ -1484,7 +1473,6 @@ export class DenseIndex implements Disposable {
         options.metric ?? DenseMetric.Angular,
         dtypeCodes[options.quantization ?? DType.BF16],
         options.connectivity,
-        options.valuesPerKey,
         memoryDomains,
         options.cpuClassCeiling,
         options.shardCapacity,
@@ -1508,7 +1496,6 @@ export class DenseIndex implements Disposable {
         options.metric ?? DenseMetric.Angular,
         dtypeCodes[options.quantization ?? DType.BF16],
         options.connectivity,
-        options.valuesPerKey,
         devices,
         options.gpuClassCeiling,
         options.shardCapacity,
@@ -1521,7 +1508,7 @@ export class DenseIndex implements Disposable {
    *  modulo the shard count. The geometry and metric come from the checkpoint itself.
    *
    *  @param path - The manifest of a sharded checkpoint, or a single monolith.
-   *  @param config - The executor, the memory domains, and `valuesPerKey`.
+   *  @param config - The executor and the memory domains.
    *  @returns The loaded index.
    */
   static loadRAM(path: string, config: DenseLoadRAMConfig = {}): DenseIndex {
@@ -1531,7 +1518,6 @@ export class DenseIndex implements Disposable {
         path,
         config.executor,
         config.memoryDomains,
-        config.valuesPerKey,
         config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -1544,7 +1530,7 @@ export class DenseIndex implements Disposable {
    *  of {@link DenseIndex.loadRAM}.
    *
    *  @param path - The manifest of a sharded checkpoint, or a single monolith.
-   *  @param config - The executor, the devices, and `valuesPerKey`.
+   *  @param config - The executor and the devices.
    *  @returns The loaded index.
    */
   static loadVRAM(path: string, config: DenseLoadVRAMConfig): DenseIndex {
@@ -1554,7 +1540,6 @@ export class DenseIndex implements Disposable {
         path,
         config.executor,
         config.devices,
-        config.valuesPerKey,
         config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -1566,7 +1551,7 @@ export class DenseIndex implements Disposable {
    *  Copies a monolith held in memory into a new, mutable index in host memory.
    *
    *  @param buffer - The bytes {@link DenseIndex.saveBuffer} produced.
-   *  @param config - The executor, the memory domains, and `valuesPerKey`.
+   *  @param config - The executor and the memory domains.
    *  @returns The loaded index.
    */
   static loadRAMBuffer(buffer: Uint8Array | Monolith, config: DenseLoadRAMBufferConfig = {}): DenseIndex {
@@ -1577,7 +1562,6 @@ export class DenseIndex implements Disposable {
         bytes,
         config.executor,
         config.memoryDomains,
-        config.valuesPerKey,
         config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -1589,7 +1573,7 @@ export class DenseIndex implements Disposable {
    *  Copies a monolith held in memory into a new, mutable index in device memory.
    *
    *  @param buffer - The bytes {@link DenseIndex.saveBuffer} produced.
-   *  @param config - The executor, the devices, and `valuesPerKey`.
+   *  @param config - The executor and the devices.
    *  @returns The loaded index.
    */
   static loadVRAMBuffer(buffer: Uint8Array | Monolith, config: DenseLoadVRAMBufferConfig): DenseIndex {
@@ -1600,7 +1584,6 @@ export class DenseIndex implements Disposable {
         bytes,
         config.executor,
         config.devices,
-        config.valuesPerKey,
         config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,

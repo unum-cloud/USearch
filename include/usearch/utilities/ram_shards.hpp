@@ -360,21 +360,25 @@ struct shard_set {
     }
 
     /**
-     *  @brief Closes every shard's claim word from @p first on in shard order, or none, and seals
-     *      the set: a shard with a batch or load in flight, or holding claims it never dispensed,
-     *      reopens the ones before it and answers @c contended_k. Retired shards are closed
-     *      already, and stay so.
+     *  @brief Seals the set and closes every shard's claim word from @p first on, or neither.
      *
-     *  The caller holds the tower's unique side, so no claim starts or moves meanwhile. A batch
-     *  claims in the same order, so one refused by a closed shard has claimed nothing on the shards
-     *  before it.
+     *  The shards close in order, and one with a batch or load in flight, or holding claims it
+     *  never dispensed, reopens the ones before it and answers @c contended_k. Retired shards are
+     *  closed already, and stay so. A batch claims in the same order, so one refused by a closed
+     *  shard has claimed nothing on the shards before it.
      *
      *  @par Statuses:
-     *  - @c contended_k A shard has a batch or load in flight, or holds claims it never dispensed.
+     *  - @c contended_k A shard has a batch or load in flight, or holds claims it never dispensed;
+     *    a batch is opening a shard generation, or the set is sealed already.
      */
     status_t close(std::size_t first = 0) noexcept {
+        // Sealed first, or a batch opening a shard generation publishes shards nobody closes. Its
+        // store of the count drops this seal again, so a refusal here leaves the count alone.
+        atomic_ref<std::size_t> const count {shards_count_};
+        std::size_t const shards = count.fetch_or(sealed_k, std::memory_order_acquire);
+        if (shards & (sealed_k | opening_k)) return status_code_t::contended_k;
         std::size_t const live = max_of(first, retired_shards());
-        for (std::size_t shard = live, shards = size(); shard != shards; ++shard) {
+        for (std::size_t shard = live; shard != shards; ++shard) {
             index_t& shard_index = *at_(shard).index;
             status_t closed = shard_index.close_();
             // A dense RAM shard closes only its dispenser, so undispensed claims refuse here.
@@ -382,11 +386,10 @@ struct shard_set {
                 shard_index.reopen_(), closed = status_code_t::contended_k;
             if (failed(closed)) {
                 while (shard != live) at_(--shard).index->reopen_();
+                count.clear_bits(sealed_k, std::memory_order_release);
                 return closed;
             }
         }
-        // The unique side orders the seal for every later claimer, which takes the shared side.
-        atomic_ref<std::size_t>(shards_count_).set_bits(sealed_k, std::memory_order_relaxed);
         return status_code_t::success_k;
     }
 
@@ -524,17 +527,28 @@ struct shard_set {
         }
     }
 
-    /** Keeps every shard generation past the first as idle shards for the next
+    /** Keeps every shard generation past the first live one as idle shards for the next
      *  @c open_shard_generation_ to reuse, and restarts the routing; inside the tower's window,
      *  once every shard forgot its entries in place, so a reader still holding one reads retained
-     *  memory and retries on the epoch. Idle shards keep their capacity and stay closed. A set that
-     *  retires its shards never forgets them. */
+     *  memory and retries on the epoch. Idle shards keep their capacity and stay closed. */
     void forget_entries() noexcept {
         atomic_ref<std::size_t> const count {shards_count_};
         std::size_t const observed = count.load(std::memory_order_relaxed);
-        count.store((observed & sealed_k) | min_of(observed & ~sealed_k, shard_generation_width_),
+        count.store((observed & sealed_k) | min_of(observed & ~sealed_k, retired_shards() + shard_generation_width_),
                     std::memory_order_release);
         reset_routing(0);
+    }
+
+    /** Forgets the later shard generations of a set a reshard emptied; one that took insertions
+     *  since, or still runs one, keeps them. */
+    void forget_moved_entries() noexcept {
+        if (failed(close())) return;
+        if (!entries()) {
+            begin_window();
+            forget_entries();
+            end_window();
+        }
+        reopen();
     }
 
     /**

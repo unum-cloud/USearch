@@ -1333,7 +1333,6 @@ func TestMaxsimSizesItsOutputsOverDocuments(t *testing.T) {
 	)
 	options := angularBF16(dimensions)
 	options.Metric = DenseMetricInner
-	options.ValuesPerKey = tokens
 	index := newIndex(t, options, documents*tokens)
 
 	keys := make([]Key, 0, documents*tokens)
@@ -1681,7 +1680,6 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 	options.Metric = DenseMetricEuclidean
 	options.Quantization = DTypeE4M3
 	options.Connectivity = 32
-	options.ValuesPerKey = 2
 
 	source, keys, _ := populated(t, options, 32)
 	on := source.On(pool(t))
@@ -1710,14 +1708,14 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 		{"file",
 			func() (DenseMetadata, error) { return DenseMetadataRead(path, nil) },
 			func() (*DenseIndex, error) {
-				return DenseLoadRAM(path, &DenseLoadRAMConfig{Executor: pool(t), MemoryDomains: []int32{0}, ValuesPerKey: 2})
+				return DenseLoadRAM(path, &DenseLoadRAMConfig{Executor: pool(t), MemoryDomains: []int32{0}})
 			}},
 		{"buffer",
 			func() (DenseMetadata, error) {
 				return DenseMetadataReadBuffer(buffer, &DenseMetadataReadBufferConfig{Executor: pool(t)})
 			},
 			func() (*DenseIndex, error) {
-				return DenseLoadRAMBuffer(buffer, &DenseLoadRAMBufferConfig{Executor: pool(t), ValuesPerKey: 2})
+				return DenseLoadRAMBuffer(buffer, &DenseLoadRAMBufferConfig{Executor: pool(t)})
 			}},
 		{"view",
 			func() (DenseMetadata, error) { return DenseMetadataRead(path, nil) },
@@ -1728,8 +1726,8 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the metadata must read without loading: %v", err)
 			}
-			// The four fields a checkpoint froze, and no more: the placement and ValuesPerKey
-			// are the reader's to choose.
+			// The four fields a checkpoint froze, and no more: the placement is the reader's to
+			// choose.
 			if metadata.Dimensions != dimensions || metadata.Metric != DenseMetricEuclidean ||
 				metadata.Quantization != DTypeE4M3 || metadata.Connectivity != 32 {
 				t.Errorf("the checkpoint describes %+v", metadata)

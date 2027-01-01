@@ -58,7 +58,6 @@ pub struct usearch_dense_init_ram_t {
     pub quantization: usearch_dtype_t,
     pub dimensions: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub ram: usearch_ram_options_t,
     pub cpu_class_ceiling: usearch_cpu_class_t,
     pub shard_capacity: usize,
@@ -73,7 +72,6 @@ pub struct usearch_dense_init_vram_t {
     pub quantization: usearch_dtype_t,
     pub dimensions: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub vram: usearch_vram_options_t,
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
@@ -91,7 +89,6 @@ pub struct usearch_dense_load_ram_t {
     pub shard_capacity: usize,
     pub memory_limit: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -106,7 +103,6 @@ pub struct usearch_dense_load_vram_t {
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -122,7 +118,6 @@ pub struct usearch_dense_load_ram_buffer_t {
     pub shard_capacity: usize,
     pub memory_limit: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -137,7 +132,6 @@ pub struct usearch_dense_load_vram_buffer_t {
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -618,8 +612,6 @@ pub struct DenseOptions {
     pub quantization: DType,
     /// The connections-per-node bound of the graph; zero derives.
     pub connectivity: usize,
-    /// Upper bound on entries sharing one key; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
@@ -637,7 +629,6 @@ impl Default for DenseOptions {
             metric: DenseMetric::Angular,
             quantization: DType::BF16,
             connectivity: 0,
-            values_per_key: 0,
             shard_capacity: 0,
             cpu_class_ceiling: None,
             gpu_class_ceiling: None,
@@ -647,8 +638,7 @@ impl Default for DenseOptions {
 
 /// The geometry and metric a checkpoint froze, readable without loading it.
 ///
-/// `values_per_key` and the placement are the reader's to choose when loading, so a checkpoint
-/// fixes neither.
+/// The placement is the reader's to choose when loading, so a checkpoint does not fix it.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
@@ -853,8 +843,6 @@ pub struct DenseLoadRAMConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -873,7 +861,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseL
             executor: None,
             memory_domains: &[],
             cpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -892,8 +879,6 @@ pub struct DenseLoadVRAMConfig<'config> {
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as unsupported; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -911,7 +896,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseL
             path: path.as_ref(),
             executor: None,
             gpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -933,8 +917,6 @@ pub struct DenseLoadRAMBufferConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -953,7 +935,6 @@ impl<'config> From<&'config [u8]> for DenseLoadRAMBufferConfig<'config> {
             executor: None,
             memory_domains: &[],
             cpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -978,8 +959,6 @@ pub struct DenseLoadVRAMBufferConfig<'config> {
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as unsupported; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -997,7 +976,6 @@ impl<'config> From<&'config [u8]> for DenseLoadVRAMBufferConfig<'config> {
             buffer,
             executor: None,
             gpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -1843,7 +1821,6 @@ impl DenseIndex {
                 quantization: options.quantization as usearch_dtype_t,
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
-                values_per_key: options.values_per_key,
                 ram: ram_options(memory_domains),
                 cpu_class_ceiling: options.cpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: options.shard_capacity,
@@ -1867,7 +1844,6 @@ impl DenseIndex {
                 quantization: options.quantization as usearch_dtype_t,
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
-                values_per_key: options.values_per_key,
                 vram: vram_options(devices),
                 gpu_class_ceiling: options.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: options.shard_capacity,
@@ -1895,7 +1871,6 @@ impl DenseIndex {
                 shard_capacity: config.shard_capacity,
                 memory_limit: 0,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -1921,7 +1896,6 @@ impl DenseIndex {
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -1946,7 +1920,6 @@ impl DenseIndex {
                 shard_capacity: config.shard_capacity,
                 memory_limit: 0,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -1974,7 +1947,6 @@ impl DenseIndex {
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -2295,8 +2267,8 @@ pub trait DenseVerbs<'index>: Copy {
     ///
     /// Every query row takes its best match within a key, and those maxima sum to that key's
     /// score - so `rows_per_query` is the token count each query occupies, `queries` holds them
-    /// end to end, and `wanted` counts documents rather than rows. This is what `values_per_key`
-    /// above one exists for. Runs on an inner-product index alone.
+    /// end to end, and `wanted` counts documents rather than rows. A document is one key holding
+    /// its token rows. Runs on an inner-product index alone.
     ///
     /// See <https://arxiv.org/abs/2004.12832> - ColBERT, which introduced this scoring.
     fn maxsim<'config, 'arena, Queries: RowsView>(
@@ -4126,13 +4098,8 @@ mod tests {
         const TOKENS: usize = 2;
         const DOCUMENTS: usize = 3;
         const QUERIES: usize = 2;
-        // A document is one key holding its token rows, which is what `values_per_key` is for.
-        let options = DenseOptions {
-            dimensions: DIMENSIONS,
-            metric: DenseMetric::Inner,
-            values_per_key: TOKENS,
-            ..DenseOptions::default()
-        };
+        // A document is one key holding its token rows.
+        let options = DenseOptions { dimensions: DIMENSIONS, metric: DenseMetric::Inner, ..DenseOptions::default() };
         let index = DenseIndex::init_ram(&options, &[]).unwrap();
         index.reserve(DOCUMENTS * TOKENS).unwrap();
 

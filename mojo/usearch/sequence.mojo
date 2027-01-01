@@ -188,8 +188,6 @@ struct SequenceOptions[similarities_origin: ImmOrigin = ImmUntrackedOrigin](Impl
     var sketch_bytes: c_size_t
     """Bytes of the sketch in front of each stored sequence, a multiple of four; zero takes the metric's default,
     and `DNA_OVERLAP` keeps none and refuses any."""
-    var values_per_key: c_size_t
-    """Upper bound on entries sharing one key; zero is unbounded."""
 
     def __init__(
         out self,
@@ -197,7 +195,6 @@ struct SequenceOptions[similarities_origin: ImmOrigin = ImmUntrackedOrigin](Impl
         costs: Optional[SequenceCosts[Self.similarities_origin]] = Optional[SequenceCosts[Self.similarities_origin]](),
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
-        values_per_key: Int = 0,
     ):
         """Describes an index by its metric, UTF-8 containment unless told otherwise.
 
@@ -206,13 +203,11 @@ struct SequenceOptions[similarities_origin: ImmOrigin = ImmUntrackedOrigin](Impl
             costs: The optional costs; absent for the metric's own.
             connectivity: The connections-per-node bound; zero derives.
             sketch_bytes: Bytes of the sketch in front of each stored sequence; zero takes the metric's default.
-            values_per_key: Upper bound on entries sharing one key; zero is unbounded.
         """
         self.metric = metric
         self.costs = costs
         self.connectivity = c_size_t(connectivity)
         self.sketch_bytes = c_size_t(sketch_bytes)
-        self.values_per_key = c_size_t(values_per_key)
 
 
 def _pass_costs[
@@ -527,7 +522,6 @@ struct SequenceInitRAMArguments(ImplicitlyCopyable):
     var costs: Optional[Pointer[SequenceCostsArguments, ImmUntrackedOrigin]]
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
-    var values_per_key: c_size_t
     var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
@@ -544,7 +538,6 @@ struct SequenceInitVRAMArguments(ImplicitlyCopyable):
     var costs: Optional[Pointer[SequenceCostsArguments, ImmUntrackedOrigin]]
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
-    var values_per_key: c_size_t
     var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
@@ -565,7 +558,6 @@ struct SequenceLoadRAMArguments(ImplicitlyCopyable):
     var memory_limit: c_size_t
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
-    var values_per_key: c_size_t
     var progress: ProgressArguments[MutUntrackedOrigin]
 
 
@@ -583,7 +575,6 @@ struct SequenceLoadVRAMArguments(ImplicitlyCopyable):
     var shard_capacity: c_size_t
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
-    var values_per_key: c_size_t
     var progress: ProgressArguments[MutUntrackedOrigin]
 
 
@@ -1384,7 +1375,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 _pass_costs(options.costs, costs.unsafe_origin_cast[MutAnyOrigin]()),
                 options.connectivity,
                 options.sketch_bytes,
-                options.values_per_key,
                 ram.arguments(),
                 cpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -1437,7 +1427,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 _pass_costs(options.costs, costs.unsafe_origin_cast[MutAnyOrigin]()),
                 options.connectivity,
                 options.sketch_bytes,
-                options.values_per_key,
                 vram.arguments(),
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -1454,7 +1443,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         executor: Executor,
         path: StringSpan[path_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -1470,7 +1458,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor: The executor the read fans out over; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
                 four; zero keeps the checkpoint's.
@@ -1488,7 +1475,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor.shared[].library.symbols().sequence_load_ram,
             BytesView.of(path).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             sketch_bytes,
             cpu_class_ceiling,
@@ -1503,7 +1489,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -1520,7 +1505,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor: The executor the copy fans out over; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
                 four; zero keeps the checkpoint's.
@@ -1538,7 +1522,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor.shared[].library.symbols().sequence_load_ram_buffer,
             BytesView.of(buffer).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             sketch_bytes,
             cpu_class_ceiling,
@@ -1552,7 +1535,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         verb: SequenceLoadRAM,
         source: BytesView[ImmUntrackedOrigin],
         ram: RAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         sketch_bytes: Int,
         cpu_class_ceiling: CPUClass,
@@ -1577,7 +1559,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 c_size_t(0),
                 c_size_t(connectivity),
                 c_size_t(sketch_bytes),
-                c_size_t(values_per_key),
                 ProgressArguments(),
             ),
             verb,
@@ -1592,7 +1573,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         executor: Executor,
         path: StringSpan[path_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -1608,7 +1588,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor: The executor the upload runs on; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The device to place the index on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
                 four; zero keeps the checkpoint's.
@@ -1626,7 +1605,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor.shared[].library.symbols().sequence_load_vram,
             BytesView.of(path).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             sketch_bytes,
             gpu_class_ceiling,
@@ -1641,7 +1619,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -1658,7 +1635,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor: The executor the upload runs on; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             vram: The device to place the index on.
-            values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
                 four; zero keeps the checkpoint's.
@@ -1676,7 +1652,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor.shared[].library.symbols().sequence_load_vram_buffer,
             BytesView.of(buffer).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             sketch_bytes,
             gpu_class_ceiling,
@@ -1690,7 +1665,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
         verb: SequenceLoadVRAM,
         source: BytesView[ImmUntrackedOrigin],
         vram: VRAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         sketch_bytes: Int,
         gpu_class_ceiling: GPUClass,
@@ -1714,7 +1688,6 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 c_size_t(shard_capacity),
                 c_size_t(connectivity),
                 c_size_t(sketch_bytes),
-                c_size_t(values_per_key),
                 ProgressArguments(),
             ),
             verb,
@@ -1955,8 +1928,8 @@ trait SequenceVerbs:
             config: The breadth of the candidates and the telemetry slot.
 
         Raises:
-            `Error` with `SHAPE_MISMATCH` when the keys and sequences differ in count, `OVERFLOW` past
-            `values_per_key`, or `READ_ONLY` for a view.
+            `Error` with `SHAPE_MISMATCH` when the keys and sequences differ in count, or `READ_ONLY`
+            for a view.
         """
         _ = self._route(_insert_call(keys, sequences, config))
 

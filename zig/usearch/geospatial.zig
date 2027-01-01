@@ -187,8 +187,6 @@ pub const GeospatialOptions = struct {
     terrain: GeospatialTerrain = .{},
     /// The optional connections-per-node bound; zero derives.
     connectivity: usize = 0,
-    /// Upper bound on observations sharing one key; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
 };
@@ -278,8 +276,6 @@ pub const GeospatialLoadRAMConfig = struct {
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
     memory_domains: []const i32 = &.{},
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -298,8 +294,6 @@ pub const GeospatialLoadRAMConfig = struct {
 pub const GeospatialLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -320,8 +314,6 @@ pub const GeospatialLoadRAMBufferConfig = struct {
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
     memory_domains: []const i32 = &.{},
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -340,8 +332,6 @@ pub const GeospatialLoadRAMBufferConfig = struct {
 pub const GeospatialLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -473,7 +463,6 @@ const usearch_geospatial_init_ram_t = extern struct {
     outcome: *Outcome,
     terrain: GeospatialTerrain,
     connectivity: usize,
-    values_per_key: usize,
     ram: usearch_ram_options_t,
     cpu_class_ceiling: types.abi.cpu_class_t = 0,
     shard_capacity: usize = 0,
@@ -485,7 +474,6 @@ const usearch_geospatial_init_vram_t = extern struct {
     outcome: *Outcome,
     terrain: GeospatialTerrain,
     connectivity: usize,
-    values_per_key: usize,
     vram: usearch_vram_options_t,
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
@@ -502,7 +490,6 @@ const usearch_geospatial_load_ram_t = extern struct {
     shard_capacity: usize = 0,
     memory_limit: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     terrain: GeospatialTerrain,
     progress: usearch_progress_t,
 };
@@ -518,7 +505,6 @@ const usearch_geospatial_load_ram_buffer_t = extern struct {
     shard_capacity: usize = 0,
     memory_limit: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     terrain: GeospatialTerrain,
     progress: usearch_progress_t,
 };
@@ -533,7 +519,6 @@ const usearch_geospatial_load_vram_t = extern struct {
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     terrain: GeospatialTerrain,
     progress: usearch_progress_t,
 };
@@ -548,7 +533,6 @@ const usearch_geospatial_load_vram_buffer_t = extern struct {
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     terrain: GeospatialTerrain,
     progress: usearch_progress_t,
 };
@@ -905,7 +889,6 @@ pub const GeospatialIndex = extern struct {
             .outcome = &outcome,
             .terrain = options.terrain,
             .connectivity = options.connectivity,
-            .values_per_key = options.values_per_key,
             .ram = .of(memory_domains),
             .shard_capacity = options.shard_capacity,
         };
@@ -924,7 +907,6 @@ pub const GeospatialIndex = extern struct {
             .outcome = &outcome,
             .terrain = options.terrain,
             .connectivity = options.connectivity,
-            .values_per_key = options.values_per_key,
             .vram = .of(devices),
             .shard_capacity = options.shard_capacity,
         };
@@ -949,7 +931,6 @@ pub const GeospatialIndex = extern struct {
             .ram = .of(config.memory_domains),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .terrain = config.terrain,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -972,7 +953,6 @@ pub const GeospatialIndex = extern struct {
             .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .terrain = config.terrain,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -994,7 +974,6 @@ pub const GeospatialIndex = extern struct {
             .ram = .of(config.memory_domains),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .terrain = config.terrain,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -1017,7 +996,6 @@ pub const GeospatialIndex = extern struct {
             .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .terrain = config.terrain,
             .progress = .of(config.progress, config.progress_steps),
         };

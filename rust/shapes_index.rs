@@ -56,7 +56,6 @@ pub struct usearch_shapes_init_ram_t {
     pub quantization: usearch_dtype_t,
     pub points: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub ram: usearch_ram_options_t,
     pub cpu_class_ceiling: usearch_cpu_class_t,
     pub shard_capacity: usize,
@@ -71,7 +70,6 @@ pub struct usearch_shapes_init_vram_t {
     pub quantization: usearch_dtype_t,
     pub points: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub vram: usearch_vram_options_t,
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
@@ -89,7 +87,6 @@ pub struct usearch_shapes_load_ram_t {
     pub shard_capacity: usize,
     pub memory_limit: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -105,7 +102,6 @@ pub struct usearch_shapes_load_ram_buffer_t {
     pub shard_capacity: usize,
     pub memory_limit: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -120,7 +116,6 @@ pub struct usearch_shapes_load_vram_t {
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -135,7 +130,6 @@ pub struct usearch_shapes_load_vram_buffer_t {
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub progress: usearch_progress_t,
 }
 
@@ -510,8 +504,6 @@ pub struct ShapesOptions {
     pub points: usize,
     /// Graph links per node; zero derives it.
     pub connectivity: usize,
-    /// Upper bound on entries sharing one key; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
@@ -528,7 +520,6 @@ impl Default for ShapesOptions {
             quantization: DType::F32,
             points: 0,
             connectivity: 0,
-            values_per_key: 0,
             shard_capacity: 0,
             cpu_class_ceiling: None,
             gpu_class_ceiling: None,
@@ -629,8 +620,6 @@ pub struct ShapesLoadRAMConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -649,7 +638,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Shapes
             executor: None,
             memory_domains: &[],
             cpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -667,8 +655,6 @@ pub struct ShapesLoadVRAMConfig<'config> {
     pub executor: Option<&'config Executor>,
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -686,7 +672,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Shapes
             path: path.as_ref(),
             executor: None,
             gpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -707,8 +692,6 @@ pub struct ShapesLoadRAMBufferConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -727,7 +710,6 @@ impl<'config> From<&'config [u8]> for ShapesLoadRAMBufferConfig<'config> {
             executor: None,
             memory_domains: &[],
             cpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -751,8 +733,6 @@ pub struct ShapesLoadVRAMBufferConfig<'config> {
     pub executor: Option<&'config Executor>,
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -770,7 +750,6 @@ impl<'config> From<&'config [u8]> for ShapesLoadVRAMBufferConfig<'config> {
             buffer,
             executor: None,
             gpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             progress: None,
@@ -1130,7 +1109,6 @@ impl ShapesIndex {
                 quantization: options.quantization as usearch_dtype_t,
                 points: options.points,
                 connectivity: options.connectivity,
-                values_per_key: options.values_per_key,
                 ram: ram_options(memory_domains),
                 cpu_class_ceiling: options.cpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: options.shard_capacity,
@@ -1154,7 +1132,6 @@ impl ShapesIndex {
                 quantization: options.quantization as usearch_dtype_t,
                 points: options.points,
                 connectivity: options.connectivity,
-                values_per_key: options.values_per_key,
                 vram: vram_options(devices),
                 gpu_class_ceiling: options.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: options.shard_capacity,
@@ -1181,7 +1158,6 @@ impl ShapesIndex {
                 shard_capacity: config.shard_capacity,
                 memory_limit: 0,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -1207,7 +1183,6 @@ impl ShapesIndex {
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -1232,7 +1207,6 @@ impl ShapesIndex {
                 shard_capacity: config.shard_capacity,
                 memory_limit: 0,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };
@@ -1260,7 +1234,6 @@ impl ShapesIndex {
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 progress,
             })
         };

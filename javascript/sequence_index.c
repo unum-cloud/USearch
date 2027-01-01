@@ -130,12 +130,12 @@ static bool usearch_js_sequence_costs_from_values(napi_env env, napi_value const
     return true;
 }
 
-/** <tt>initRAM(metric, similarities, gap, connectivity, sketchBytes, valuesPerKey, memoryDomains,
+/** <tt>initRAM(metric, similarities, gap, connectivity, sketchBytes, memoryDomains,
  *  cpuClassCeiling, shardCapacity)</tt> and <tt>initVRAM(..., devices, gpuClassCeiling,
  *  shardCapacity)</tt> → an empty, mutable index. The costs are read during the call alone. */
 static napi_value usearch_js_sequence_init(napi_env env, napi_callback_info info, usearch_residency_t residency) {
-    napi_value arguments[9];
-    size_t connectivity = 0, sketch_bytes = 0, values_per_key = 0, shard_capacity = 0;
+    napi_value arguments[8];
+    size_t connectivity = 0, sketch_bytes = 0, shard_capacity = 0;
     usearch_sequence_metric_t metric = usearch_sequence_metric_unknown_k;
     usearch_sequence_costs_t values;
     usearch_sequence_costs_t const* costs;
@@ -144,16 +144,15 @@ static napi_value usearch_js_sequence_init(napi_env env, napi_callback_info info
     int32_t* ordinals = NULL;
     size_t ordinals_count = 0;
     bool const vram = residency == usearch_residency_vram_k;
-    if (!usearch_js_static_arguments(env, info, 9, arguments) ||
-        !(vram ? usearch_js_gpu_class_from_value(env, arguments[7], &gpu_class_ceiling)
-               : usearch_js_cpu_class_from_value(env, arguments[7], &cpu_class_ceiling)) ||
+    if (!usearch_js_static_arguments(env, info, 8, arguments) ||
+        !(vram ? usearch_js_gpu_class_from_value(env, arguments[6], &gpu_class_ceiling)
+               : usearch_js_cpu_class_from_value(env, arguments[6], &cpu_class_ceiling)) ||
         !usearch_js_sequence_metric_from_value(env, arguments[0], "metric", &metric) ||
         !usearch_js_sequence_costs_from_values(env, arguments + 1, &values, &costs) ||
         !usearch_js_size_from_value(env, arguments[3], "connectivity", &connectivity) ||
         !usearch_js_size_from_value(env, arguments[4], "sketchBytes", &sketch_bytes) ||
-        !usearch_js_size_from_value(env, arguments[5], "valuesPerKey", &values_per_key) ||
-        !usearch_js_size_from_value(env, arguments[8], "shardCapacity", &shard_capacity) ||
-        !usearch_js_ordinals_from_value(env, arguments[6], vram ? "devices" : "memoryDomains", &ordinals,
+        !usearch_js_size_from_value(env, arguments[7], "shardCapacity", &shard_capacity) ||
+        !usearch_js_ordinals_from_value(env, arguments[5], vram ? "devices" : "memoryDomains", &ordinals,
                                         &ordinals_count))
         return NULL;
 
@@ -166,7 +165,6 @@ static napi_value usearch_js_sequence_init(napi_env env, napi_callback_info info
                                              .costs = costs,
                                              .connectivity = connectivity,
                                              .sketch_bytes = sketch_bytes,
-                                             .values_per_key = values_per_key,
                                              .vram = {ordinals, ordinals_count},
                                              .gpu_class_ceiling = gpu_class_ceiling,
                                              .shard_capacity = shard_capacity};
@@ -179,7 +177,6 @@ static napi_value usearch_js_sequence_init(napi_env env, napi_callback_info info
                                             .costs = costs,
                                             .connectivity = connectivity,
                                             .sketch_bytes = sketch_bytes,
-                                            .values_per_key = values_per_key,
                                             .ram = {ordinals, ordinals_count},
                                             .cpu_class_ceiling = cpu_class_ceiling,
                                             .shard_capacity = shard_capacity};
@@ -197,19 +194,19 @@ static napi_value usearch_js_sequence_init_vram(napi_env env, napi_callback_info
     return usearch_js_sequence_init(env, info, usearch_residency_vram_k);
 }
 
-/** <tt>loadRAM(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
- *  connectivity, sketchBytes)</tt> and <tt>loadVRAM(path, executor, devices, valuesPerKey,
- *  gpuClassCeiling, ...)</tt> → a new, mutable index; @c Buffer twins take any @c TypedArray. */
+/** <tt>loadRAM(path, executor, memoryDomains, cpuClassCeiling, shardCapacity, connectivity,
+ *  sketchBytes)</tt> and <tt>loadVRAM(path, executor, devices, gpuClassCeiling, ...)</tt> → a new,
+ *  mutable index; @c Buffer twins take any @c TypedArray. */
 static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info, usearch_residency_t residency,
                                            usearch_js_source_t source) {
-    napi_value arguments[8];
-    if (!usearch_js_static_arguments(env, info, 8, arguments)) return NULL;
+    napi_value arguments[7];
+    if (!usearch_js_static_arguments(env, info, 7, arguments)) return NULL;
 
     char* path = NULL;
     void* buffer = NULL;
     usearch_bytes_view_t bytes = {NULL, 0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
+    size_t shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     int32_t* ordinals = NULL;
     size_t ordinals_count = 0;
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
@@ -220,12 +217,11 @@ static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info
         bytes.data = (uint8_t const*)buffer;
     bool const read = source == usearch_js_source_path_k ? path != NULL : bytes.data != NULL || !bytes.length;
     if (!read || !usearch_js_executor_from_value(env, arguments[1], &executor) ||
-        !usearch_js_size_from_value(env, arguments[3], "valuesPerKey", &values_per_key) ||
-        !(vram ? usearch_js_gpu_class_from_value(env, arguments[4], &gpu_class_ceiling)
-               : usearch_js_cpu_class_from_value(env, arguments[4], &cpu_class_ceiling)) ||
-        !usearch_js_size_from_value(env, arguments[5], "shardCapacity", &shard_capacity) ||
-        !usearch_js_size_from_value(env, arguments[6], "connectivity", &connectivity) ||
-        !usearch_js_size_from_value(env, arguments[7], "sketchBytes", &sketch_bytes) ||
+        !(vram ? usearch_js_gpu_class_from_value(env, arguments[3], &gpu_class_ceiling)
+               : usearch_js_cpu_class_from_value(env, arguments[3], &cpu_class_ceiling)) ||
+        !usearch_js_size_from_value(env, arguments[4], "shardCapacity", &shard_capacity) ||
+        !usearch_js_size_from_value(env, arguments[5], "connectivity", &connectivity) ||
+        !usearch_js_size_from_value(env, arguments[6], "sketchBytes", &sketch_bytes) ||
         !usearch_js_ordinals_from_value(env, arguments[2], vram ? "devices" : "memoryDomains", &ordinals,
                                         &ordinals_count)) {
         free(path);
@@ -245,8 +241,7 @@ static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info
                                              .gpu_class_ceiling = gpu_class_ceiling,
                                              .shard_capacity = shard_capacity,
                                              .connectivity = connectivity,
-                                             .sketch_bytes = sketch_bytes,
-                                             .values_per_key = values_per_key};
+                                             .sketch_bytes = sketch_bytes};
         usearch_sequence_load_vram(&load);
     }
     else if (vram) {
@@ -258,8 +253,7 @@ static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info
                                                     .gpu_class_ceiling = gpu_class_ceiling,
                                                     .shard_capacity = shard_capacity,
                                                     .connectivity = connectivity,
-                                                    .sketch_bytes = sketch_bytes,
-                                                    .values_per_key = values_per_key};
+                                                    .sketch_bytes = sketch_bytes};
         usearch_sequence_load_vram_buffer(&load);
     }
     else if (source == usearch_js_source_path_k) {
@@ -271,8 +265,7 @@ static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info
                                             .cpu_class_ceiling = cpu_class_ceiling,
                                             .shard_capacity = shard_capacity,
                                             .connectivity = connectivity,
-                                            .sketch_bytes = sketch_bytes,
-                                            .values_per_key = values_per_key};
+                                            .sketch_bytes = sketch_bytes};
         usearch_sequence_load_ram(&load);
     }
     else {
@@ -284,8 +277,7 @@ static napi_value usearch_js_sequence_load(napi_env env, napi_callback_info info
                                                    .cpu_class_ceiling = cpu_class_ceiling,
                                                    .shard_capacity = shard_capacity,
                                                    .connectivity = connectivity,
-                                                   .sketch_bytes = sketch_bytes,
-                                                   .values_per_key = values_per_key};
+                                                   .sketch_bytes = sketch_bytes};
         usearch_sequence_load_ram_buffer(&load);
     }
     free(ordinals);

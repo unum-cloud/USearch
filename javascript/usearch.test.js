@@ -269,7 +269,7 @@ test("Batch operations", async (t) => {
   });
 
   await t.test("a single key broadcasts across every row", () => {
-    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean, valuesPerKey: 2 });
+    const index = DenseIndex.initRAM({ dimensions: 2, metric: DenseMetric.Euclidean });
     index.reserve(2);
     index.insert(7n, rows(2, 1, 2, 3, 4));
     assert.equal(index.count(7n), 2);
@@ -328,7 +328,6 @@ test("Several entries under one key", async (t) => {
     metric: DenseMetric.Euclidean,
     connectivity: 16,
     dimensions: 3,
-    valuesPerKey: 3,
   });
   index.reserve(2);
   index.insert([42n, 42n], rows(3, 0.1, 0.6, 0.4, 0.2, 0.6, 0.4));
@@ -568,7 +567,7 @@ test("A sample draws held keys, each placed in three dimensions", () => {
 });
 
 test("Late interaction over multi-vector keys", () => {
-  const index = DenseIndex.initRAM({ metric: DenseMetric.Inner, dimensions: 4, valuesPerKey: 4 });
+  const index = DenseIndex.initRAM({ metric: DenseMetric.Inner, dimensions: 4 });
   index.reserve(4);
   index.insert([7n, 7n, 8n, 8n], rows(4, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1));
 

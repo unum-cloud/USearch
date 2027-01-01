@@ -912,11 +912,7 @@ struct vram_apple_indexes {
             vram_apple_indexes& owner = *std::exchange(owner_, nullptr);
             bool const moved = targets_.size() > 1 && !shard_plans_.empty() && !moving();
             shard_plans_.clear();
-            if (moved) {
-                owner.shards_.begin_window();
-                owner.shards_.forget_entries();
-                owner.shards_.end_window();
-            }
+            if (moved) owner.shards_.forget_moved_entries();
         }
 
         traversals_t traversals_;
@@ -1190,14 +1186,10 @@ struct vram_apple_indexes {
                 std::span<index_t* const> const taken {plan.slots_.data() + from, plan.slots_.size() - from};
                 return shard.plan_reshard(taken, taken.first(1), shard_config, context);
             });
-        if (failed(opened)) return opened;
-        for (vram_apple_indexes* const source : plan.sources_) {
-            if (source == this) continue;
-            source->shards_.begin_window();
-            source->shards_.forget_entries();
-            source->shards_.end_window();
-        }
-        return status_code_t::success_k;
+        // A refused plan may have emptied some sources already.
+        for (vram_apple_indexes* const source : plan.sources_)
+            if (source != this) source->shards_.forget_moved_entries();
+        return opened;
     }
 
     /** Lists every live shard of the plan's other sources on @p device in its slots, after the

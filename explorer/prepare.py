@@ -55,7 +55,7 @@ def prepare_wikipedia(output: pathlib.Path, limit: int) -> None:
     if limit:
         paragraphs = paragraphs.select(range(min(limit, len(paragraphs))))
 
-    # Article ordinals in order of first appearance, and the longest article, which bounds entries per key.
+    # Article ordinals in order of first appearance.
     ordinals: dict[int, int] = {}
     titles: list[str] = []
     keys = np.empty(len(paragraphs), dtype=np.uint64)
@@ -64,10 +64,9 @@ def prepare_wikipedia(output: pathlib.Path, limit: int) -> None:
             ordinals[wiki_id] = len(titles)
             titles.append(title)
         keys[row] = ordinals[wiki_id]
-    values_per_key = int(np.bincount(keys.astype(np.int64)).max())
 
     pool = usearch.Executor.for_ram()
-    index = DenseIndex.init_ram(768, DenseMetric.ANGULAR, DType.BF16, connectivity=16, values_per_key=values_per_key)
+    index = DenseIndex.init_ram(768, DenseMetric.ANGULAR, DType.BF16, connectivity=16)
     index.reserve(len(paragraphs))
     embeddings = paragraphs.with_format("numpy", columns=["emb"])
     for first in range(0, len(paragraphs), batch_rows):

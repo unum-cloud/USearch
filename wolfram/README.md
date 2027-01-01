@@ -267,9 +267,9 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
 
 ```wolfram
-DenseInitRAM["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0, "ValuesPerKey"->0]
+DenseInitRAM["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0]
 DenseInitVRAM["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
-DenseLoadRAM["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
+DenseLoadRAM["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}]
 DenseLoadVRAM["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
 DenseViewRAM["index.safegraphs"]                                   (* read-only, served from the mapping *)
 DenseViewNVME["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]

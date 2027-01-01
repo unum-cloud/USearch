@@ -128,9 +128,6 @@ public readonly struct DenseOptions
     /// <summary>The connections-per-node bound of the graph; zero derives.</summary>
     public ulong Connectivity { get; init; }
 
-    /// <summary>The upper bound on entries sharing one key; zero is unbounded.</summary>
-    public ulong ValuesPerKey { get; init; }
-
     /// <summary>The entries one shard may hold before another opens on the same domains or devices;
     /// zero holds 2^32 - 2.</summary>
     public ulong ShardCapacity { get; init; }
@@ -148,10 +145,8 @@ public readonly struct DenseOptions
 /// nothing a reader must choose for itself. Mirrors <c>usearch_dense_metadata_t</c>.
 /// </summary>
 /// <remarks>
-/// A checkpoint records neither the residency nor the upper bound on entries sharing one key: the
-/// first says where it was written rather than where a reader must keep it, and the second bounds a
-/// live handle's mutable state rather than the serialized form. Both stay the caller's to choose in
-/// the call that builds a handle from it.
+/// A checkpoint records no residency, which would say where it was written rather than where a
+/// reader must keep it. It stays the caller's to choose in the call that builds a handle from it.
 /// </remarks>
 public readonly struct DenseMetadata
 {
@@ -474,7 +469,6 @@ public sealed unsafe class DenseIndex : IDisposable
                 Quantization = options.Quantization,
                 Dimensions = (nuint)options.Dimensions,
                 Connectivity = (nuint)options.Connectivity,
-                ValuesPerKey = (nuint)options.ValuesPerKey,
                 RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
@@ -512,7 +506,6 @@ public sealed unsafe class DenseIndex : IDisposable
                 Quantization = options.Quantization,
                 Dimensions = (nuint)options.Dimensions,
                 Connectivity = (nuint)options.Connectivity,
-                ValuesPerKey = (nuint)options.ValuesPerKey,
                 VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
@@ -534,8 +527,6 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="path">The checkpoint to read.</param>
     /// <param name="memoryDomains">Where the parts land, part <c>p</c> on shard <c>p</c> modulo the
     /// shard count; empty derives every node.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key, which no checkpoint
-    /// records; zero is unbounded.</param>
     /// <param name="executor">The workers the read fans out over; null reads on the caller's thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
     /// machine runs, so a class the machine lacks narrows rather than refuses; null means no
@@ -546,7 +537,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// rows a refine fills; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static DenseIndex LoadRAM(
-        string path, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0, Executor? executor = null,
+        string path, ReadOnlySpan<int> memoryDomains = default, Executor? executor = null,
         CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -569,7 +560,6 @@ public sealed unsafe class DenseIndex : IDisposable
                 CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_dense_load_ram(&arguments);
         }
@@ -582,7 +572,6 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="path">The checkpoint to read.</param>
     /// <param name="devices">Where the parts land, part <c>p</c> on device <c>p</c> modulo their
     /// count; an empty list throws <see cref="Status.InvalidArgument"/>.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
     /// class every named device loads; a ceiling no named device loads is refused as unsupported;
@@ -593,7 +582,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// the checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static DenseIndex LoadVRAM(
-        string path, ReadOnlySpan<int> devices, ulong valuesPerKey = 0, Executor? executor = null,
+        string path, ReadOnlySpan<int> devices, Executor? executor = null,
         GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -616,7 +605,6 @@ public sealed unsafe class DenseIndex : IDisposable
                 GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_dense_load_vram(&arguments);
         }
@@ -628,7 +616,6 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <see cref="LoadRAM"/> does a path. Calls <c>usearch_dense_load_ram_buffer</c>.</summary>
     /// <param name="buffer">The monolith's bytes, copied in before the call returns.</param>
     /// <param name="memoryDomains">The NUMA nodes to place shards on; the monolith lands whole on the first.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the copy fans out over; null copies on the caller's thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick, intersected with what the
     /// machine runs, so a class the machine lacks narrows rather than refuses; null means no
@@ -639,7 +626,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// monolith's.</param>
     /// <returns>The new index.</returns>
     public static DenseIndex LoadRAMBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0,
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default,
         Executor? executor = null, CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -661,7 +648,6 @@ public sealed unsafe class DenseIndex : IDisposable
                 CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_dense_load_ram_buffer(&arguments);
         }
@@ -674,7 +660,6 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <param name="buffer">The monolith's bytes, in host or device memory.</param>
     /// <param name="devices">The devices to place shards on, the monolith whole on the first; an empty
     /// list throws <see cref="Status.InvalidArgument"/>.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
     /// class every named device loads; a ceiling no named device loads is refused as unsupported;
@@ -685,7 +670,7 @@ public sealed unsafe class DenseIndex : IDisposable
     /// monolith's.</param>
     /// <returns>The new index.</returns>
     public static DenseIndex LoadVRAMBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices, ulong valuesPerKey = 0,
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices,
         Executor? executor = null, GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -707,7 +692,6 @@ public sealed unsafe class DenseIndex : IDisposable
                 GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_dense_load_vram_buffer(&arguments);
         }
@@ -1186,10 +1170,9 @@ public readonly unsafe struct DenseIndexOn
     /// <c>usearch_dense_maxsim</c>.
     /// </summary>
     /// <remarks>
-    /// A document is one key holding its token rows, so this is what a values-per-key bound above
-    /// one exists for. It runs on the inner-product kinds alone, since a maximum over logits is
-    /// what late interaction sums, and a graph frozen under a distance kind refuses with
-    /// <see cref="Status.ConfigMismatch"/>.
+    /// A document is one key holding its token rows. It runs on the inner-product kinds alone, since
+    /// a maximum over logits is what late interaction sums, and a graph frozen under a distance kind
+    /// refuses with <see cref="Status.ConfigMismatch"/>.
     /// </remarks>
     /// <param name="queries">The token rows of every query, laid end to end.</param>
     /// <param name="rowsPerQuery">The rows in every query; uniform, so the row count must be a
@@ -2780,7 +2763,6 @@ internal unsafe struct NativeDenseInitRAM
     public DType Quantization;
     public nuint Dimensions;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeRAMOptions RAM;
     public int CPUClassCeiling;
     public nuint ShardCapacity;
@@ -2797,7 +2779,6 @@ internal unsafe struct NativeDenseInitVRAM
     public DType Quantization;
     public nuint Dimensions;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeVRAMOptions VRAM;
     public int GPUClassCeiling;
     public nuint ShardCapacity;
@@ -2817,7 +2798,6 @@ internal unsafe struct NativeDenseLoadRAM
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 
@@ -2834,7 +2814,6 @@ internal unsafe struct NativeDenseLoadVRAM
     public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 
@@ -2852,7 +2831,6 @@ internal unsafe struct NativeDenseLoadRAMBuffer
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 
@@ -2869,7 +2847,6 @@ internal unsafe struct NativeDenseLoadVRAMBuffer
     public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 

@@ -123,8 +123,6 @@ pub const SequenceOptions = struct {
     /// Bytes of the sketch in front of each stored sequence, a multiple of four; zero takes the
     /// metric's default, and `.dna_overlap` keeps none and refuses any.
     sketch_bytes: usize = 0,
-    /// Upper bound on entries sharing one key; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
 };
@@ -223,8 +221,6 @@ pub const SequenceLoadRAMConfig = struct {
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
     memory_domains: []const i32 = &.{},
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -244,8 +240,6 @@ pub const SequenceLoadRAMConfig = struct {
 pub const SequenceLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -267,8 +261,6 @@ pub const SequenceLoadRAMBufferConfig = struct {
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
     memory_domains: []const i32 = &.{},
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -288,8 +280,6 @@ pub const SequenceLoadRAMBufferConfig = struct {
 pub const SequenceLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -395,7 +385,6 @@ const usearch_sequence_init_ram_t = extern struct {
     costs: ?*const SequenceCosts,
     connectivity: usize,
     sketch_bytes: usize,
-    values_per_key: usize,
     ram: usearch_ram_options_t,
     cpu_class_ceiling: types.abi.cpu_class_t = 0,
     shard_capacity: usize = 0,
@@ -409,7 +398,6 @@ const usearch_sequence_init_vram_t = extern struct {
     costs: ?*const SequenceCosts,
     connectivity: usize,
     sketch_bytes: usize,
-    values_per_key: usize,
     vram: usearch_vram_options_t,
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
@@ -427,7 +415,6 @@ const usearch_sequence_load_ram_t = extern struct {
     memory_limit: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -443,7 +430,6 @@ const usearch_sequence_load_ram_buffer_t = extern struct {
     memory_limit: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -458,7 +444,6 @@ const usearch_sequence_load_vram_t = extern struct {
     shard_capacity: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -473,7 +458,6 @@ const usearch_sequence_load_vram_buffer_t = extern struct {
     shard_capacity: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -813,7 +797,6 @@ pub const SequenceIndex = extern struct {
             .costs = options.costs,
             .connectivity = options.connectivity,
             .sketch_bytes = options.sketch_bytes,
-            .values_per_key = options.values_per_key,
             .ram = .of(memory_domains),
             .shard_capacity = options.shard_capacity,
         };
@@ -834,7 +817,6 @@ pub const SequenceIndex = extern struct {
             .costs = options.costs,
             .connectivity = options.connectivity,
             .sketch_bytes = options.sketch_bytes,
-            .values_per_key = options.values_per_key,
             .vram = .of(devices),
             .shard_capacity = options.shard_capacity,
         };
@@ -859,7 +841,6 @@ pub const SequenceIndex = extern struct {
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .sketch_bytes = config.sketch_bytes,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_sequence_load_ram(&arguments);
@@ -882,7 +863,6 @@ pub const SequenceIndex = extern struct {
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .sketch_bytes = config.sketch_bytes,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_sequence_load_vram(&arguments);
@@ -904,7 +884,6 @@ pub const SequenceIndex = extern struct {
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .sketch_bytes = config.sketch_bytes,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_sequence_load_ram_buffer(&arguments);
@@ -927,7 +906,6 @@ pub const SequenceIndex = extern struct {
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
             .sketch_bytes = config.sketch_bytes,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_sequence_load_vram_buffer(&arguments);

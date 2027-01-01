@@ -132,8 +132,6 @@ type ShapesOptions struct {
 	Points uint
 	// Connectivity bounds the connections per node in the graph; zero derives.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains or devices; zero derives it.
 	ShardCapacity uint
@@ -219,9 +217,6 @@ type ShapesLoadRAMConfig struct {
 	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
 	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key, which no checkpoint records; zero
-	// is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to; a stopped load creates no
 	// index.
 	Progress ProgressCallback
@@ -242,8 +237,6 @@ type ShapesLoadVRAMConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -265,8 +258,6 @@ type ShapesLoadRAMBufferConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -286,8 +277,6 @@ type ShapesLoadVRAMBufferConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as ShapesLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -502,7 +491,6 @@ func ShapesInitRAM(options ShapesOptions, memoryDomains []int32) (*ShapesIndex, 
 		quantization:      C.usearch_dtype_t(options.Quantization),
 		points:            C.size_t(options.Points),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		ram:               call.ram(memoryDomains),
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -524,7 +512,6 @@ func ShapesInitVRAM(options ShapesOptions, devices []int32) (*ShapesIndex, error
 		quantization:      C.usearch_dtype_t(options.Quantization),
 		points:            C.size_t(options.Points),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -552,7 +539,6 @@ func ShapesLoadRAM(path string, config *ShapesLoadRAMConfig) (*ShapesIndex, erro
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_shapes_load_ram(arguments)
@@ -578,7 +564,6 @@ func ShapesLoadVRAM(path string, devices []int32, config *ShapesLoadVRAMConfig) 
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_shapes_load_vram(arguments)
@@ -604,7 +589,6 @@ func ShapesLoadRAMBuffer(buffer []byte, config *ShapesLoadRAMBufferConfig) (*Sha
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_shapes_load_ram_buffer(arguments)
@@ -630,7 +614,6 @@ func ShapesLoadVRAMBuffer(buffer []byte, devices []int32, config *ShapesLoadVRAM
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_shapes_load_vram_buffer(arguments)

@@ -1957,7 +1957,6 @@ def late_interaction_index(executor, seed: int, dimensions: int = 16) -> tuple[D
         dimensions=dimensions,
         metric=DenseMetric.INNER,
         quantization=DType.BF16,
-        values_per_key=_LATE_INTERACTION_TOKENS,
     )
     index.reserve(rows)
     documents = np.repeat(np.arange(_LATE_INTERACTION_DOCUMENTS, dtype=np.uint64), _LATE_INTERACTION_TOKENS)

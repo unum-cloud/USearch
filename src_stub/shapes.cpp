@@ -77,9 +77,6 @@ struct shapes_index_options_t {
 
     /** The connections-per-node bound the handle was built with. */
     std::size_t connectivity;
-
-    /** Upper bound on entries sharing one key. */
-    std::size_t values_per_key;
 };
 
 using shapes_index_t = handle<shapes_payload_t, shapes_index_options_t>;
@@ -148,8 +145,7 @@ static bool parse_prefix(shapes_checkpoint_prefix_t& prefix, util::bytes_view_t 
     return fits_blob(blob, sizeof(shapes_checkpoint_prefix_t), prefix.payload_bytes, 1, outcome);
 }
 
-/** Adopts a checkpoint's configuration, answering whether its metric is one we implement. The
- *  bound on entries per key is the loader's to choose, since no checkpoint records it. */
+/** Adopts a checkpoint's configuration, answering whether its metric is one we implement. */
 static bool adopt(shapes_index_options_t& options, shapes_checkpoint_prefix_t const& prefix) {
     if (!known_metric(prefix.metric)) return false;
     options.points = prefix.points;
@@ -450,8 +446,7 @@ void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
     usearch_shapes_index_handle_t* const index = new (std::nothrow) usearch_shapes_index_handle_t();
     if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return;
     index->options = {arguments->metric, arguments->quantization, arguments->points,
-                      arguments->connectivity ? arguments->connectivity : util::connectivity_16_k,
-                      arguments->values_per_key};
+                      arguments->connectivity ? arguments->connectivity : util::connectivity_16_k};
     index->shard_capacity = arguments->shard_capacity;
     *arguments->index = index;
 }
@@ -480,7 +475,6 @@ void usearch_shapes_load_ram(usearch_shapes_load_ram_t* arguments) {
         [&](util::bytes_view_t part) { return open_checkpoint<usearch_shapes_index_handle_t>(part, outcome); },
         outcome);
     if (!index) return;
-    index->options.values_per_key = arguments->values_per_key;
     if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
@@ -597,7 +591,6 @@ void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
 
     std::unique_lock writers(index.mutex);
     if (reject_refining(index, outcome)) return;
-    if (reject_oversubscribed(index, arguments->keys, count, index.options.values_per_key, outcome)) return;
     if (reject_if(!index.accommodate(index.entries.size() + count), usearch_status_out_of_memory_k,
                   "The batch could not be accommodated", outcome))
         return;

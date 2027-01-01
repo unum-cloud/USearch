@@ -144,7 +144,6 @@ public final class ShapesIndex implements AutoCloseable {
         private DType quantization = DType.F32;
         private long points = 0;
         private long connectivity = 0;
-        private long valuesPerKey = 0;
         private long shardCapacity = 0;
         private @Nullable CPUClass cpuClassCeiling = null;
         private @Nullable GPUClass gpuClassCeiling = null;
@@ -176,12 +175,6 @@ public final class ShapesIndex implements AutoCloseable {
             return this;
         }
 
-        /** The upper bound on entries sharing one key; zero is unbounded. */
-        public ShapesOptions valuesPerKey(long valuesPerKey) {
-            this.valuesPerKey = valuesPerKey;
-            return this;
-        }
-
         /** The entries one shard may hold before another opens; zero holds 2^32 - 2. */
         public ShapesOptions shardCapacity(long shardCapacity) {
             this.shardCapacity = shardCapacity;
@@ -206,7 +199,6 @@ public final class ShapesIndex implements AutoCloseable {
             call.enumeration(INIT_QUANTIZATION, quantization.code());
             call.size(INIT_POINTS, points);
             call.size(INIT_CONNECTIVITY, connectivity);
-            call.size(INIT_VALUES_PER_KEY, valuesPerKey);
         }
     }
 
@@ -784,7 +776,7 @@ public final class ShapesIndex implements AutoCloseable {
      * {@code usearch_shapes_insert}.
      *
      * @throws StatusException SHAPE_MISMATCH when the key count and the tape's entries disagree,
-     *     or an entry's point count differs from a frozen one, READ_ONLY on a view, and OVERFLOW when a key already holds {@code valuesPerKey} entries.
+     *     or an entry's point count differs from a frozen one, and READ_ONLY on a view.
      */
     public void insert(Key[] keys, Tape shapes, DenseInsertConfig config) {
         block(inserting(keys, shapes, config));
@@ -945,14 +937,13 @@ public final class ShapesIndex implements AutoCloseable {
             String path,
             @Nullable Executor executor,
             int[] memoryDomains,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable Progress progress) {
         return create(
                 LOAD_RAM,
                 executor,
-                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, progress)
+                call -> loading(call, true, memoryDomains, shardCapacity, connectivity, progress)
                         .path(LOAD_SOURCE, path));
     }
 
@@ -961,14 +952,13 @@ public final class ShapesIndex implements AutoCloseable {
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] memoryDomains,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable Progress progress) {
         return create(
                 LOAD_RAM_BUFFER,
                 executor,
-                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, progress)
+                call -> loading(call, true, memoryDomains, shardCapacity, connectivity, progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
@@ -977,14 +967,13 @@ public final class ShapesIndex implements AutoCloseable {
             String path,
             @Nullable Executor executor,
             int[] devices,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable Progress progress) {
         return create(
                 LOAD_VRAM,
                 executor,
-                call -> loading(call, false, devices, valuesPerKey, shardCapacity, connectivity, progress)
+                call -> loading(call, false, devices, shardCapacity, connectivity, progress)
                         .path(LOAD_SOURCE, path));
     }
 
@@ -993,14 +982,13 @@ public final class ShapesIndex implements AutoCloseable {
             MemorySegment buffer,
             @Nullable Executor executor,
             int[] devices,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable Progress progress) {
         return create(
                 LOAD_VRAM_BUFFER,
                 executor,
-                call -> loading(call, false, devices, valuesPerKey, shardCapacity, connectivity, progress)
+                call -> loading(call, false, devices, shardCapacity, connectivity, progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
@@ -1152,12 +1140,11 @@ public final class ShapesIndex implements AutoCloseable {
         return BasicCalls.resharding(FAMILY, from, into, sources, targets, config.seed, config.rounds());
     }
 
-    /** Fills the placement, geometry, bound and handler every load shares, answering the call for its source. */
+    /** Fills the placement, geometry and handler every load shares, answering the call for its source. */
     private static Call loading(
             Call call,
             boolean ram,
             int[] placement,
-            long valuesPerKey,
             long shardCapacity,
             long connectivity,
             @Nullable Progress progress) {
@@ -1168,7 +1155,6 @@ public final class ShapesIndex implements AutoCloseable {
         }
         call.size((ram ? LOAD_RAM : LOAD_VRAM).field("shard_capacity"), shardCapacity);
         call.size((ram ? LOAD_RAM : LOAD_VRAM).field("connectivity"), connectivity);
-        call.size(ram ? LOAD_RAM_VALUES_PER_KEY : LOAD_VRAM_VALUES_PER_KEY, valuesPerKey);
         call.progress(ram ? LOAD_RAM.at("progress") : LOAD_VRAM.at("progress"), progress);
         return call;
     }
@@ -1235,8 +1221,7 @@ public final class ShapesIndex implements AutoCloseable {
             Library.ENUM.withName("metric"),
             Library.ENUM.withName("quantization"),
             Library.SIZE.withName("points"),
-            Library.SIZE.withName("connectivity"),
-            Library.SIZE.withName("values_per_key"));
+            Library.SIZE.withName("connectivity"));
 
     private static final Verb INIT_RAM = new Verb(
             "usearch_shapes_init_ram",
@@ -1259,7 +1244,6 @@ public final class ShapesIndex implements AutoCloseable {
     private static final VarHandle INIT_QUANTIZATION = Library.field(INIT_SHARED, "quantization");
     private static final VarHandle INIT_POINTS = Library.field(INIT_SHARED, "points");
     private static final VarHandle INIT_CONNECTIVITY = Library.field(INIT_SHARED, "connectivity");
-    private static final VarHandle INIT_VALUES_PER_KEY = Library.field(INIT_SHARED, "values_per_key");
 
     /** {@code usearch_shapes_load_ram_t} and its buffer twin, reading {@code source}. */
     private static final StructLayout LOADING_RAM = Library.opening(
@@ -1271,7 +1255,6 @@ public final class ShapesIndex implements AutoCloseable {
             Library.SIZE.withName("shard_capacity"),
             Library.SIZE.withName("memory_limit"),
             Library.SIZE.withName("connectivity"),
-            Library.SIZE.withName("values_per_key"),
             Library.PROGRESS);
 
     /** {@code usearch_shapes_load_vram_t} and its buffer twin, reading {@code source}. */
@@ -1283,7 +1266,6 @@ public final class ShapesIndex implements AutoCloseable {
             Library.padding(),
             Library.SIZE.withName("shard_capacity"),
             Library.SIZE.withName("connectivity"),
-            Library.SIZE.withName("values_per_key"),
             Library.PROGRESS);
 
     private static final Verb LOAD_RAM = new Verb("usearch_shapes_load_ram", LOADING_RAM);
@@ -1291,8 +1273,6 @@ public final class ShapesIndex implements AutoCloseable {
     private static final Verb LOAD_VRAM = new Verb("usearch_shapes_load_vram", LOADING_VRAM);
     private static final Verb LOAD_VRAM_BUFFER = new Verb("usearch_shapes_load_vram_buffer", LOADING_VRAM);
     private static final long LOAD_SOURCE = LOAD_RAM.at("source");
-    private static final VarHandle LOAD_RAM_VALUES_PER_KEY = LOAD_RAM.field("values_per_key");
-    private static final VarHandle LOAD_VRAM_VALUES_PER_KEY = LOAD_VRAM.field("values_per_key");
 
     private static final Verb VIEW_RAM = new Verb(
             "usearch_shapes_view_ram",

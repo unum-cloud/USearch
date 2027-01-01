@@ -42,8 +42,7 @@
  *  right after, so a key lookup only finds entries a search already sees.
  *
  *  Entries are permanent. No verb removes one, so an index only ever grows until it is
- *  cleared wholesale, and a key's entries accumulate up to the @c values_per_key bound its
- *  creation froze.
+ *  cleared wholesale, and a key may hold any number of entries.
  *
  *  The executor, not the handle, is what serializes: a handle admits any number of concurrent
  *  callers, while an executor runs one call at a time, and a call submitted meanwhile finishes
@@ -268,9 +267,6 @@ typedef struct usearch_sequence_init_ram_t {
      *  zero takes the metric's default, and a metric without a sketch refuses any other. */
     size_t sketch_bytes;
 
-    /** Upper bound on entries sharing one key; zero is unbounded. */
-    size_t values_per_key;
-
     /** The memory domains to place one shard on apiece. */
     usearch_ram_options_t ram;
 
@@ -326,10 +322,6 @@ typedef struct usearch_sequence_init_vram_t {
      *  zero takes the metric's default, and a metric without a sketch refuses any other. */
     size_t sketch_bytes;
 
-    /** Zero alone: a GPU index keeps no key lookup, so it bounds no key's entries and refuses any
-     *  bound it is given. */
-    size_t values_per_key;
-
     /** The devices to place one shard on apiece. */
     usearch_vram_options_t vram;
 
@@ -360,8 +352,8 @@ typedef struct usearch_sequence_init_vram_t {
  *    negative gap, a pair above its mean self-score, or DNA overlap costs that do not fold into the
  *    four letters' classes.
  *  - @c usearch_status_config_mismatch_k Devices of two classes.
- *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
- *    values_per_key bound, or devices that load no class under @c gpu_class_ceiling.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, or
+ *    devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_device_k A device past the listing.
  */
 USEARCH_EXPORT void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments);
@@ -405,9 +397,6 @@ typedef struct usearch_sequence_load_ram_t {
     /** The @b optional bytes of the sketch in front of each stored sequence, a multiple of four,
      *  each sketch written afresh as the sequences load; zero keeps the checkpoint's. */
     size_t sketch_bytes;
-
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
 
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
@@ -476,9 +465,6 @@ typedef struct usearch_sequence_load_ram_buffer_t {
      *  them. */
     size_t sketch_bytes;
 
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_ram_buffer_t;
@@ -544,10 +530,6 @@ typedef struct usearch_sequence_load_vram_t {
      *  each sketch written afresh as the sequences load; zero keeps the checkpoint's. */
     size_t sketch_bytes;
 
-    /** Zero alone: a GPU index keeps no key lookup, so it bounds no key's entries and refuses any
-     *  bound it is given. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_vram_t;
@@ -562,8 +544,8 @@ typedef struct usearch_sequence_load_vram_t {
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header, columns,
  *    sums or recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
- *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
- *    values_per_key bound, or devices that load no class under @c gpu_class_ceiling.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, or
+ *    devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, or the executor driving no stream
  *    on some shard's device.
  *  - @c usearch_status_config_mismatch_k A @c connectivity narrower than the checkpoint's or not a
@@ -615,10 +597,6 @@ typedef struct usearch_sequence_load_vram_buffer_t {
      *  them. */
     size_t sketch_bytes;
 
-    /** Zero alone: a GPU index keeps no key lookup, so it bounds no key's entries and refuses any
-     *  bound it is given. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_sequence_load_vram_buffer_t;
@@ -634,8 +612,7 @@ typedef struct usearch_sequence_load_vram_buffer_t {
  *    or recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
- *    buffer in device memory, a @c values_per_key bound, or devices that load no class under @c
- *    gpu_class_ceiling.
+ *    buffer in device memory, or devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k The mismatches @c usearch_sequence_load_vram lists.
  *  - @c usearch_status_device_k A position past the listing, or an executor that is not a VRAM
  *    executor.
@@ -882,9 +859,6 @@ typedef struct usearch_sequence_insert_t {
  *  On a VRAM handle a failure on a later shard can leave earlier shards' entries and keys visible.
  *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
  *  counts equal to the batch length regardless of @c steps.
- *
- *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
- *  cannot help.
  *
  *  @par Statuses:
  *  - @c usearch_status_read_only_k The handle is a view.

@@ -359,25 +359,20 @@ struct GeospatialOptions[terrain_origin: ImmOrigin = ImmUntrackedOrigin](Implici
     """The elevation sight lines clear; none refuses `VISIBLE`."""
     var connectivity: c_size_t
     """The connections-per-node bound; zero derives to twelve."""
-    var values_per_key: c_size_t
-    """Upper bound on observations sharing one key; zero is unbounded."""
 
     def __init__(
         out self,
         terrain: GeospatialTerrain[Self.terrain_origin] = GeospatialTerrain[Self.terrain_origin](),
         connectivity: Int = 0,
-        values_per_key: Int = 0,
     ):
         """Describes an index by its terrain, none unless told otherwise.
 
         Args:
             terrain: The elevation sight lines clear; none refuses `VISIBLE`.
             connectivity: The connections-per-node bound; zero derives to twelve.
-            values_per_key: Upper bound on observations sharing one key; zero is unbounded.
         """
         self.terrain = terrain
         self.connectivity = c_size_t(connectivity)
-        self.values_per_key = c_size_t(values_per_key)
 
 
 @fieldwise_init
@@ -948,7 +943,6 @@ struct GeospatialInitRAMArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var terrain: GeospatialTerrainArguments
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var ram: RAMOptions[ImmUntrackedOrigin]
     var cpu_class_ceiling: CPUClass
     var shard_capacity: c_size_t
@@ -963,7 +957,6 @@ struct GeospatialInitVRAMArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var terrain: GeospatialTerrainArguments
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var vram: VRAMOptions[ImmUntrackedOrigin]
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
@@ -983,7 +976,6 @@ struct GeospatialLoadRAMArguments(ImplicitlyCopyable):
     var shard_capacity: c_size_t
     var memory_limit: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var terrain: GeospatialTerrainArguments
     var progress: ProgressArguments[MutUntrackedOrigin]
 
@@ -1001,7 +993,6 @@ struct GeospatialLoadVRAMArguments(ImplicitlyCopyable):
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
     var connectivity: c_size_t
-    var values_per_key: c_size_t
     var terrain: GeospatialTerrainArguments
     var progress: ProgressArguments[MutUntrackedOrigin]
 
@@ -1894,7 +1885,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 options.terrain.arguments,
                 options.connectivity,
-                options.values_per_key,
                 ram.arguments(),
                 cpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -1932,8 +1922,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             The new index.
 
         Raises:
-            `Error` with `UNSUPPORTED` for a filled terrain or a `values_per_key` bound, or if no
-            device can be selected or claimed.
+            `Error` with `UNSUPPORTED` for a filled terrain, or if no device can be selected or
+            claimed.
         """
         var created = stack_allocation[1, Address]()
         created[unsafe_offset=0] = NULL_ADDRESS
@@ -1945,7 +1935,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 options.terrain.arguments,
                 options.connectivity,
-                options.values_per_key,
                 vram.arguments(),
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
@@ -1962,7 +1951,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         executor: Executor,
         path: StringSpan[path_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -1979,7 +1967,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor: The executor the read fans out over; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
-            values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
             cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
@@ -1996,7 +1983,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor.shared[].library.symbols().geospatial_load_ram,
             BytesView.of(path).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             terrain.arguments,
             cpu_class_ceiling,
@@ -2011,7 +1997,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         ram: RAMOptions[ram_origin] = RAMOptions(),
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -2029,7 +2014,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor: The executor the copy fans out over; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
-            values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
             cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
@@ -2046,7 +2030,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor.shared[].library.symbols().geospatial_load_ram_buffer,
             BytesView.of(buffer).arguments(),
             ram.arguments(),
-            values_per_key,
             connectivity,
             terrain.arguments,
             cpu_class_ceiling,
@@ -2060,7 +2043,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         verb: GeospatialLoadRAM,
         source: BytesView[ImmUntrackedOrigin],
         ram: RAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         terrain: GeospatialTerrainArguments,
         cpu_class_ceiling: CPUClass,
@@ -2084,7 +2066,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 c_size_t(shard_capacity),
                 c_size_t(0),
                 c_size_t(connectivity),
-                c_size_t(values_per_key),
                 terrain,
                 ProgressArguments(),
             ),
@@ -2100,7 +2081,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         executor: Executor,
         path: StringSpan[path_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -2117,7 +2097,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor: The executor the upload runs on; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The device to place the index on.
-            values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
@@ -2134,7 +2113,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor.shared[].library.symbols().geospatial_load_vram,
             BytesView.of(path).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             terrain.arguments,
             gpu_class_ceiling,
@@ -2149,7 +2127,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         executor: Executor,
         buffer: Span[UInt8, buffer_origin],
         vram: VRAMOptions[vram_origin],
-        values_per_key: Int = 0,
         connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
@@ -2167,7 +2144,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor: The executor the upload runs on; it also supplies its queues.
             buffer: Source holding one serialized monolith.
             vram: The device to place the index on.
-            values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
             connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
             gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
@@ -2184,7 +2160,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             executor.shared[].library.symbols().geospatial_load_vram_buffer,
             BytesView.of(buffer).arguments(),
             vram.arguments(),
-            values_per_key,
             connectivity,
             terrain.arguments,
             gpu_class_ceiling,
@@ -2198,7 +2173,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         verb: GeospatialLoadVRAM,
         source: BytesView[ImmUntrackedOrigin],
         vram: VRAMOptions[ImmUntrackedOrigin],
-        values_per_key: Int,
         connectivity: Int,
         terrain: GeospatialTerrainArguments,
         gpu_class_ceiling: GPUClass,
@@ -2221,7 +2195,6 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 gpu_class_ceiling,
                 c_size_t(shard_capacity),
                 c_size_t(connectivity),
-                c_size_t(values_per_key),
                 terrain,
                 ProgressArguments(),
             ),
@@ -2467,8 +2440,7 @@ trait GeospatialVerbs:
 
         Raises:
             `Error` with `SHAPE_MISMATCH` when the keys and observations differ in count,
-            `INVALID_ARGUMENT` for one without a position, `OVERFLOW` past `values_per_key`, or
-            `READ_ONLY` for a view.
+            `INVALID_ARGUMENT` for one without a position, or `READ_ONLY` for a view.
         """
         _ = self._route(_insert_call(keys, observations, config))
 

@@ -258,7 +258,6 @@ export const shapes = {
         metric: "usearch_shapes_metric_chamfer_k",
         quantization: "usearch_dtype_f32_k",
         connectivity: 16,
-        values_per_key: 3,
       },
       identities,
       payload: {
@@ -409,7 +408,7 @@ export const geospatial = {
         });
       }
     }
-    return { options: { values_per_key: fixesPerVehicle }, identities, payload: { count: entries, records } };
+    return { options: {}, identities, payload: { count: entries, records } };
   },
 
   /** The view cone, north up, in a poster square, and the position beside it. */

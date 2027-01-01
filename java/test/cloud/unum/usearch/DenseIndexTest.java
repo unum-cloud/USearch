@@ -400,10 +400,7 @@ public class DenseIndexTest {
 
     @Test
     public void lateInteractionDividesTokenRowsIntoQueries() {
-        try (DenseIndex index = empty(new DenseOptions()
-                        .dimensions(2)
-                        .metric(DenseMetric.INNER)
-                        .valuesPerKey(2));
+        try (DenseIndex index = empty(new DenseOptions().dimensions(2).metric(DenseMetric.INNER));
                 Arena arena = new Arena()) {
             index.on(POOL).reserve(4);
             // Two documents of two token rows apiece, so a key names a document and not a row.
@@ -847,7 +844,7 @@ public class DenseIndexTest {
                 2, DenseIndex.metadataReadBuffer(MemorySegment.ofArray(slab)).dimensions());
 
         try (DenseIndex reopened =
-                DenseIndex.loadRAM(checkpoint.getAbsolutePath(), POOL, new int[0], null, 0, 0, 0, null)) {
+                DenseIndex.loadRAM(checkpoint.getAbsolutePath(), POOL, new int[0], null, 0, 0, null)) {
             assertEquals(2, reopened.describe().size());
             assertEquals(2, reopened.describe().metadata().dimensions());
         }
@@ -855,7 +852,7 @@ public class DenseIndexTest {
         // The monolith lives in the arena, so it outlives the index that wrote it.
         try (arena;
                 DenseIndex reopened =
-                        DenseIndex.loadRAMBuffer(monolith.segment(), POOL, new int[0], null, 0, 0, 0, null)) {
+                        DenseIndex.loadRAMBuffer(monolith.segment(), POOL, new int[0], null, 0, 0, null)) {
             assertEquals(2, reopened.describe().size());
         }
 

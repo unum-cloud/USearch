@@ -46,7 +46,7 @@ Geospatial sets keep integer positions and exact tests, and the residencies that
 - __No Apple GPUs.__
   No Metal kernel meets the `f64` numerics contract, so Apple GPUs refuse geospatial sets with `unsupported_k`.
 - __GPU terrains are buffers.__
-  A VRAM index refuses a terrain callback and a `values_per_key` bound, and `visible` without a terrain answers `unsupported_k` everywhere.
+  A VRAM index refuses a terrain callback, and `visible` without a terrain answers `unsupported_k` everywhere.
 - __Terrain paths are planned.__
   A terrain read from a dataset `path` is declared in the C ABI and answers `unsupported_k` in every residency today.
 - __NVMe is read-only.__

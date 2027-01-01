@@ -103,8 +103,6 @@ pub const DenseOptions = struct {
     dimensions: usize = 0,
     /// The optional connections-per-node bound; zero derives.
     connectivity: usize = 0,
-    /// Upper bound on entries sharing one key; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
 };
@@ -112,9 +110,8 @@ pub const DenseOptions = struct {
 /// The geometry and metric a checkpoint froze - everything a reader learns without opening it, and
 /// nothing a reader must choose for itself. Mirrors `usearch_dense_metadata_t`.
 ///
-/// `values_per_key` is absent because it bounds a live handle's mutable state rather than anything
-/// the serialized form holds, and the placement is absent because a checkpoint records where it
-/// was written and never where a reader must keep it. Both stay the caller's to set when loading.
+/// The placement is absent because a checkpoint records where it was written and never where a
+/// reader must keep it. It stays the caller's to set when loading.
 pub const DenseMetadata = extern struct {
     /// The metric kind the checkpoint scores with.
     metric: DenseMetric = .unknown,
@@ -294,8 +291,6 @@ pub const DenseLoadRAMConfig = struct {
     executor: ?Executor = null,
     /// The memory domains to place the parts on; empty derives every node the process may use.
     memory_domains: []const i32 = &.{},
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -312,8 +307,6 @@ pub const DenseLoadRAMConfig = struct {
 pub const DenseLoadVRAMConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -332,8 +325,6 @@ pub const DenseLoadRAMBufferConfig = struct {
     executor: ?Executor = null,
     /// The memory domains to place shards on; the monolith lands whole on the first.
     memory_domains: []const i32 = &.{},
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -350,8 +341,6 @@ pub const DenseLoadRAMBufferConfig = struct {
 pub const DenseLoadVRAMBufferConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    values_per_key: usize = 0,
     /// Entries one shard holds before the index opens another shard; zero derives.
     shard_capacity: usize = 0,
     /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
@@ -541,7 +530,6 @@ const usearch_dense_init_ram_t = extern struct {
     quantization: DType,
     dimensions: usize,
     connectivity: usize,
-    values_per_key: usize,
     ram: usearch_ram_options_t,
     cpu_class_ceiling: types.abi.cpu_class_t = 0,
     shard_capacity: usize = 0,
@@ -555,7 +543,6 @@ const usearch_dense_init_vram_t = extern struct {
     quantization: DType,
     dimensions: usize,
     connectivity: usize,
-    values_per_key: usize,
     vram: usearch_vram_options_t,
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
@@ -572,7 +559,6 @@ const usearch_dense_load_ram_t = extern struct {
     shard_capacity: usize = 0,
     memory_limit: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -586,7 +572,6 @@ const usearch_dense_load_vram_t = extern struct {
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -601,7 +586,6 @@ const usearch_dense_load_ram_buffer_t = extern struct {
     shard_capacity: usize = 0,
     memory_limit: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -615,7 +599,6 @@ const usearch_dense_load_vram_buffer_t = extern struct {
     gpu_class_ceiling: types.abi.gpu_class_t = 0,
     shard_capacity: usize = 0,
     connectivity: usize,
-    values_per_key: usize,
     progress: usearch_progress_t,
 };
 
@@ -1037,7 +1020,6 @@ pub const DenseIndex = extern struct {
             .quantization = options.quantization,
             .dimensions = options.dimensions,
             .connectivity = options.connectivity,
-            .values_per_key = options.values_per_key,
             .ram = .of(memory_domains),
             .shard_capacity = options.shard_capacity,
         };
@@ -1058,7 +1040,6 @@ pub const DenseIndex = extern struct {
             .quantization = options.quantization,
             .dimensions = options.dimensions,
             .connectivity = options.connectivity,
-            .values_per_key = options.values_per_key,
             .vram = .of(devices),
             .shard_capacity = options.shard_capacity,
         };
@@ -1082,7 +1063,6 @@ pub const DenseIndex = extern struct {
             .ram = .of(config.memory_domains),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_dense_load_ram(&arguments);
@@ -1104,7 +1084,6 @@ pub const DenseIndex = extern struct {
             .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_dense_load_vram(&arguments);
@@ -1125,7 +1104,6 @@ pub const DenseIndex = extern struct {
             .ram = .of(config.memory_domains),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_dense_load_ram_buffer(&arguments);
@@ -1147,7 +1125,6 @@ pub const DenseIndex = extern struct {
             .vram = .of(devices),
             .shard_capacity = config.shard_capacity,
             .connectivity = config.connectivity,
-            .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
         usearch_dense_load_vram_buffer(&arguments);
@@ -2150,7 +2127,6 @@ test "left alone, an index is an angular one quantized to bf16" {
         .quantization = .bf16,
         .dimensions = 0,
         .connectivity = 0,
-        .values_per_key = 0,
     }, DenseOptions{});
     try std.testing.expectEqual(@as(?ProgressFunction, null), (DenseSearchConfig{}).progress.callback);
     try std.testing.expectEqual(@as(?PredicateFunction, null), (DenseSearchConfig{}).predicate.callback);

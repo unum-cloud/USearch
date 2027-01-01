@@ -160,12 +160,8 @@ struct geospatial_ram_variant {
     /** Reserves the entries @p capacity names. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept { return index.reserve(capacity.entries).status; }
 
-    /** Empties the index and forgets its largest deviation. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared)) atomic_ref<util::u32_t>(largest_deviation_metres).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
+    /** Empties the index; the largest deviation stays, as an insertion may have raised it since. */
+    util::status_t clear() noexcept { return index.clear(); }
 
     /** Long links every insertion draws, appended past the selector's budget. */
     std::size_t long_links() const noexcept {
@@ -585,8 +581,8 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::insert(use
     plan.for_each_range([&](shard_t& shard, util::iota_view<node_id_t> nodes) noexcept {
         keep_first_failure<atomic_ref>(recorded, ranges.push_back({&shard, nodes}));
     });
-    if (util::status_t const finished = plan.finish(); failed(finished)) return {{}, finished};
     raise_to<atomic_ref>(largest_deviation_metres, deviation);
+    if (util::status_t const finished = plan.finish(); failed(finished)) return {{}, finished};
     if (failed(recorded)) return {{}, recorded};
 
     // Long links reach across the published graph, so they are drawn once the whole batch is
@@ -608,9 +604,10 @@ util::status_t geospatial_ram_variant<cpu_class_>::draw_long_links_(shard_t& sha
         executor, nodes.size(), [&](std::size_t position, std::size_t thread) noexcept {
             node_id_t const node = static_cast<node_id_t>(nodes.first + position);
             util::splitmix64_t generator = util::seeded_stream(static_cast<util::u64_t>(node));
-            keep_first_failure<atomic_ref>(linked,
-                                           us::geospatial::draw_long_links(shard, node, draws, scratch.metrics[thread],
-                                                                           scratch.traversals[thread], generator));
+            util::status_t const drawn = us::geospatial::draw_long_links(shard, node, draws, scratch.metrics[thread],
+                                                                         scratch.traversals[thread], generator);
+            // A clear since the publish retired the node, and nothing is left to link.
+            if (drawn != util::status_code_t::malformed_k) keep_first_failure<atomic_ref>(linked, drawn);
         });
     return failed(forked) ? forked : linked;
 }
@@ -1347,14 +1344,9 @@ struct geospatial_vram_nvidia_variant {
         return util::status_code_t::success_k;
     }
 
-    /** Empties the index and its largest deviation, retiring every shard behind a fresh shard
-     *  generation on the same devices. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared))
-            fu::standard_atomic_ref<util::u32_t>(largest_deviation_metres).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
+    /** Empties the index, retiring every shard behind a fresh shard generation on the same devices;
+     *  the largest deviation stays, as an insertion may have raised it since. */
+    util::status_t clear() noexcept { return index.clear(); }
 
     /** Widens the largest deviation to an emptied @p source 's, whose nodes this index holds. */
     void count_packed_source(geospatial_vram_nvidia_variant const& source) noexcept {
@@ -1429,12 +1421,12 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::in
     util::growing_arena<util::forkunion_allocator_t> staging {util::forkunion_allocator_t {util::no_memory_domain_k}};
     auto const [entries, encode_status] = encode_(observations.data(), count, staging);
     if (failed(encode_status)) return {{}, encode_status};
-    auto const [inserted, insert_status] = vram_nvidia_insert(index, keys, entries, geometry.connectivity,
-                                                              config.expansion_factor, executor);
-    if (failed(insert_status)) return {inserted, insert_status};
     value_t const* const values = reinterpret_cast<value_t const*>(entries.elements);
     for (std::size_t entry = 0; entry != count; ++entry)
         raise_to<fu::standard_atomic_ref>(largest_deviation_metres, util::u32_t {values[entry].deviation_metres});
+    auto const [inserted, insert_status] = vram_nvidia_insert(index, keys, entries, geometry.connectivity,
+                                                              config.expansion_factor, executor);
+    if (failed(insert_status)) return {inserted, insert_status};
     [[maybe_unused]] util::continuation_t const heard = ticks(count, count);
     return {inserted, insert_status};
 }
@@ -1896,14 +1888,9 @@ struct geospatial_vram_amd_variant {
         return util::status_code_t::success_k;
     }
 
-    /** Empties the index and its largest deviation, retiring every shard behind a fresh shard
-     *  generation on the same devices. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared))
-            fu::standard_atomic_ref<util::u32_t>(largest_deviation_metres).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
+    /** Empties the index, retiring every shard behind a fresh shard generation on the same devices;
+     *  the largest deviation stays, as an insertion may have raised it since. */
+    util::status_t clear() noexcept { return index.clear(); }
 
     /** Widens the largest deviation to an emptied @p source 's, whose nodes this index holds. */
     void count_packed_source(geospatial_vram_amd_variant const& source) noexcept {
@@ -1976,12 +1963,12 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::inser
     util::growing_arena<util::forkunion_allocator_t> staging {util::forkunion_allocator_t {util::no_memory_domain_k}};
     auto const [entries, encode_status] = encode_(observations.data(), count, staging);
     if (failed(encode_status)) return {{}, encode_status};
-    auto const [inserted, insert_status] = vram_amd_insert(index, keys, entries, geometry.connectivity,
-                                                           config.expansion_factor, executor);
-    if (failed(insert_status)) return {inserted, insert_status};
     value_t const* const values = reinterpret_cast<value_t const*>(entries.elements);
     for (std::size_t entry = 0; entry != count; ++entry)
         raise_to<fu::standard_atomic_ref>(largest_deviation_metres, util::u32_t {values[entry].deviation_metres});
+    auto const [inserted, insert_status] = vram_amd_insert(index, keys, entries, geometry.connectivity,
+                                                           config.expansion_factor, executor);
+    if (failed(insert_status)) return {inserted, insert_status};
     [[maybe_unused]] util::continuation_t const heard = ticks(count, count);
     return {inserted, insert_status};
 }

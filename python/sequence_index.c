@@ -255,7 +255,6 @@ typedef struct sequence_options_t {
     costs_t costs;
     size_t connectivity;
     size_t sketch_bytes;
-    size_t values_per_key;
     size_t shard_capacity;
 } sequence_options_t;
 
@@ -274,7 +273,7 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
                          PyObject* args_names_tuple, char const* arm_name, PyObject** arm,
                          usearch_py_enum_t const* ceiling_classes, int* ceiling, sequence_options_t* options) {
     PyObject *metric_object, *similarities_object, *gap_object;
-    PyObject *connectivity_object, *sketch_bytes_object, *values_per_key_object, *ceiling_object;
+    PyObject *connectivity_object, *sketch_bytes_object, *ceiling_object;
     PyObject* shard_capacity_object;
     usearch_py_argument_t const arguments[] = {
         {"metric", &metric_object},
@@ -282,7 +281,6 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
         {"gap", &gap_object},
         {"connectivity", &connectivity_object},
         {"sketch_bytes", &sketch_bytes_object},
-        {"values_per_key", &values_per_key_object},
         {arm_name, arm},
         {ceiling_name(ceiling_classes), &ceiling_object},
         {"shard_capacity", &shard_capacity_object},
@@ -295,7 +293,6 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
          usearch_py_enum_from_object(metric_object, "metric", &usearch_py_sequence_metric, &metric) != 0) ||
         usearch_py_size_from_object(connectivity_object, "connectivity", &options->connectivity) != 0 ||
         usearch_py_size_from_object(sketch_bytes_object, "sketch_bytes", &options->sketch_bytes) != 0 ||
-        usearch_py_size_from_object(values_per_key_object, "values_per_key", &options->values_per_key) != 0 ||
         usearch_py_size_from_object(shard_capacity_object, "shard_capacity", &options->shard_capacity) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0)
         return -1;
@@ -333,8 +330,8 @@ static PyObject* SequenceIndex_tp_new(PyTypeObject* type, PyObject* args, PyObje
 
 static char const doc_SequenceIndex_init_ram[] =                                                  //
     "``init_ram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
-    "connectivity=0, sketch_bytes=0, values_per_key=0, memory_domains=None,\n"                    //
-    "cpu_class_ceiling=None, shard_capacity=0) -> SequenceIndex``\n"                              //
+    "connectivity=0, sketch_bytes=0, memory_domains=None, cpu_class_ceiling=None,\n"              //
+    "shard_capacity=0) -> SequenceIndex``\n"                                                      //
     "\n"                                                                                          //
     "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"             //
     "Calls `usearch_sequence_init_ram`.\n"                                                        //
@@ -348,7 +345,6 @@ static char const doc_SequenceIndex_init_ram[] =                                
     "  connectivity (int, optional): Connections per node; 0 derives it.\n"                       //
     "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"   //
     "    multiple of four; 0 takes the metric's default, and a DNA overlap keeps none.\n"         //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                //
     "  memory_domains (Sequence[int], optional): NUMA node IDs to shard across; None derives\n"   //
     "    every node.\n"                                                                           //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
@@ -387,7 +383,6 @@ static PyObject* SequenceIndex_init_ram(PyTypeObject* type, PyObject* const* arg
         .costs = options.costs.given,
         .connectivity = options.connectivity,
         .sketch_bytes = options.sketch_bytes,
-        .values_per_key = options.values_per_key,
         .ram = {memory_domains, memory_domains_count},
         .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
         .shard_capacity = options.shard_capacity,
@@ -402,8 +397,8 @@ static PyObject* SequenceIndex_init_ram(PyTypeObject* type, PyObject* const* arg
 
 static char const doc_SequenceIndex_init_vram[] =                                                  //
     "``init_vram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
-    "connectivity=0, sketch_bytes=0, values_per_key=0, devices, gpu_class_ceiling=None,\n"         //
-    "shard_capacity=0) -> SequenceIndex``\n"                                                       //
+    "connectivity=0, sketch_bytes=0, devices, gpu_class_ceiling=None, shard_capacity=0) ->\n"      //
+    "SequenceIndex``\n"                                                                            //
     "\n"                                                                                           //
     "Starts an empty, mutable graph on GPU devices, one shard per named GPU. Entries are\n"        //
     "sharded and never replicated, and an index outgrowing them fails rather than paging to\n"     //
@@ -419,7 +414,6 @@ static char const doc_SequenceIndex_init_vram[] =                               
     "  connectivity (int, optional): Connections per node; 0 derives it.\n"                        //
     "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"    //
     "    multiple of four; 0 takes the metric's default, and a DNA overlap keeps none.\n"          //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  devices (Sequence[int | str | GPUDevice]): GPUs to shard across.\n"                         //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
@@ -450,7 +444,6 @@ static PyObject* SequenceIndex_init_vram(PyTypeObject* type, PyObject* const* ar
         .costs = options.costs.given,
         .connectivity = options.connectivity,
         .sketch_bytes = options.sketch_bytes,
-        .values_per_key = options.values_per_key,
         .vram = {devices, devices_count},
         .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
         .shard_capacity = options.shard_capacity,
@@ -1621,23 +1614,22 @@ static PyObject* SequenceIndex_save_buffer(PyObject* self, PyObject* const* args
 
 /**
  *  @brief Reads what every load takes beside its source: the residency arm @p arm_name, the
- *      @p executor, @p values_per_key, @p progress, @p progress_steps, @p shard_capacity,
- *      @p connectivity and @p sketch_bytes, the source itself written to @p source.
+ *      @p executor, @p progress, @p progress_steps, @p shard_capacity, @p connectivity and
+ *      @p sketch_bytes, the source itself written to @p source.
  *
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                       PyObject* args_names_tuple, char const* source_name, PyObject** source, char const* arm_name,
                       PyObject** arm, usearch_py_enum_t const* ceiling_classes, int* ceiling,
-                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress, size_t* progress_steps,
-                      size_t* shard_capacity, size_t* connectivity, size_t* sketch_bytes) {
-    PyObject *executor_object, *values_per_key_object, *progress_object, *progress_steps_object, *ceiling_object;
+                      usearch_executor_t* executor, PyObject** progress, size_t* progress_steps, size_t* shard_capacity,
+                      size_t* connectivity, size_t* sketch_bytes) {
+    PyObject *executor_object, *progress_object, *progress_steps_object, *ceiling_object;
     PyObject *shard_capacity_object, *connectivity_object, *sketch_bytes_object;
     usearch_py_argument_t const arguments[] = {
         {source_name, source},
         {arm_name, arm},
         {"executor", &executor_object},
-        {"values_per_key", &values_per_key_object},
         {"progress", &progress_object},
         {"progress_steps", &progress_steps_object},
         {ceiling_name(ceiling_classes), &ceiling_object},
@@ -1649,7 +1641,6 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, executor) != 0 ||
-        usearch_py_size_from_object(values_per_key_object, "values_per_key", values_per_key) != 0 ||
         usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0 ||
         usearch_py_size_from_object(shard_capacity_object, "shard_capacity", shard_capacity) != 0 ||
         usearch_py_size_from_object(connectivity_object, "connectivity", connectivity) != 0 ||
@@ -1658,30 +1649,28 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
     return usearch_py_callable_from_object(progress_object, "progress", progress);
 }
 
-static char const doc_SequenceIndex_load_ram[] =                                                   //
-    "``load_ram(path, /, *, memory_domains=None, executor=None, values_per_key=0,\n"               //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
-    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
-    "\n"                                                                                           //
-    "Copies a checkpoint into a new, mutable index in host memory, its metric read from the\n"     //
-    "checkpoint's own headers. Name the `.safegraphs.json` manifest, never one of its parts.\n"    //
-    "Calls `usearch_sequence_load_ram`.\n"                                                         //
-    "\n"                                                                                           //
-    "Args:\n"                                                                                      //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place the parts on.\n"           //
-    "  executor (Executor, optional): The workers the read fans out over; None reads on the\n"     //
-    "    calling thread.\n"                                                                        //
-    "  values_per_key (int, optional): Entries sharing one key, which no checkpoint records.\n"    //
-    "  progress (callable, optional): Called with (completed, total) parts; returning False\n"     //
-    "    stops the read and raises `CancelledError`, creating no index.\n"                         //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"        //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
-    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"   //
-    "    rows left for a refine to fill; 0 keeps the checkpoint's.\n"                              //
-    "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"    //
+static char const doc_SequenceIndex_load_ram[] =                                                     //
+    "``load_ram(path, /, *, memory_domains=None, executor=None, progress=None, progress_steps=0,\n"  //
+    "cpu_class_ceiling=None, shard_capacity=0, connectivity=0, sketch_bytes=0) -> SequenceIndex``\n" //
+    "\n"                                                                                             //
+    "Copies a checkpoint into a new, mutable index in host memory, its metric read from the\n"       //
+    "checkpoint's own headers. Name the `.safegraphs.json` manifest, never one of its parts.\n"      //
+    "Calls `usearch_sequence_load_ram`.\n"                                                           //
+    "\n"                                                                                             //
+    "Args:\n"                                                                                        //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                      //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place the parts on.\n"             //
+    "  executor (Executor, optional): The workers the read fans out over; None reads on the\n"       //
+    "    calling thread.\n"                                                                          //
+    "  progress (callable, optional): Called with (completed, total) parts; returning False\n"       //
+    "    stops the read and raises `CancelledError`, creating no index.\n"                           //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"    //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"          //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"   //
+    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"     //
+    "    rows left for a refine to fill; 0 keeps the checkpoint's.\n"                                //
+    "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"      //
     "    multiple of four, each written afresh as the sequences load; 0 keeps the checkpoint's.";
 
 static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -1690,15 +1679,15 @@ static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* arg
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     usearch_bytes_view_t path;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram", args, positional_args_count, args_names_tuple, "path", &path_object, "memory_domains",
-                   &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
+                   &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &progress,
+                   &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1715,7 +1704,6 @@ static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* arg
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
         .sketch_bytes = sketch_bytes,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1731,9 +1719,9 @@ release:
 }
 
 static char const doc_SequenceIndex_load_ram_buffer[] =                                            //
-    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"      //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
-    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
+    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, progress=None,\n"         //
+    "progress_steps=0, cpu_class_ceiling=None, shard_capacity=0, connectivity=0,\n"                //
+    "sketch_bytes=0) -> SequenceIndex``\n"                                                         //
     "\n"                                                                                           //
     "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"           //
     "`load_ram` does from a path.\n"                                                               //
@@ -1743,7 +1731,6 @@ static char const doc_SequenceIndex_load_ram_buffer[] =                         
     "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
     "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"              //
     "  executor (Executor, optional): The workers the copy fans out over.\n"                       //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
@@ -1759,14 +1746,14 @@ static PyObject* SequenceIndex_load_ram_buffer(PyTypeObject* type, PyObject* con
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "memory_domains", &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor,
-                   &values_per_key, &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1783,7 +1770,6 @@ static PyObject* SequenceIndex_load_ram_buffer(PyTypeObject* type, PyObject* con
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
         .sketch_bytes = sketch_bytes,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1798,26 +1784,24 @@ release:
     return result;
 }
 
-static char const doc_SequenceIndex_load_vram[] =                                                  //
-    "``load_vram(path, /, *, devices, executor=None, values_per_key=0,\n"                          //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
-    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
-    "\n"                                                                                           //
-    "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"     //
-    "of `load_ram`.\n"                                                                             //
-    "Calls `usearch_sequence_load_vram`.\n"                                                        //
-    "\n"                                                                                           //
-    "Args:\n"                                                                                      //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
-    "  devices (Sequence[int | str | GPUDevice]): GPUs to place the parts on.\n"                   //
-    "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
-    "  values_per_key (int, optional): Zero alone, as a GPU index keeps no key lookup.\n"          //
-    "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
-    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
-    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+static char const doc_SequenceIndex_load_vram[] =                                                    //
+    "``load_vram(path, /, *, devices, executor=None, progress=None, progress_steps=0,\n"             //
+    "gpu_class_ceiling=None, shard_capacity=0, connectivity=0, sketch_bytes=0) -> SequenceIndex``\n" //
+    "\n"                                                                                             //
+    "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"       //
+    "of `load_ram`.\n"                                                                               //
+    "Calls `usearch_sequence_load_vram`.\n"                                                          //
+    "\n"                                                                                             //
+    "Args:\n"                                                                                        //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                      //
+    "  devices (Sequence[int | str | GPUDevice]): GPUs to place the parts on.\n"                     //
+    "  executor (Executor, optional): The streams the upload runs on, one per device.\n"             //
+    "  progress (callable, optional): Called with (completed, total) parts.\n"                       //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
+    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"   //
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"              //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"   //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                  //
     "  sketch_bytes (int, optional): Sketch bytes per stored sequence, as `load_ram` takes them.";
 
 static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -1826,15 +1810,15 @@ static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* ar
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     usearch_bytes_view_t path;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram", args, positional_args_count, args_names_tuple, "path", &path_object, "devices",
-                   &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
-                   &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
+                   &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &progress, &progress_steps,
+                   &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_required_devices_from_object("load_vram", devices_object, &devices, &devices_count) != 0)
         goto release;
@@ -1850,7 +1834,6 @@ static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* ar
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
         .sketch_bytes = sketch_bytes,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1865,25 +1848,23 @@ release:
     return result;
 }
 
-static char const doc_SequenceIndex_load_vram_buffer[] =                                           //
-    "``load_vram_buffer(buffer, /, *, devices, executor=None, values_per_key=0,\n"                 //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
-    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
-    "\n"                                                                                           //
-    "Copies a checkpoint out of a host buffer into a new, mutable index on GPU devices.\n"         //
-    "Calls `usearch_sequence_load_vram_buffer`.\n"                                                 //
-    "\n"                                                                                           //
-    "Args:\n"                                                                                      //
-    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
-    "  devices (Sequence[int | str | GPUDevice]): GPUs to place shards on.\n"                      //
-    "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
-    "  values_per_key (int, optional): Zero alone, as a GPU index keeps no key lookup.\n"          //
-    "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
-    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
-    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+static char const doc_SequenceIndex_load_vram_buffer[] =                                             //
+    "``load_vram_buffer(buffer, /, *, devices, executor=None, progress=None, progress_steps=0,\n"    //
+    "gpu_class_ceiling=None, shard_capacity=0, connectivity=0, sketch_bytes=0) -> SequenceIndex``\n" //
+    "\n"                                                                                             //
+    "Copies a checkpoint out of a host buffer into a new, mutable index on GPU devices.\n"           //
+    "Calls `usearch_sequence_load_vram_buffer`.\n"                                                   //
+    "\n"                                                                                             //
+    "Args:\n"                                                                                        //
+    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"                 //
+    "  devices (Sequence[int | str | GPUDevice]): GPUs to place shards on.\n"                        //
+    "  executor (Executor, optional): The streams the upload runs on, one per device.\n"             //
+    "  progress (callable, optional): Called with (completed, total) parts.\n"                       //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
+    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"   //
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"              //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"   //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                  //
     "  sketch_bytes (int, optional): Sketch bytes per stored sequence, as `load_ram` takes them.";
 
 static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* const* args,
@@ -1893,14 +1874,14 @@ static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* co
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
-                   "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
+                   "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &progress,
+                   &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_required_devices_from_object("load_vram_buffer", devices_object, &devices, &devices_count) != 0)
         goto release;
@@ -1916,7 +1897,6 @@ static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* co
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
         .sketch_bytes = sketch_bytes,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;

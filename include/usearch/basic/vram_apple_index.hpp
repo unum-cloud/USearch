@@ -3967,14 +3967,14 @@ struct vram_apple_graph {
             longest = max_of(longest, given.longest_value_), span_bytes = max_of(span_bytes, given.span_bytes_);
         }
         if (failed(plan.targets_.reserve_exactly(1))) return status_code_t::out_of_memory_k;
+        if (status_t const closed = close_(); failed(closed)) return closed;
+        plan.targets_.push_back_reserved(this);
+        plan.closed_targets_ = 1;
         std::size_t const base = size();
         if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
         if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes,
                          canonical_scratch_bytes_(score_role_t::build_k, longest)))
             return status_code_t::overflow_k;
-        if (status_t const closed = close_(); failed(closed)) return closed;
-        plan.targets_.push_back_reserved(this);
-        plan.closed_targets_ = 1;
         // Sources close one by one, and every one closed reopens once the copies end.
         std::size_t closed_sources = 0;
         auto const reopen_sources = [&]() noexcept {

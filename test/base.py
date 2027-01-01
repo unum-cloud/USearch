@@ -144,6 +144,39 @@ BACKEND_AXES: set[str] = set()
 """The axes the seed and the case cap leave out, so every backend draws the same inputs: none, as the Python suite
 sweeps no backend axis."""
 
+# region Residencies
+
+INSERTABLE_RESIDENCIES: list = [
+    usearch.Residency.RAM,
+    pytest.param(
+        usearch.Residency.VRAM,
+        marks=pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device"),
+    ),
+]
+"""The residencies an index takes insertions on, the GPU one skipped on machines without a device."""
+
+
+def init_on(residency: usearch.Residency, kind: type, **options):
+    """An empty index of `kind` over two shards, both on the first memory domain or GPU."""
+    if residency is usearch.Residency.RAM:
+        return kind.init_ram(memory_domains=[0, 0], **options)
+    if kind is usearch.ShapesIndex:
+        options["quantization"] = usearch.DType.F16
+    try:
+        return kind.init_vram(devices=[0, 0], **options)
+    except usearch.UnsupportedError as error:
+        pytest.skip(str(error))
+
+
+def executor_on(residency: usearch.Residency) -> usearch.Executor:
+    """One thread, or the first GPU's stream."""
+    if residency is usearch.Residency.VRAM:
+        return usearch.Executor.for_vram(devices=[0])
+    return usearch.Executor.for_ram(threads=1)
+
+
+# endregion Residencies
+
 # region Matrices
 
 BATCH_SIZES: list[int] = [1, 7, 1024]

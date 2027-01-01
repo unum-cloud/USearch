@@ -196,8 +196,6 @@ public struct GeospatialOptions: Sendable {
     public var terrain: GeospatialTerrain?
     /// The bound on connections per node in the graph; zero derives to twelve.
     public var connectivity: Int
-    /// The bound on observations sharing one key; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs; nil means no
@@ -210,14 +208,12 @@ public struct GeospatialOptions: Sendable {
     public init(
         terrain: GeospatialTerrain? = nil,
         connectivity: Int = 0,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
     ) {
         self.terrain = terrain
         self.connectivity = connectivity
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
@@ -421,7 +417,6 @@ public final class GeospatialIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     terrain: terrain,
                     connectivity: options.connectivity,
-                    values_per_key: options.valuesPerKey,
                     ram: ramOptions(domains, memoryDomains.count),
                     cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
                     shard_capacity: options.shardCapacity,
@@ -448,7 +443,6 @@ public final class GeospatialIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     terrain: terrain,
                     connectivity: options.connectivity,
-                    values_per_key: options.valuesPerKey,
                     vram: vramOptions(passedDevices, devices.count),
                     gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     shard_capacity: options.shardCapacity
@@ -483,7 +477,6 @@ public final class GeospatialIndex: @unchecked Sendable {
                         shard_capacity: config.shardCapacity,
                         memory_limit: 0,
                         connectivity: config.connectivity,
-                        values_per_key: config.valuesPerKey,
                         terrain: passedTerrain,
                         progress: progress
                     )
@@ -516,7 +509,6 @@ public final class GeospatialIndex: @unchecked Sendable {
                         gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                         shard_capacity: config.shardCapacity,
                         connectivity: config.connectivity,
-                        values_per_key: config.valuesPerKey,
                         terrain: passedTerrain,
                         progress: progress
                     )
@@ -550,7 +542,6 @@ public final class GeospatialIndex: @unchecked Sendable {
                         shard_capacity: config.shardCapacity,
                         memory_limit: 0,
                         connectivity: config.connectivity,
-                        values_per_key: config.valuesPerKey,
                         terrain: passedTerrain,
                         progress: progress
                     )
@@ -584,7 +575,6 @@ public final class GeospatialIndex: @unchecked Sendable {
                         gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                         shard_capacity: config.shardCapacity,
                         connectivity: config.connectivity,
-                        values_per_key: config.valuesPerKey,
                         terrain: passedTerrain,
                         progress: progress
                     )

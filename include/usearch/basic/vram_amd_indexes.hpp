@@ -942,11 +942,7 @@ struct vram_amd_indexes {
             vram_amd_indexes& owner = *std::exchange(owner_, nullptr);
             bool const moved = targets_.size() > 1 && !shard_plans_.empty() && !moving();
             shard_plans_.clear();
-            if (moved) {
-                owner.shards_.begin_window();
-                owner.shards_.forget_entries();
-                owner.shards_.end_window();
-            }
+            if (moved) owner.shards_.forget_moved_entries();
         }
 
         growing_buffer<typename executor_t::scratch_t::arena_t, forkunion_allocator_t> arenas_;
@@ -1233,14 +1229,10 @@ struct vram_amd_indexes {
                 std::span<index_t* const> const taken {plan.slots_.data() + from, plan.slots_.size() - from};
                 return shard.plan_reshard(taken, taken.first(1), shard_config, context);
             });
-        if (failed(opened)) return opened;
-        for (vram_amd_indexes* const source : plan.sources_) {
-            if (source == this) continue;
-            source->shards_.begin_window();
-            source->shards_.forget_entries();
-            source->shards_.end_window();
-        }
-        return status_code_t::success_k;
+        // A refused plan may have emptied some sources already.
+        for (vram_amd_indexes* const source : plan.sources_)
+            if (source != this) source->shards_.forget_moved_entries();
+        return opened;
     }
 
     /** Gathers every other one of @p sources into this index before a cut, as a gather's planning

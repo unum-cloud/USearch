@@ -212,7 +212,6 @@ typedef struct shapes_geometry_t {
     usearch_dtype_t quantization;
     size_t points;
     size_t connectivity;
-    size_t values_per_key;
     size_t shard_capacity;
 } shapes_geometry_t;
 
@@ -230,14 +229,13 @@ static char const* ceiling_name(usearch_py_enum_t const* ceiling_classes) {
 static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                           PyObject* args_names_tuple, char const* arm_name, PyObject** arm,
                           usearch_py_enum_t const* ceiling_classes, int* ceiling, shapes_geometry_t* geometry) {
-    PyObject *metric_object, *quantization_object, *points_object, *connectivity_object, *values_per_key_object;
+    PyObject *metric_object, *quantization_object, *points_object, *connectivity_object;
     PyObject *ceiling_object, *shard_capacity_object;
     usearch_py_argument_t const arguments[] = {
         {"metric", &metric_object},
         {"quantization", &quantization_object},
         {"points", &points_object},
         {"connectivity", &connectivity_object},
-        {"values_per_key", &values_per_key_object},
         {arm_name, arm},
         {ceiling_name(ceiling_classes), &ceiling_object},
         {"shard_capacity", &shard_capacity_object},
@@ -251,7 +249,6 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
         usearch_py_dtype_from_object(quantization_object, "quantization", &geometry->quantization) != 0 ||
         usearch_py_size_from_object(points_object, "points", &geometry->points) != 0 ||
         usearch_py_size_from_object(connectivity_object, "connectivity", &geometry->connectivity) != 0 ||
-        usearch_py_size_from_object(values_per_key_object, "values_per_key", &geometry->values_per_key) != 0 ||
         usearch_py_size_from_object(shard_capacity_object, "shard_capacity", &geometry->shard_capacity) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0)
         return -1;
@@ -284,32 +281,31 @@ static PyObject* ShapesIndex_tp_new(PyTypeObject* type, PyObject* args, PyObject
     return NULL;
 }
 
-static char const doc_ShapesIndex_init_ram[] =                                                            //
-    "``init_ram(metric=ShapesMetric.CHAMFER, quantization=DType.F32, *, points=0, connectivity=0,\n"      //
-    "values_per_key=0, memory_domains=None, cpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n" //
-    "\n"                                                                                                  //
-    "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"                     //
-    "Calls `usearch_shapes_init_ram`.\n"                                                                  //
-    "\n"                                                                                                  //
-    "Args:\n"                                                                                             //
-    "  metric (ShapesMetric, optional): How two shapes are scored.\n"                                     //
-    "  quantization (DType, optional): The dtype points are stored in.\n"                                 //
-    "  points (int, optional): The frozen point count every entry shares; 0 admits any count.\n"          //
-    "  connectivity (int, optional): Connections per node; 0 derives it.\n"                               //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                        //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to shard across; None derives\n"           //
-    "    every node.\n"                                                                                   //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"         //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"               //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"        //
-    "    domains; 0 derives 2^32 - 2.\n"                                                                  //
-    "\n"                                                                                                  //
-    "Example:\n"                                                                                          //
-    "  >>> from array import array\n"                                                                     //
-    "  >>> index = usearch.ShapesIndex.init_ram(usearch.ShapesMetric.CHAMFER)\n"                          //
-    "  >>> points = memoryview(array('f', [0, 0, 0, 1, 0, 0, 0, 1, 0])).cast('B').cast('f', [3, 3])\n"    //
-    "  >>> index.insert([7], points)\n"                                                                   //
-    "  >>> len(index)\n"                                                                                  //
+static char const doc_ShapesIndex_init_ram[] =                                                         //
+    "``init_ram(metric=ShapesMetric.CHAMFER, quantization=DType.F32, *, points=0, connectivity=0,\n"   //
+    "memory_domains=None, cpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n"                //
+    "\n"                                                                                               //
+    "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"                  //
+    "Calls `usearch_shapes_init_ram`.\n"                                                               //
+    "\n"                                                                                               //
+    "Args:\n"                                                                                          //
+    "  metric (ShapesMetric, optional): How two shapes are scored.\n"                                  //
+    "  quantization (DType, optional): The dtype points are stored in.\n"                              //
+    "  points (int, optional): The frozen point count every entry shares; 0 admits any count.\n"       //
+    "  connectivity (int, optional): Connections per node; 0 derives it.\n"                            //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to shard across; None derives\n"        //
+    "    every node.\n"                                                                                //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"      //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"     //
+    "    domains; 0 derives 2^32 - 2.\n"                                                               //
+    "\n"                                                                                               //
+    "Example:\n"                                                                                       //
+    "  >>> from array import array\n"                                                                  //
+    "  >>> index = usearch.ShapesIndex.init_ram(usearch.ShapesMetric.CHAMFER)\n"                       //
+    "  >>> points = memoryview(array('f', [0, 0, 0, 1, 0, 0, 0, 1, 0])).cast('B').cast('f', [3, 3])\n" //
+    "  >>> index.insert([7], points)\n"                                                                //
+    "  >>> len(index)\n"                                                                               //
     "  1";
 
 static PyObject* ShapesIndex_init_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -334,7 +330,6 @@ static PyObject* ShapesIndex_init_ram(PyTypeObject* type, PyObject* const* args,
         .quantization = geometry.quantization,
         .points = geometry.points,
         .connectivity = geometry.connectivity,
-        .values_per_key = geometry.values_per_key,
         .ram = {memory_domains, memory_domains_count},
         .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
         .shard_capacity = geometry.shard_capacity,
@@ -348,7 +343,7 @@ static PyObject* ShapesIndex_init_ram(PyTypeObject* type, PyObject* const* args,
 
 static char const doc_ShapesIndex_init_vram[] =                                                       //
     "``init_vram(metric=ShapesMetric.CHAMFER, quantization=DType.F32, *, points=0, connectivity=0,\n" //
-    "values_per_key=0, devices, gpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n"         //
+    "devices, gpu_class_ceiling=None, shard_capacity=0) -> ShapesIndex``\n"                           //
     "\n"                                                                                              //
     "Starts an empty, mutable graph on GPU devices, one shard per named GPU.\n"                       //
     "Calls `usearch_shapes_init_vram`.\n"                                                             //
@@ -358,7 +353,6 @@ static char const doc_ShapesIndex_init_vram[] =                                 
     "  quantization (DType, optional): The dtype points are stored in.\n"                             //
     "  points (int, optional): The frozen point count every entry shares; 0 admits any count.\n"      //
     "  connectivity (int, optional): Connections per node; 0 derives it.\n"                           //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                    //
     "  devices (Sequence[int | str | GPUDevice]): GPUs to shard across.\n"                            //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"    //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"               //
@@ -386,7 +380,6 @@ static PyObject* ShapesIndex_init_vram(PyTypeObject* type, PyObject* const* args
         .quantization = geometry.quantization,
         .points = geometry.points,
         .connectivity = geometry.connectivity,
-        .values_per_key = geometry.values_per_key,
         .vram = {devices, devices_count},
         .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
         .shard_capacity = geometry.shard_capacity,
@@ -1578,22 +1571,21 @@ static PyObject* ShapesIndex_save_buffer(PyObject* self, PyObject* const* args, 
 
 /**
  *  @brief Reads what every load takes beside its source: the residency arm @p arm_name, the
- *      @p executor, @p values_per_key, @p progress, @p progress_steps, @p shard_capacity and
- *      @p connectivity, the source itself written to @p source.
+ *      @p executor, @p progress, @p progress_steps, @p shard_capacity and @p connectivity, the
+ *      source itself written to @p source.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                       PyObject* args_names_tuple, char const* source_name, PyObject** source, char const* arm_name,
                       PyObject** arm, usearch_py_enum_t const* ceiling_classes, int* ceiling,
-                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress, size_t* progress_steps,
-                      size_t* shard_capacity, size_t* connectivity) {
-    PyObject *executor_object, *values_per_key_object, *progress_object, *progress_steps_object, *ceiling_object;
+                      usearch_executor_t* executor, PyObject** progress, size_t* progress_steps, size_t* shard_capacity,
+                      size_t* connectivity) {
+    PyObject *executor_object, *progress_object, *progress_steps_object, *ceiling_object;
     PyObject *shard_capacity_object, *connectivity_object;
     usearch_py_argument_t const arguments[] = {
         {source_name, source},
         {arm_name, arm},
         {"executor", &executor_object},
-        {"values_per_key", &values_per_key_object},
         {"progress", &progress_object},
         {"progress_steps", &progress_steps_object},
         {ceiling_name(ceiling_classes), &ceiling_object},
@@ -1604,7 +1596,6 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, executor) != 0 ||
-        usearch_py_size_from_object(values_per_key_object, "values_per_key", values_per_key) != 0 ||
         usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0 ||
         usearch_py_size_from_object(shard_capacity_object, "shard_capacity", shard_capacity) != 0 ||
         usearch_py_size_from_object(connectivity_object, "connectivity", connectivity) != 0)
@@ -1612,28 +1603,27 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
     return usearch_py_callable_from_object(progress_object, "progress", progress);
 }
 
-static char const doc_ShapesIndex_load_ram[] =                                                       //
-    "``load_ram(path, /, *, memory_domains=None, executor=None, values_per_key=0, progress=None,\n"  //
-    "progress_steps=0, cpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n" //
-    "\n"                                                                                             //
-    "Copies a checkpoint into a new, mutable index in host memory, its geometry read from the\n"     //
-    "checkpoint's own headers, every shape turned onto its principal axes again. Name the\n"         //
-    "`.safegraphs.json` manifest, never one of its parts.\n"                                         //
-    "Calls `usearch_shapes_load_ram`.\n"                                                             //
-    "\n"                                                                                             //
-    "Args:\n"                                                                                        //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                      //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place the parts on.\n"             //
-    "  executor (Executor, optional): The workers the read fans out over; None reads on the\n"       //
-    "    calling thread.\n"                                                                          //
-    "  values_per_key (int, optional): Entries sharing one key, which no checkpoint records.\n"      //
-    "  progress (callable, optional): Called with (completed, total) parts; returning False\n"       //
-    "    stops the read and raises `CancelledError`, creating no index.\n"                           //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"    //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"          //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"   //
-    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"     //
+static char const doc_ShapesIndex_load_ram[] =                                                      //
+    "``load_ram(path, /, *, memory_domains=None, executor=None, progress=None, progress_steps=0,\n" //
+    "cpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n"                  //
+    "\n"                                                                                            //
+    "Copies a checkpoint into a new, mutable index in host memory, its geometry read from the\n"    //
+    "checkpoint's own headers, every shape turned onto its principal axes again. Name the\n"        //
+    "`.safegraphs.json` manifest, never one of its parts.\n"                                        //
+    "Calls `usearch_shapes_load_ram`.\n"                                                            //
+    "\n"                                                                                            //
+    "Args:\n"                                                                                       //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                     //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place the parts on.\n"            //
+    "  executor (Executor, optional): The workers the read fans out over; None reads on the\n"      //
+    "    calling thread.\n"                                                                         //
+    "  progress (callable, optional): Called with (completed, total) parts; returning False\n"      //
+    "    stops the read and raises `CancelledError`, creating no index.\n"                          //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"         //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"   //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"         //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"  //
+    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"    //
     "    rows left for a refine to fill; 0 keeps the checkpoint's.";
 
 static PyObject* ShapesIndex_load_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -1642,15 +1632,15 @@ static PyObject* ShapesIndex_load_ram(PyTypeObject* type, PyObject* const* args,
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0;
     usearch_bytes_view_t path;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram", args, positional_args_count, args_names_tuple, "path", &path_object, "memory_domains",
-                   &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
+                   &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &progress,
+                   &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1666,7 +1656,6 @@ static PyObject* ShapesIndex_load_ram(PyTypeObject* type, PyObject* const* args,
         .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1681,25 +1670,23 @@ release:
     return result;
 }
 
-static char const doc_ShapesIndex_load_ram_buffer[] =                                              //
-    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"      //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
-    "connectivity=0) -> ShapesIndex``\n"                                                           //
-    "\n"                                                                                           //
-    "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"           //
-    "`load_ram` does from a path.\n"                                                               //
-    "Calls `usearch_shapes_load_ram_buffer`.\n"                                                    //
-    "\n"                                                                                           //
-    "Args:\n"                                                                                      //
-    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"              //
-    "  executor (Executor, optional): The workers the copy fans out over.\n"                       //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
-    "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"        //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+static char const doc_ShapesIndex_load_ram_buffer[] =                                                //
+    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, progress=None,\n"           //
+    "progress_steps=0, cpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n" //
+    "\n"                                                                                             //
+    "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"             //
+    "`load_ram` does from a path.\n"                                                                 //
+    "Calls `usearch_shapes_load_ram_buffer`.\n"                                                      //
+    "\n"                                                                                             //
+    "Args:\n"                                                                                        //
+    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"                 //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"                //
+    "  executor (Executor, optional): The workers the copy fans out over.\n"                         //
+    "  progress (callable, optional): Called with (completed, total) parts.\n"                       //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"    //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"          //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"   //
     "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.";
 
 static PyObject* ShapesIndex_load_ram_buffer(PyTypeObject* type, PyObject* const* args,
@@ -1709,14 +1696,14 @@ static PyObject* ShapesIndex_load_ram_buffer(PyTypeObject* type, PyObject* const
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "memory_domains", &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor,
-                   &values_per_key, &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1732,7 +1719,6 @@ static PyObject* ShapesIndex_load_ram_buffer(PyTypeObject* type, PyObject* const
         .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1747,24 +1733,23 @@ release:
     return result;
 }
 
-static char const doc_ShapesIndex_load_vram[] =                                                      //
-    "``load_vram(path, /, *, devices, executor=None, values_per_key=0, progress=None,\n"             //
-    "progress_steps=0, gpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n" //
-    "\n"                                                                                             //
-    "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"       //
-    "of `load_ram`.\n"                                                                               //
-    "Calls `usearch_shapes_load_vram`.\n"                                                            //
-    "\n"                                                                                             //
-    "Args:\n"                                                                                        //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                      //
-    "  devices (Sequence[int | str | GPUDevice]): GPUs to place the parts on.\n"                     //
-    "  executor (Executor, optional): The streams the upload runs on, one per device.\n"             //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                   //
-    "  progress (callable, optional): Called with (completed, total) parts.\n"                       //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
-    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"   //
-    "    the best class every device loads, else unsupported; None means no ceiling.\n"              //
-    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"   //
+static char const doc_ShapesIndex_load_vram[] =                                                    //
+    "``load_vram(path, /, *, devices, executor=None, progress=None, progress_steps=0,\n"           //
+    "gpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n"                 //
+    "\n"                                                                                           //
+    "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"     //
+    "of `load_ram`.\n"                                                                             //
+    "Calls `usearch_shapes_load_vram`.\n"                                                          //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
+    "  devices (Sequence[int | str | GPUDevice]): GPUs to place the parts on.\n"                   //
+    "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
+    "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
     "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.";
 
 static PyObject* ShapesIndex_load_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
@@ -1773,15 +1758,15 @@ static PyObject* ShapesIndex_load_vram(PyTypeObject* type, PyObject* const* args
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0;
     usearch_bytes_view_t path;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram", args, positional_args_count, args_names_tuple, "path", &path_object, "devices",
-                   &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
-                   &progress_steps, &shard_capacity, &connectivity) != 0 ||
+                   &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &progress, &progress_steps,
+                   &shard_capacity, &connectivity) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_required_devices_from_object("load_vram", devices_object, &devices, &devices_count) != 0)
         goto release;
@@ -1796,7 +1781,6 @@ static PyObject* ShapesIndex_load_vram(PyTypeObject* type, PyObject* const* args
         .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1812,9 +1796,8 @@ release:
 }
 
 static char const doc_ShapesIndex_load_vram_buffer[] =                                             //
-    "``load_vram_buffer(buffer, /, *, devices, executor=None, values_per_key=0,\n"                 //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
-    "connectivity=0) -> ShapesIndex``\n"                                                           //
+    "``load_vram_buffer(buffer, /, *, devices, executor=None, progress=None, progress_steps=0,\n"  //
+    "gpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> ShapesIndex``\n"                 //
     "\n"                                                                                           //
     "Copies a checkpoint out of a host buffer into a new, mutable index on GPU devices.\n"         //
     "Calls `usearch_shapes_load_vram_buffer`.\n"                                                   //
@@ -1823,7 +1806,6 @@ static char const doc_ShapesIndex_load_vram_buffer[] =                          
     "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
     "  devices (Sequence[int | str | GPUDevice]): GPUs to place shards on.\n"                      //
     "  executor (Executor, optional): The streams the upload runs on, one per device.\n"           //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
@@ -1838,14 +1820,14 @@ static PyObject* ShapesIndex_load_vram_buffer(PyTypeObject* type, PyObject* cons
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    size_t progress_steps = 0, shard_capacity = 0, connectivity = 0;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
-                   "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
+                   "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &progress,
+                   &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_required_devices_from_object("load_vram_buffer", devices_object, &devices, &devices_count) != 0)
         goto release;
@@ -1860,7 +1842,6 @@ static PyObject* ShapesIndex_load_vram_buffer(PyTypeObject* type, PyObject* cons
         .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
         .shard_capacity = shard_capacity,
         .connectivity = connectivity,
-        .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;

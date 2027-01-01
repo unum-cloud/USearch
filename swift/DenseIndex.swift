@@ -64,8 +64,6 @@ public struct DenseOptions: Sendable {
     public var quantization: DType
     /// The bound on connections per node in the graph; zero derives.
     public var connectivity: Int
-    /// The bound on entries sharing one key; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
@@ -81,7 +79,6 @@ public struct DenseOptions: Sendable {
         metric: DenseMetric = .angular,
         quantization: DType = .bf16,
         connectivity: Int = 0,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
@@ -90,7 +87,6 @@ public struct DenseOptions: Sendable {
         self.metric = metric
         self.quantization = quantization
         self.connectivity = connectivity
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
@@ -100,10 +96,8 @@ public struct DenseOptions: Sendable {
 /// The geometry and metric a checkpoint froze - everything a reader learns without opening it,
 /// and nothing a reader must choose for itself.
 ///
-/// A checkpoint records neither the placement nor the bound on entries sharing one key: the first
-/// says where it was written rather than where a reader must keep it, and the second bounds a live
-/// handle's mutable state rather than the serialized form. Both stay the caller's to choose when
-/// loading.
+/// A checkpoint records where it was written, never where a reader must keep it, so the placement
+/// stays the caller's to choose when loading.
 public struct DenseMetadata: Sendable {
     /// The library's own record.
     var raw = usearch_dense_metadata_t()
@@ -627,8 +621,6 @@ public struct DenseLoadRAMConfig {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; nil means no ceiling.
     public var cpuClassCeiling: CPUClass?
-    /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
@@ -643,7 +635,6 @@ public struct DenseLoadRAMConfig {
         executor: Executor? = nil,
         memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         connectivity: Int = 0,
         progress: Progress? = nil,
@@ -652,7 +643,6 @@ public struct DenseLoadRAMConfig {
         self.executor = executor
         self.memoryDomains = memoryDomains
         self.cpuClassCeiling = cpuClassCeiling
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.connectivity = connectivity
         self.progress = progress
@@ -670,8 +660,6 @@ public struct DenseLoadVRAMConfig {
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as `unsupported`; nil means no ceiling.
     public var gpuClassCeiling: GPUClass?
-    /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
@@ -686,7 +674,6 @@ public struct DenseLoadVRAMConfig {
         executor: Executor? = nil,
         devices: [Int32],
         gpuClassCeiling: GPUClass? = nil,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         connectivity: Int = 0,
         progress: Progress? = nil,
@@ -695,7 +682,6 @@ public struct DenseLoadVRAMConfig {
         self.executor = executor
         self.devices = devices
         self.gpuClassCeiling = gpuClassCeiling
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.connectivity = connectivity
         self.progress = progress
@@ -712,8 +698,6 @@ public struct DenseLoadRAMBufferConfig {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; nil means no ceiling.
     public var cpuClassCeiling: CPUClass?
-    /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
@@ -728,7 +712,6 @@ public struct DenseLoadRAMBufferConfig {
         executor: Executor? = nil,
         memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         connectivity: Int = 0,
         progress: Progress? = nil,
@@ -737,7 +720,6 @@ public struct DenseLoadRAMBufferConfig {
         self.executor = executor
         self.memoryDomains = memoryDomains
         self.cpuClassCeiling = cpuClassCeiling
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.connectivity = connectivity
         self.progress = progress
@@ -755,8 +737,6 @@ public struct DenseLoadVRAMBufferConfig {
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as `unsupported`; nil means no ceiling.
     public var gpuClassCeiling: GPUClass?
-    /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    public var valuesPerKey: Int
     /// Entries one shard may hold before the index opens another shard; zero derives.
     public var shardCapacity: Int
     /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
@@ -771,7 +751,6 @@ public struct DenseLoadVRAMBufferConfig {
         executor: Executor? = nil,
         devices: [Int32],
         gpuClassCeiling: GPUClass? = nil,
-        valuesPerKey: Int = 0,
         shardCapacity: Int = 0,
         connectivity: Int = 0,
         progress: Progress? = nil,
@@ -780,7 +759,6 @@ public struct DenseLoadVRAMBufferConfig {
         self.executor = executor
         self.devices = devices
         self.gpuClassCeiling = gpuClassCeiling
-        self.valuesPerKey = valuesPerKey
         self.shardCapacity = shardCapacity
         self.connectivity = connectivity
         self.progress = progress
@@ -1043,7 +1021,6 @@ public final class DenseIndex: @unchecked Sendable {
                 quantization: options.quantization.raw,
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
-                values_per_key: options.valuesPerKey,
                 ram: ramOptions(domains, memoryDomains.count),
                 cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
                 shard_capacity: options.shardCapacity,
@@ -1067,7 +1044,6 @@ public final class DenseIndex: @unchecked Sendable {
                 quantization: options.quantization.raw,
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
-                values_per_key: options.valuesPerKey,
                 vram: vramOptions(passedDevices, devices.count),
                 gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                 shard_capacity: options.shardCapacity
@@ -1102,7 +1078,6 @@ public final class DenseIndex: @unchecked Sendable {
                     shard_capacity: config.shardCapacity,
                     memory_limit: 0,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_dense_load_ram(&arguments)
@@ -1132,7 +1107,6 @@ public final class DenseIndex: @unchecked Sendable {
                     gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     shard_capacity: config.shardCapacity,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_dense_load_vram(&arguments)
@@ -1162,7 +1136,6 @@ public final class DenseIndex: @unchecked Sendable {
                     shard_capacity: config.shardCapacity,
                     memory_limit: 0,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_dense_load_ram_buffer(&arguments)
@@ -1192,7 +1165,6 @@ public final class DenseIndex: @unchecked Sendable {
                     gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     shard_capacity: config.shardCapacity,
                     connectivity: config.connectivity,
-                    values_per_key: config.valuesPerKey,
                     progress: progress
                 )
                 usearch_dense_load_vram_buffer(&arguments)
@@ -1405,13 +1377,12 @@ public final class DenseIndex: @unchecked Sendable {
     /// Late-interaction scoring of multi-row queries against multi-vector documents: every query
     /// row takes its best match within a key, and those maxima sum to that key's score.
     ///
-    /// A document is one key holding its token rows, which is what a `valuesPerKey` above one
-    /// exists for. `rowsPerQuery` is the token count each query occupies, `queries` holds them end
-    /// to end, and up to `wanted` documents land in `arena` as one ragged run, one run per whole
-    /// query rather than per token, largest score first; a zero `wanted` keeps every document the
-    /// query scored. Approximate downward only: a token whose neighborhood the walk never entered
-    /// contributes no maximum, so a key can score below its exact value but never above it. Runs on
-    /// an inner-product index alone.
+    /// A document is one key holding its token rows. `rowsPerQuery` is the token count each query
+    /// occupies, `queries` holds them end to end, and up to `wanted` documents land in `arena` as
+    /// one ragged run, one run per whole query rather than per token, largest score first; a zero
+    /// `wanted` keeps every document the query scored. Approximate downward only: a token whose
+    /// neighborhood the walk never entered contributes no maximum, so a key can score below its
+    /// exact value but never above it. Runs on an inner-product index alone.
     ///
     /// See <https://arxiv.org/abs/2004.12832> - ColBERT, which introduced this scoring.
     public func maxsim(

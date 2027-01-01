@@ -29,11 +29,9 @@
  *  sub-byte kind fails on the shape instead of passing quietly, while @c i32, the geospatial
  *  coordinate, is refused as the engine refuses it. The metric and the quantization are never
  *  checked against each other, so the bit-set kinds read whatever rows they are handed where the
- *  engine admits @c u1x8 alone. @c values_per_key bounds nothing - a key holds as many entries as
- *  it is handed, the header naming no failure for exceeding it. A walk and a scan rank alike, both
- *  being exact here, and both ask the predicate about every entry, a quad at a time or all at once
- *  by its cost, where the engine's scan asks only about entries closer than the worst match a query
- *  already holds.
+ *  engine admits @c u1x8 alone. A walk and a scan rank alike, both being exact here, and both ask
+ *  the predicate about every entry, a quad at a time or all at once by its cost, where the engine's
+ *  scan asks only about entries closer than the worst match a query already holds.
  *  Refinement keeps no edges to re-select, so its @c changed is a constant zero rather than a
  *  settling signal, and a caller must not read it as one. Residency and huge pages are inert, a
  *  view copies its checkpoint rather than mapping it, and only the RAM verbs answer - every VRAM
@@ -96,9 +94,6 @@ struct dense_index_options_t {
 
     /** The connections-per-node bound the handle was built with. */
     std::size_t connectivity;
-
-    /** Entries that may share one key, which late interaction needs above one. */
-    std::size_t values_per_key;
 };
 
 using dense_index_t = handle<dense_payload_t, dense_index_options_t>;
@@ -164,8 +159,7 @@ static bool parse_prefix(dense_checkpoint_prefix_t& prefix, util::bytes_view_t b
                      outcome);
 }
 
-/** Adopts a checkpoint's configuration, answering whether its metric is one we know. The bound
- *  on entries per key is the loader's to choose, since no checkpoint records it. */
+/** Adopts a checkpoint's configuration, answering whether its metric is one we know. */
 static bool adopt(dense_index_options_t& options, dense_checkpoint_prefix_t const& prefix) {
     if (!known_metric(prefix.metric)) return false;
     options.dimensions = prefix.dimensions;
@@ -455,8 +449,7 @@ void usearch_dense_init_ram(usearch_dense_init_ram_t* arguments) {
     usearch_dense_index_handle_t* const index = new (std::nothrow) usearch_dense_index_handle_t();
     if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return;
     index->options = {arguments->metric, arguments->quantization, arguments->dimensions,
-                      arguments->connectivity ? arguments->connectivity : util::connectivity_16_k,
-                      arguments->values_per_key};
+                      arguments->connectivity ? arguments->connectivity : util::connectivity_16_k};
     index->shard_capacity = arguments->shard_capacity;
     *arguments->index = index;
 }
@@ -483,7 +476,6 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
         blob, arguments->path,
         [&](util::bytes_view_t part) { return open_checkpoint<usearch_dense_index_handle_t>(part, outcome); }, outcome);
     if (!index) return;
-    index->options.values_per_key = arguments->values_per_key;
     if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");

@@ -81,9 +81,6 @@ public readonly struct ShapesOptions
     /// <summary>The connections-per-node bound of the graph; zero derives.</summary>
     public ulong Connectivity { get; init; }
 
-    /// <summary>The upper bound on entries sharing one key; zero is unbounded.</summary>
-    public ulong ValuesPerKey { get; init; }
-
     /// <summary>The entries one shard may hold before another opens; zero holds 2^32 - 2.</summary>
     public ulong ShardCapacity { get; init; }
 
@@ -194,7 +191,6 @@ public sealed unsafe class ShapesIndex : IDisposable
             {
                 Index = &created, Outcome = &outcome, Metric = options.Metric, Quantization = options.Quantization,
                 Points = (nuint)options.Points, Connectivity = (nuint)options.Connectivity,
-                ValuesPerKey = (nuint)options.ValuesPerKey,
                 RAM = new NativeRAMOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
@@ -226,7 +222,6 @@ public sealed unsafe class ShapesIndex : IDisposable
             {
                 Index = &created, Outcome = &outcome, Metric = options.Metric, Quantization = options.Quantization,
                 Points = (nuint)options.Points, Connectivity = (nuint)options.Connectivity,
-                ValuesPerKey = (nuint)options.ValuesPerKey,
                 VRAM = new NativeVRAMOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
@@ -244,7 +239,6 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <c>usearch_shapes_load_ram</c>.</summary>
     /// <param name="path">The checkpoint to read, a monolith or a manifest.</param>
     /// <param name="memoryDomains">Where the parts land; empty derives every node.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the read fans out over; null reads on the caller's thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
@@ -253,7 +247,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static ShapesIndex LoadRAM(
-        string path, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0, Executor? executor = null,
+        string path, ReadOnlySpan<int> memoryDomains = default, Executor? executor = null,
         CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -273,7 +267,6 @@ public sealed unsafe class ShapesIndex : IDisposable
                 CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_shapes_load_ram(&arguments);
         }
@@ -286,7 +279,6 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="path">The checkpoint to read.</param>
     /// <param name="devices">Where the parts land; an empty list throws
     /// <see cref="Status.InvalidArgument"/>.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
@@ -295,7 +287,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static ShapesIndex LoadVRAM(
-        string path, ReadOnlySpan<int> devices, ulong valuesPerKey = 0, Executor? executor = null,
+        string path, ReadOnlySpan<int> devices, Executor? executor = null,
         GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
@@ -315,7 +307,6 @@ public sealed unsafe class ShapesIndex : IDisposable
                 GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_shapes_load_vram(&arguments);
         }
@@ -327,7 +318,6 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <c>usearch_shapes_load_ram_buffer</c>.</summary>
     /// <param name="buffer">The checkpoint's bytes, copied in before the call returns.</param>
     /// <param name="memoryDomains">Where the parts land; empty derives every node.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the copy fans out over; null copies on the caller's thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
@@ -336,7 +326,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static ShapesIndex LoadRAMBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default, ulong valuesPerKey = 0,
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default,
         Executor? executor = null, CPUClass? cpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -355,7 +345,6 @@ public sealed unsafe class ShapesIndex : IDisposable
                 CPUClassCeiling = (int)(cpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_shapes_load_ram_buffer(&arguments);
         }
@@ -368,7 +357,6 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <param name="buffer">The checkpoint's bytes.</param>
     /// <param name="devices">Where the parts land; an empty list throws
     /// <see cref="Status.InvalidArgument"/>.</param>
-    /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
@@ -377,7 +365,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static ShapesIndex LoadVRAMBuffer(
-        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices, ulong valuesPerKey = 0,
+        ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices,
         Executor? executor = null, GPUClass? gpuClassCeiling = null, ulong shardCapacity = 0, ulong connectivity = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -396,7 +384,6 @@ public sealed unsafe class ShapesIndex : IDisposable
                 GPUClassCeiling = (int)(gpuClassCeiling ?? 0),
                 ShardCapacity = (nuint)shardCapacity,
                 Connectivity = (nuint)connectivity,
-                ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_shapes_load_vram_buffer(&arguments);
         }
@@ -1618,7 +1605,6 @@ internal unsafe struct NativeShapesInitRAM
     public DType Quantization;
     public nuint Points;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeRAMOptions RAM;
     public int CPUClassCeiling;
     public nuint ShardCapacity;
@@ -1634,7 +1620,6 @@ internal unsafe struct NativeShapesInitVRAM
     public DType Quantization;
     public nuint Points;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeVRAMOptions VRAM;
     public int GPUClassCeiling;
     public nuint ShardCapacity;
@@ -1653,7 +1638,6 @@ internal unsafe struct NativeShapesLoadRAM
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 
@@ -1670,7 +1654,6 @@ internal unsafe struct NativeShapesLoadRAMBuffer
     public nuint ShardCapacity;
     public nuint MemoryLimit;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 
@@ -1686,7 +1669,6 @@ internal unsafe struct NativeShapesLoadVRAM
     public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 
@@ -1702,7 +1684,6 @@ internal unsafe struct NativeShapesLoadVRAMBuffer
     public int GPUClassCeiling;
     public nuint ShardCapacity;
     public nuint Connectivity;
-    public nuint ValuesPerKey;
     public NativeProgress Progress;
 }
 

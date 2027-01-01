@@ -468,8 +468,8 @@ struct Key(Equatable, ImplicitlyCopyable, TrivialRegisterPassable, Writable):
 
     Mojo cannot put a `UInt8` array in a register-passable struct, and a 16-lane SIMD would take an
     argument class the C ABI never gives a byte array, so the bytes cross as the two integers they
-    occupy. Keys need not be unique: several entries may share one, which is what `values_per_key`
-    and the late-interaction verb are for.
+    occupy. Keys need not be unique: several entries may share one, which is what the
+    late-interaction verb is for.
     """
 
     var leading: UInt64

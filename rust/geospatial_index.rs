@@ -87,7 +87,6 @@ pub struct usearch_geospatial_init_ram_t {
     pub outcome: *mut usearch_outcome_t,
     pub terrain: usearch_geospatial_terrain_t,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub ram: usearch_ram_options_t,
     pub cpu_class_ceiling: usearch_cpu_class_t,
     pub shard_capacity: usize,
@@ -100,7 +99,6 @@ pub struct usearch_geospatial_init_vram_t {
     pub outcome: *mut usearch_outcome_t,
     pub terrain: usearch_geospatial_terrain_t,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub vram: usearch_vram_options_t,
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
@@ -118,7 +116,6 @@ pub struct usearch_geospatial_load_ram_t {
     pub shard_capacity: usize,
     pub memory_limit: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub terrain: usearch_geospatial_terrain_t,
     pub progress: usearch_progress_t,
 }
@@ -135,7 +132,6 @@ pub struct usearch_geospatial_load_ram_buffer_t {
     pub shard_capacity: usize,
     pub memory_limit: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub terrain: usearch_geospatial_terrain_t,
     pub progress: usearch_progress_t,
 }
@@ -151,7 +147,6 @@ pub struct usearch_geospatial_load_vram_t {
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub terrain: usearch_geospatial_terrain_t,
     pub progress: usearch_progress_t,
 }
@@ -167,7 +162,6 @@ pub struct usearch_geospatial_load_vram_buffer_t {
     pub gpu_class_ceiling: usearch_gpu_class_t,
     pub shard_capacity: usize,
     pub connectivity: usize,
-    pub values_per_key: usize,
     pub terrain: usearch_geospatial_terrain_t,
     pub progress: usearch_progress_t,
 }
@@ -689,8 +683,6 @@ pub struct GeospatialOptions {
     pub terrain: Option<GeospatialTerrain>,
     /// Graph links per node; zero derives it.
     pub connectivity: usize,
-    /// Upper bound on observations sharing one key; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
@@ -775,8 +767,6 @@ pub struct GeospatialLoadRAMConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -797,7 +787,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Geospa
             executor: None,
             memory_domains: &[],
             cpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             terrain: None,
@@ -816,8 +805,6 @@ pub struct GeospatialLoadVRAMConfig<'config> {
     pub executor: Option<&'config Executor>,
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -837,7 +824,6 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Geospa
             path: path.as_ref(),
             executor: None,
             gpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             terrain: None,
@@ -859,8 +845,6 @@ pub struct GeospatialLoadRAMBufferConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -881,7 +865,6 @@ impl<'config> From<&'config [u8]> for GeospatialLoadRAMBufferConfig<'config> {
             executor: None,
             memory_domains: &[],
             cpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             terrain: None,
@@ -906,8 +889,6 @@ pub struct GeospatialLoadVRAMBufferConfig<'config> {
     pub executor: Option<&'config Executor>,
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
-    /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
-    pub values_per_key: usize,
     /// Entries one shard holds before the index opens another; zero derives it.
     pub shard_capacity: usize,
     /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
@@ -927,7 +908,6 @@ impl<'config> From<&'config [u8]> for GeospatialLoadVRAMBufferConfig<'config> {
             buffer,
             executor: None,
             gpu_class_ceiling: None,
-            values_per_key: 0,
             shard_capacity: 0,
             connectivity: 0,
             terrain: None,
@@ -1349,7 +1329,6 @@ impl GeospatialIndex {
                 outcome: &mut outcome,
                 terrain: lower_terrain(options.terrain.as_ref())?,
                 connectivity: options.connectivity,
-                values_per_key: options.values_per_key,
                 ram: ram_options(memory_domains),
                 cpu_class_ceiling: options.cpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: options.shard_capacity,
@@ -1371,7 +1350,6 @@ impl GeospatialIndex {
                 outcome: &mut outcome,
                 terrain: lower_terrain(options.terrain.as_ref())?,
                 connectivity: options.connectivity,
-                values_per_key: options.values_per_key,
                 vram: vram_options(devices),
                 gpu_class_ceiling: options.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: options.shard_capacity,
@@ -1398,7 +1376,6 @@ impl GeospatialIndex {
                 shard_capacity: config.shard_capacity,
                 memory_limit: 0,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
@@ -1425,7 +1402,6 @@ impl GeospatialIndex {
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
@@ -1451,7 +1427,6 @@ impl GeospatialIndex {
                 shard_capacity: config.shard_capacity,
                 memory_limit: 0,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })
@@ -1480,7 +1455,6 @@ impl GeospatialIndex {
                 gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
                 shard_capacity: config.shard_capacity,
                 connectivity: config.connectivity,
-                values_per_key: config.values_per_key,
                 terrain: lower_terrain(config.terrain.as_ref())?,
                 progress,
             })

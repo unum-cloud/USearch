@@ -12,6 +12,7 @@ One line per model, and a folder holds the variants of one protocol.
 - `basic_ram_index_rows.pml`: the basic index's rows under their lock word, behind the gate's shared and unique sides.
 - `basic_ram_index_back_link.pml`: the back-link re-selection on one full row, against `link` and `unlink`.
 - `basic_ram_index_steps.pml`: the basic load path, two steps' tally, then `finish` under the unique side.
+- `basic_vram_indexes.pml`: the sharded GPU index's batches opening shard generations beside a clear.
 - `basic_vram_index_reach.pml`: the basic VRAM refine's reach on every vendor, listed re-selections and their back-links, then the heal.
 - `basic_ram_index_batches/`: a basic batch, placed serially or planned over steppers, on one index or across two shards, publishes whole.
 - `watermark_turn.pml`: the watermark turn every dense index takes once its rows are placed.
@@ -55,6 +56,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - The load path's `finish` stores the counters before the watermark's release: [`basic_ram_index_steps.pml`](basic_ram_index_steps.pml).
 - A failed load wipes the keys it registered, and `insert` clears its row before wiring: [`test/basic/sentences.cpp`](../test/basic/sentences.cpp).
 - `chunked_multimap` publishes a slot with a release and probes it with an acquire: [`ram_tables.pml`](ram_tables.pml), [`ram_tables_growth.pml`](ram_tables_growth.pml).
+- `close` seals the set before its shards, or a batch opening a shard generation publishes one nobody closed: [`basic_vram_indexes.pml`](basic_vram_indexes.pml).
 - A `concurrent_k` save copies each row under its slot-zero lock: [`dense_ram_index_watermark/refining.pml`](dense_ram_index_watermark/refining.pml).
 - A load or a refinement closes `next_dispensed_id_`, and every dispense refuses while it is closed: [`dense_ram_index_watermark/closing.pml`](dense_ram_index_watermark/closing.pml).
 - A cursor's `seek` refuses an ID at or past its snapshot, and `refresh` acquires the watermark: [`dense_ram_index_watermark/cursor.pml`](dense_ram_index_watermark/cursor.pml).

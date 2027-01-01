@@ -1299,9 +1299,9 @@ class On[TargetT]:
         """Late-interaction scoring of multi-row queries against multi-vector documents: every
         query row takes its best match within a key, and those maxima sum to that key's score.
 
-        A document is one key holding its token rows, which is what `values_per_key` above one
-        exists for, and the walk stays over individual tokens under a plain inner product - so
-        a document's vectors need no ordering and two documents need not share a vector count.
+        A document is one key holding its token rows, and the walk stays over individual tokens
+        under a plain inner product - so a document's vectors need no ordering and two documents
+        need not share a vector count.
         The result is sized over documents rather than over rows.
 
         Args:
@@ -2120,9 +2120,9 @@ class DeferredOn[TargetT]:
         """Late-interaction scoring of multi-row queries against multi-vector documents: every
         query row takes its best match within a key, and those maxima sum to that key's score.
 
-        A document is one key holding its token rows, which is what `values_per_key` above one
-        exists for, and the walk stays over individual tokens under a plain inner product - so
-        a document's vectors need no ordering and two documents need not share a vector count.
+        A document is one key holding its token rows, and the walk stays over individual tokens
+        under a plain inner product - so a document's vectors need no ordering and two documents
+        need not share a vector count.
         The result is sized over documents rather than over rows.
 
         Args:
@@ -2820,7 +2820,6 @@ class DenseIndex:
         quantization: DType = ...,
         *,
         connectivity: int = 0,
-        values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
         shard_capacity: int = 0,
@@ -2836,7 +2835,6 @@ class DenseIndex:
         quantization: DType = ...,
         *,
         connectivity: int = 0,
-        values_per_key: int = 0,
         devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
@@ -2852,7 +2850,6 @@ class DenseIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -2870,7 +2867,6 @@ class DenseIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -2888,7 +2884,6 @@ class DenseIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -2906,7 +2901,6 @@ class DenseIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -3330,7 +3324,6 @@ class SequenceIndex:
         gap: int | None = None,
         connectivity: int = 0,
         sketch_bytes: int = 0,
-        values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
         shard_capacity: int = 0,
@@ -3347,7 +3340,6 @@ class SequenceIndex:
         gap: int | None = None,
         connectivity: int = 0,
         sketch_bytes: int = 0,
-        values_per_key: int = 0,
         devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
@@ -3363,7 +3355,6 @@ class SequenceIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -3382,7 +3373,6 @@ class SequenceIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -3401,7 +3391,6 @@ class SequenceIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -3420,7 +3409,6 @@ class SequenceIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -3732,7 +3720,6 @@ class ShapesIndex:
         *,
         points: int = 0,
         connectivity: int = 0,
-        values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
         shard_capacity: int = 0,
@@ -3748,7 +3735,6 @@ class ShapesIndex:
         *,
         points: int = 0,
         connectivity: int = 0,
-        values_per_key: int = 0,
         devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
@@ -3764,7 +3750,6 @@ class ShapesIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -3782,7 +3767,6 @@ class ShapesIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -3800,7 +3784,6 @@ class ShapesIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -3818,7 +3801,6 @@ class ShapesIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -4133,7 +4115,6 @@ class GeospatialIndex:
         cls,
         *,
         connectivity: int = 0,
-        values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
         shard_capacity: int = 0,
@@ -4147,7 +4128,6 @@ class GeospatialIndex:
         cls,
         *,
         connectivity: int = 0,
-        values_per_key: int = 0,
         devices: Sequence[int | str | GPUDevice],
         gpu_class_ceiling: GPUClass | None = None,
         shard_capacity: int = 0,
@@ -4164,7 +4144,6 @@ class GeospatialIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -4183,7 +4162,6 @@ class GeospatialIndex:
         *,
         memory_domains: Sequence[int] | None = None,
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
@@ -4202,7 +4180,6 @@ class GeospatialIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
@@ -4221,7 +4198,6 @@ class GeospatialIndex:
         *,
         devices: Sequence[int | str | GPUDevice],
         executor: Executor | None = None,
-        values_per_key: int = 0,
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,

@@ -50,7 +50,7 @@ An index owns entries; an `Executor` owns the threads or streams a call runs on;
 
 ## Dense Indexes
 
-`DenseOptions` freezes an index's geometry: its dimensions, metric, quantization, connectivity and `values_per_key`, angular over `BF16` vectors unless told otherwise, with every zeroed optional field derived.
+`DenseOptions` freezes an index's geometry: its dimensions, metric, quantization and connectivity, angular over `BF16` vectors unless told otherwise, with every zeroed optional field derived.
 `DenseMetric` names `INNER`, `ANGULAR`, `EUCLIDEAN`, `HAMMING` and `JACCARD`; the last two read vectors as `ScalarKind.U1X8` bit sets and refuse any other quantization.
 Insertions and searches overlap freely on one handle: a search never writes to the graph, and an insertion publishes an entry only once it is reachable.
 `multiply` and `maxsim` treat the index as a sparse operand, folding their arithmetic into the walk instead of materializing a match list, and need logits rather than distances, so they run on `DenseMetric.INNER` alone and refuse other metrics with `Status.CONFIG_MISMATCH`.
@@ -227,7 +227,7 @@ for row in range(left_rows):
 ### Late Interaction
 
 `maxsim` is late interaction: every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, which is what a `values_per_key` above one exists for, and the wanted count is over documents rather than rows.
+A document is one key holding its token rows, and the wanted count is over documents rather than rows.
 The keys land as `multiply`'s pairs do, `query_keys(i)` and `query_scores(i)` holding query `i`'s, largest score first, and a zero `wanted` keeps every key a query scored.
 
 ```mojo
@@ -370,7 +370,7 @@ var monolith = index.save_buffer(arena)
 var copied = DenseIndex.load_ram_buffer(executor, monolith.bytes())
 ```
 
-The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to pass to the load.
+The metadata holds only the four fields a checkpoint froze, so the placement stays yours to pass to the load.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

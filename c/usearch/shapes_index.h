@@ -94,8 +94,7 @@
  *  once, so a concurrent search sees every entry of the call or none of them.
  *
  *  Entries are permanent. No verb removes one, so an index only ever grows until it is
- *  cleared wholesale, and a key's entries accumulate up to the @c values_per_key bound its
- *  creation froze.
+ *  cleared wholesale, and a key may hold any number of entries.
  *
  *  The executor, not the handle, is what serializes: a handle admits any number of concurrent
  *  callers, while an executor runs one call at a time, and a call submitted meanwhile finishes
@@ -342,9 +341,6 @@ typedef struct usearch_shapes_init_ram_t {
     /** The @b optional connections-per-node bound; zero derives. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key; zero is unbounded. */
-    size_t values_per_key;
-
     /** The memory domains to place one shard on apiece. */
     usearch_ram_options_t ram;
 
@@ -393,9 +389,6 @@ typedef struct usearch_shapes_init_vram_t {
     /** The @b optional connections-per-node bound; zero derives. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key; zero is unbounded. */
-    size_t values_per_key;
-
     /** The devices to place one shard on apiece. */
     usearch_vram_options_t vram;
 
@@ -419,7 +412,7 @@ typedef struct usearch_shapes_init_vram_t {
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, or
  *    devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_unsupported_k A @c quantization other than an @c f16 or @c f32 the build
- *    keeps, a @c values_per_key bound, or @c f32 on Apple GPUs, short of the f32 contract.
+ *    keeps, or @c f32 on Apple GPUs, short of the f32 contract.
  *  - @c usearch_status_config_mismatch_k Devices of two classes.
  *  - @c usearch_status_device_k A device past the listing.
  */
@@ -460,9 +453,6 @@ typedef struct usearch_shapes_load_ram_t {
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
     size_t connectivity;
-
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
 
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
@@ -529,9 +519,6 @@ typedef struct usearch_shapes_load_ram_buffer_t {
     /** Neighbor IDs per node, at least the checkpoint's, as @c usearch_shapes_load_ram takes it. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_shapes_load_ram_buffer_t;
@@ -594,9 +581,6 @@ typedef struct usearch_shapes_load_vram_t {
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_shapes_load_vram_t;
@@ -613,8 +597,8 @@ typedef struct usearch_shapes_load_vram_t {
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, or
  *    devices that load no class under @c gpu_class_ceiling.
- *  - @c usearch_status_unsupported_k A checkpoint storing points other than @c f16 or @c f32, a
- *    @c values_per_key bound, or @c f32 points on Apple GPUs, short of the f32 contract.
+ *  - @c usearch_status_unsupported_k A checkpoint storing points other than @c f16 or @c f32, or
+ *    @c f32 points on Apple GPUs, short of the f32 contract.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a @c connectivity narrower than
  *    the checkpoint's or not a power of two, the executor driving no stream on some shard's
  *    device, or the checkpoint's columns differing from the shards' in dtype, shape or key width.
@@ -659,9 +643,6 @@ typedef struct usearch_shapes_load_vram_buffer_t {
     /** Neighbor IDs per node, at least the checkpoint's, as @c usearch_shapes_load_ram takes it. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_shapes_load_vram_buffer_t;
@@ -679,7 +660,7 @@ typedef struct usearch_shapes_load_vram_buffer_t {
  *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, or
  *    devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_unsupported_k A @c buffer in device memory, a checkpoint storing points
- *    other than @c f16 or @c f32, a @c values_per_key bound, or @c f32 points on Apple GPUs.
+ *    other than @c f16 or @c f32, or @c f32 points on Apple GPUs.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a @c connectivity narrower than
  *    the checkpoint's or not a power of two, the executor driving no stream on some shard's
  *    device, or the checkpoint's columns differing from the shards' in dtype, shape or key width.
@@ -922,9 +903,6 @@ typedef struct usearch_shapes_insert_t {
  *  On a VRAM handle a failure on a later shard can leave earlier shards' entries and keys visible.
  *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
  *  counts equal to the batch length regardless of @c steps.
- *
- *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
- *  cannot help.
  *
  *  @par Statuses:
  *  - @c usearch_status_read_only_k The handle is a view.

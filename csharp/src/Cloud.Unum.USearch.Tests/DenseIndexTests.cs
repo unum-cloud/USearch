@@ -162,7 +162,7 @@ public sealed class DenseIndexTests : IDisposable
     [Fact]
     public void OptionsReachTheLibraryAsTheyWereWritten()
     {
-        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { ValuesPerKey = 3 }, memoryDomains: [0]);
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions(), memoryDomains: [0]);
         DenseIndexDescription description = index.Describe();
 
         Assert.Equal((ulong)Dimensions, description.Metadata.Dimensions);
@@ -831,7 +831,6 @@ public sealed class DenseIndexTests : IDisposable
         {
             Dimensions = Dimensions,
             Metric = DenseMetric.Inner,
-            ValuesPerKey = 2,
         };
         using DenseIndex index = DenseIndex.InitRAM(options);
         index.Reserve(8);
@@ -892,7 +891,7 @@ public sealed class DenseIndexTests : IDisposable
     [Fact]
     public void GetLandsEveryRowSharingTheKey()
     {
-        using DenseIndex index = DenseIndex.InitRAM(SmallOptions() with { ValuesPerKey = 3 });
+        using DenseIndex index = DenseIndex.InitRAM(SmallOptions());
         index.On(this._pool).Reserve(64);
 
         Key shared = 5UL;

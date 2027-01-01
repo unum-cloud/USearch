@@ -86,9 +86,6 @@ struct geospatial_index_options_t {
     /** The connections-per-node bound the handle was built with. */
     std::size_t connectivity;
 
-    /** Upper bound on entries sharing one key. */
-    std::size_t values_per_key;
-
     /** The terrain lines of sight are tested over, named again at every load and view. */
     terrain_grid_t terrain;
 };
@@ -163,8 +160,7 @@ static bool parse_prefix(geospatial_checkpoint_prefix_t& prefix, util::bytes_vie
     return fits_blob(blob, sizeof(geospatial_checkpoint_prefix_t), prefix.entries, record_bytes_k, outcome);
 }
 
-/** Fills a fresh @p index from a checkpoint, which no other thread can see yet. The bound on
- *  entries per key is the loader's to choose, since no checkpoint records it. */
+/** Fills a fresh @p index from a checkpoint, which no other thread can see yet. */
 static bool read_from(geospatial_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
     geospatial_checkpoint_prefix_t prefix {};
     if (reject_empty_relations(outcome) || !parse_prefix(prefix, blob, outcome)) return false;
@@ -479,8 +475,7 @@ void usearch_geospatial_init_ram(usearch_geospatial_init_ram_t* arguments) {
     if (!adopt_terrain(terrain, arguments->terrain, outcome)) return;
     usearch_geospatial_index_handle_t* const index = new (std::nothrow) usearch_geospatial_index_handle_t();
     if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return;
-    index->options = {arguments->connectivity ? arguments->connectivity : geospatial_connectivity_k,
-                      arguments->values_per_key};
+    index->options = {arguments->connectivity ? arguments->connectivity : geospatial_connectivity_k};
     index->shard_capacity = arguments->shard_capacity;
     index->options.terrain = std::move(terrain);
     *arguments->index = index;
@@ -508,7 +503,6 @@ void usearch_geospatial_load_ram(usearch_geospatial_load_ram_t* arguments) {
         [&](util::bytes_view_t part) { return open_checkpoint<usearch_geospatial_index_handle_t>(part, outcome); },
         outcome);
     if (!index) return;
-    index->options.values_per_key = arguments->values_per_key;
     if (!report_parts(*index, arguments->progress)) {
         delete index;
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
@@ -630,7 +624,6 @@ void usearch_geospatial_insert(usearch_geospatial_insert_t* arguments) {
 
     std::unique_lock writers(index.mutex);
     if (reject_refining(index, outcome)) return;
-    if (reject_oversubscribed(index, arguments->keys, count, index.options.values_per_key, outcome)) return;
     if (reject_if(!index.accommodate(index.entries.size() + count), usearch_status_out_of_memory_k,
                   "The batch could not be accommodated", outcome))
         return;

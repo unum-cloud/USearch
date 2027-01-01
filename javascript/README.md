@@ -61,7 +61,6 @@ const index = usearch.DenseIndex.initRAM(
     metric: usearch.DenseMetric.Inner, // or Angular, the default, Euclidean, Hamming, Jaccard
     quantization: usearch.DType.BF16,  // the default, or F16, E5M2, E4M3, E3M2, E2M3, I8, I4x2, U8, U4x2, U1x8, NVFP4
     connectivity: 32,                  // a power of two; absent derives it from the geometry
-    valuesPerKey: 2,                   // absent is unbounded
   },
   [0, 1], // absent spreads the shards over every NUMA node
 );
@@ -271,11 +270,11 @@ The Arrow `offsets`, one longer than the left rows, land in the arena beside the
 
 ### Late Interaction
 
-An index whose `valuesPerKey` is above one holds several token rows per document, and `maxsim` scores documents rather than rows.
+A document is one key holding its token rows, and `maxsim` scores documents rather than rows.
 It answers the `DenseProducts` run `multiply` does, one run of documents per query, largest first, and a zero `wanted` keeps every document a query scored:
 
 ```js
-const index = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Inner, dimensions: 128, valuesPerKey: 64 });
+const index = usearch.DenseIndex.initRAM({ metric: usearch.DenseMetric.Inner, dimensions: 128 });
 index.on(executor).insert(documentKeys, tokenRows);
 
 // 32 padded token rows per query, up to 10 documents each, query `i` spanning `offsets[i]` up to `offsets[i + 1]`
@@ -423,7 +422,6 @@ const monolith = index.on(executor).saveBuffer(arena); // A Monolith using the a
 const restored = usearch.DenseIndex.loadRAMBuffer(monolith, { executor });
 ```
 
-`valuesPerKey` bounds a live handle rather than the file, so a load takes it among its config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

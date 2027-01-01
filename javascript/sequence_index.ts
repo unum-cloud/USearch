@@ -104,8 +104,6 @@ export interface SequenceOptions {
   /** Bytes of the sketch in front of each stored sequence, a multiple of four; absent takes the
    *  metric's default, and `dna-overlap` keeps none. */
   sketchBytes?: number;
-  /** Entries one key may hold; absent is unbounded. */
-  valuesPerKey?: number;
   /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
   cpuClassCeiling?: string;
   /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
@@ -120,8 +118,6 @@ export interface SequenceLoadRAMConfig {
   executor?: Executor;
   /** NUMA node IDs to place the parts on; absent spreads them over every node. */
   memoryDomains?: number[];
-  /** Entries one key may hold; absent is unbounded. */
-  valuesPerKey?: number;
   /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
   cpuClassCeiling?: string;
   /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
@@ -777,7 +773,6 @@ export class SequenceIndex implements Disposable {
         options.costs?.gap,
         options.connectivity,
         options.sketchBytes,
-        options.valuesPerKey,
         memoryDomains,
         options.cpuClassCeiling,
         options.shardCapacity,
@@ -799,7 +794,6 @@ export class SequenceIndex implements Disposable {
         options.costs?.gap,
         options.connectivity,
         options.sketchBytes,
-        options.valuesPerKey,
         devices,
         options.gpuClassCeiling,
         options.shardCapacity,
@@ -815,7 +809,6 @@ export class SequenceIndex implements Disposable {
         path,
         config.executor,
         config.memoryDomains,
-        config.valuesPerKey,
         config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -832,7 +825,6 @@ export class SequenceIndex implements Disposable {
         path,
         config.executor,
         config.devices,
-        config.valuesPerKey,
         config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -849,7 +841,6 @@ export class SequenceIndex implements Disposable {
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
         config.memoryDomains,
-        config.valuesPerKey,
         config.cpuClassCeiling,
         config.shardCapacity,
         config.connectivity,
@@ -866,7 +857,6 @@ export class SequenceIndex implements Disposable {
         buffer instanceof Monolith ? buffer.bytes : buffer,
         config.executor,
         config.devices,
-        config.valuesPerKey,
         config.gpuClassCeiling,
         config.shardCapacity,
         config.connectivity,

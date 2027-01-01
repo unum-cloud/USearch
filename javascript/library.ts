@@ -264,7 +264,6 @@ export interface CompiledIndexConstructor {
     metric: string,
     quantization: number,
     connectivity: number | undefined,
-    valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
@@ -274,7 +273,6 @@ export interface CompiledIndexConstructor {
     metric: string,
     quantization: number,
     connectivity: number | undefined,
-    valuesPerKey: number | undefined,
     devices: number[],
     gpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
@@ -448,7 +446,6 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
       ...CompiledCosts,
       connectivity: number | undefined,
       sketchBytes: number | undefined,
-      valuesPerKey: number | undefined,
       memoryDomains: number[] | undefined,
       cpuClassCeiling: string | undefined,
       shardCapacity: number | undefined,
@@ -460,7 +457,6 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
       ...CompiledCosts,
       connectivity: number | undefined,
       sketchBytes: number | undefined,
-      valuesPerKey: number | undefined,
       devices: number[],
       gpuClassCeiling: string | undefined,
       shardCapacity: number | undefined,
@@ -487,12 +483,11 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
   ): CompiledSequenceIndex;
 }
 
-/** What every load takes after its source: executor, placement, key bound, class ceiling, the
+/** What every load takes after its source: executor, placement, class ceiling, the
  *  entries per shard and the neighbors per node. */
 type CompiledLoad = [
   executor: CompiledExecutor | undefined,
   placement: number[] | undefined,
-  valuesPerKey: number | undefined,
   classCeiling: string | undefined,
   shardCapacity: number | undefined,
   connectivity: number | undefined,
@@ -555,7 +550,6 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
     quantization: number,
     points: number | undefined,
     connectivity: number | undefined,
-    valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
@@ -565,7 +559,6 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
     quantization: number,
     points: number | undefined,
     connectivity: number | undefined,
-    valuesPerKey: number | undefined,
     devices: number[],
     gpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
@@ -649,14 +642,12 @@ export interface CompiledGeospatialIndexConstructor extends CompiledBasicIndexCo
 > {
   initRAM(
     connectivity: number | undefined,
-    valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,
   ): CompiledGeospatialIndex;
   initVRAM(
     connectivity: number | undefined,
-    valuesPerKey: number | undefined,
     devices: number[],
     gpuClassCeiling: string | undefined,
     shardCapacity: number | undefined,

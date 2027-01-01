@@ -2361,8 +2361,7 @@ usearch_dense_index_t create_neighborhood(float const* rows, usearch_executor_t 
                                                         .metric = usearch_dense_metric_euclidean_k,
                                                         .quantization = usearch_dtype_bf16_k,
                                                         .dimensions = neighborhood_dimensions_k,
-                                                        .connectivity = 8,
-                                                        .values_per_key = 2});
+                                                        .connectivity = 8});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
     usearch_key_t keys[neighborhood_rows_k];
     for (size_t row = 0; row != neighborhood_rows_k; ++row) keys[row] = key_of(row == 1 ? 0 : row);
@@ -3342,13 +3341,6 @@ char const* test_sequence_vram(void) {
                                                                 .costs = &(usearch_sequence_costs_t) {.gap = 2},
                                                                 .vram = vram});
     expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__, "Costs need similarities");
-    usearch_sequence_init_vram(&(usearch_sequence_init_vram_t) {.index = &refused,
-                                                                .outcome = &outcome,
-                                                                .metric = usearch_sequence_metric_utf8_containment_k,
-                                                                .values_per_key = 2,
-                                                                .vram = vram});
-    expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
-              "A GPU sequence index bounds no key's entries");
 
     usearch_executor_t executor = NULL;
     usearch_executor_for_vram(

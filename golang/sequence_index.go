@@ -147,8 +147,6 @@ type SequenceOptions struct {
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, a multiple of four;
 	// zero takes the metric's default, and SequenceMetricDNAOverlap keeps none and refuses any.
 	SketchBytes uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains or devices; zero derives it.
 	ShardCapacity uint
@@ -235,9 +233,6 @@ type SequenceLoadRAMConfig struct {
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, a multiple of four,
 	// each written afresh as the sequences load; zero keeps the checkpoint's.
 	SketchBytes uint
-	// ValuesPerKey bounds how many entries may share one key, which no checkpoint records; zero
-	// is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to; a stopped load creates no
 	// index.
 	Progress ProgressCallback
@@ -261,8 +256,6 @@ type SequenceLoadVRAMConfig struct {
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
 	// SequenceLoadRAMConfig takes them.
 	SketchBytes uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -287,8 +280,6 @@ type SequenceLoadRAMBufferConfig struct {
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
 	// SequenceLoadRAMConfig takes them.
 	SketchBytes uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -311,8 +302,6 @@ type SequenceLoadVRAMBufferConfig struct {
 	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
 	// SequenceLoadRAMConfig takes them.
 	SketchBytes uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -555,7 +544,6 @@ func SequenceInitRAM(options SequenceOptions, memoryDomains []int32) (*SequenceI
 		costs:             call.costs(options.Costs),
 		connectivity:      C.size_t(options.Connectivity),
 		sketch_bytes:      C.size_t(options.SketchBytes),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		ram:               call.ram(memoryDomains),
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -580,7 +568,6 @@ func SequenceInitVRAM(options SequenceOptions, devices []int32) (*SequenceIndex,
 		costs:             call.costs(options.Costs),
 		connectivity:      C.size_t(options.Connectivity),
 		sketch_bytes:      C.size_t(options.SketchBytes),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -609,7 +596,6 @@ func SequenceLoadRAM(path string, config *SequenceLoadRAMConfig) (*SequenceIndex
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
 		sketch_bytes:      C.size_t(options.SketchBytes),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_ram(arguments)
@@ -636,7 +622,6 @@ func SequenceLoadVRAM(path string, devices []int32, config *SequenceLoadVRAMConf
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
 		sketch_bytes:      C.size_t(options.SketchBytes),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_vram(arguments)
@@ -663,7 +648,6 @@ func SequenceLoadRAMBuffer(buffer []byte, config *SequenceLoadRAMBufferConfig) (
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
 		sketch_bytes:      C.size_t(options.SketchBytes),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_ram_buffer(arguments)
@@ -690,7 +674,6 @@ func SequenceLoadVRAMBuffer(buffer []byte, devices []int32, config *SequenceLoad
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
 		sketch_bytes:      C.size_t(options.SketchBytes),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_vram_buffer(arguments)

@@ -104,7 +104,7 @@ Every verb takes a pointer to its optional config last, and `nil` derives every 
 
 ## Dense Indexes
 
-A `DenseIndex` holds equidimensional dense vectors, built from `DenseOptions`: `Dimensions`, `Metric`, the stored `Quantization`, and the `Connectivity` and `ValuesPerKey` bounds, where zero derives.
+A `DenseIndex` holds equidimensional dense vectors, built from `DenseOptions`: `Dimensions`, `Metric`, the stored `Quantization`, and the `Connectivity` bound, where zero derives.
 Every metric derives from a single inner-product kernel with pre-computed magnitudes; arbitrary metrics belong to the C++ baseline tier, forfeiting the SIMD kernel chains and the magnitude cache both.
 
 - `DenseMetricInner`: inner product.
@@ -406,13 +406,12 @@ for row := range products.Queries() {
 ### Late Interaction
 
 `Maxsim` scores multi-row queries against multi-vector documents: every query row takes its best match within a key, and those maxima sum to that key's score.
-A document is one key holding its token rows, which is what a `ValuesPerKey` above one exists for, and the wanted count is over documents rather than rows.
+A document is one key holding its token rows, and the wanted count is over documents rather than rows.
 It runs on an inner-product index alone, since a sum of maxima needs logits rather than distances.
 The keys land as `Multiply`'s pairs do, one `MatchesTape` run per query, largest score first, and a zero wanted count keeps every key a query scored.
 
 ```go
 options.Metric = usearch.DenseMetricInner
-options.ValuesPerKey = 512
 
 documents, err := index.On(executor).Maxsim(usearch.RowsOf(tokens, dimensions), tokensPerQuery, 10, arena, nil)
 for query := range documents.Queries() {
@@ -582,7 +581,7 @@ serialized, err := monolith.Bytes()
 restored, err := usearch.DenseLoadRAMBuffer(serialized, nil)
 ```
 
-The metadata carries only the four fields a checkpoint froze, so `ValuesPerKey` and the placement stay yours to set in the load config.
+The metadata carries only the four fields a checkpoint froze, so the placement stays yours to set in the load config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

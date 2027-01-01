@@ -154,12 +154,11 @@
  *  pattern - it is whatever the walk touched - so the product is dense-in, sparse-out, and its
  *  sparsity follows the dots: the walk ranks by 1 − dot, so it skips the low and negative ones.
  *
- *  @c usearch_dense_maxsim is late interaction, and it is what @c values_per_key above one is for.
- *  A document is one key holding its token rows, a query is a run of token rows, and the score is
- *  the sum over query tokens of the best match each finds in a document. The graph stays over
- *  individual tokens under a plain inner product, so no set-to-set metric is ever evaluated during
- *  the walk - the grouping happens in the reduction, which is why this belongs here and not in a
- *  modality whose entries are whole matrices.
+ *  @c usearch_dense_maxsim is late interaction. A document is one key holding its token rows, a
+ *  query is a run of token rows, and the score is the sum over query tokens of the best match each
+ *  finds in a document. The graph stays over individual tokens under a plain inner product, so no
+ *  set-to-set metric is ever evaluated during the walk - the grouping happens in the reduction,
+ *  which is why this belongs here and not in a modality whose entries are whole matrices.
  */
 #ifndef UNUM_USEARCH_DENSE_INDEX_H
 #define UNUM_USEARCH_DENSE_INDEX_H
@@ -293,9 +292,6 @@ typedef struct usearch_dense_init_ram_t {
     /** The @b optional connections-per-node bound; zero derives. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key; zero is unbounded. */
-    size_t values_per_key;
-
     /** The memory domains to place one shard on apiece. */
     usearch_ram_options_t ram;
 
@@ -344,9 +340,6 @@ typedef struct usearch_dense_init_vram_t {
 
     /** The @b optional connections-per-node bound; zero derives. */
     size_t connectivity;
-
-    /** Upper bound on entries sharing one key; zero is unbounded. */
-    size_t values_per_key;
 
     /** The devices to place one shard on apiece, by position in @c usearch_gpu_devices. */
     usearch_vram_options_t vram;
@@ -411,9 +404,6 @@ typedef struct usearch_dense_load_ram_t {
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
     size_t connectivity;
-
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
 
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
@@ -492,9 +482,6 @@ typedef struct usearch_dense_load_vram_t {
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
     size_t connectivity;
 
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
-
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
 } usearch_dense_load_vram_t;
@@ -559,9 +546,6 @@ typedef struct usearch_dense_load_ram_buffer_t {
 
     /** Neighbor IDs per node, at least the checkpoint's, as @c usearch_dense_load_ram takes it. */
     size_t connectivity;
-
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
 
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
@@ -629,9 +613,6 @@ typedef struct usearch_dense_load_vram_buffer_t {
 
     /** Neighbor IDs per node, at least the checkpoint's, as @c usearch_dense_load_ram takes it. */
     size_t connectivity;
-
-    /** Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded. */
-    size_t values_per_key;
 
     /** The @b optional handler, called with shards placed. */
     usearch_progress_t progress;
@@ -1996,9 +1977,8 @@ USEARCH_EXPORT void usearch_dense_save_buffer(usearch_dense_save_buffer_t* argum
  *      it, and nothing a reader must choose for itself.
  *
  *  Placement is absent because a checkpoint records where it was written, never where a reader
- *  must keep it. So is @c values_per_key, which bounds a live handle's mutable state rather than
- *  anything the serialized form holds. Both remain the caller's to choose when loading, and no
- *  caller has to know which fields this call filled.
+ *  must keep it. It remains the caller's to choose when loading, and no caller has to know which
+ *  fields this call filled.
  */
 typedef struct usearch_dense_metadata_t {
 
@@ -2332,10 +2312,10 @@ typedef struct usearch_dense_maxsim_t {
  *      takes its best match within a key, and those maxima sum to that key's score.
  *  @ref dense_index_linear_algebra
  *
- *  This is what @c values_per_key above one exists for. A document is one key holding its token
- *  rows, and the walk stays over individual tokens under a plain inner product - no set-to-set
- *  metric is ever evaluated, since the grouping happens in the reduction rather than in the graph.
- *  That is also why an entry's rows need no ordering and two documents need not share a row count.
+ *  A document is one key holding its token rows, and the walk stays over individual tokens under a
+ *  plain inner product - no set-to-set metric is ever evaluated, since the grouping happens in the
+ *  reduction rather than in the graph. That is also why an entry's rows need no ordering and two
+ *  documents need not share a row count.
  *
  *  Exact for every key it scores: the walks only nominate keys, each query row taking as many
  *  tokens as the expansion factor, and every row of a nominated key then folds into that key's

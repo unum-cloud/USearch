@@ -178,18 +178,25 @@ inline close_shards(t, count, refused) {
     fi
 }
 
-// `close_gated_`: the unique side taken or refused, every shard the count publishes closed through
-// the claim-aware `close`, and the count sealed on success
+/** @c close_gated_ : the unique side taken or refused, every shard the count publishes closed
+ *  through the claim-aware @c close , the count sealed first and unsealed on a refusal. */
 inline close_gated(t, refused) {
     try_lock(t, gate, observed, succeeded);
     refused = !succeeded;
     if
     :: succeeded ->
-        load(t, shards_count, order_acquire, count);
-        close_shards(t, counted(count), refused);
         if
-        :: !refused && seal -> read_modify_write(t, shards_count, order_relaxed, seen, seen | sealed)
-        :: else
+        :: seal -> read_modify_write(t, shards_count, order_acquire, count, count | sealed)
+        :: else -> load(t, shards_count, order_acquire, count)
+        fi;
+        if
+        :: seal && (count & (sealed | opening)) -> refused = true
+        :: else ->
+            close_shards(t, counted(count), refused);
+            if
+            :: refused && seal -> read_modify_write(t, shards_count, order_release, seen, seen - sealed)
+            :: else
+            fi
         fi;
         unlock(t, gate, observed)
     :: else

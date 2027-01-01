@@ -136,9 +136,6 @@ type DenseOptions struct {
 	Quantization DType
 	// Connectivity bounds the connections per node in the graph; zero derives.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded. Above one is
-	// what late interaction needs, a document being one key holding its token rows.
-	ValuesPerKey uint
 	// ShardCapacity is the entries one shard holds before the index opens another on the same
 	// domains or devices; zero derives it.
 	ShardCapacity uint
@@ -159,9 +156,8 @@ func DefaultDenseOptions() DenseOptions {
 // DenseMetadata is the geometry and metric a checkpoint froze - everything a reader learns
 // without opening it, and nothing a reader must choose for itself.
 //
-// ValuesPerKey is absent because it bounds a live handle's mutable state rather than anything
-// the serialized form holds, and the placement is absent because a checkpoint records where it
-// was written, never where a reader must keep it. Both stay yours to set in the load config.
+// The placement is absent because a checkpoint records where it was written, never where a reader
+// must keep it. It stays yours to set in the load config.
 type DenseMetadata struct {
 	// Metric is the distance kind the checkpoint scores with.
 	Metric DenseMetric
@@ -217,9 +213,6 @@ type DenseLoadRAMConfig struct {
 	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
 	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key, which no checkpoint records; zero
-	// is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to; a stopped load creates no
 	// index.
 	Progress ProgressCallback
@@ -240,8 +233,6 @@ type DenseLoadVRAMConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as DenseLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -264,8 +255,6 @@ type DenseLoadRAMBufferConfig struct {
 	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
 	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -285,8 +274,6 @@ type DenseLoadVRAMBufferConfig struct {
 	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, as DenseLoadRAMConfig takes it.
 	Connectivity uint
-	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
-	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
 	Progress ProgressCallback
 	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
@@ -731,7 +718,6 @@ func DenseInitRAM(options DenseOptions, memoryDomains []int32) (*DenseIndex, err
 		quantization:      C.usearch_dtype_t(options.Quantization),
 		dimensions:        C.size_t(options.Dimensions),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		ram:               call.ram(memoryDomains),
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -753,7 +739,6 @@ func DenseInitVRAM(options DenseOptions, devices []int32) (*DenseIndex, error) {
 		quantization:      C.usearch_dtype_t(options.Quantization),
 		dimensions:        C.size_t(options.Dimensions),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		vram:              call.vram(devices),
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
@@ -781,7 +766,6 @@ func DenseLoadRAM(path string, config *DenseLoadRAMConfig) (*DenseIndex, error) 
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_ram(arguments)
@@ -807,7 +791,6 @@ func DenseLoadVRAM(path string, devices []int32, config *DenseLoadVRAMConfig) (*
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_vram(arguments)
@@ -833,7 +816,6 @@ func DenseLoadRAMBuffer(buffer []byte, config *DenseLoadRAMBufferConfig) (*Dense
 		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_ram_buffer(arguments)
@@ -859,7 +841,6 @@ func DenseLoadVRAMBuffer(buffer []byte, devices []int32, config *DenseLoadVRAMBu
 		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
 		shard_capacity:    C.size_t(options.ShardCapacity),
 		connectivity:      C.size_t(options.Connectivity),
-		values_per_key:    C.size_t(options.ValuesPerKey),
 		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_vram_buffer(arguments)
@@ -1157,10 +1138,10 @@ func (on DenseIndexDeferredOn) Search(queries RowsView, wanted uint, arena *Aren
 // Maxsim scores multi-row queries against multi-vector documents by late interaction: every
 // query row takes its best match within a key, and those maxima sum to that key's score.
 //
-// A document is one key holding its token rows, which is what ValuesPerKey above one exists
-// for. rowsPerQuery is the token count each query occupies, queries holds them end to end, and
-// wanted counts documents rather than rows, zero keeping every key a query scored. Each query's
-// keys land in arena as one run, largest score first. Runs on an inner-product index alone.
+// A document is one key holding its token rows. rowsPerQuery is the token count each query
+// occupies, queries holds them end to end, and wanted counts documents rather than rows, zero
+// keeping every key a query scored. Each query's keys land in arena as one run, largest score
+// first. Runs on an inner-product index alone.
 //
 // See https://arxiv.org/abs/2004.12832 - ColBERT, which introduced this scoring.
 func (on DenseIndexOn) Maxsim(queries RowsView, rowsPerQuery, wanted uint, arena *Arena,
