@@ -1820,9 +1820,9 @@ struct vram_shard_core {
         status_t queue(traversal_context_t& context, refine_config_t) noexcept {
             if (!index_) return status_code_t::uninitialized_k;
             if (failed(status_)) return status_;
-            if (context.device() != index_->device_.ordinal) return status_code_t::config_mismatch_k;
+            if (context.device() != index_->device_.ordinal) return status_ = status_code_t::config_mismatch_k;
             auto const [kernels, kernels_status] = kernels_type_::kernel_table_of(context);
-            if (failed(kernels_status)) return kernels_status;
+            if (failed(kernels_status)) return status_ = kernels_status;
             switch (phase_) {
             case phase_t::health_k: status_ = health.queue(context); break;
             case phase_t::heal_k: status_ = index_->queue_heal_(context, health, swept_after_); break;
@@ -2198,10 +2198,10 @@ struct vram_shard_core {
             status_t& status = rounds_.status_;
             if (failed(status)) return status;
             vram_shard_core& source = *split_.source;
-            if (context.device() != source.device_.ordinal) return status_code_t::config_mismatch_k;
+            if (context.device() != source.device_.ordinal) return status = status_code_t::config_mismatch_k;
             stream_handle_t const stream = context.stream();
             auto const [kernels, kernels_status] = kernels_type_::kernel_table_of(context);
-            if (failed(kernels_status)) return kernels_status;
+            if (failed(kernels_status)) return status = kernels_status;
             if (moves_ == phase_t::scatter_k) status = source.queue_scatter_(*kernels, split_, stream);
             else
                 status = split_.next_round ? source.queue_rounds_(*kernels, split_, stream)

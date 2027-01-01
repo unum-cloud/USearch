@@ -15,6 +15,7 @@ import contextlib
 from functools import partial
 from operator import attrgetter
 from threading import Thread
+from time import sleep
 
 import numpy as np
 import numpy.typing as npt
@@ -600,6 +601,35 @@ def test_refilled_source_reuses_its_shards(modality: type, residency: Residency,
         shards.append(source.describe().shards_count)
     assert (len(source), len(target)) == (0, 8 + 3 * 40)
     assert shards == [2, 2, 2]
+
+
+@pytest.mark.parametrize("residency", INSERTABLE_RESIDENCIES)
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_gathers_beside_insertions_keep_every_entry(modality: type, residency: Residency, seed: int):
+    """Entries inserted into a source while it is gathered land once, in the source or in the target."""
+    batch, executors = entries(modality, 4, seed), [executor_on(residency) for _ in range(3)]
+    # A full source opens shards beside the gathers, which drop them again once they emptied it.
+    source, target = init_on(residency, modality, shard_capacity=8), init_on(residency, modality)
+    target.on(executors[0]).insert([0] * 4, batch)
+
+    def insert(key: int, executor: Executor):
+        for _ in range(16):
+            while True:
+                # A batch overflows when the other thread took the room it was routed into.
+                with contextlib.suppress(ContendedError, CapacityOverflowError):
+                    source.on(executor).insert([key] * 4, batch)
+                    break
+                sleep(0.001)
+
+    threads = [Thread(target=insert, args=(key, executors[key]), daemon=True) for key in (1, 2)]
+    for thread in threads:
+        thread.start()
+    while any(thread.is_alive() for thread in threads):
+        with contextlib.suppress(ContendedError):
+            target.on(executors[0]).reshard([target, source], [target])
+    target.on(executors[0]).reshard([target, source], [target])
+    assert len(source) == 0
+    assert [target.count(key) for key in (0, 1, 2)] == [4, 64, 64]
 
 
 # endregion Iteration

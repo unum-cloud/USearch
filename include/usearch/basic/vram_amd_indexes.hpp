@@ -112,7 +112,7 @@ struct vram_amd_indexes {
 
     /** Drops every shard with its own device current, which what it holds frees on. */
     ~vram_amd_indexes() noexcept {
-        for (std::size_t shard = 0; shard != shards_.size(); ++shard)
+        for (std::size_t shard = 0; shard != shards_.built_shards(); ++shard)
             if (succeeded(fanout_t::enter(shards_, shard))) shards_[shard].index.reset();
     }
 
@@ -1083,14 +1083,19 @@ struct vram_amd_indexes {
         bool cancelled = false;
         std::size_t const first = shards_.retired_shards();
         for (bool advancing = true; advancing;) {
+            bool bound = true;
             for (std::size_t shard = 0; shard != plans.size(); ++shard) {
                 status_t queued = fanout_t::enter(shards_, first + shard);
+                bound = bound && succeeded(queued);
                 if (succeeded(queued)) queued = plans[shard].queue(traversals[shard]);
                 if (failed(queued) && succeeded(outcome)) outcome = queued;
             }
             for (std::size_t shard = 0; shard != plans.size(); ++shard)
                 if (status_t const waited = plans[shard].wait(traversals[shard]); failed(waited) && succeeded(outcome))
                     outcome = waited;
+            // An unbound shard queued nothing to read, and a cut failing while every shard still
+            // moves publishes nothing; else the healthy shards end their rounds.
+            if (!bound || (failed(outcome) && every_plan_moves(plans))) return outcome;
             // Each barrier is heard in the lead shard's phase's units, as in the RAM drain.
             phase_units_t const units = lead_phase_units(plans);
             std::size_t advanced = 0;
@@ -1220,11 +1225,18 @@ struct vram_amd_indexes {
                 std::size_t const from = plan.slots_.size();
                 int const device = shard.device_specs().ordinal;
                 bool const first_there = first_live_on_(device) == first + live;
-                plan.slots_.push_back_reserved(&shard);
+                // An insert may open a shard since the count, which the listing then grows to take.
+                status_t listed = plan.slots_.push_back(&shard);
                 for (vram_amd_indexes* const source : plan.sources_) {
                     if (!first_there || source == this) continue;
                     for (index_t& given : source->live_shards())
-                        if (given.device_specs().ordinal == device) plan.slots_.push_back_reserved(&given);
+                        if (given.device_specs().ordinal == device && succeeded(listed))
+                            listed = plan.slots_.push_back(&given);
+                }
+                if (failed(listed)) {
+                    auto unbound = shard.plan_reshard({}, {}, shard_config, context);
+                    unbound.status = listed;
+                    return unbound;
                 }
                 std::span<index_t* const> const taken {plan.slots_.data() + from, plan.slots_.size() - from};
                 return shard.plan_reshard(taken, taken.first(1), shard_config, context);

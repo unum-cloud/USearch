@@ -236,7 +236,7 @@ struct vram_nvidia_indexes {
 
     /** Drops every shard with its own device current, which what it holds frees on. */
     ~vram_nvidia_indexes() noexcept {
-        for (std::size_t shard = 0; shard != shards_.size(); ++shard)
+        for (std::size_t shard = 0; shard != shards_.built_shards(); ++shard)
             if (succeeded(fanout_t::enter(shards_, shard))) shards_[shard].index.reset();
     }
 
@@ -1005,13 +1005,20 @@ struct vram_nvidia_indexes {
             bool cancelled = false;
             std::size_t advancing = 0;
             do {
-                for (std::size_t shard = 0; shard != plans.size(); ++shard)
-                    if (succeeded(fanout_t::enter(owner_->shards_, shard))) [[maybe_unused]]
-                        status_t const queued = plans[shard].queue(traversals_[shard], config_);
+                bool bound = true;
+                for (std::size_t shard = 0; shard != plans.size(); ++shard) {
+                    status_t queued = fanout_t::enter(owner_->shards_, shard);
+                    bound = bound && succeeded(queued);
+                    if (succeeded(queued)) queued = plans[shard].queue(traversals_[shard], config_);
+                    if (failed(queued) && succeeded(outcome)) outcome = queued;
+                }
                 for (std::size_t shard = 0; shard != plans.size(); ++shard)
                     if (status_t const waited = plans[shard].wait(traversals_[shard]);
                         failed(waited) && succeeded(outcome))
                         outcome = waited;
+                // An unbound shard queued nothing to read, and a split failing while every shard
+                // still moves publishes nothing; else the healthy shards end their rounds.
+                if (!bound || (failed(outcome) && every_plan_moves(plans))) return outcome;
                 // Each barrier is heard in the lead shard's phase's units, as in the RAM drain.
                 phase_units_t const units = lead_phase_units(plans);
                 advancing = 0;

@@ -238,6 +238,11 @@ struct shard_set {
     }
     bool empty() const noexcept { return !size(); }
 
+    /** Shards the set owns: those @ref size counts, then the idle ones past them. */
+    std::size_t built_shards() const noexcept {
+        return atomic_ref<std::size_t const>(built_shards_).load(std::memory_order_acquire);
+    }
+
     /** Shards @c retire_older_shard_generations_ retired, the first ones in placement order: each
      *  counts no entries and stays closed for good. Iteration starts past them, while positions
      *  keep counting them. */
@@ -297,7 +302,7 @@ struct shard_set {
     /** Bytes every shard's storage occupies, idle and retired shards included. */
     std::size_t memory_usage() const noexcept {
         std::size_t bytes = 0;
-        std::size_t const built = atomic_ref<std::size_t const>(built_shards_).load(std::memory_order_acquire);
+        std::size_t const built = built_shards();
         for (std::size_t shard = 0; shard != built; ++shard) bytes += at_(shard).index->memory_usage();
         return bytes;
     }

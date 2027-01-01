@@ -2172,7 +2172,7 @@ struct vram_ragged_graph {
             if (failed(rounds_.status_)) return rounds_.status_;
             vram_ragged_graph& source = *split_.source;
             auto const [graph_kernels, kernels_status] = source.graph_kernels_(context);
-            if (failed(kernels_status)) return kernels_status;
+            if (failed(kernels_status)) return rounds_.status_ = kernels_status;
             cuda_stream_handle_t const stream = context.stream();
             status_t& status = rounds_.status_;
             if (moves_ == phase_t::scatter_k)
@@ -4494,26 +4494,11 @@ struct vram_ragged_graph {
                           traversal_context_t& context) noexcept {
         auto const [graph_kernels, kernels_status] = graph_kernels_(context);
         if (failed(kernels_status)) return kernels_status;
-        std::size_t moved_nodes = 0, moved_bytes = 0, longest = longest_value_, span_bytes = span_bytes_;
-        for (owner_type_* const source : sources) {
-            vram_ragged_graph const& given = source->*graph;
-            if (&given == this || !given.size()) continue;
-            if (given.device_.ordinal != device_.ordinal || given.connectivity() != connectivity() ||
-                given.kernel_ != kernel_)
-                return status_code_t::config_mismatch_k;
-            if (status_t const kept = given.status(); failed(kept)) return kept;
-            moved_nodes += given.size(), moved_bytes += given.tape_bytes_;
-            longest = max_of(longest, given.longest_value_), span_bytes = max_of(span_bytes, given.span_bytes_);
-        }
         if (failed(plan.targets_.reserve_exactly(1))) return status_code_t::out_of_memory_k;
         if (status_t const closed = close_(); failed(closed)) return closed;
         plan.targets_.push_back_reserved(this);
         plan.closed_targets_ = 1;
-        std::size_t const base = size();
-        if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
-        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes, longest))
-            return status_code_t::overflow_k;
-        // Sources close one by one, and every one closed reopens once the copies end.
+        // Sources close before they are measured, and every one closed reopens once the copies end.
         std::size_t closed_sources = 0;
         auto const reopen_sources = [&]() noexcept {
             for (std::size_t source = 0; source != closed_sources; ++source)
@@ -4527,6 +4512,22 @@ struct vram_ragged_graph {
                 return closed;
             }
         }
+        auto const refuse = [&](status_t refused) noexcept { return reopen_sources(), refused; };
+        std::size_t moved_nodes = 0, moved_bytes = 0, longest = longest_value_, span_bytes = span_bytes_;
+        for (owner_type_* const source : sources) {
+            vram_ragged_graph const& given = source->*graph;
+            if (&given == this || !given.size()) continue;
+            if (given.device_.ordinal != device_.ordinal || given.connectivity() != connectivity() ||
+                given.kernel_ != kernel_)
+                return refuse(status_code_t::config_mismatch_k);
+            if (status_t const kept = given.status(); failed(kept)) return refuse(kept);
+            moved_nodes += given.size(), moved_bytes += given.tape_bytes_;
+            longest = max_of(longest, given.longest_value_), span_bytes = max_of(span_bytes, given.span_bytes_);
+        }
+        std::size_t const base = size();
+        if (moved_nodes > ceiling_nodes_ - base) return refuse(status_code_t::overflow_k);
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes, longest))
+            return refuse(status_code_t::overflow_k);
         std::size_t const entries = base + moved_nodes;
         cuda_stream_handle_t const stream = context.stream();
         growing_buffer<u64_t> shifted_offsets {global_allocator};

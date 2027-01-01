@@ -625,7 +625,7 @@ struct vram_apple_indexes {
             }
             vram_telemetry_block_t const spent = traversal.spent();
             merged.visited_members += spent.hops;
-            merged.computed_distances += spent.scored;
+            merged.computed_distances += spent.scored + spent.sketched;
             merged.computed_distances_in_seeding += spent.sketched;
             merged.restarts += spent.restarts;
             merged.tail_compactions += spent.tail_compactions;
@@ -1075,6 +1075,9 @@ struct vram_apple_indexes {
             for (std::size_t shard = 0; shard != plans.size(); ++shard)
                 if (status_t const waited = plans[shard].wait(traversals[shard]); failed(waited) && succeeded(outcome))
                     outcome = waited;
+            // A cut failing while every shard still moves publishes nothing; else the healthy
+            // shards end their rounds.
+            if (failed(outcome) && every_plan_moves(plans)) return outcome;
             // Each barrier is heard in the lead shard's phase's units, as in the RAM drain.
             phase_units_t const units = lead_phase_units(plans);
             std::size_t advanced = 0;
@@ -1181,8 +1184,14 @@ struct vram_apple_indexes {
                 // The first live shard on a device takes every source shard there.
                 std::size_t const from = plan.slots_.size();
                 int const device = shard.device_specs().ordinal;
-                plan.slots_.push_back_reserved(&shard);
-                if (first_live_on_(device) == first + live) take_source_shards_(plan, device);
+                status_t listed = plan.slots_.push_back(&shard);
+                if (succeeded(listed) && first_live_on_(device) == first + live)
+                    listed = take_source_shards_(plan, device);
+                if (failed(listed)) {
+                    auto unbound = shard.plan_reshard({}, {}, shard_config, context);
+                    unbound.status = listed;
+                    return unbound;
+                }
                 std::span<index_t* const> const taken {plan.slots_.data() + from, plan.slots_.size() - from};
                 return shard.plan_reshard(taken, taken.first(1), shard_config, context);
             });
@@ -1193,13 +1202,16 @@ struct vram_apple_indexes {
     }
 
     /** Lists every live shard of the plan's other sources on @p device in its slots, after the
-     *  live shard of this index taking them in. */
-    void take_source_shards_(reshard_plan_t& plan, int device) noexcept {
+     *  live shard of this index taking them in; an insert may open a shard since the count, which
+     *  the listing then grows to take. */
+    status_t take_source_shards_(reshard_plan_t& plan, int device) noexcept {
         for (vram_apple_indexes* const source : plan.sources_) {
             if (source == this) continue;
             for (index_t& given : source->live_shards())
-                if (given.device_specs().ordinal == device) plan.slots_.push_back_reserved(&given);
+                if (given.device_specs().ordinal == device && failed(plan.slots_.push_back(&given)))
+                    return status_code_t::out_of_memory_k;
         }
+        return status_code_t::success_k;
     }
 
     /** Gathers every other one of @p sources into this index before a cut, as a gather's planning

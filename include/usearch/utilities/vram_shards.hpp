@@ -494,7 +494,9 @@ struct vram_shard_fanout {
     static void add_spent_(search_result_t& merged, traversal_context_t const& traversal) noexcept {
         vram_telemetry_block_t const spent = traversal.spent();
         merged.visited_members += spent.hops;
-        merged.computed_distances += spent.scored;
+        merged.computed_distances += spent.scored + spent.sketched;
+        if constexpr (a_seeding_telemetry_holder<search_result_t>)
+            merged.computed_distances_in_seeding += spent.sketched;
         merged.restarts += spent.restarts;
         merged.tail_compactions += spent.tail_compactions;
         merged.tail_dropped += spent.tail_dropped;

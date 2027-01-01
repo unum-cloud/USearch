@@ -1434,6 +1434,16 @@ bool any_plan_moves(plans_type_ const& plans) noexcept {
     return false;
 }
 
+/** Whether every one of @p plans still moves entries, so none has published any yet; never for
+ *  plans that move none, nor for an empty list. */
+template <typename plans_type_>
+bool every_plan_moves(plans_type_ const& plans) noexcept {
+    std::size_t moving = 0;
+    if constexpr (a_moving_plan<typename plans_type_::value_type>)
+        for (auto const& plan : plans) moving += plan.moving();
+    return moving && moving == plans.size();
+}
+
 /** The nodes that @p node_id walks across first in round @p round of merging @p parts parts, whose
  *  ascending @p part_bases start below @p nodes: the neighboring group of <tt>2^round</tt> parts,
  *  or none when no group neighbors its own. */

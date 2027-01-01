@@ -486,6 +486,8 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
 void usearch_dense_load_vram(usearch_dense_load_vram_t* arguments) {
     if (through_executor<usearch_dense_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    std::vector<std::byte> blob;
+    if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
         return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
@@ -506,6 +508,7 @@ void usearch_dense_load_vram_buffer(usearch_dense_load_vram_buffer_t* arguments)
 void usearch_dense_view_ram(usearch_dense_view_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
     if (!served) return;
     // Entries are still copied out of the mapping, so only the view's refusals are mirrored, not

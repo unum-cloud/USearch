@@ -527,6 +527,8 @@ void usearch_geospatial_load_vram(usearch_geospatial_load_vram_t* arguments) {
     if (through_executor<usearch_geospatial_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     if (reject_empty_relations(outcome)) return;
+    std::vector<std::byte> blob;
+    if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome) || reject_unnamed_devices(arguments->vram, outcome))
         return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");

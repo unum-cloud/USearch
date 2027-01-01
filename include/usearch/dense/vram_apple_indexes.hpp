@@ -899,13 +899,18 @@ struct vram_apple_indexes {
             std::size_t advancing = 0;
             do {
                 for (std::size_t shard = 0; shard != plans.size(); ++shard) {
-                    [[maybe_unused]] status_t const queued = plans[shard].queue(traversals_[shard], config_);
+                    if (status_t const queued = plans[shard].queue(traversals_[shard], config_);
+                        failed(queued) && succeeded(outcome))
+                        outcome = queued;
                     traversals_[shard].record();
                 }
                 for (std::size_t shard = 0; shard != plans.size(); ++shard)
                     if (status_t const waited = plans[shard].wait(traversals_[shard]);
                         failed(waited) && succeeded(outcome))
                         outcome = waited;
+                // A split failing while every shard still moves publishes nothing; else the healthy
+                // shards end their rounds.
+                if (failed(outcome) && every_plan_moves(plans)) return outcome;
                 // Each barrier is heard in the lead shard's phase's units, as in the RAM drain.
                 phase_units_t const units = lead_phase_units(plans);
                 advancing = 0;

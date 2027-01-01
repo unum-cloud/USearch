@@ -3955,27 +3955,11 @@ struct vram_apple_graph {
     status_t open_gather_(reshard_plan_t& plan, std::span<owner_type_* const> sources,
                           vram_apple_graph owner_type_::* graph, reshard_config_t const& config,
                           traversal_context_t& context) noexcept {
-        std::size_t moved_nodes = 0, moved_bytes = 0, longest = longest_value_, span_bytes = span_bytes_;
-        for (owner_type_* const source : sources) {
-            vram_apple_graph const& given = source->*graph;
-            if (&given == this || !given.size()) continue;
-            if (given.device_.ordinal != device_.ordinal || given.connectivity() != connectivity() ||
-                given.kernel_ != kernel_)
-                return status_code_t::config_mismatch_k;
-            if (status_t const kept = given.status(); failed(kept)) return kept;
-            moved_nodes += given.size(), moved_bytes += given.tape_bytes_;
-            longest = max_of(longest, given.longest_value_), span_bytes = max_of(span_bytes, given.span_bytes_);
-        }
         if (failed(plan.targets_.reserve_exactly(1))) return status_code_t::out_of_memory_k;
         if (status_t const closed = close_(); failed(closed)) return closed;
         plan.targets_.push_back_reserved(this);
         plan.closed_targets_ = 1;
-        std::size_t const base = size();
-        if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
-        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes,
-                         canonical_scratch_bytes_(score_role_t::build_k, longest)))
-            return status_code_t::overflow_k;
-        // Sources close one by one, and every one closed reopens once the copies end.
+        // Sources close before they are measured, and every one closed reopens once the copies end.
         std::size_t closed_sources = 0;
         auto const reopen_sources = [&]() noexcept {
             for (std::size_t source = 0; source != closed_sources; ++source)
@@ -3989,6 +3973,23 @@ struct vram_apple_graph {
                 return closed;
             }
         }
+        auto const refuse = [&](status_t refused) noexcept { return reopen_sources(), refused; };
+        std::size_t moved_nodes = 0, moved_bytes = 0, longest = longest_value_, span_bytes = span_bytes_;
+        for (owner_type_* const source : sources) {
+            vram_apple_graph const& given = source->*graph;
+            if (&given == this || !given.size()) continue;
+            if (given.device_.ordinal != device_.ordinal || given.connectivity() != connectivity() ||
+                given.kernel_ != kernel_)
+                return refuse(status_code_t::config_mismatch_k);
+            if (status_t const kept = given.status(); failed(kept)) return refuse(kept);
+            moved_nodes += given.size(), moved_bytes += given.tape_bytes_;
+            longest = max_of(longest, given.longest_value_), span_bytes = max_of(span_bytes, given.span_bytes_);
+        }
+        std::size_t const base = size();
+        if (moved_nodes > ceiling_nodes_ - base) return refuse(status_code_t::overflow_k);
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes,
+                         canonical_scratch_bytes_(score_role_t::build_k, longest)))
+            return refuse(status_code_t::overflow_k);
         std::size_t const entries = base + moved_nodes;
         round_shape_t const shape = round_shape_(
             entries, entries ? max_of<std::size_t>(divide_round_up(tape_bytes_ + moved_bytes, entries), 1) : 1,
