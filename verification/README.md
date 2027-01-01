@@ -49,6 +49,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - The basic index's rows publish their edits through the row lock's acquire and the unlock's release: [`basic_ram_index_rows.pml`](basic_ram_index_rows.pml).
 - A walk admits another batch's row only once it acquires that row's `wired_k` bit: [`basic_ram_index_batches/serial.pml`](basic_ram_index_batches/serial.pml).
 - `finish` refuses until every position is placed, and a refused fan-out places on the caller: [`basic_ram_index_batches/planned.pml`](basic_ram_index_batches/planned.pml).
+- A short walk waits only for its own batch's rows, or two batches crossed between two shards wait for each other forever: [`basic_ram_index_batches/sharded.pml`](basic_ram_index_batches/sharded.pml).
 - A basic batch across two shards publishes whole, even when two batches cross between them: [`basic_ram_index_batches/sharded.pml`](basic_ram_index_batches/sharded.pml).
 - `back_link_` revalidates the relocked row slot by slot: [`basic_ram_index_back_link.pml`](basic_ram_index_back_link.pml).
 - The load path's `finish` stores the counters before the watermark's release: [`basic_ram_index_steps.pml`](basic_ram_index_steps.pml).

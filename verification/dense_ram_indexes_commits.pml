@@ -4,11 +4,12 @@
  *  @date October 10, 2026
  *  @brief A batch's commit across the shards, behind one counted sequence word.
  *
- *  `include/usearch/dense/ram_indexes.hpp` makes a batch visible whole across shards. A commit places
- *  a row and its key on each shard, awaits every turn, files each shard's key into its map while
- *  holding that turn, then stores the watermarks between two adds on the commit sequence word. The
- *  looker counts the first commit's key as `count` does, under `read_until_settled`; a closer,
- *  standing for a refine, an absorb or a clear, runs in its place.
+ *  @c include/usearch/dense/ram_indexes.hpp makes a batch visible whole across shards. A commit
+ *  places a row and its key on each shard, each walk waiting out the row dispensed ahead there as
+ *  @c wire_ does, awaits every turn, files each shard's key into its map while holding that turn,
+ *  then stores the watermarks between two adds on the commit sequence word. The looker counts the
+ *  first commit's key as @c count does, under @c read_until_settled ; a closer, standing for a
+ *  refine, an absorb or a clear, runs in its place.
  *
  *  - An accepted snapshot holds each commit on both shards or on neither.
  *  - Every ID below an accepted snapshot has its key.
@@ -114,6 +115,8 @@ bool commit_dispensed[commits];      // the commit has its IDs
 byte commit_part[commits * shards];  // the ID each commit placed on each shard
 bool commit_got[commits * shards];   // the commit dispensed its range on the shard
 #define part(commit, shard) commit_part[(commit) * shards + (shard)]
+bool wired[shards * 2];              // the row is wired, a ghost for its slot zero
+#define wired_row(shard, id) wired[(shard) * 2 + (id)]
 #define got(commit, shard) commit_got[(commit) * shards + (shard)]
 
 inline dispense(shard, id) {
@@ -178,7 +181,12 @@ proctype committer(byte t) {
     fi;
     commit_dispensed[t] = true;
     for (shard : 0 .. shards - 1) {
-        store(t, key(shard, part(t, shard)), order_relaxed, key_of(t))
+        if
+        :: part(t, shard) != 0 -> wired_row(shard, 0)
+        :: else
+        fi;
+        store(t, key(shard, part(t, shard)), order_relaxed, key_of(t));
+        wired_row(shard, part(t, shard)) = true
     };
     // the waits hold no bracket open: no later range on a shard can take its turn first
     for (shard : 0 .. shards - 1) {

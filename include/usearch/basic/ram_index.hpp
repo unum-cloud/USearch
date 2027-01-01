@@ -983,9 +983,9 @@ struct ram_index {
             insert_config_t const walk = resolved_config_(config, selector.connectivity);
             index_->widen_(selector.connectivity);
             for (std::size_t position = 0; position != count; ++position)
-                index_->template place_<synchronization_>(static_cast<node_id_t>(range.first + first + position),
-                                                          values[position], keys[position], metric, context, selector,
-                                                          walk);
+                index_->template place_<synchronization_>(
+                    range.first, static_cast<node_id_t>(range.first + first + position), values[position],
+                    keys[position], metric, context, selector, walk);
             // Releases this task's nodes to the acquire in `finish`, whose turn holds them on.
             atomic_ref<std::size_t>(placed).store_add(count, std::memory_order_release);
         }
@@ -5023,7 +5023,7 @@ struct ram_index {
      *  the back-links wired from its neighbors. */
     template <synchronization_t synchronization_, typename metric_type_, typename context_type_,
               typename selector_type_>
-    void place_(node_id_t new_node_id, value_t& incoming, key_t const& key, metric_type_& metric,
+    void place_(node_id_t range_first, node_id_t new_node_id, value_t& incoming, key_t const& key, metric_type_& metric,
                 context_type_& context, selector_type_ const& selector, insert_config_t walk) noexcept {
         std::size_t const connectivity = selector.connectivity;
         context.results.clear();
@@ -5032,7 +5032,8 @@ struct ram_index {
 
         // Walk against the caller's still-unmoved value. The ID is already dispensed, so a refused
         // walk wires a thinner node rather than abandoning it. A short walk waits out the entries
-        // dispensed ahead: wired at once, each would meet node zero alone.
+        // its batch dispensed ahead: wired at once, each would meet node zero alone. Waiting for
+        // other batches' entries too, two that lead each other on different shards would deadlock.
         std::size_t const wanted = min_of<std::size_t>(connectivity, walk.expansion_factor);
         for (bool waited = false;; waited = true) {
             std::size_t const saturated_before = context.telemetry.saturated_walks;
@@ -5044,7 +5045,7 @@ struct ram_index {
             if (waited || first_invisible_id == new_node_id || context.results.size() >= wanted ||
                 context.telemetry.saturated_walks != saturated_before)
                 break;
-            for (node_id_t ahead = first_invisible_id; ahead != new_node_id; ++ahead) {
+            for (node_id_t ahead = max_of(first_invisible_id, range_first); ahead != new_node_id; ++ahead) {
                 u32_t& state = nodes_[ahead].state;
                 for (u32_t observed = atomic_ref<u32_t>(state).load(std::memory_order_acquire);
                      !(observed & node_t::wired_k); observed = atomic_ref<u32_t>(state).load(std::memory_order_acquire))

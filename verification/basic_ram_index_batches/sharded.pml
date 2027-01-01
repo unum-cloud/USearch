@@ -4,12 +4,14 @@
  *  @date October 29, 2026
  *  @brief A basic batch across two shards publishes whole, even when two batches cross between them.
  *
- *  `basic::ram_indexes::plan_insert` and `insert_plan_t::finish` from
- *  `include/usearch/basic/ram_indexes.hpp`. Each batch dispenses one row on each shard, a shard at
- *  a time with no lock across them, so two batches can take opposite turn orders on the two
- *  shards. `finish` opens the commit sequence word, takes each shard's turn in placement order,
- *  filing its key in that shard's map inside the turn, then closes the word. The looker counts the
- *  first batch's key as `count` does, under `read_until_settled`.
+ *  @c basic::ram_indexes::plan_insert and @c insert_plan_t::finish from
+ *  @c include/usearch/basic/ram_indexes.hpp . Each batch dispenses a range of two rows on each
+ *  shard, a shard at a time with no lock across them, so two batches can take opposite turn orders
+ *  on the two shards. It then places its rows round-robin over the shards, and a short walk waits,
+ *  in @c place_ , until the rows its own batch dispensed ahead are wired. @c finish opens the
+ *  commit sequence word, takes each shard's turn in placement order, filing its key in that
+ *  shard's map inside the turn, then closes the word. The looker counts the first batch's key as
+ *  @c count does, under @c read_until_settled .
  *
  *  - No batch waits forever, crossed or not.
  *  - A count the looker accepts holds the first batch's key on both shards or on neither.
@@ -18,6 +20,8 @@
  *  @verify stuck sc await_every_turn=true: awaiting both turns before filing, as the dense sharded index
  *      does under its dispensing mutex, each crossed batch waits for a turn only the other's store
  *      gives
+ *  @verify stuck sc wait_across_batches=true: a walk waiting for every row ahead on its shard, two
+ *      crossed batches each wait for a row the other places only later
  *  @verify fail sc,rc11 sequence=false: without it, the looker probes one shard before the batch's
  *      turn and the other after, and counts its key on one shard alone
  */
@@ -48,18 +52,48 @@
 #ifndef sequence
 #define sequence true
 #endif
+#ifndef wait_across_batches
+#define wait_across_batches false
+#endif
 
 byte dispensed[shards];          // each shard's `next_dispensed_id_`, a ghost, since no reader loads it
 byte parts[batches * shards];    // the ID each batch dispensed on each shard
 #define part(batch, shard) parts[(batch) * shards + (shard)]
 
-// one batch: a dispense per shard, then `finish`, the bracket around every turn, each shard's key
-// filed by its turn holder between the wait and the watermark's release
+/** The rows a range holds, and whether each is wired, a ghost: the walks' acquire of @c wired_k is
+ *  the concern of @c protocol.pml . */
+#define range_rows 2
+bool wired_rows[batches * shards * range_rows];
+#define wired_row(shard, range, row) wired_rows[((shard) * batches + (range)) * range_rows + (row)]
+
+/** The walk's wait in @c place_ for every row dispensed ahead of @p row of the batch's range on
+ *  @p shard , or only for the range's own. */
+inline await_rows_ahead(t, shard, row) {
+    if
+    :: wait_across_batches && part(t, shard) != 0 ->
+        (wired_row(shard, 0, 0) && wired_row(shard, 0, 1))
+    :: else
+    fi;
+    if
+    :: row != 0 -> wired_row(shard, part(t, shard), 0)
+    :: else
+    fi
+}
+
+/** One batch: a dispense per shard, its rows placed over the shards in turn, then @c finish , the
+ *  bracket around every turn, where the holder files the shard's key between the wait and the
+ *  release of the watermark. */
 proctype committer(byte t) {
-    byte shard;
+    byte shard, row;
     int opened, watermark;
     for (shard : 0 .. shards - 1) {
         atomic { part(t, shard) = dispensed[shard]; dispensed[shard]++ }
+    };
+    for (row : 0 .. range_rows - 1) {
+        for (shard : 0 .. shards - 1) {
+            await_rows_ahead(t, shard, row);
+            wired_row(shard, part(t, shard), row) = true
+        }
     };
     if
     :: sequence -> read_modify_write(t, sequence_word, order_release, opened, opened + 1)

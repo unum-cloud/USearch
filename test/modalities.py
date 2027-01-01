@@ -14,6 +14,7 @@ Date: November 12, 2026
 import contextlib
 from functools import partial
 from operator import attrgetter
+from threading import Thread
 
 import numpy as np
 import numpy.typing as npt
@@ -489,6 +490,20 @@ def test_sample_draws_stored_keys(modality: type, executor, seed: int):
     assert set(keys) <= set(range(64))
     assert np.asarray(drawn.coordinates).shape == (len(keys), 3)
     assert keys_to_integers(index.sample(16, Arena(), seed=seed).keys).tolist() == keys
+
+
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_racing_batches_finish_on_two_shards(modality: type, seed: int):
+    """Batches racing for turns on both shards never wait for each other, or the join times out."""
+    batch = entries(modality, 24, seed)
+    for _ in range(20):
+        index = modality.init_ram(memory_domains=[0, 0])
+        threads = [Thread(target=index.insert, args=([thread] * 24, batch), daemon=True) for thread in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert len(index) == 8 * 24
 
 
 @pytest.mark.parametrize("modality", MODALITIES)
