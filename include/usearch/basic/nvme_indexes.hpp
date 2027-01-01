@@ -172,9 +172,6 @@ class nvme_indexes {
     /** Entries the view hosts, which are exactly those its parts hold, since a view never grows. */
     std::size_t capacity() const noexcept { return size(); }
 
-    /** Value elements across every part, as @ref nvme_parts_catalog::value_elements counts them. */
-    std::size_t value_elements() const noexcept { return catalog_().value_elements(); }
-
     /** Neighbor IDs of the widest neighbors row across every part. */
     std::size_t connectivity() const noexcept { return catalog_().connectivity(); }
 

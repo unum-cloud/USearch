@@ -1873,7 +1873,6 @@ def test_shapes_search_get_and_count() raises:
     index.on(executor).insert(_keys(1, 3), clouds.view())
     var described = index.describe()
     assert_equal(Int(described.size), 3, "three clouds stored")
-    assert_equal(Int(described.total_points), 27, "with every point counted")
 
     var arena = Arena(executor, Residency.RAM)
     var offsets = Span(clouds.offsets)
@@ -1913,7 +1912,7 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
     var frozen = shapes_metadata_read_buffer(executor, monolith.bytes())
     assert_true(frozen.metric == ShapesMetric.CHAMFER and frozen.quantization == ScalarKind.F32, "the header")
     var restored = ShapesIndex.load_ram_buffer(executor, monolith.bytes())
-    assert_equal(Int(restored.describe().total_points), Int(index.describe().total_points), "every point loads back")
+    assert_equal(Int(restored.describe().size), Int(index.describe().size), "every shape loads back")
 
     var plan = ShapesRefinePlan(index, executor)
     var progress = PhaseProgress()

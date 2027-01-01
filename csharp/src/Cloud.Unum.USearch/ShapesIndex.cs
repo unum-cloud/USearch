@@ -123,9 +123,6 @@ public readonly struct ShapesIndexDescription
     /// <summary>The entries hosted without growing again.</summary>
     public ulong Capacity { get; init; }
 
-    /// <summary>The points of every stored entry together.</summary>
-    public ulong TotalPoints { get; init; }
-
     /// <summary>The bytes the handle holds, point storage included.</summary>
     public ulong MemoryUsage { get; init; }
 
@@ -1063,7 +1060,7 @@ internal unsafe struct ShapesDescribeCall(CallHandles handles) : ICall<ShapesInd
         this.Result = new ShapesIndexDescription
         {
             Metadata = ShapesMetadata.Lift(lowered->Metadata), Size = lowered->Size, Capacity = lowered->Capacity,
-            TotalPoints = lowered->TotalPoints, MemoryUsage = lowered->MemoryUsage,
+            MemoryUsage = lowered->MemoryUsage,
             CPUClass = lowered->CPUClass == 0 ? null : (CPUClass)lowered->CPUClass,
             GPUClass = lowered->GPUClass == 0 ? null : (GPUClass)lowered->GPUClass,
             ShardsCount = lowered->ShardsCount,
@@ -1580,7 +1577,6 @@ internal struct NativeShapesDescription
     public NativeShapesMetadata Metadata;
     public nuint Size;
     public nuint Capacity;
-    public nuint TotalPoints;
     public nuint MemoryUsage;
     public int CPUClass;
     public int GPUClass;

@@ -35,12 +35,11 @@ static napi_value usearch_js_shapes_finish_describe(napi_env env, usearch_js_cal
     napi_value const metadata = usearch_js_shapes_metadata_object(env, &description->metadata);
     (void)slots;
     if (!metadata) return NULL;
-    static char const* const names[] = {"metadata", "size",     "capacity",    "totalPoints", "memoryUsage",
+    static char const* const names[] = {"metadata", "size",     "capacity",    "memoryUsage",
                                         "cpuClass", "gpuClass", "shardsCount", "loadPath"};
     napi_value const values[] = {metadata,
                                  usearch_js_number(env, description->size),
                                  usearch_js_number(env, description->capacity),
-                                 usearch_js_number(env, description->total_points),
                                  usearch_js_number(env, description->memory_usage),
                                  usearch_js_static_string(env, usearch_cpu_class_name(description->cpu_class)),
                                  usearch_js_static_string(env, usearch_gpu_class_name(description->gpu_class)),

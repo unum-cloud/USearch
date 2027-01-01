@@ -346,7 +346,7 @@ const random = () => Math.random();
 const shapes = [5, 9, 13].map((points) => Float32Array.from({ length: 3 * points }, random));
 const conformers = ShapesIndex.initRAM({ metric: ShapesMetric.Hausdorff });
 conformers.insert([1n, 2n, 3n], shapes);
-console.log(conformers.describe().totalPoints); // 27
+console.log(conformers.describe().size); // 3
 const matches = conformers.search([shapes[2]], 1, new Arena());
 console.log(integerFromKey(matches.get(0).keys)); // 3n
 ```

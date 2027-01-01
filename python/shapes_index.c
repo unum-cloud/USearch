@@ -508,8 +508,6 @@ static PyGetSetDef ShapesIndexDescription_getset[] = {
      (void*)offsetof(ShapesIndexDescription, description.size)},
     {"capacity", usearch_py_size_getter, NULL, "Entries hosted without growing again.",
      (void*)offsetof(ShapesIndexDescription, description.capacity)},
-    {"total_points", usearch_py_size_getter, NULL, "Points summed across every stored entry.",
-     (void*)offsetof(ShapesIndexDescription, description.total_points)},
     {"memory_usage", usearch_py_size_getter, NULL, "Bytes the handle holds; traversal scratch is the executor's.",
      (void*)offsetof(ShapesIndexDescription, description.memory_usage)},
     {"cpu_class", (getter)ShapesIndexDescription_get_cpu_class, NULL,

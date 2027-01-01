@@ -169,13 +169,6 @@ struct caller_tape_t {
     std::size_t count = 0;
 };
 
-/** The elements the tape of @p caller spans, from its first offset to its last. */
-inline std::size_t elements_in(caller_tape_t const& caller) noexcept {
-    return caller.tape.layout == usearch_tape_layout_u64_k
-               ? static_cast<std::size_t>(caller.tape.offsets.u64[caller.count] - caller.tape.offsets.u64[0])
-               : caller.tape.offsets.u32[caller.count] - caller.tape.offsets.u32[0];
-}
-
 /** Lowers the @p count entries of the caller's @p tape, widening its offsets onto @p pages. */
 inline util::expected<counted_tape_t> counted_tape_of(
     usearch_tape_view_t const& tape, std::size_t count,

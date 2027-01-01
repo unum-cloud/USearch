@@ -504,7 +504,6 @@ export interface CompiledShapesMetadata {
 /** A shapes index's frozen metadata and current counters. */
 export type CompiledShapesDescription = Omit<CompiledDescription, "metadata"> & {
   metadata: CompiledShapesMetadata;
-  totalPoints: number;
 };
 
 /** The entries under one key and the points they hold. */

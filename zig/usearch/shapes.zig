@@ -141,8 +141,6 @@ pub const ShapesIndexDescription = extern struct {
     size: usize = 0,
     /// Entries hosted without growing again.
     capacity: usize = 0,
-    /// Points summed across every stored entry.
-    total_points: usize = 0,
     /// Bytes the handle holds, payload storage included; traversal scratch is the executor's.
     memory_usage: usize = 0,
     /// The CPU class dispatch picked on this machine.
@@ -1541,7 +1539,6 @@ test "shapes of different point counts share one tape, and each finds itself fir
     try index.on(executor).insert(&keys, try .of([3]f32, u64, &cloud, &offsets), .{});
     const description = try index.describe();
     try std.testing.expectEqual(@as(usize, 3), description.size);
-    try std.testing.expectEqual(@as(usize, 27), description.total_points);
 
     var outcome: Outcome = .{};
     try std.testing.expectError(Error.ShapeMismatch, index.diagnosed(&outcome).insert(keys[0..2], try .of([3]f32, u64, &cloud, &offsets), .{}));
@@ -1578,7 +1575,7 @@ test "shapes of different point counts share one tape, and each finds itself fir
     try std.testing.expectEqual(frozen, try ShapesIndex.metadataReadBuffer(monolith, .{ .executor = executor }));
     var copy = try ShapesIndex.loadRAMBuffer(monolith, .{ .executor = executor });
     defer copy.deinit();
-    try std.testing.expectEqual(@as(usize, 27), (try copy.describe()).total_points);
+    try std.testing.expectEqual(description.size, (try copy.describe()).size);
 
     const checkpoint = ".zig-cache/usearch-zig-shapes.safegraphs";
     try index.on(executor).save(checkpoint, .{});

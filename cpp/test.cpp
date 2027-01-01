@@ -1016,8 +1016,7 @@ static void test_shapes(us::executor_t const& executor, us::arena_t& arena) {
         auto [described, status] = on.describe();
         expect_true(!status.failed() && described.metadata.metric == usearch_shapes_metric_hausdorff_k,
                     "The frozen metric reads back");
-        expect_true(described.size == 3 && described.total_points == clouds.offsets[clouds.entries],
-                    "Every point of every shape is stored");
+        expect_true(described.size == 3, "Every shape is stored");
     }
 
     std::size_t const last_points = clouds.offsets[3] - clouds.offsets[2];

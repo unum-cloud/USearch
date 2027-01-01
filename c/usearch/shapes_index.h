@@ -1764,9 +1764,6 @@ typedef struct usearch_shapes_index_description_t {
     /** Entries hosted without growing again. */
     size_t capacity;
 
-    /** Points summed across every stored entry. */
-    size_t total_points;
-
     /** Bytes the handle holds, point storage included; traversal scratch is the executor's. */
     size_t memory_usage;
 

@@ -1004,7 +1004,6 @@ public class ModalitiesTest {
             index.on(POOL).insert(keys(1, 3), Tape.ofPoints(clouds));
             ShapesIndexDescription described = index.describe();
             assertEquals(3, described.size());
-            assertEquals(27, described.totalPoints());
             assertEquals(ShapesMetric.HAUSDORFF, described.metadata().metric());
             assertEquals(new ShapesKeyStats(1, 13, 13), index.count(Key.of(3)));
             Matches matches = index.on(POOL).search(Tape.ofPoints(clouds[2]), 1, arena);

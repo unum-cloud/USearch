@@ -165,16 +165,6 @@ class nvme_parts_catalog {
         return total;
     }
 
-    /** Value elements across every part, in the units the value columns count: bytes of strings,
-     *  or three coordinates a point of clouds. */
-    std::size_t value_elements() const noexcept {
-        std::size_t total = 0;
-        for (part_t const& part : parts_)
-            total += part.value_starts.empty() ? part.nodes * (part.value_row_bytes / part.value_element_bytes)
-                                               : part.value_starts.select(part.nodes);
-        return total;
-    }
-
     /** Neighbor IDs of the widest neighbors row across every part. */
     std::size_t connectivity() const noexcept {
         std::size_t widest = 0;
@@ -2145,9 +2135,6 @@ class nvme_index {
 
     /** Entries the index hosts, which are exactly those its part holds, since it never grows. */
     std::size_t capacity() const noexcept { return size(); }
-
-    /** Value elements the part holds, as @ref nvme_parts_catalog::value_elements counts them. */
-    std::size_t value_elements() const noexcept { return catalog_().value_elements(); }
 
     /** Neighbor IDs of the widest neighbors row. */
     std::size_t connectivity() const noexcept { return catalog_().connectivity(); }

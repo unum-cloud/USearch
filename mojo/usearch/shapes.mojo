@@ -185,8 +185,6 @@ struct ShapesIndexDescription(Defaultable, ImplicitlyCopyable):
     """Stored entries."""
     var capacity: c_size_t
     """Entries hosted without growing again."""
-    var total_points: c_size_t
-    """Points summed across every stored entry."""
     var memory_usage: c_size_t
     """Bytes the handle holds, point storage included; traversal scratch is the executor's."""
     var cpu_class: CPUClass
@@ -203,7 +201,6 @@ struct ShapesIndexDescription(Defaultable, ImplicitlyCopyable):
         self.metadata = ShapesMetadata()
         self.size = c_size_t(0)
         self.capacity = c_size_t(0)
-        self.total_points = c_size_t(0)
         self.memory_usage = c_size_t(0)
         self.cpu_class = CPUClass.UNKNOWN
         self.gpu_class = GPUClass.UNKNOWN

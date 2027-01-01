@@ -560,8 +560,6 @@ pub struct ShapesIndexDescription {
     pub size: usize,
     /// Entries hosted without growing again.
     pub capacity: usize,
-    /// Points across every stored entry.
-    pub total_points: usize,
     /// Bytes the handle holds, payload storage included; traversal scratch is the executor's.
     pub memory_usage: usize,
     /// The CPU class dispatch picked, read by [`ShapesIndexDescription::cpu_class`].
@@ -2316,7 +2314,7 @@ mod tests {
         }
         let options = ShapesOptions { metric: ShapesMetric::Hausdorff, ..ShapesOptions::default() };
         let described = ShapesIndex::init_ram(&options, &[]).unwrap().describe().unwrap();
-        assert_eq!((described.size, described.total_points), (0, 0));
+        assert_eq!(described.size, 0);
         assert_eq!(described.metadata.metric, ShapesMetric::Hausdorff);
         assert_eq!(described.metadata.quantization, DType::F32);
         assert_eq!(described.gpu_class(), None, "a host index names no GPU class");
@@ -2392,7 +2390,7 @@ mod tests {
         let index = ShapesIndex::init_ram(&ShapesOptions::default(), &[]).unwrap();
         index.insert(keys(1, 3), TapeView::of(&shapes)).unwrap();
         let described = index.describe().unwrap();
-        assert_eq!((described.size, described.total_points), (3, 27));
+        assert_eq!(described.size, 3);
 
         let mut arena = Arena::new().unwrap();
         let matches = index.search(TapeView::of([&shapes[2]]), 1, &mut arena).unwrap();

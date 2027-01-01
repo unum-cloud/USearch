@@ -811,14 +811,11 @@ void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
     usearch_shapes_index_handle_t& index = *arguments->index;
     // Held shared like every other reader, so a size taken beside an insertion is not a data race.
     std::shared_lock readers(index.mutex);
-    std::size_t total_points = 0;
-    for (shapes_entry_t const& entry : index.entries) total_points += points_of(entry);
     shapes_index_options_t const& options = index.options;
     *arguments->description = {
         {options.metric, options.quantization, options.points, options.connectivity},
         index.entries.size(),
         index.entries.capacity(),
-        total_points,
         payload_extent(index, index.entries.size()),
         usearch_cpu_class_serial_k,
         usearch_gpu_class_unknown_k,

@@ -569,7 +569,7 @@ struct ShapesIndexTests {
             return
         }
         let described = try ShapesIndex.initRAM().describe()
-        #expect(described.size == 0 && described.totalPoints == 0)
+        #expect(described.size == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
         #expect(described.metadata.metric == .chamfer)
     }
@@ -590,7 +590,6 @@ struct ShapesIndexTests {
         let index = try ShapesIndex.initRAM()
         try index.insert(keys: [1, 2, 3], shapes: shapes)
         #expect(try index.describe().size == 3)
-        #expect(try index.describe().totalPoints == 27)
         let arena = try Arena()
         #expect(try index.search([shapes[2]], wanted: 1, arena: arena).first?.first?.key == 3)
         #expect(try index.get(key: 3, as: Float.self, arena: arena).first?.count == 39)

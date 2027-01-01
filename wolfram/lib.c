@@ -2491,13 +2491,12 @@ static int answer_sequence_describe(WolframLibraryData library_data, call_t* cal
     return LIBRARY_NO_ERROR;
 }
 
-/** Lands a live shapes index's frozen metadata, current counters and points stored. */
+/** Lands a live shapes index's frozen metadata and current counters. */
 static int answer_shapes_describe(WolframLibraryData library_data, call_t* call, DataStore store) {
     usearch_shapes_index_description_t const* const description = &call->description.shapes;
     store_shapes_metadata(library_data, store, &description->metadata);
     store_counters(library_data, store, description->size, description->capacity, description->memory_usage,
                    description->cpu_class, description->gpu_class, description->shards_count, description->load_path);
-    store_size(library_data, store, "TotalPoints", description->total_points);
     return LIBRARY_NO_ERROR;
 }
 

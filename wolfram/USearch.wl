@@ -120,7 +120,7 @@ ShapesCount::usage = "ShapesCount[receiver, key] counts the \"Entries\" stored u
 ShapesGet::usage = "ShapesGet[receiver, key, arena] retrieves every shape stored under key in its inserted pose, one real matrix of {x, y, z} rows per entry."
 ShapesSave::usage = "ShapesSave[receiver, path] saves the index under path, as DenseSave does."
 ShapesSaveBuffer::usage = "ShapesSaveBuffer[receiver, arena] saves the index into arena, as DenseSaveBuffer does."
-ShapesDescribe::usage = "ShapesDescribe[receiver] reports the index's frozen geometry, its current counters and the \"TotalPoints\" it stores."
+ShapesDescribe::usage = "ShapesDescribe[receiver] reports the index's frozen geometry and its current counters."
 
 GeospatialInitRAM::usage = "GeospatialInitRAM[] creates an empty, mutable geospatial index in host memory. \"Connectivity\" bounds the connections per node, 0 deriving it; and \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on."
 GeospatialInitVRAM::usage = "GeospatialInitVRAM[] creates an empty, mutable geospatial index in device memory, taking the options of GeospatialInitRAM with \"Devices\", the positions of the GPUs to place shards on, {} refused as \"invalid-argument\", in place of \"MemoryDomains\"."

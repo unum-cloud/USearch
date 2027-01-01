@@ -227,7 +227,6 @@ public final class ShapesIndex implements AutoCloseable {
      * @param metadata the frozen kind, point storage and connectivity.
      * @param size the stored entries.
      * @param capacity the entries hosted without growing again.
-     * @param totalPoints the points of every stored entry summed.
      * @param memoryUsage the bytes the handle holds, payload storage included.
      * @param cpuClass the CPU class dispatch picked on this machine; null on VRAM.
      * @param gpuClass the GPU class dispatch picked on the index's devices; null for a host index.
@@ -238,7 +237,6 @@ public final class ShapesIndex implements AutoCloseable {
             ShapesMetadata metadata,
             long size,
             long capacity,
-            long totalPoints,
             long memoryUsage,
             @Nullable CPUClass cpuClass,
             @Nullable GPUClass gpuClass,
@@ -250,7 +248,6 @@ public final class ShapesIndex implements AutoCloseable {
                     ShapesMetadata.lift(description, DESCRIPTION_METADATA),
                     (long) DESCRIPTION_SIZE.get(description, 0L),
                     (long) DESCRIPTION_CAPACITY.get(description, 0L),
-                    (long) DESCRIPTION_TOTAL_POINTS.get(description, 0L),
                     (long) DESCRIPTION_MEMORY_USAGE.get(description, 0L),
                     CPUClass.of((int) DESCRIPTION_CPU_CLASS.get(description, 0L)),
                     GPUClass.of((int) DESCRIPTION_GPU_CLASS.get(description, 0L)),
@@ -1187,7 +1184,6 @@ public final class ShapesIndex implements AutoCloseable {
             METADATA.withName("metadata"),
             Library.SIZE.withName("size"),
             Library.SIZE.withName("capacity"),
-            Library.SIZE.withName("total_points"),
             Library.SIZE.withName("memory_usage"),
             Library.ENUM.withName("cpu_class"),
             Library.ENUM.withName("gpu_class"),
@@ -1198,7 +1194,6 @@ public final class ShapesIndex implements AutoCloseable {
     private static final long DESCRIPTION_METADATA = Library.offset(DESCRIPTION, "metadata");
     private static final VarHandle DESCRIPTION_SIZE = Library.field(DESCRIPTION, "size");
     private static final VarHandle DESCRIPTION_CAPACITY = Library.field(DESCRIPTION, "capacity");
-    private static final VarHandle DESCRIPTION_TOTAL_POINTS = Library.field(DESCRIPTION, "total_points");
     private static final VarHandle DESCRIPTION_MEMORY_USAGE = Library.field(DESCRIPTION, "memory_usage");
     private static final VarHandle DESCRIPTION_CPU_CLASS = Library.field(DESCRIPTION, "cpu_class");
     private static final VarHandle DESCRIPTION_GPU_CLASS = Library.field(DESCRIPTION, "gpu_class");

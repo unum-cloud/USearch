@@ -1609,7 +1609,6 @@ test("ShapesIndex: shapes of different point counts share a batch, and each find
     "rna-superposition",
   ]);
   index.insert([1n, 2n, 3n], shapes);
-  assert.equal(index.describe().totalPoints, 27);
   const matches = index.search([shapes[2]], 1, new Arena());
   assert.equal(usearch.integerFromKey(matches.get(0).keys), 3n);
   const stored = index.get(3n, new Arena());

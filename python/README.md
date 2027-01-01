@@ -266,7 +266,7 @@ generator = np.random.default_rng(42)
 shapes = [generator.random((points, 3), dtype=np.float32) for points in (5, 9, 13)]
 conformers = ShapesIndex.init_ram(ShapesMetric.HAUSDORFF)
 conformers.insert([1, 2, 3], shapes)
-assert conformers.describe().total_points == 27
+assert conformers.describe().size == 3
 matches = conformers.search(shapes[2], 1, Arena())
 assert [int(match.key) for match in matches[0]] == [3]
 ```

@@ -3658,8 +3658,8 @@ void test_shapes_saves_and_loads_a_file(void) {
                                                           .outcome = &outcome,
                                                           .description = &description});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    expect_at(description.size == 3 && description.total_points == 12 && description.metadata.points == 4, __FILE__,
-              __LINE__, "A loaded index describes the saved one");
+    expect_at(description.size == 3 && description.metadata.points == 4, __FILE__, __LINE__,
+              "A loaded index describes the saved one");
     expect_at(description.load_path == usearch_load_path_none_k, __FILE__, __LINE__,
               "A load into RAM names no device load path");
 
@@ -3856,9 +3856,8 @@ char const* test_shapes_vram(void) {
                                                           .outcome = &outcome,
                                                           .description = &description});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
-    expect_at(description.size == 3 && description.total_points == 13 &&
-                  description.metadata.metric == usearch_shapes_metric_hausdorff_k,
-              __FILE__, __LINE__, "A GPU index describes the clouds it holds");
+    expect_at(description.size == 3 && description.metadata.metric == usearch_shapes_metric_hausdorff_k, __FILE__,
+              __LINE__, "A GPU index describes the clouds it holds");
 
     // A page-locked arena reads here, while plain C cannot read a device one.
     usearch_residency_t const residencies[] = {usearch_residency_ram_k, usearch_residency_vram_k};
@@ -3922,9 +3921,7 @@ char const* test_shapes_vram(void) {
     usearch_shapes_describe(
         &(usearch_shapes_describe_t) {.index = loaded, .outcome = &outcome, .description = &loaded_description});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
-    expect_at(
-        loaded_description.size == description.size && loaded_description.total_points == description.total_points,
-        __FILE__, __LINE__, "A GPU checkpoint loads into RAM whole");
+    expect_at(loaded_description.size == description.size, __FILE__, __LINE__, "A GPU checkpoint loads into RAM whole");
     usearch_shapes_free(loaded);
     remove(path);
 
@@ -4384,8 +4381,7 @@ void test_shapes_and_geospatial_reshard(void) {
                                                           .outcome = &outcome,
                                                           .description = &shapes_description});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    expect_at(shapes_description.size == 0 && shapes_description.total_points == 0, __FILE__, __LINE__,
-              "The other source must end empty, its points counted where they landed");
+    expect_at(shapes_description.size == 0, __FILE__, __LINE__, "The other source must end empty");
     usearch_shapes_reshard_plan_t plan = NULL;
     usearch_shapes_reshard(&(usearch_shapes_reshard_t) {.sources_count = 1,
                                                         .sources = &shapes[0],
@@ -4396,17 +4392,17 @@ void test_shapes_and_geospatial_reshard(void) {
                                                         .plan = &plan});
     usearch_shapes_reshard_plan_free(plan);
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    size_t total_points[2] = {0};
+    size_t sizes[2] = {0};
     for (size_t which = 0; which != 2; ++which) {
         usearch_shapes_describe(&(usearch_shapes_describe_t) {.index = shapes[which],
                                                               .executor = executor,
                                                               .outcome = &outcome,
                                                               .description = &shapes_description});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        total_points[which] = shapes_description.total_points;
+        sizes[which] = shapes_description.size;
     }
-    expect_at(total_points[0] == 0 && total_points[1] == 2 * entries_per_index * points_per_shape, __FILE__, __LINE__,
-              "A plan freed unfinished must count the points it moved where they landed");
+    expect_at(sizes[0] == 0 && sizes[1] == 2 * entries_per_index, __FILE__, __LINE__,
+              "A plan freed unfinished must leave every shape where it moved it");
     for (size_t which = 0; which != 3; ++which) usearch_shapes_free(shapes[which]);
 
     // Observations scattered over a city, a few hundred metres apart.

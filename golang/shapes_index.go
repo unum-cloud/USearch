@@ -171,8 +171,6 @@ type ShapesIndexDescription struct {
 	Size uint
 	// Capacity is the number of entries hosted without growing again.
 	Capacity uint
-	// TotalPoints sums the points of every stored entry.
-	TotalPoints uint
 	// MemoryUsage is the bytes the handle holds; traversal scratch is the executor's.
 	MemoryUsage uint
 	// CPUClass is the CPU class whose kits the index dispatched to on RAM and NVMe; CPUClassUnknown

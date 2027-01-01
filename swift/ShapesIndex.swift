@@ -118,8 +118,6 @@ public struct ShapesIndexDescription: Sendable {
     public var size: Int { raw.size }
     /// The entries hosted without growing again.
     public var capacity: Int { raw.capacity }
-    /// The points across every stored entry.
-    public var totalPoints: Int { raw.total_points }
     /// The bytes the handle holds, point storage included.
     public var memoryUsage: Int { raw.memory_usage }
     /// The CPU class whose kits the index dispatched to on RAM and NVMe; nil on VRAM.

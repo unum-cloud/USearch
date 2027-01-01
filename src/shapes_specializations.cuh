@@ -101,21 +101,13 @@ struct shapes_ram_variant {
     index_t index;
     shapes_geometry_t geometry;
 
-    /** Points across every stored entry, added to by insertions and loads through @c atomic_ref. */
-    std::size_t total_points = 0;
-
     explicit shapes_ram_variant(util::forkunion_allocator_t const& allocator) noexcept
         : index(allocator, machine_cache_line_bytes()) {}
 
     /** Reserves the entries @p capacity names. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept { return index.reserve(capacity.entries).status; }
 
-    /** Empties the index and its point count. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared)) atomic_ref<std::size_t>(total_points).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
+    util::status_t clear() noexcept { return index.clear(); }
 
     util::expected<traversal_stats_t> insert(usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config,
                                              executor_t& executor, progress_ticks_t& ticks) noexcept;
@@ -145,22 +137,6 @@ struct shapes_ram_variant {
      *  cancels. */
     template <typename plan_type_>
     util::status_t drive(plan_type_& plan, executor_t& executor, progress_ticks_t& ticks) noexcept;
-
-    /** Takes over the points of an emptied @p source, whose nodes this index now holds. */
-    void count_packed_source(shapes_ram_variant& source) noexcept {
-        std::size_t const points = atomic_ref<std::size_t>(source.total_points).exchange(0, std::memory_order_relaxed);
-        atomic_ref<std::size_t>(total_points).store_add(points, std::memory_order_relaxed);
-    }
-
-    /** Counts the points of the part @p target now holds, once a split emptied this index. */
-    void count_split_target(shapes_ram_variant& target) noexcept {
-        std::size_t points = 0;
-        for (shard_t const& one : target.index.live_shards())
-            for (std::size_t node = 0; node != one.size(); ++node)
-                points += points_of(one.published_value_of(static_cast<typename shard_t::node_id_t>(node)));
-        atomic_ref<std::size_t>(target.total_points).store(points, std::memory_order_relaxed);
-        atomic_ref<std::size_t>(total_points).store(0, std::memory_order_relaxed);
-    }
 
     /** The points of one stored value. */
     static std::size_t points_of(value_t const& value) noexcept { return value.max_points(); }
@@ -228,11 +204,8 @@ util::expected<traversal_stats_t> shapes_ram_variant<metric_, scalar_type_, cpu_
                                                thread_allocator_t {executor.arena(thread)});
     };
     std::size_t const expansion = config.expansion_factor ? config.expansion_factor : connectivity * 2;
-    auto const [inserted, insert_status] = insert_entries(index, keys, shapes, connectivity, expansion,
-                                                          shapes_metric_factory<metric_t> {}, build, ticks, executor);
-    if (succeeded(insert_status))
-        atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
-    return {inserted, insert_status};
+    return insert_entries(index, keys, shapes, connectivity, expansion, shapes_metric_factory<metric_t> {}, build,
+                          ticks, executor);
 }
 
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
@@ -315,14 +288,7 @@ template <typename checkpoint_type_>
 util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::load(checkpoint_type_ checkpoint,
                                                                            executor_t& executor,
                                                                            progress_ticks_t& ticks) noexcept {
-    if (util::status_t const loaded = basic::load(index, checkpoint, codec_t {}, executor, util::load_config_t {},
-                                                  ticks);
-        failed(loaded))
-        return loaded;
-    for (shard_t const& one : index.live_shards())
-        for (std::size_t node = 0; node != one.size(); ++node)
-            total_points += one.published_value_of(static_cast<typename shard_t::node_id_t>(node)).max_points();
-    return util::status_code_t::success_k;
+    return basic::load(index, checkpoint, codec_t {}, executor, util::load_config_t {}, ticks);
 }
 
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
@@ -363,16 +329,11 @@ struct shapes_nvme_variant {
     index_t index;
     shapes_geometry_t geometry;
 
-    /** Points across every stored entry, counted once by the view. */
-    std::size_t total_points = 0;
-
     explicit shapes_nvme_variant(util::forkunion_allocator_t const& allocator) noexcept : index(allocator) {}
 
     /** Serves the checkpoint at @p path in place, its parts from @p paths when any are named. */
     util::status_t view(std::string_view path, std::span<std::string_view const> paths, executor_t& executor) noexcept {
-        util::status_t const viewed = index.view(path, paths, token_of(geometry.metric), executor);
-        total_points = index.value_elements() / 3;
-        return viewed;
+        return index.view(path, paths, token_of(geometry.metric), executor);
     }
 
     util::expected<traversal_stats_t> search(counted_tape_t queries, matches_outputs_t& outputs, search_config_t config,
@@ -506,9 +467,6 @@ struct shapes_vram_nvidia_variant {
 
     shapes_geometry_t geometry;
 
-    /** Points across every stored entry, added to by insertions through @c atomic_ref. */
-    std::size_t total_points = 0;
-
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
@@ -538,20 +496,9 @@ struct shapes_vram_nvidia_variant {
     template <typename checkpoint_type_>
     util::status_t load(checkpoint_type_ checkpoint, util::cuda_executor_t& executor, progress_ticks_t& ticks) noexcept;
 
-    /** Empties the index and its point count, retiring every shard behind a fresh shard generation
-     *  on the same devices. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared)) fu::standard_atomic_ref<std::size_t>(total_points).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
-
-    /** Takes over the points of an emptied @p source, whose nodes this index now holds. */
-    void count_packed_source(shapes_vram_nvidia_variant& source) noexcept {
-        std::size_t const points =
-            fu::standard_atomic_ref<std::size_t>(source.total_points).exchange(0, std::memory_order_relaxed);
-        fu::standard_atomic_ref<std::size_t>(total_points).store_add(points, std::memory_order_relaxed);
-    }
+    /** Empties the index, retiring every shard behind a fresh shard generation on the same
+     *  devices. */
+    util::status_t clear() noexcept { return index.clear(); }
 
     /** Sampling answers @c unsupported_k until the shards sample on their devices. */
     util::expected<util::sample_result_t> sample(basic_sample_inputs_t, basic_sample_outputs_t, util::sample_config_t,
@@ -628,7 +575,6 @@ util::expected<traversal_stats_t> shapes_vram_nvidia_variant<metric_, scalar_typ
     auto const [inserted, insert_status] = vram_nvidia_insert(index, keys, packs, geometry.connectivity,
                                                               config.expansion_factor, executor);
     if (failed(insert_status)) return {inserted, insert_status};
-    fu::standard_atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
     [[maybe_unused]] util::continuation_t const heard = ticks(shapes.count, shapes.count);
     return {inserted, insert_status};
 }
@@ -647,15 +593,8 @@ template <typename checkpoint_type_>
 util::status_t shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::load(checkpoint_type_ checkpoint,
                                                                                    util::cuda_executor_t& executor,
                                                                                    progress_ticks_t& ticks) noexcept {
-    if (util::status_t const loaded = index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
-                                                 static_cast<util::connectivity_t>(geometry.connectivity), ticks);
-        failed(loaded))
-        return loaded;
-    // The value columns hold three scalars per point, summed over every part.
-    auto const [metadata, status] = util::safegraphs_read_index_metadata(checkpoint);
-    if (failed(status)) return status;
-    total_points += metadata.value_bytes / (3 * sizeof(typename scalar_type_::raw_t));
-    return util::status_code_t::success_k;
+    return index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
+                      static_cast<util::connectivity_t>(geometry.connectivity), ticks);
 }
 
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
@@ -720,9 +659,6 @@ struct shapes_vram_apple_variant {
 
     shapes_geometry_t geometry;
 
-    /** Points across every stored entry, added to by insertions through @c atomic_ref. */
-    std::size_t total_points = 0;
-
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
@@ -747,7 +683,6 @@ struct shapes_vram_apple_variant {
         auto const [inserted, insert_status] = vram_apple_insert(index, keys, packs, geometry.connectivity,
                                                                  config.expansion_factor, executor);
         if (failed(insert_status)) return {inserted, insert_status};
-        fu::standard_atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
         [[maybe_unused]] util::continuation_t const heard = ticks(shapes.count, shapes.count);
         return {inserted, insert_status};
     }
@@ -773,31 +708,13 @@ struct shapes_vram_apple_variant {
     template <typename checkpoint_type_>
     util::status_t load(checkpoint_type_ checkpoint, util::metal_executor_t& executor,
                         progress_ticks_t& ticks) noexcept {
-        if (util::status_t const loaded = index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
-                                                     static_cast<util::connectivity_t>(geometry.connectivity), ticks);
-            failed(loaded))
-            return loaded;
-        // The value columns hold three scalars per point, summed over every part.
-        auto const [metadata, status] = util::safegraphs_read_index_metadata(checkpoint);
-        if (failed(status)) return status;
-        total_points += metadata.value_bytes / (3 * sizeof(typename scalar_type_::raw_t));
-        return util::status_code_t::success_k;
+        return index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
+                          static_cast<util::connectivity_t>(geometry.connectivity), ticks);
     }
 
-    /** Empties the index and its point count, retiring every shard behind a fresh shard generation
-     *  on the same devices. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared)) fu::standard_atomic_ref<std::size_t>(total_points).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
-
-    /** Takes over the points of an emptied @p source, whose nodes this index now holds. */
-    void count_packed_source(shapes_vram_apple_variant& source) noexcept {
-        std::size_t const points =
-            fu::standard_atomic_ref<std::size_t>(source.total_points).exchange(0, std::memory_order_relaxed);
-        fu::standard_atomic_ref<std::size_t>(total_points).store_add(points, std::memory_order_relaxed);
-    }
+    /** Empties the index, retiring every shard behind a fresh shard generation on the same
+     *  devices. */
+    util::status_t clear() noexcept { return index.clear(); }
 
     /** Sampling answers @c unsupported_k until the shards sample on their devices. */
     util::expected<util::sample_result_t> sample(basic_sample_inputs_t, basic_sample_outputs_t, util::sample_config_t,
@@ -911,9 +828,6 @@ struct shapes_vram_amd_variant {
 
     shapes_geometry_t geometry;
 
-    /** Points across every stored entry, added to by insertions through @c atomic_ref. */
-    std::size_t total_points = 0;
-
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
@@ -943,20 +857,9 @@ struct shapes_vram_amd_variant {
     template <typename checkpoint_type_>
     util::status_t load(checkpoint_type_ checkpoint, util::hip_executor_t& executor, progress_ticks_t& ticks) noexcept;
 
-    /** Empties the index and its point count, retiring every shard behind a fresh shard generation
-     *  on the same devices. */
-    util::status_t clear() noexcept {
-        util::status_t const cleared = index.clear();
-        if (succeeded(cleared)) fu::standard_atomic_ref<std::size_t>(total_points).store(0, std::memory_order_relaxed);
-        return cleared;
-    }
-
-    /** Takes over the points of an emptied @p source, whose nodes this index now holds. */
-    void count_packed_source(shapes_vram_amd_variant& source) noexcept {
-        std::size_t const points =
-            fu::standard_atomic_ref<std::size_t>(source.total_points).exchange(0, std::memory_order_relaxed);
-        fu::standard_atomic_ref<std::size_t>(total_points).store_add(points, std::memory_order_relaxed);
-    }
+    /** Empties the index, retiring every shard behind a fresh shard generation on the same
+     *  devices. */
+    util::status_t clear() noexcept { return index.clear(); }
 
     /** Sampling answers @c unsupported_k until the shards sample on their devices. */
     util::expected<util::sample_result_t> sample(basic_sample_inputs_t, basic_sample_outputs_t, util::sample_config_t,
@@ -1032,7 +935,6 @@ util::expected<traversal_stats_t> shapes_vram_amd_variant<metric_, scalar_type_,
     auto const [inserted, insert_status] = vram_amd_insert(index, keys, packs, geometry.connectivity,
                                                            config.expansion_factor, executor);
     if (failed(insert_status)) return {inserted, insert_status};
-    fu::standard_atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
     [[maybe_unused]] util::continuation_t const heard = ticks(shapes.count, shapes.count);
     return {inserted, insert_status};
 }
@@ -1051,15 +953,8 @@ template <typename checkpoint_type_>
 util::status_t shapes_vram_amd_variant<metric_, scalar_type_, gpu_class_>::load(checkpoint_type_ checkpoint,
                                                                                 util::hip_executor_t& executor,
                                                                                 progress_ticks_t& ticks) noexcept {
-    if (util::status_t const loaded = index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
-                                                 static_cast<util::connectivity_t>(geometry.connectivity), ticks);
-        failed(loaded))
-        return loaded;
-    // The value columns hold three scalars per point, summed over every part.
-    auto const [metadata, status] = util::safegraphs_read_index_metadata(checkpoint);
-    if (failed(status)) return status;
-    total_points += metadata.value_bytes / (3 * sizeof(typename scalar_type_::raw_t));
-    return util::status_code_t::success_k;
+    return index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
+                      static_cast<util::connectivity_t>(geometry.connectivity), ticks);
 }
 
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
@@ -1200,8 +1095,6 @@ struct variant_bodies<shapes_traits_t> {
     template <typename variant_type_>
     static void describe(variant_type_ const& variant, usearch_shapes_index_description_t& description) noexcept {
         description.metadata = shapes_traits_t::metadata_of(variant.geometry);
-        description.total_points =
-            fu::standard_atomic_ref<std::size_t const>(variant.total_points).load(std::memory_order_relaxed);
     }
 
     template <typename cloud_type_>

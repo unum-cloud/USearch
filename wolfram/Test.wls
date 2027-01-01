@@ -331,8 +331,7 @@ If[defaultCompiledQ["Shapes"],
         <|"Metric" -> "chamfer", "Quantization" -> "f32", "Size" -> 0, "GPUClass" -> "unknown"|>];
     Expect["a shapes index on a CPU class", ShapesDescribe[$shapes]["CPUClass"] =!= "unknown", True];
     Expect["shapes of different point counts in one batch", ShapesInsert[$shapes, {1, 2, 3}, $points], Null];
-    Expect["the points stored", KeyTake[ShapesDescribe[$shapes], {"Size", "TotalPoints"}],
-        <|"Size" -> 3, "TotalPoints" -> 27|>];
+    Expect["the shapes stored", ShapesDescribe[$shapes]["Size"], 3];
     Expect["a shape finds itself", ShapesSearch[$shapes, {Last[$points]}, 1, $local]["Keys"], {{3}}];
     Expect["a shape in its inserted pose",
         Max[Abs[Flatten[First[ShapesGet[$shapes, 3, $local]] - Last[$points]]]] < 10^-6, True];

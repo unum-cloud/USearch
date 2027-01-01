@@ -832,7 +832,7 @@ struct dense_verbs_t {
                          usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
         usearch_dense_init_ram_t arguments {
-            index, outcome, geometry.metric, geometry.quantization, geometry.dimensions, geometry.connectivity, 0, ram};
+            index, outcome, geometry.metric, geometry.quantization, geometry.dimensions, geometry.connectivity, ram};
         arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_init_ram(&arguments);
     }
@@ -840,8 +840,7 @@ struct dense_verbs_t {
                           usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_dense_init_vram_t arguments {
-            index, outcome, geometry.metric, geometry.quantization, geometry.dimensions, geometry.connectivity,
-            0,     vram};
+            index, outcome, geometry.metric, geometry.quantization, geometry.dimensions, geometry.connectivity, vram};
         arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_init_vram(&arguments);
     }
@@ -1324,7 +1323,7 @@ struct shapes_verbs_t {
                          usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
         usearch_shapes_init_ram_t arguments {
-            index, outcome, geometry.metric, geometry.quantization, geometry.points, geometry.connectivity, 0, ram};
+            index, outcome, geometry.metric, geometry.quantization, geometry.points, geometry.connectivity, ram};
         arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_init_ram(&arguments);
     }
@@ -1332,7 +1331,7 @@ struct shapes_verbs_t {
                           usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_shapes_init_vram_t arguments {
-            index, outcome, geometry.metric, geometry.quantization, geometry.points, geometry.connectivity, 0, vram};
+            index, outcome, geometry.metric, geometry.quantization, geometry.points, geometry.connectivity, vram};
         arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_init_vram(&arguments);
     }
@@ -1563,8 +1562,7 @@ struct geospatial_verbs_t {
     static void init_ram(index_t* index, geometry_t const& geometry, usearch_ram_options_t ram,
                          usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
-        usearch_geospatial_init_ram_t arguments {index, outcome, geometry.terrain, geometry.metadata.connectivity,
-                                                 0,     ram};
+        usearch_geospatial_init_ram_t arguments {index, outcome, geometry.terrain, geometry.metadata.connectivity, ram};
         arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_geospatial_init_ram(&arguments);
     }
@@ -1572,7 +1570,7 @@ struct geospatial_verbs_t {
                           usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_init_vram_t arguments {index, outcome, geometry.terrain, geometry.metadata.connectivity,
-                                                  0,     vram};
+                                                  vram};
         arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_geospatial_init_vram(&arguments);
     }

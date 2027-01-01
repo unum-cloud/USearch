@@ -218,7 +218,6 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
     if (cell.residency == usearch_residency_nvme_k) return {};
     expect_refine_plan(index, shapes.view(), sizes.shapes, usearch_status_success_k);
     expect_reshard_gather(index, second_source.view(), sizes.packed_shapes, sizes.shapes, usearch_status_success_k);
-    expect_true(describe(index).total_points == shapes.offsets[sizes.shapes] + second_source.offsets.back());
     expect_reshard_cut(index, usearch_status_success_k);
     expect_cleared(index, shapes.view());
     return {};

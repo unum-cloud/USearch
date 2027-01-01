@@ -68,7 +68,7 @@ func TestShapesSearchFindsTheInsertedEntry(t *testing.T) {
 	if err := index.Insert(keysFrom(1, 3), ShapesOf(shapes...), nil); err != nil {
 		t.Fatalf("the batch must insert: %v", err)
 	}
-	if description, err := index.Describe(); err != nil || description.Size != 3 || description.TotalPoints != 27 ||
+	if description, err := index.Describe(); err != nil || description.Size != 3 ||
 		description.Metadata.Metric != ShapesMetricHausdorff {
 		t.Errorf("the index describes %+v: %v", description, err)
 	}

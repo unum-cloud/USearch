@@ -663,7 +663,6 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
         Matches found = index.Search(TapeView.Points(clouds[2]), wanted: 1, this.Arena);
 
         Assert.Equal(3UL, index.Describe().Size);
-        Assert.Equal(27UL, index.Describe().TotalPoints);
         Assert.Equal(Key.FromUInt64(3), found[0].Keys[0]);
     }
 

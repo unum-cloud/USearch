@@ -302,7 +302,6 @@ def test_shapes_search_finds_the_inserted_entry(seed: int):
     index = ShapesIndex.init_ram()
     index.insert([1, 2, 3], shapes)
     assert len(index) == index.describe().size == 3
-    assert index.describe().total_points == 27
     matches = index.search(shapes[2], 1, Arena())
     assert [int(match.key) for match in matches[0]] == [3]
 
