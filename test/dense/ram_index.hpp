@@ -466,6 +466,64 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         }
     }
 
+    // A stranded clique whose every row is full of internal links (zero free slots): the heal
+    // swaps a link out of the stranded entry without a distance so the clique rejoins the root.
+    {
+        constexpr std::size_t cycled = 64, clique = static_cast<std::size_t>(connectivity_16_k) + 1;
+        constexpr std::size_t entries = cycled + clique;
+        links_t links(entries);
+        for (std::size_t entry = 0; entry != cycled; ++entry) {
+            std::size_t const next = (entry + 1) % cycled, jump = (entry * 7 + 3) % cycled;
+            links[entry].push_back(static_cast<node_id_t>(next));
+            if (jump != entry && jump != next) links[entry].push_back(static_cast<node_id_t>(jump));
+        }
+        for (std::size_t offset = 0; offset != clique; ++offset)
+            for (std::size_t other = 0; other != clique; ++other)
+                if (other != offset) links[cycled + offset].push_back(static_cast<node_id_t>(cycled + other));
+        links[10].push_back(static_cast<node_id_t>(cycled));
+        std::unique_ptr<index_type_> const index = ram_index_of_links<index_type_>(make_index, ledger, links, seed);
+        expect_true(index != nullptr);
+        if (index) {
+            auto const [report, status] = ram_index_round(*index, {}, context, [](auto& plan) noexcept {
+                if (plan.phase() == phase_t::hubs_k) plan.stop();
+            });
+            expect_equal(status, status_code_t::cancelled_k);
+            expect_equal(report.opening.stranded_islands, 1u);
+            expect_equal(report.islands_reconnected, 1u);
+            expect_equal(report.reachability.stranded_islands, 0u);
+            expect_equal(report.reachability.reachable_nodes, entries);
+            expect_equal(report.traversal_stats.computed_distances, 0u);
+        }
+    }
+    // A full stranded clique whose second member is the sole shallower parent of an attached
+    // child: keep_link_into_component_ must not clobber keep_reach_'s tail-protected child.
+    {
+        constexpr std::size_t cycled = 64, clique = static_cast<std::size_t>(connectivity_16_k) + 1;
+        constexpr std::size_t child = cycled + clique, entries = child + 1;
+        links_t links(entries);
+        for (std::size_t entry = 0; entry != cycled; ++entry) {
+            std::size_t const next = (entry + 1) % cycled, jump = (entry * 7 + 3) % cycled;
+            links[entry].push_back(static_cast<node_id_t>(next));
+            if (jump != entry && jump != next) links[entry].push_back(static_cast<node_id_t>(jump));
+        }
+        for (std::size_t offset = 0; offset != clique; ++offset)
+            for (std::size_t other = 0; other != clique; ++other)
+                if (other != offset) links[cycled + offset].push_back(static_cast<node_id_t>(cycled + other));
+        links[10].push_back(static_cast<node_id_t>(cycled));
+        links[cycled + 1].back() = static_cast<node_id_t>(child);
+        links[child].push_back(static_cast<node_id_t>(cycled + 1));
+        std::unique_ptr<index_type_> const index = ram_index_of_links<index_type_>(make_index, ledger, links, seed);
+        expect_true(index != nullptr);
+        if (index) {
+            auto const [report, status] = ram_index_round(*index, {}, context, ignore_barriers);
+            expect_equal(status, status_code_t::success_k);
+            expect_equal(report.opening.stranded_islands, 1u);
+            expect_equal(report.reachability.stranded_islands, 0u);
+            expect_equal(report.reachability.unreached_islands, 0u);
+            expect_equal(report.reachability.reachable_nodes, entries);
+        }
+    }
+
     std::size_t const built = 600;
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(built, dimensions, stream_key(seed, "rounds"));
     std::vector<key_t> const keys = dense_keys<index_type_>(built);
@@ -657,6 +715,7 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
         test_dense_growth_and_recall<index_t, kernel_>(make_index, seed);
         test_dense_refine_settles<index_t, kernel_>(make_index, seed);
         test_dense_duplicate_basin<index_t, kernel_>(make_index, seed);
+        test_dense_duplicate_reachability<index_t, kernel_>(make_index, seed);
         test_dense_health_audits<index_t, kernel_>(make_index, seed);
         test_ram_index_audit_components<index_t>(make_index, seed);
         test_ram_index_rounds<index_t, kernel_>(make_index, seed);

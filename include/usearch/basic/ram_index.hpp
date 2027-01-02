@@ -3009,14 +3009,39 @@ struct ram_index {
             return link;
         }
 
+        /** Picks the slot of @p owner 's full list to displace for @p member: inside the root's
+         *  component the richest link staying above @p member 's in-links; outside it, a stranded
+         *  island escaping into the component, the link with the most in-links. */
+        template <typename keeps_type_>
+        std::size_t choose_swap_slot_(neighbors_buffer_t const& neighbors, node_id_t owner, node_id_t member,
+                                      keeps_type_ const& keeps) const noexcept {
+            bool const in_root = health.in_component(owner);
+            std::size_t richest = neighbors.size();
+            unsigned richest_links = in_root ? health.in_links(member) + 1u : 0u;
+            for (std::size_t slot = 0; slot != neighbors.size(); ++slot) {
+                node_id_t const resident = neighbors[slot];
+                if (resident >= health.visible || keeps(resident) || (!in_root && health.in_component(resident)))
+                    continue;
+                unsigned const resident_links = health.in_links(resident);
+                if (in_root ? resident_links <= richest_links
+                            : (richest != neighbors.size() && resident_links <= richest_links))
+                    continue;
+                richest = slot, richest_links = resident_links;
+            }
+            return richest;
+        }
+
         /**
          *  @brief Links @p member from @p owner 's list under its lock: a free slot first, the one
-         *      past the budget planning reserved among them; else a slot of the root's component.
+         *      past the budget planning reserved among them; else a slot swap chosen by
+         *      @ref choose_swap_slot_.
          *
-         *  That slot's resident is the one linked to by the most entries, taken when it stays
-         *  linked to by more than @p member, @p keeps does not hold it and the reach rule releases
-         *  it. Adds go first, since an add dead ends no search, while a swap may for a target
-         *  outside the round's sample. The in-link counts follow every write.
+         *  Inside the root's component the displaced resident must stay linked to by more entries
+         *  than @p member, @p keeps must not hold it and the reach rule must release it; outside
+         *  it, a stranded island swaps its richest link to escape into the root's component
+         *  without affecting any component entry's reachability. Adds go first, since an add dead
+         *  ends no search, while a swap may for a target outside the round's sample. The in-link
+         *  counts follow every write.
          */
         template <typename keeps_type_>
         taken_t add_or_swap_link_(node_id_t owner, node_id_t member, keeps_type_ const& keeps) noexcept {
@@ -3031,17 +3056,13 @@ struct ram_index {
                 neighbors.push_back_reserved(member);
                 taken = taken_t::written_k;
             }
-            else if (!present && health.in_component(owner)) {
-                std::size_t richest = neighbors.size();
-                unsigned richest_links = health.in_links(member);
-                for (std::size_t slot = 0; slot != neighbors.size(); ++slot) {
-                    node_id_t const resident = neighbors[slot];
-                    if (resident >= health.visible || health.in_links(resident) <= richest_links + 1u ||
-                        keeps(resident))
-                        continue;
-                    richest = slot, richest_links = health.in_links(resident);
-                }
-                if (richest != neighbors.size() && health.take_link_under_lock_if_spare(owner, neighbors[richest])) {
+            else if (!present) {
+                std::size_t const richest = choose_swap_slot_(neighbors, owner, member, keeps);
+                bool const in_root = health.in_component(owner);
+                bool const spare = richest != neighbors.size() &&
+                                   (in_root ? health.take_link_under_lock_if_spare(owner, neighbors[richest])
+                                            : health.take_link_for_swap_if_spare(owner, neighbors[richest]));
+                if (richest != neighbors.size() && (spare || !in_root)) {
                     static_cast<void>(health.take_in_link_if_spare(neighbors[richest]));
                     neighbors[richest] = member;
                     taken = taken_t::written_k;

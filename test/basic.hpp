@@ -1845,6 +1845,67 @@ void test_basic_refine(u64_t seed) {
         expect_equal(report.reachability.reachable_nodes, entries_k);
         expect_equal(healing, 0u);
     }
+    // A stranded clique whose every row is full of internal links (zero free slots): the heal
+    // swaps a link out of the stranded entry without a distance so the clique rejoins the root.
+    {
+        constexpr std::size_t cycled_k = 64, clique_k = basic_connectivity_k + 1;
+        constexpr std::size_t entries_k = cycled_k + clique_k;
+        std::vector<std::vector<std::size_t>> links(entries_k);
+        for (std::size_t entry = 0; entry != cycled_k; ++entry) {
+            std::size_t const next = (entry + 1) % cycled_k, jump = (entry * 7 + 3) % cycled_k;
+            links[entry].push_back(next);
+            if (jump != entry && jump != next) links[entry].push_back(jump);
+        }
+        for (std::size_t offset = 0; offset != clique_k; ++offset)
+            for (std::size_t other = 0; other != clique_k; ++other)
+                if (other != offset) links[cycled_k + offset].push_back(cycled_k + other);
+        links[10].push_back(cycled_k);
+        std::unique_ptr<index_t> const index = fixture_type_::make_index(ledger);
+        auto metric = fixture_type_::make_metric();
+        context_t context {stream_key(seed, "refine_full_stranded"), counting_allocator_t {ledger}};
+        auto values = fixture_type_::make_values(entries_k, stream_key(seed, "refine_full_stranded"),
+                                                 counting_allocator_t {ledger});
+        std::vector<node_id_t> assigned_ids;
+        keep_diverse_t const selector {basic_connectivity_k};
+        basic_build<fixture_type_>(*index, metric, values, assigned_ids, context, selector);
+        basic_rewire(*index, links);
+        auto const [report, status] = index->refine({}, selector, fixture_type_::make_codec(), metric, context);
+        expect_equal(status, status_code_t::success_k);
+        expect_equal(report.opening.stranded_islands, 1u);
+        expect_equal(report.reachability.stranded_islands, 0u);
+        expect_equal(report.reachability.reachable_nodes, entries_k);
+    }
+    // A full unreached clique beside a high-in-link root hub: reach_'s multi-pick loop must never
+    // evict an already-installed root-component bridge for a subsequent island pick.
+    {
+        constexpr std::size_t cycled_k = 64, clique_k = basic_connectivity_k + 1;
+        constexpr std::size_t entries_k = cycled_k + clique_k;
+        std::vector<std::vector<std::size_t>> links(entries_k);
+        for (std::size_t entry = 0; entry != cycled_k; ++entry) {
+            std::size_t const next = (entry + 1) % cycled_k, jump = (entry * 7 + 3) % cycled_k;
+            links[entry].push_back(next);
+            if (jump != entry && jump != next) links[entry].push_back(jump);
+            if (entry != 0 && next != 0 && jump != 0) links[entry].push_back(0);
+        }
+        for (std::size_t offset = 0; offset != clique_k; ++offset)
+            for (std::size_t other = 0; other != clique_k; ++other)
+                if (other != offset) links[cycled_k + offset].push_back(cycled_k + other);
+        std::unique_ptr<index_t> const index = fixture_type_::make_index(ledger);
+        auto metric = fixture_type_::make_metric();
+        context_t context {stream_key(seed, "refine_full_unreached"), counting_allocator_t {ledger}};
+        auto values = fixture_type_::make_values(entries_k, stream_key(seed, "refine_full_unreached"),
+                                                 counting_allocator_t {ledger});
+        std::vector<node_id_t> assigned_ids;
+        keep_diverse_t const selector {basic_connectivity_k};
+        basic_build<fixture_type_>(*index, metric, values, assigned_ids, context, selector);
+        basic_rewire(*index, links);
+        auto const [report, status] = index->refine({}, selector, fixture_type_::make_codec(), metric, context);
+        expect_equal(status, status_code_t::success_k);
+        expect_equal(report.opening.unreached_islands, 1u);
+        expect_equal(report.reachability.unreached_islands, 0u);
+        expect_equal(report.reachability.stranded_islands, 0u);
+        expect_equal(report.reachability.reachable_nodes, entries_k);
+    }
     {
         constexpr std::size_t entries_k = basic_growth_nodes_k;
         std::unique_ptr<index_t> const narrow = fixture_type_::make_index(ledger);

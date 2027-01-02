@@ -2087,16 +2087,15 @@ void test_dense_refine_settles(make_index_type_ const& make_index, u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
-/** Builds and refines distinct vectors of which every stride-th repeats the first, a duplicate
- *  class of a hundred entries: every member must reach an entry outside the class within two hops,
- *  no member may draw a quarter of the class's links, and a search for the vector, unlike an
- *  insertion walk, must keep more than one member. */
+/** Builds and refines distinct vectors of which every stride-th repeats one template row, a
+ *  duplicate class of a hundred entries: every member must be reachable, reach an entry outside
+ *  the class within two hops, no member may draw a quarter of the class's links, and a search for
+ *  the vector, unlike an insertion walk, must keep more than one member. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_duplicate_basin(make_index_type_ const& make_index, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
-    // A dot scores identical rows by their norm and an angular through approximate roots, so
-    // neither meets zero.
-    if constexpr (kernel_ == nk_kernel_dot_k || kernel_ == nk_kernel_angular_k) return;
+    using quads_kit_t = typename index_type_::quads_kit_t;
+    constexpr bool is_dot_k = kernel_ == nk_kernel_dot_k;
     constexpr std::size_t duplicate_rows_k = 100;
     constexpr std::size_t stride_k = dense_growth_nodes_k / duplicate_rows_k;
     allocation_ledger_t ledger;
@@ -2105,18 +2104,41 @@ void test_dense_duplicate_basin(make_index_type_ const& make_index, u64_t seed) 
         index_type_& index = *index_ptr;
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
+        std::size_t const row_bytes = packed_bytes(scalar_t::dtype(), dimensions);
         nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(dense_growth_nodes_k, dimensions,
                                                               stream_key(seed, "basin"));
+        // Under inner product, pick the largest-norm row as the template so Cauchy-Schwarz
+        // guarantees its copies are its own true nearest neighbors.
+        if constexpr (is_dot_k) {
+            std::size_t strongest = 0;
+            f32_t strongest_self = (std::numeric_limits<f32_t>::max)();
+            for (std::size_t row = 0; row != dense_growth_nodes_k; ++row) {
+                auto const vector = vectors.view().row(row).as_vector();
+                auto const row_norms = usearch::dense::norms<quads_kit_t>(vector);
+                f32_t const self = usearch::dense::distance<quads_kit_t>(kernel_, vector, row_norms, vector, row_norms);
+                if (self < strongest_self) strongest_self = self, strongest = row;
+            }
+            if (strongest != 0)
+                std::memcpy(vectors.row(0).as_vector().byte_data(),
+                            vectors.view().row(strongest).as_vector().byte_data(), row_bytes);
+        }
         auto const source = vectors.view().row(0).as_vector();
         for (std::size_t row = stride_k; row < dense_growth_nodes_k; row += stride_k)
-            std::memcpy(vectors.row(row).as_vector().byte_data(), source.byte_data(),
-                        packed_bytes(scalar_t::dtype(), dimensions));
+            std::memcpy(vectors.row(row).as_vector().byte_data(), source.byte_data(), row_bytes);
         expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
         nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
         std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
         expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status ==
                     status_code_t::success_k);
-        expect_true(index.refine({}, context).status == status_code_t::success_k);
+        std::size_t const max_rounds = is_dot_k ? dense_healing_rounds_k : std::size_t {1};
+        for (std::size_t round = 0; round != max_rounds; ++round) {
+            auto const [report, refine_status] = index.refine({}, context);
+            expect_equal(refine_status, status_code_t::success_k);
+            if (report.reachability.reachable_nodes == dense_growth_nodes_k) break;
+        }
+        auto const [health, health_status] = dense_audit_health(index, context);
+        expect_true(succeeded(health_status));
+        expect_equal(health.reachable_nodes, dense_growth_nodes_k);
 
         auto const shape = index.saved_shape();
         nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(shape.nodes, shape.dimensions);
@@ -2157,9 +2179,233 @@ void test_dense_duplicate_basin(make_index_type_ const& make_index, u64_t seed) 
                                                         {}, context);
         std::size_t members_found = 0;
         for (std::size_t match = 0; succeeded(found_status) && match != found.count; ++match)
-            members_found += nearest.distances[match] < dense_self_match_tolerance_k;
+            members_found += nearest.node_ids[match] < shape.nodes && duplicate[nearest.node_ids[match]];
         expect_true(members_found > 1);
     }
+    expect_equal(ledger.live_bytes, 0);
+}
+
+/** Regression checks for identical-vector reachability across single-group, shuffled multi-group,
+ *  mixed duplicates-first, and concurrent duplicate insertion. */
+template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
+void test_dense_duplicate_reachability(make_index_type_ const& make_index, u64_t seed) {
+    using scalar_t = typename index_type_::scalar_t;
+    constexpr bool is_dot_k = kernel_ == nk_kernel_dot_k;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
+    std::size_t const row_bytes = packed_bytes(scalar_t::dtype(), dimensions);
+    allocation_ledger_t ledger;
+
+    // 1. Single duplicate class: every key is reachable immediately after insert and search returns
+    // all copies, and refine converges while preserving full reachability.
+    {
+        constexpr std::size_t copies_k = 256;
+        nk::matrix<scalar_t> base = make_vectors<scalar_t>(1, dimensions, stream_key(seed, "dup_single"));
+        nk::matrix<scalar_t> vectors = make_matrix<scalar_t>(copies_k, dimensions);
+        for (std::size_t row = 0; row != copies_k; ++row)
+            std::memcpy(vectors.row(row).as_vector().byte_data(), base.view().row(0).as_vector().byte_data(),
+                        row_bytes);
+        std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
+        index_type_& index = *index_ptr;
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+        std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(copies_k);
+        expect_equal(index.reserve({copies_k}).status, status_code_t::success_k);
+        expect_equal(index.insert(to_span(keys), vectors.view(), {}, {}, context).status, status_code_t::success_k);
+        auto const [opening, opening_status] = dense_audit_health(index, context);
+        expect_true(succeeded(opening_status));
+        expect_equal(opening.reachable_nodes, copies_k);
+
+        std::vector<node_id_t> matched_ids(copies_k, node_id_unknown_k);
+        std::vector<distance_t> matched_distances(copies_k, 0);
+        auto const [found, found_status] = index.search(vectors.row(0).as_vector(), matched_ids, matched_distances,
+                                                        {static_cast<candidates_count_t>(copies_k)}, context);
+        expect_equal(found_status, status_code_t::success_k);
+        expect_equal(found.count, copies_k);
+
+        bool converged = false;
+        for (std::size_t round = 0; round != 6 && !converged; ++round) {
+            auto const [report, refine_status] = index.refine({}, context);
+            expect_equal(refine_status, status_code_t::success_k);
+            expect_equal(report.reachability.reachable_nodes, copies_k);
+            converged = report.verdict == refine_verdict_t::converged_k;
+        }
+        expect_true(converged);
+    }
+
+    // 2. Shuffled multi-group duplicates mixed with distinct vectors: full reachability and zero
+    // stranded islands after refine, with distinct and duplicate-group self-search intact.
+    {
+        constexpr std::size_t distinct_k = 256, groups_k = 12, copies_k = 32;
+        constexpr std::size_t total_k = distinct_k + groups_k * copies_k;
+        nk::matrix<scalar_t> base = make_vectors<scalar_t>(distinct_k + groups_k, dimensions,
+                                                           stream_key(seed, "dup_multi"));
+        nk::matrix<scalar_t> vectors = make_matrix<scalar_t>(total_k, dimensions);
+        std::vector<int> group_of(total_k, -1);
+        u64_t const order_seed = stream_key(seed, "dup_multi_order");
+        for (std::size_t row = 0; row != total_k; ++row) {
+            std::size_t const source_row = seeded_bijection(row, total_k, order_seed);
+            std::size_t const template_row = source_row < distinct_k
+                                                 ? source_row
+                                                 : distinct_k + (source_row - distinct_k) / copies_k;
+            std::memcpy(vectors.row(row).as_vector().byte_data(), base.view().row(template_row).as_vector().byte_data(),
+                        row_bytes);
+            if (source_row >= distinct_k) group_of[row] = static_cast<int>((source_row - distinct_k) / copies_k);
+        }
+        std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
+        index_type_& index = *index_ptr;
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+        std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(total_k);
+        nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(total_k);
+        expect_equal(index.reserve({total_k}).status, status_code_t::success_k);
+        expect_equal(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status,
+                     status_code_t::success_k);
+        for (std::size_t round = 0; round != 2; ++round) {
+            auto const [report, refine_status] = index.refine({}, context);
+            expect_equal(refine_status, status_code_t::success_k);
+            if (report.reachability.reachable_nodes == total_k) break;
+        }
+        auto const [health, health_status] = dense_audit_health(index, context);
+        expect_true(succeeded(health_status));
+        expect_equal(health.reachable_nodes, total_k);
+        expect_equal(health.stranded_islands, 0u);
+        expect_equal(health.unreached_islands, 0u);
+
+        if constexpr (!is_dot_k) {
+            std::vector<int> group_by_node(total_k, -1);
+            std::vector<node_id_t> representative(groups_k, node_id_unknown_k);
+            for (std::size_t row = 0; row != total_k; ++row) {
+                group_by_node[assigned_ids[row]] = group_of[row];
+                if (group_of[row] >= 0 && representative[group_of[row]] == node_id_unknown_k)
+                    representative[group_of[row]] = assigned_ids[row];
+            }
+            dense_nearest_t nearest;
+            std::size_t distinct_hits = 0;
+            for (std::size_t row = 0; row != total_k; ++row) {
+                if (group_of[row] >= 0) continue;
+                auto const [found, found_status] = index.search(vectors.row(row).as_vector(), nearest.node_ids,
+                                                                nearest.distances, {64}, context);
+                bool matched = false;
+                for (std::size_t match = 0; succeeded(found_status) && match != found.count; ++match)
+                    matched |= nearest.node_ids[match] == assigned_ids[row];
+                distinct_hits += matched;
+            }
+            expect_true(distinct_hits * 100 >= distinct_k * 90);
+
+            std::vector<node_id_t> group_ids(copies_k, node_id_unknown_k);
+            std::vector<distance_t> group_distances(copies_k, 0);
+            for (std::size_t group = 0; group != groups_k; ++group) {
+                auto const [found, found_status] = index.search(
+                    index.vector(representative[group]), group_ids, group_distances,
+                    {static_cast<candidates_count_t>(copies_k * 2)}, context);
+                expect_equal(found_status, status_code_t::success_k);
+                std::size_t hits = 0;
+                for (std::size_t match = 0; match != found.count; ++match)
+                    hits += group_ids[match] < total_k && group_by_node[group_ids[match]] == static_cast<int>(group);
+                expect_equal(hits, copies_k);
+            }
+        }
+    }
+
+    // 3. Mixed duplicates-first followed by distinct vectors (clemlesne order): full reachability
+    // and distinct self-search after refine.
+    {
+        constexpr std::size_t copies_k = 64, distinct_k = 256, total_k = copies_k + distinct_k;
+        nk::matrix<scalar_t> base = make_vectors<scalar_t>(1 + distinct_k, dimensions, stream_key(seed, "dup_mixed"));
+        nk::matrix<scalar_t> vectors = make_matrix<scalar_t>(total_k, dimensions);
+        for (std::size_t row = 0; row != copies_k; ++row)
+            std::memcpy(vectors.row(row).as_vector().byte_data(), base.view().row(0).as_vector().byte_data(),
+                        row_bytes);
+        for (std::size_t row = 0; row != distinct_k; ++row)
+            std::memcpy(vectors.row(copies_k + row).as_vector().byte_data(),
+                        base.view().row(1 + row).as_vector().byte_data(), row_bytes);
+        std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
+        index_type_& index = *index_ptr;
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+        std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(total_k);
+        nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(total_k);
+        expect_equal(index.reserve({total_k}).status, status_code_t::success_k);
+        expect_equal(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status,
+                     status_code_t::success_k);
+        for (std::size_t round = 0; round != 2; ++round) {
+            auto const [report, refine_status] = index.refine({}, context);
+            expect_equal(refine_status, status_code_t::success_k);
+            if (report.reachability.reachable_nodes == total_k) break;
+        }
+        auto const [health, health_status] = dense_audit_health(index, context);
+        expect_true(succeeded(health_status));
+        expect_equal(health.reachable_nodes, total_k);
+        if constexpr (!is_dot_k) {
+            dense_nearest_t nearest;
+            std::size_t distinct_hits = 0;
+            for (std::size_t row = copies_k; row != total_k; ++row) {
+                auto const [found, found_status] = index.search(vectors.row(row).as_vector(), nearest.node_ids,
+                                                                nearest.distances, {64}, context);
+                bool matched = false;
+                for (std::size_t match = 0; succeeded(found_status) && match != found.count; ++match)
+                    matched |= nearest.node_ids[match] == assigned_ids[row];
+                distinct_hits += matched;
+            }
+            expect_true(distinct_hits * 100 >= distinct_k * 90);
+        }
+    }
+
+    // 4. Multi-threaded insertion of overlapping duplicate classes reaches every row after refine.
+    {
+        constexpr std::size_t writer_threads_k = 4, per_thread_k = 96;
+        constexpr std::size_t total_k = writer_threads_k * per_thread_k;
+        constexpr std::size_t distinct_k = 128, groups_k = 8;
+        fu::topology_t topology;
+        fu::pool_t workers;
+        if (fu::failed(topology.harvest()) ||
+            fu::failed(workers.spawn(topology, writer_threads_k, fu::caller_inclusive_k)))
+            return void(expect_true(false));
+
+        nk::matrix<scalar_t> base = make_vectors<scalar_t>(distinct_k + groups_k, dimensions,
+                                                           stream_key(seed, "dup_concurrent"));
+        nk::matrix<scalar_t> vectors = make_matrix<scalar_t>(total_k, dimensions);
+        u64_t const order_seed = stream_key(seed, "dup_concurrent_order");
+        for (std::size_t row = 0; row != total_k; ++row) {
+            std::size_t const source_row = seeded_bijection(row, total_k, order_seed);
+            std::size_t const template_row = source_row < distinct_k
+                                                 ? source_row
+                                                 : distinct_k + (source_row - distinct_k) % groups_k;
+            std::memcpy(vectors.row(row).as_vector().byte_data(), base.view().row(template_row).as_vector().byte_data(),
+                        row_bytes);
+        }
+        std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
+        index_type_& index = *index_ptr;
+        std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(total_k);
+        expect_equal(index.reserve({total_k}).status, status_code_t::success_k);
+        std::vector<typename index_type_::traversal_context_t> contexts;
+        contexts.reserve(writer_threads_k);
+        for (std::size_t thread = 0; thread != writer_threads_k; ++thread)
+            contexts.push_back(dense_make_context<index_type_>(make_index));
+        std::size_t thread_failures = 0;
+        auto const vectors_view = vectors.view();
+        expect_true(!fu::failed(workers.for_threads([&](std::size_t thread) noexcept {
+            if (thread >= writer_threads_k) return;
+            std::size_t const first = thread * per_thread_k;
+            status_t status = status_code_t::contended_k;
+            while (status == status_code_t::contended_k)
+                status = index
+                             .insert({keys.data() + first, per_thread_k},
+                                     vectors_view[nk::range(first, first + per_thread_k), nk::slice], {}, {},
+                                     contexts[thread])
+                             .status;
+            if (status != status_code_t::success_k) fu::standard_atomic_ref<std::size_t>(thread_failures).store_add(1);
+            assert_no_locks_held();
+        })));
+        expect_equal(thread_failures, 0u);
+        for (std::size_t round = 0; round != 2; ++round) {
+            auto const [report, refine_status] = index.refine({}, contexts[0]);
+            expect_equal(refine_status, status_code_t::success_k);
+            if (report.reachability.reachable_nodes == total_k) break;
+        }
+        auto const [health, health_status] = dense_audit_health(index, contexts[0]);
+        expect_true(succeeded(health_status));
+        expect_equal(health.reachable_nodes, total_k);
+        expect_equal(health.stranded_islands, 0u);
+    }
+
     expect_equal(ledger.live_bytes, 0);
 }
 

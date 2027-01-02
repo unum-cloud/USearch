@@ -496,25 +496,218 @@ void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename scalar_
 
 #pragma region Rescorings
 
-/** The insertion and refine walks' rescoring: scores stay as the kit scored them, and each merged
- *  quad keeps a zero-distance node only while the candidates hold none, so a duplicate class spends
- *  one rank of the pool instead of all of them. */
-struct single_zero_rescoring_t {
-    template <typename ids_type_, typename keys_type_, typename norms_type_, typename scores_type_>
-    static void operator()(ids_type_ const&, keys_type_ const&, norms_type_ const&, scores_type_&,
-                           std::size_t) noexcept {}
+/** Maximum duplicate links kept per node: two for a 2-connected ring with logarithmic diameter
+ *  once connectivity leaves at least half the row for distinct neighbors. */
+inline constexpr std::size_t duplicate_links_max_k = 2;
 
-    /** The ascending @p scored quad past its leading zeros, all of them once @p candidates hold
-     *  one, all but the last otherwise. */
-    template <typename candidates_type_>
-    static std::span<scored_node_t> admitted(std::span<scored_node_t> scored,
-                                             candidates_type_ const& candidates) noexcept {
-        std::size_t zeros = 0;
-        while (zeros != scored.size() && scored[zeros].distance == 0) ++zeros;
-        bool const held = !candidates.empty() && candidates[0].distance == 0;
-        return scored.subspan(zeros - (zeros && !held));
+/** Duplicate links kept in a row of @p limit slots: two once four or more slots exist so at least
+ *  half stay for distinct neighbors, else one. */
+constexpr std::size_t duplicate_links_for(std::size_t limit) noexcept {
+    return limit >= 4 ? duplicate_links_max_k : (limit ? 1u : 0u);
+}
+
+/** Whether @p first and @p second hold identical stored row bytes. */
+inline bool same_row_bytes(void const* first, void const* second, std::size_t bytes) noexcept {
+    return std::memcmp(first, second, bytes) == 0;
+}
+
+/** Deterministic 32-bit digest of @p count stored row bytes for duplicate pre-filtering. */
+inline u32_t hash_row_bytes(void const* row, std::size_t count) noexcept {
+    byte_t const* const bytes = static_cast<byte_t const*>(row);
+    u64_t digest = count;
+    std::size_t offset = 0;
+    for (; offset + sizeof(u64_t) <= count; offset += sizeof(u64_t)) {
+        u64_t word = 0;
+        std::memcpy(&word, bytes + offset, sizeof(u64_t));
+        digest = mix_bits(digest ^ word);
+    }
+    if (offset != count) {
+        u64_t tail = 0;
+        std::memcpy(&tail, bytes + offset, count - offset);
+        digest = mix_bits(digest ^ tail);
+    }
+    return static_cast<u32_t>(digest ^ (digest >> 32));
+}
+
+/** Offers duplicate mate @p mate into @p self_mates, keeping up to @p duplicate_limit
+ *  ring-nearest copies around @p owner_id. */
+inline void offer_self_mate(std::span<scored_node_t> self_mates, std::size_t duplicate_limit,
+                            std::span<node_id_t const> entries, node_id_t owner_id, scored_node_t mate) noexcept {
+    u32_t const incoming_ring = ring_offset(entries[mate.node_id], owner_id);
+    std::size_t worst = duplicate_limit;
+    u32_t worst_ring = incoming_ring;
+    for (std::size_t slot = 0; slot != duplicate_limit; ++slot) {
+        if (self_mates[slot].node_id == node_id_unknown_k) {
+            self_mates[slot] = mate;
+            return;
+        }
+        u32_t const slot_ring = ring_offset(entries[self_mates[slot].node_id], owner_id);
+        if (slot_ring > worst_ring) worst = slot, worst_ring = slot_ring;
+    }
+    if (worst != duplicate_limit) self_mates[worst] = mate;
+}
+
+/** Offers distinct mate @p mate into @p heap, keeping at most one copy of any duplicate vector
+ *  class (the ring-nearest around @p owner_id) so a duplicate cluster spends one slot instead of
+ *  crowding out distinct neighborhood-mates. */
+template <typename further_type_>
+inline void offer_distinct_mate(std::span<scored_node_t> heap, std::span<node_id_t const> entries, node_id_t owner_id,
+                                byte_t const* gathered, std::size_t row_bytes, std::size_t logical_bytes,
+                                std::span<scored_node_t const> row_hashes, scored_node_t mate,
+                                further_type_ const& further) noexcept {
+    if (heap.empty() || mate.distance > heap[0].distance) return;
+    u32_t const mate_hash = row_hashes[mate.node_id].node_id;
+    byte_t const* const mate_bytes = gathered + std::size_t {mate.node_id} * row_bytes;
+    std::size_t slot = 0;
+    for (; slot != heap.size(); ++slot) {
+        node_id_t const resident = heap[slot].node_id;
+        if (resident == node_id_unknown_k || row_hashes[resident].node_id != mate_hash) continue;
+        if (same_row_bytes(gathered + std::size_t {resident} * row_bytes, mate_bytes, logical_bytes)) break;
+    }
+    if (slot == heap.size()) {
+        if (further(heap[0], mate)) replace_farthest(heap, mate, further);
+        return;
+    }
+    if (ring_offset(entries[mate.node_id], owner_id) >= ring_offset(entries[heap[slot].node_id], owner_id)) return;
+    scored_node_t const updated {mate.node_id, mate.distance};
+    if (slot && further(updated, heap[(slot - 1) / 2])) {
+        while (slot && further(updated, heap[(slot - 1) / 2])) {
+            heap[slot] = heap[(slot - 1) / 2];
+            slot = (slot - 1) / 2;
+        }
+        heap[slot] = updated;
+        return;
+    }
+    for (std::size_t child = 2 * slot + 1; child < heap.size(); slot = child, child = 2 * slot + 1) {
+        if (child + 1 < heap.size() && further(heap[child + 1], heap[child])) ++child;
+        if (!further(heap[child], updated)) break;
+        heap[slot] = heap[child];
+    }
+    heap[slot] = updated;
+}
+
+/** Assigns exact-byte class rank and size within one equal-hash run of @p run, answering the
+ *  number of distinct byte classes in the run. */
+inline std::size_t mark_duplicate_hash_run_(byte_t const* gathered, std::size_t row_bytes, std::size_t logical_bytes,
+                                            std::span<scored_node_t const> run, std::span<scored_node_t> class_rank,
+                                            std::span<scored_node_t> class_size) noexcept {
+    for (scored_node_t const member : run) class_size[member.node_id].node_id = 0;
+    std::size_t unique_classes = 0;
+    for (std::size_t head = 0; head != run.size(); ++head) {
+        node_id_t const head_position = run[head].node_id;
+        if (class_size[head_position].node_id) continue;
+        ++unique_classes;
+        node_id_t members = 0;
+        for (std::size_t probe = head; probe != run.size(); ++probe) {
+            node_id_t const probe_position = run[probe].node_id;
+            if (class_size[probe_position].node_id ||
+                !same_row_bytes(gathered + std::size_t {head_position} * row_bytes,
+                                gathered + std::size_t {probe_position} * row_bytes, logical_bytes))
+                continue;
+            class_rank[probe_position].node_id = members++;
+            class_size[probe_position].node_id = node_id_unknown_k;
+        }
+        for (std::size_t probe = head; probe != run.size(); ++probe) {
+            node_id_t const probe_position = run[probe].node_id;
+            if (class_size[probe_position].node_id == node_id_unknown_k) class_size[probe_position].node_id = members;
+        }
+    }
+    return unique_classes;
+}
+
+/** Groups identical rows in one gathered neighborhood, storing each entry's 0-based rank and
+ *  class size, and answering the number of unique vector classes in the neighborhood. */
+inline std::size_t classify_neighborhood_rows(byte_t const* gathered, std::size_t row_bytes, std::size_t logical_bytes,
+                                              std::span<node_id_t const> entries,
+                                              std::span<scored_node_t const> row_hashes, std::span<scored_node_t> order,
+                                              std::span<scored_node_t> class_rank,
+                                              std::span<scored_node_t> class_size) noexcept {
+    std::size_t const count = entries.size();
+    for (std::size_t position = 0; position != count; ++position) {
+        order[position] = {static_cast<node_id_t>(position), 0};
+        class_rank[position] = {0, 0};
+        class_size[position] = {1, 0};
+    }
+    partial_sort(order, count, [&](scored_node_t const& left, scored_node_t const& right) noexcept {
+        u32_t const left_hash = row_hashes[left.node_id].node_id;
+        u32_t const right_hash = row_hashes[right.node_id].node_id;
+        if (left_hash != right_hash) return left_hash < right_hash;
+        return entries[left.node_id] < entries[right.node_id];
+    });
+    std::size_t unique_classes = 0;
+    for (std::size_t first = 0; first != count;) {
+        u32_t const hash = row_hashes[order[first].node_id].node_id;
+        std::size_t bound = first + 1;
+        while (bound != count && row_hashes[order[bound].node_id].node_id == hash) ++bound;
+        if (bound - first == 1) {
+            ++unique_classes;
+            first = bound;
+            continue;
+        }
+        unique_classes += mark_duplicate_hash_run_(gathered, row_bytes, logical_bytes,
+                                                   order.subspan(first, bound - first), class_rank, class_size);
+        first = bound;
+    }
+    return unique_classes;
+}
+
+/** Whether duplicate entry @p rank of @p copies accepts distinct mate @p mate_node_id under
+ *  @p max_stripes: distinct entries and rank-zero class representatives accept every mate, while
+ *  later copies partition distinct mates across disjoint hash stripes so a duplicate cluster keeps
+ *  diverse out-edges instead of collapsing onto one shared neighbor list. */
+constexpr bool accepts_striped_mate(std::size_t copies, std::size_t rank, std::size_t max_stripes,
+                                    node_id_t mate_node_id) noexcept {
+    if (copies <= 1 || rank == 0) return true;
+    std::size_t const stripes = min_of<std::size_t>(copies - 1u, max_stripes);
+    if (stripes <= 1) return true;
+    return (mix_bits(mate_node_id) % stripes) == ((rank - 1u) % stripes);
+}
+
+/** The insertion walk's rescoring: scores stay as the kit scored them, and each merged quad
+ *  admits at most @c duplicate_limit byte-identical copies of @c query, so a duplicate class
+ *  spends a bounded share of the candidate buffer instead of filling it. */
+struct single_duplicate_rescoring_t {
+    void const* query = nullptr;
+    std::size_t row_bytes = 0;
+    std::size_t duplicate_limit = 1;
+    std::size_t kept_duplicates = 0;
+    std::size_t suppressed_duplicates = 0;
+    quad<node_id_t> suppressed_ids {};
+    std::size_t suppressed_count = 0;
+
+    template <typename ids_type_, typename keys_type_, typename norms_type_, typename scores_type_>
+    void operator()(ids_type_ const& ids, keys_type_ const& keys, norms_type_ const&, scores_type_&,
+                    std::size_t count) noexcept {
+        suppressed_count = 0;
+        for (std::size_t lane = 0; lane != count; ++lane) {
+            if (std::memcmp(query, keys[lane].byte_data(), row_bytes) != 0) continue;
+            if (kept_duplicates < duplicate_limit) {
+                ++kept_duplicates;
+                continue;
+            }
+            suppressed_ids[suppressed_count++] = ids[lane];
+            ++suppressed_duplicates;
+        }
+    }
+
+    /** Compacts @p scored in place past the duplicate lanes suppressed in the latest quad. */
+    std::span<scored_node_t> admitted(std::span<scored_node_t> scored) const noexcept {
+        if (!suppressed_count) return scored;
+        std::size_t kept = 0;
+        for (scored_node_t const entry : scored) {
+            bool dropped = false;
+            for (std::size_t slot = 0; slot != suppressed_count; ++slot)
+                dropped |= suppressed_ids[slot] == entry.node_id;
+            if (!dropped) scored[kept++] = entry;
+        }
+        return scored.first(kept);
     }
 };
+
+/** Whether @p rescoring_type_ filters excess duplicate copies of the walked query. */
+template <typename rescoring_type_>
+concept a_duplicate_filtering_rescoring =
+    std::same_as<std::remove_cvref_t<rescoring_type_>, single_duplicate_rescoring_t>;
 
 /** Indexer heads as a walk's rescoring: each scored dot becomes Σₕ wₕ·ReLU(⟨qₕ, k⟩) and its
  *  distance 1 − score. */
@@ -2840,13 +3033,14 @@ struct ram_index {
         status_t reserve(traversal_context_t& context) const noexcept {
             if (!index_ || !neighborhood_capacity_) return status_code_t::success_k;
             std::size_t const connectivity = index_->connectivity(), hubs = hubs_for_(health.visible);
+            std::size_t const mate_stride = connectivity + duplicate_links_max_k + 4u;
             std::size_t const packed = scan_scorer_t::packs_bytes(max_of(hubs, neighborhood_capacity_),
                                                                   index_->dimensions());
             if (failed(context.reserve_scan(max_of(hubs, neighborhood_capacity_), scan_scorer_t::step_rows_k,
                                             scan_scorer_t::dots_columns_k)) ||
-                failed(context.reserve_neighborhoods(neighborhood_capacity_, connectivity)) ||
+                failed(context.reserve_neighborhoods(neighborhood_capacity_, mate_stride)) ||
                 failed(context.reserve_queries(gathered_packs_offset_() + packed)) ||
-                failed(context.results.reserve(2 * connectivity)))
+                failed(context.results.reserve(2 * connectivity + duplicate_links_max_k)))
                 return status_code_t::out_of_memory_k;
             return status_code_t::success_k;
         }
@@ -2917,7 +3111,7 @@ struct ram_index {
         friend reshard_plan_t;
 
         /** What a @c add_or_swap_link_ found. */
-        enum class taken_t : u8_t { written_k, present_k, refused_k };
+        enum class taken_t : u8_t { written_k, broke_depth_k, present_k, refused_k };
 
         /** Opens the health check following @p phase from the root the last one kept: the opening
          *  one after none, or the closing one after the restitch. */
@@ -3278,6 +3472,59 @@ struct ram_index {
             tally_.widest_neighborhood = order.widest;
         }
 
+        /** Ensures an island entry whose @p selected picks hold no member of the root's component
+         *  links to the nearest component member among @p candidates or @p inward, preserving
+         *  self-duplicate and reach-rule slots when the row is full, so the closing heal can
+         *  follow it without a distance. */
+        void keep_link_into_component_(node_id_t node_id, results_array_t const& candidates, scored_node_t inward,
+                                       selection_t& selected, std::size_t connectivity) const noexcept {
+            if (!connectivity) return;
+            for (std::size_t pick = 0; pick != selected.size(); ++pick)
+                if (health.in_component(selected[pick].node_id)) return;
+            scored_node_t bridge = inward;
+            for (std::size_t rank = 0; rank != candidates.size(); ++rank)
+                if (health.in_component(candidates[rank].node_id)) {
+                    if (bridge.node_id == node_id_unknown_k || further_(bridge, candidates[rank]))
+                        bridge = candidates[rank];
+                    break;
+                }
+            if (bridge.node_id == node_id_unknown_k) return;
+            if (selected.size() < connectivity) {
+                [[maybe_unused]] nk::status_t const grown = selected.resize({selected.size() + 1});
+                selected[selected.size() - 1] = bridge;
+                return;
+            }
+            void const* const node_bytes = index_->vector_for(chunk_schedule_t::locate(node_id)).byte_data();
+            std::size_t const row_bytes = index_->vector_bytes_();
+            u8_t const depth = health.depth_from_root(node_id), depth_to_root = health.depth_to_root(node_id);
+            u8_t const child_depth = depth < health_plan_t::unknown_depth_k - 1 ? static_cast<u8_t>(depth + 1)
+                                                                                : health_plan_t::unknown_depth_k;
+            std::size_t replace = connectivity, fallback = connectivity;
+            for (std::size_t slot = connectivity; slot != 0; --slot) {
+                node_id_t const pick_id = selected[slot - 1].node_id;
+                void const* const pick_bytes = index_->vector_for(chunk_schedule_t::locate(pick_id)).byte_data();
+                if (same_row_bytes(node_bytes, pick_bytes, row_bytes)) continue;
+                if (fallback == connectivity) fallback = slot - 1;
+                bool const keep_child = child_depth != health_plan_t::unknown_depth_k &&
+                                        health.depth_from_root(pick_id) == child_depth;
+                bool const keep_way = depth_to_root != health_plan_t::unknown_depth_k &&
+                                      health.depth_to_root(pick_id) < depth_to_root;
+                if (!keep_child && !keep_way) {
+                    replace = slot - 1;
+                    break;
+                }
+            }
+            if (replace == connectivity) replace = fallback != connectivity ? fallback : connectivity - 1;
+            selected[replace] = bridge;
+        }
+
+        /** Appends @p candidate to @p results unless already listed in @p results. */
+        static void insert_unique_candidate_(results_array_t& results, scored_node_t candidate) noexcept {
+            for (std::size_t rank = 0; rank != results.size(); ++rank)
+                if (results[rank].node_id == candidate.node_id) return;
+            results.insert(scored_node_t {candidate}, results.size() + 1);
+        }
+
         /** Re-stitches the neighborhood of @p task: gathers it, scores it against itself, and
          *  re-selects every entry's links among its own and its nearest neighborhood-mates,
          *  keeping only the diverse ones and those @ref keep_reach_ needs. One thread owns the
@@ -3285,6 +3532,8 @@ struct ram_index {
         void restitch_neighborhoods_(task_t const& task, traversal_context_t& context) noexcept {
             traversal_stats_t const before = context.telemetry();
             std::size_t const count = neighborhood_width_(task.position), connectivity = index_->connectivity();
+            std::size_t const duplicate_limit = duplicate_links_for(connectivity);
+            std::size_t const row_bytes = index_->padded_row_bytes_(), logical_bytes = index_->vector_bytes_();
             std::span<node_id_t const> const entries {
                 neighborhood_entries_.data() + neighborhood_offsets_[task.position], count};
             byte_t* const gathered = context.staged_queries.data();
@@ -3295,21 +3544,56 @@ struct ram_index {
             vectors_view_t const neighborhood = gathered_view_(gathered, count);
             index_->pack_queries_(neighborhood, packs, cache_bytes_);
 
-            std::span<scored_node_t> const mates {context.neighborhood_mates.data(), count * connectivity};
+            std::size_t const mates_span = count * connectivity;
+            std::size_t const self_span = count * duplicate_links_max_k;
+            scored_node_t* const mates_base = context.neighborhood_mates.data();
+            std::span<scored_node_t> const mates {mates_base, mates_span};
+            std::span<scored_node_t> const self_mates {mates_base + mates_span, self_span};
+            std::span<scored_node_t> const inward {mates_base + mates_span + self_span, count};
+            std::span<scored_node_t> const row_hashes {mates_base + mates_span + self_span + count, count};
+            std::span<scored_node_t> const class_rank {mates_base + mates_span + self_span + 2 * count, count};
+            std::span<scored_node_t> const class_size {mates_base + mates_span + self_span + 3 * count, count};
+            for (std::size_t position = 0; position != count; ++position)
+                row_hashes[position] = {hash_row_bytes(gathered + position * row_bytes, logical_bytes), 0};
+            std::size_t const unique_classes = classify_neighborhood_rows(gathered, row_bytes, logical_bytes, entries,
+                                                                          row_hashes, inward, class_rank, class_size);
+            std::size_t const max_stripes = max_of<std::size_t>(1u,
+                                                                unique_classes / max_of<std::size_t>(connectivity, 1u));
             for (scored_node_t& mate : mates) mate = farthest_;
+            for (scored_node_t& mate : self_mates) mate = farthest_;
+            for (scored_node_t& mate : inward) mate = farthest_;
+
             auto mates_of = [&](std::size_t position) noexcept {
                 return mates.subspan(position * connectivity, connectivity);
             };
-            auto offer = [&](std::size_t position, scored_node_t mate) noexcept {
-                std::span<scored_node_t> const heap = mates_of(position);
-                if (further_(heap[0], mate)) replace_farthest(heap, mate, further_);
+            auto self_mates_of = [&](std::size_t position) noexcept {
+                return self_mates.subspan(position * duplicate_links_max_k, duplicate_limit);
             };
             // Each pair once, the later entry as the column, so none scores twice or with itself.
             auto keep = [&](std::size_t column, scored_node_t row) noexcept {
-                if (column > row.node_id) {
-                    offer(row.node_id, scored_node_t {static_cast<node_id_t>(column), row.distance});
-                    offer(column, row);
+                if (column <= row.node_id) return farthest_.distance;
+                std::size_t const first = row.node_id;
+                scored_node_t const forward {static_cast<node_id_t>(column), row.distance};
+                if (!health.in_component(entries[first]) && health.in_component(entries[column]) &&
+                    further_(inward[first], forward))
+                    inward[first] = forward;
+                if (!health.in_component(entries[column]) && health.in_component(entries[first]) &&
+                    further_(inward[column], row))
+                    inward[column] = row;
+                if (row_hashes[first].node_id == row_hashes[column].node_id &&
+                    same_row_bytes(gathered + first * row_bytes, gathered + column * row_bytes, logical_bytes)) {
+                    offer_self_mate(self_mates_of(first), duplicate_limit, entries, entries[first], forward);
+                    offer_self_mate(self_mates_of(column), duplicate_limit, entries, entries[column], row);
+                    return farthest_.distance;
                 }
+                if (accepts_striped_mate(class_size[first].node_id, class_rank[first].node_id, max_stripes,
+                                         entries[column]))
+                    offer_distinct_mate(mates_of(first), entries, entries[first], gathered, row_bytes, logical_bytes,
+                                        row_hashes, forward, further_);
+                if (accepts_striped_mate(class_size[column].node_id, class_rank[column].node_id, max_stripes,
+                                         entries[first]))
+                    offer_distinct_mate(mates_of(column), entries, entries[column], gathered, row_bytes, logical_bytes,
+                                        row_hashes, row, further_);
                 return farthest_.distance;
             };
             std::span<distance_t> const thresholds = unreached_thresholds_(context, count);
@@ -3336,16 +3620,21 @@ struct ram_index {
                     index_->vector_for(location), index_->norm_for(location), live_ids, health.visible, context);
                 [[maybe_unused]] nk::status_t const sized = live.resize({results.size()});
                 for (std::size_t rank = 0; rank != results.size(); ++rank) live[rank] = results[rank];
-                for (scored_node_t const mate : mates_of(position)) {
-                    if (mate.node_id == node_id_unknown_k) continue;
-                    scored_node_t const candidate {entries[mate.node_id], mate.distance};
-                    bool listed = false;
-                    for (std::size_t rank = 0; rank != live.size() && !listed; ++rank)
-                        listed = live[rank].node_id == candidate.node_id;
-                    if (!listed) results.insert(scored_node_t {candidate}, results.size() + 1);
-                }
+                for (scored_node_t const mate : self_mates_of(position))
+                    if (mate.node_id != node_id_unknown_k)
+                        insert_unique_candidate_(results, {entries[mate.node_id], mate.distance});
+                for (scored_node_t const mate : mates_of(position))
+                    if (mate.node_id != node_id_unknown_k)
+                        insert_unique_candidate_(results, {entries[mate.node_id], mate.distance});
                 selecting += index_->select_diverse_via_quads(results, node_id, connectivity, selected, context);
                 keep_reach_(node_id, live, selected, index_->connectivity(), health);
+                if (!health.in_component(node_id)) {
+                    scored_node_t const bridge = inward[position].node_id == node_id_unknown_k
+                                                     ? inward[position]
+                                                     : scored_node_t {entries[inward[position].node_id],
+                                                                      inward[position].distance};
+                    keep_link_into_component_(node_id, results, bridge, selected, connectivity);
+                }
                 std::size_t kept = 0;
                 for (std::size_t rank = 0; rank != selected.size(); ++rank)
                     for (node_id_t const link : live_ids) kept += link == selected[rank].node_id;
@@ -3379,9 +3668,12 @@ struct ram_index {
                     if (node_id_t const owner = link_unreached_(entry, waiting); owner != node_id_unknown_k)
                         health.record_heal_link(owner, entry), ++healed;
                 node_id_t const parent = health.island_entry_parent(rank);
-                if ((roles & health_plan_t::stranded_island_k) && parent != node_id_unknown_k &&
-                    add_or_swap_link_(entry, parent, keeps_none) == taken_t::written_k)
-                    health.record_heal_link(entry, parent), ++healed;
+                if ((roles & health_plan_t::stranded_island_k) && parent != node_id_unknown_k) {
+                    taken_t const linked = add_or_swap_link_(entry, parent, keeps_none);
+                    if (linked == taken_t::written_k || linked == taken_t::broke_depth_k)
+                        health.record_heal_link(entry, parent), ++healed;
+                    waiting += linked == taken_t::broke_depth_k;
+                }
                 waiting += (roles & health_plan_t::stranded_island_k) && parent == node_id_unknown_k;
             }
             add_(tally_.islands_reconnected, healed);
@@ -3411,14 +3703,36 @@ struct ram_index {
             return owner;
         }
 
+        /** Picks the slot of @p owner 's full row to displace for @p member: inside the root's
+         *  component the richest link staying above @p member 's in-links; outside it, a stranded
+         *  island escaping into the component, the link with the most in-links. */
+        template <typename row_type_, typename keeps_type_>
+        candidates_count_t choose_swap_slot_(row_type_ const& row, node_id_t first, node_id_t owner, node_id_t member,
+                                             candidates_count_t connectivity, keeps_type_&& keeps) const noexcept {
+            bool const in_root = health.in_component(owner);
+            candidates_count_t richest = connectivity;
+            unsigned richest_links = in_root ? health.in_links(member) + 1u : 0u;
+            for (candidates_count_t slot = 0; slot != connectivity; ++slot) {
+                node_id_t const resident = slot ? row.load_slot(slot) : first;
+                if (resident >= health.visible || keeps(resident) || (!in_root && health.in_component(resident)))
+                    continue;
+                unsigned const resident_links = health.in_links(resident);
+                if (in_root ? resident_links <= richest_links
+                            : (richest != connectivity && resident_links <= richest_links))
+                    continue;
+                richest = slot, richest_links = resident_links;
+            }
+            return richest;
+        }
+
         /**
          *  @brief Links @p member from @p owner 's row under its lock: a free slot first; else a
-         *      slot of the root's component.
+         *      swap chosen by @ref choose_swap_slot_.
          *
-         *  That slot's resident is the one linked to by the most entries, taken when it stays
-         *  linked to by more than @p member, @p keeps does not hold it, and the reach rule releases
-         *  it. Adds go first, since an add dead ends no search, while a swap may for a target
-         *  outside the round's sample. The in-link counts follow every write.
+         *  Inside the root's component the displaced resident must stay linked to by more entries
+         *  than @p member and be released by the reach rule; outside it, a stranded island's row
+         *  swaps its richest link to escape into the root's component without touching any
+         *  component entry's reachability. The in-link counts follow every write.
          */
         template <typename keeps_type_>
         taken_t add_or_swap_link_(node_id_t owner, node_id_t member, keeps_type_&& keeps) noexcept {
@@ -3442,29 +3756,28 @@ struct ram_index {
                         break;
                     }
                 }
-                unsigned richest_links = health.in_links(member);
-                for (candidates_count_t slot = 0;
-                     !present && free_slot == connectivity && slot != connectivity && health.in_component(owner);
-                     ++slot) {
-                    node_id_t const resident = slot ? row.load_slot(slot) : first;
-                    if (resident >= health.visible || health.in_links(resident) <= richest_links + 1u ||
-                        keeps(resident))
-                        continue;
-                    richest = slot, richest_links = health.in_links(resident);
-                }
+                if (!present && free_slot == connectivity)
+                    richest = choose_swap_slot_(row, first, owner, member, connectivity, keeps);
                 node_id_t const displaced = richest == connectivity ? node_id_unknown_k
                                             : richest               ? row.load_slot(richest)
                                                                     : first;
+                bool const in_root = health.in_component(owner);
+                bool const spare = richest != connectivity &&
+                                   (in_root ? health.take_link_under_lock_if_spare(owner, displaced)
+                                            : health.take_link_for_swap_if_spare(owner, displaced));
+                bool const allowed = richest != connectivity && (spare || !in_root);
                 if (present) taken = taken_t::present_k;
                 else if (free_slot != connectivity) row.store_slot(free_slot, member), taken = taken_t::written_k;
-                else if (richest != connectivity && health.take_link_under_lock_if_spare(owner, displaced)) {
+                else if (allowed) {
                     if (richest) row.store_slot(richest, member);
                     static_cast<void>(health.take_in_link_if_spare(displaced));
-                    taken = taken_t::written_k;
+                    taken = spare ? taken_t::written_k : taken_t::broke_depth_k;
                 }
-                row.unlock(taken == taken_t::written_k && richest == 0 ? member : first);
+                bool const swapped_first = (taken == taken_t::written_k || taken == taken_t::broke_depth_k) &&
+                                           richest == 0;
+                row.unlock(swapped_first ? member : first);
             }
-            if (taken != taken_t::written_k) return taken;
+            if (taken != taken_t::written_k && taken != taken_t::broke_depth_k) return taken;
             health.count_in_link(member);
             add_(tally_.changed_nodes, !count_changed_(owner));
             return taken;
@@ -5537,6 +5850,9 @@ struct ram_index {
 
 #pragma region Insertion
 
+    /** Logical byte width of one stored vector row. */
+    std::size_t vector_bytes_() const noexcept { return stored_row_values(geometry_) * sizeof(scalar_t); }
+
     /**
      *  @brief Greedy diversity selection over the ascending candidates: walking nearest-first, a
      *      candidate is kept only when it is closer to the query than to every already-kept
@@ -5557,33 +5873,51 @@ struct ram_index {
     std::size_t select_diverse(results_array_t& candidates, node_id_t query_id, std::size_t limit, selection_t& out,
                                traversal_context_t& context) const noexcept {
         std::size_t const computed_distances = select_diverse_via_quads(candidates, query_id, limit, out, context);
-        fill_selection(to_span(candidates), out, limit);
+        fill_selection_(to_span(candidates), query_id, out, limit);
         return computed_distances;
     }
 
     /** Appends the nearest rejected candidates of the ascending @p candidates to the diverse prefix
-     *  in @p out until @p limit or the candidates run out, past the query's other duplicates once
-     *  the prefix keeps one. The prefix is a subsequence of them, so one merge-walk tells a kept
-     *  candidate from a rejected one. */
-    static void fill_selection(std::span<scored_node_t const> candidates, selection_t& out,
-                               std::size_t limit) noexcept {
+     *  in @p out until @p limit or the candidates run out, skipping excess copies of @p query_id
+     *  and duplicate copies of already-kept neighbors. */
+    void fill_selection_(std::span<scored_node_t const> candidates, node_id_t query_id, selection_t& out,
+                         std::size_t limit) const noexcept {
         std::size_t const diverse_count = out.size();
         if (diverse_count == limit || nk::failed(out.resize({limit}))) return;
-        bool kept_zero = false;
-        for (std::size_t index = 0; index != diverse_count; ++index) kept_zero |= out[index].distance == 0;
-        std::size_t filled_count = diverse_count;
-        std::size_t matched = 0;
+        std::size_t const row_bytes = vector_bytes_(), duplicate_limit = duplicate_links_for(limit);
+        void const* const query_bytes = vector_for(chunk_schedule_t::locate(query_id)).byte_data();
+        std::size_t kept_duplicates = 0;
+        for (std::size_t index = 0; index != diverse_count; ++index)
+            kept_duplicates += same_row_bytes(
+                query_bytes, vector_for(chunk_schedule_t::locate(out[index].node_id)).byte_data(), row_bytes);
+        auto already_kept_vector = [&](void const* candidate_bytes, std::size_t filled_count) noexcept {
+            for (std::size_t slot = 0; slot != filled_count; ++slot)
+                if (same_row_bytes(candidate_bytes, vector_for(chunk_schedule_t::locate(out[slot].node_id)).byte_data(),
+                                   row_bytes))
+                    return true;
+            return false;
+        };
+        std::size_t filled_count = diverse_count, matched = 0;
         for (scored_node_t const candidate : candidates) {
             if (filled_count == limit) break;
-            if (matched != diverse_count && out[matched].node_id == candidate.node_id) ++matched;
-            else if (!(kept_zero && candidate.distance == 0)) out[filled_count++] = candidate;
+            if (matched != diverse_count && out[matched].node_id == candidate.node_id) {
+                ++matched;
+                continue;
+            }
+            void const* const candidate_bytes = vector_for(chunk_schedule_t::locate(candidate.node_id)).byte_data();
+            bool const is_self_duplicate = same_row_bytes(query_bytes, candidate_bytes, row_bytes);
+            if (is_self_duplicate && kept_duplicates >= duplicate_limit) continue;
+            if (!is_self_duplicate && already_kept_vector(candidate_bytes, filled_count)) continue;
+            kept_duplicates += is_self_duplicate;
+            out[filled_count++] = candidate;
         }
         // Shrinking within the reservation never fails - the fill becomes the live shape.
         [[maybe_unused]] nk::status_t const shrunk = out.resize({filled_count});
     }
 
     /** The diverse prefix of @c select_diverse: pair distances computed on the fly with the 4-way
-     *  kernels, the greedy scan deciding as they arrive, at most one zero-distance candidate kept.
+     *  kernels, the greedy scan deciding as they arrive, keeping at most @c duplicate_links_for_
+     *  byte-identical copies of @p query_id and at most one copy of any other duplicate class.
      *  The kept prefix's views & norms ride the staging surface, free during any selection. */
     std::size_t select_diverse_via_quads(results_array_t& candidates, node_id_t query_id, std::size_t limit,
                                          selection_t& out, traversal_context_t& context) const noexcept {
@@ -5601,21 +5935,33 @@ struct ram_index {
                 candidates_data[position] = candidates_data[position - 1];
             candidates_data[position] = candidate;
         }
+        location_t const query_location = chunk_schedule_t::locate(query_id);
+        vector_view_t const query_vector = vector_for(query_location);
+        void const* const query_bytes = query_vector.byte_data();
+        std::size_t const row_bytes = vector_bytes_(), duplicate_limit = duplicate_links_for(limit);
         vector_view_t* const kept_vectors = context.staged_vectors.data();
         vector_norms_t* const kept_norms = context.staged_norms.data();
         candidates_count_t kept_count = 0;
-        bool kept_zero = false;
+        std::size_t kept_duplicates = 0;
         std::size_t computed_distances = 0;
-        for (std::size_t index = 0; index != candidates.size() && kept_count != limit; ++index) {
+        std::size_t index = 0;
+        for (; index != candidates.size() && kept_count != limit; ++index) {
             scored_node_t const candidate = candidates_data[index];
             // The candidate a quad of draws ahead streams in while this one is judged.
             if (index + quad_lanes_k < candidates.size())
                 prefetch_vector_(chunk_schedule_t::locate(candidates_data[index + quad_lanes_k].node_id));
-            // A second duplicate of the row would only repeat the first one's links.
-            if (kept_zero && candidate.distance == 0) continue;
             location_t const candidate_location = chunk_schedule_t::locate(candidate.node_id);
             vector_view_t const candidate_vector = vector_for(candidate_location);
             vector_norms_t const candidate_norms = norm_for(candidate_location);
+            if (same_row_bytes(query_bytes, candidate_vector.byte_data(), row_bytes)) {
+                if (kept_duplicates >= duplicate_limit) continue;
+                ++kept_duplicates;
+                out[kept_count] = candidate;
+                kept_vectors[kept_count] = candidate_vector;
+                kept_norms[kept_count] = candidate_norms;
+                ++kept_count;
+                continue;
+            }
             // 4-way batches over the kept neighbors' cached views; short tails repeat the last
             // one. A batch may score past the first violation, still cheaper than four serial.
             candidates_count_t kept = 0;
@@ -5626,17 +5972,30 @@ struct ram_index {
                 computed_distances += lanes_count;
                 candidates_count_t losses = 0;
                 for (candidates_count_t lane = 0; lane != lanes_count; ++lane)
-                    losses += kept_distances[lane] < candidate.distance;
-                if (losses) break; // Some kept neighbor is closer than the query - not diverse.
+                    losses += kept_distances[lane] < candidate.distance ||
+                              same_row_bytes(candidate_vector.byte_data(), kept_vectors[kept + lane].byte_data(),
+                                             row_bytes);
+                // Stop when a kept neighbor is closer than the query or identical to the candidate.
+                if (losses) break;
                 kept += lanes_count;
             }
             // Surviving every batch is the diversity verdict itself - no flag to thread through.
             if (kept != kept_count) continue;
-            kept_zero |= candidate.distance == 0;
             out[kept_count] = candidate;
             kept_vectors[kept_count] = candidate_vector;
             kept_norms[kept_count] = candidate_norms;
             ++kept_count;
+        }
+        // Under inner product a small-norm row's own duplicates can sit behind larger-norm distinct
+        // neighbors; keep its nearest ring duplicate in the tail slot so the class stays wired.
+        if (kernel_ == nk_kernel_dot_k && !kept_duplicates && kept_count == limit && limit) {
+            for (; index != candidates.size(); ++index) {
+                void const* const candidate_bytes =
+                    vector_for(chunk_schedule_t::locate(candidates_data[index].node_id)).byte_data();
+                if (!same_row_bytes(query_bytes, candidate_bytes, row_bytes)) continue;
+                out[limit - 1] = candidates_data[index];
+                break;
+            }
         }
         // Shrinking within the reservation never fails - the fill becomes the live shape.
         [[maybe_unused]] nk::status_t const shrunk = out.resize({kept_count});
@@ -5671,10 +6030,158 @@ struct ram_index {
         return computed;
     }
 
+    /** Splices @p displaced into @p start_id 's row by replacing @p anchor_id with @p displaced,
+     *  holding at most one node lock at a time. Under concurrent splices on @p start_id, follows
+     *  the displaced link until @p anchor_id is found or @p displaced is already linked. */
+    void splice_duplicate_link_(node_id_t start_id, node_id_t anchor_id, node_id_t displaced, void const* row_bytes_ptr,
+                                std::size_t row_bytes) noexcept {
+        if (displaced == node_id_unknown_k || displaced == start_id || displaced == anchor_id) return;
+        node_id_t cursor = start_id;
+        std::size_t const max_hops = max_of<std::size_t>(connectivity(), 64u);
+        for (std::size_t hops = 0; hops != max_hops; ++hops) {
+            neighbors_ref_t const row = neighbors_for(chunk_schedule_t::locate(cursor));
+            node_id_t const first = row.lock();
+            if (first == cursor) {
+                row.unlock(displaced);
+                return;
+            }
+            candidates_count_t const slots_count = row.capacity();
+            candidates_count_t anchor_slot = slots_count, dup_slot = slots_count;
+            bool has_displaced = false;
+            node_id_t next_duplicate = node_id_unknown_k;
+            for (candidates_count_t slot = 0; slot != slots_count; ++slot) {
+                node_id_t const resident = slot ? row.load_slot(slot) : first;
+                if (resident == node_id_unknown_k) break;
+                has_displaced |= resident == displaced;
+                if (resident == anchor_id) anchor_slot = slot;
+                if (dup_slot == slots_count &&
+                    same_row_bytes(row_bytes_ptr, vector_for(chunk_schedule_t::locate(resident)).byte_data(),
+                                   row_bytes))
+                    dup_slot = slot, next_duplicate = resident;
+            }
+            if (has_displaced) {
+                row.unlock(first);
+                return;
+            }
+            if (anchor_slot != slots_count) {
+                if (anchor_slot) row.store_slot(anchor_slot, displaced);
+                row.unlock(anchor_slot ? first : displaced);
+                return;
+            }
+            row.unlock(first);
+            if (next_duplicate == node_id_unknown_k || next_duplicate == cursor) return;
+            cursor = next_duplicate;
+        }
+    }
+
+    /** How a duplicate back-link edits @p neighbor_id 's row: splice into the ring once, or add a
+     *  chord link if room remains. */
+    enum class duplicate_link_role_t : u8_t { splice_k, chord_k };
+
+    /** Back-links @p new_node_id into byte-identical duplicate @p neighbor_id while preserving the
+     *  duplicate class's strong connectivity: appends when @p neighbor_id holds no duplicate link
+     *  yet, otherwise splices @p new_node_id into @p neighbor_id 's duplicate edge so every path
+     *  through that edge continues through @p new_node_id. Answers whether the ring splice ran. */
+    bool back_link_duplicate_(node_id_t new_node_id, node_id_t neighbor_id, void const* new_bytes,
+                              std::size_t row_bytes, distance_t appended_score, duplicate_link_role_t role,
+                              traversal_context_t& context) noexcept {
+        location_t const neighbor_location = chunk_schedule_t::locate(neighbor_id);
+        neighbors_ref_t const neighbors = neighbors_for(neighbor_location);
+        node_id_t const first_slot_value = neighbors.lock();
+        if (first_slot_value == neighbor_id) {
+            neighbors.unlock(new_node_id);
+            return true;
+        }
+        candidates_count_t const slots_count = neighbors.capacity();
+        candidates_count_t existing_count = 0, duplicate_count = 0, first_duplicate_slot = slots_count;
+        node_id_t first_duplicate_id = node_id_unknown_k;
+        bool present = false;
+        for (candidates_count_t slot = 0; slot != slots_count; ++slot) {
+            node_id_t const resident = slot ? neighbors.load_slot(slot) : first_slot_value;
+            if (resident == node_id_unknown_k) break;
+            ++existing_count;
+            present |= resident == new_node_id;
+            if (same_row_bytes(new_bytes, vector_for(chunk_schedule_t::locate(resident)).byte_data(), row_bytes)) {
+                if (first_duplicate_slot == slots_count) first_duplicate_slot = slot, first_duplicate_id = resident;
+                ++duplicate_count;
+            }
+        }
+        if (present) {
+            neighbors.unlock(first_slot_value);
+            return false;
+        }
+        if (duplicate_count > 0) {
+            if (role == duplicate_link_role_t::splice_k) {
+                if (first_duplicate_slot) neighbors.store_slot(first_duplicate_slot, new_node_id);
+                neighbors.unlock(first_duplicate_slot ? first_slot_value : new_node_id);
+                splice_duplicate_link_(new_node_id, neighbor_id, first_duplicate_id, new_bytes, row_bytes);
+                return true;
+            }
+            std::size_t const duplicate_limit = duplicate_links_for(slots_count);
+            if (duplicate_count < duplicate_limit && existing_count < slots_count)
+                neighbors.store_slot(existing_count, new_node_id);
+            neighbors.unlock(first_slot_value);
+            return false;
+        }
+        if (existing_count != slots_count) {
+            neighbors.store_slot(existing_count, new_node_id);
+            neighbors.unlock(first_slot_value);
+            return true;
+        }
+        // Full row of distinct neighbors: re-select so `new_node_id` takes its duplicate slot.
+        reselect_locked_neighbors_(neighbor_id, neighbor_location, neighbors, first_slot_value, new_node_id,
+                                   appended_score, context);
+        return true;
+    }
+
+    /** Slow path of @c back_link_neighbors under @p neighbors 's lock: stages the full row, scores
+     *  every member against @p neighbor_id, re-selects, writes the row and unlocks slot 0. */
+    void reselect_locked_neighbors_(node_id_t neighbor_id, location_t neighbor_location,
+                                    neighbors_ref_t const& neighbors, node_id_t first_slot_value, node_id_t new_node_id,
+                                    distance_t appended_score, traversal_context_t& context) noexcept {
+        candidates_count_t const slots_count = neighbors.capacity();
+        if (nk::failed(context.staged_ids.resize({slots_count}))) {
+            neighbors.unlock(first_slot_value);
+            ++context.saturated_walks;
+            return;
+        }
+        vector_view_t const neighbor_vector = vector_for(neighbor_location);
+        vector_norms_t const neighbor_norms = norm_for(neighbor_location);
+        location_t const first_location = chunk_schedule_t::locate(first_slot_value);
+        prefetch_vector_(first_location);
+        context.staged_ids[0] = first_slot_value;
+        context.staged_vectors[0] = vector_for(first_location);
+        context.staged_norms[0] = norm_for(first_location);
+        for (candidates_count_t slot = 1; slot != slots_count; ++slot) {
+            node_id_t const existing_id = neighbors.load_slot(slot);
+            location_t const existing_location = chunk_schedule_t::locate(existing_id);
+            prefetch_vector_(existing_location);
+            context.staged_ids[slot] = existing_id;
+            context.staged_vectors[slot] = vector_for(existing_location);
+            context.staged_norms[slot] = norm_for(existing_location);
+        }
+        results_array_t& refining_candidates = context.refining_candidates;
+        refining_candidates.clear();
+        selection_t& refined = context.refined_neighbors;
+        std::size_t refine_distances = stage_scores_via_quads(neighbor_vector, neighbor_norms, new_node_id,
+                                                              appended_score, context);
+        refine_distances += select_diverse_via_quads(refining_candidates, neighbor_id, connectivity(), refined,
+                                                     context);
+        context.computed_distances += refine_distances;
+        context.computed_distances_in_reverse_refines += refine_distances;
+        candidates_count_t const refined_count = static_cast<candidates_count_t>(refined.size());
+        for (candidates_count_t slot = 1; slot < refined_count; ++slot)
+            neighbors.store_slot(slot, refined[slot].node_id);
+        for (candidates_count_t slot = refined_count; slot < slots_count; ++slot)
+            neighbors.store_slot(slot, node_id_unknown_k);
+        neighbors.unlock(refined[0].node_id);
+    }
+
     /**
      *  @brief Back-links the node: for every selected neighbor, locks that neighbor's slots via the
-     *      slot-0 sentinel exchange and inserts the node - appending when there is room, otherwise
-     *      re-selecting the diverse best among the existing neighbors plus the appended node.
+     *      slot-0 sentinel exchange and inserts the node - splicing duplicate rings directly,
+     *      appending when there is room, otherwise re-selecting the diverse best among existing
+     *      neighbors plus the appended node.
      *
      *  A neighbor already holding the node is left as it stands, so a refinement keeping an
      *  existing neighbor never duplicates it.
@@ -5691,12 +6198,20 @@ struct ram_index {
      */
     void back_link_neighbors(node_id_t new_node_id, selection_t const& selected,
                              traversal_context_t& context) noexcept {
-        results_array_t& refining_candidates = context.refining_candidates;
-        std::size_t const node_connectivity = connectivity();
+        void const* const new_bytes = vector_for(chunk_schedule_t::locate(new_node_id)).byte_data();
+        std::size_t const row_bytes = vector_bytes_();
+        bool spliced_duplicate = false;
 
         for (candidates_count_t selected_index = 0; selected_index != selected.size(); ++selected_index) {
             node_id_t const neighbor_id = selected[selected_index].node_id;
             location_t const neighbor_location = chunk_schedule_t::locate(neighbor_id);
+            if (same_row_bytes(new_bytes, vector_for(neighbor_location).byte_data(), row_bytes)) {
+                duplicate_link_role_t const role = spliced_duplicate ? duplicate_link_role_t::chord_k
+                                                                     : duplicate_link_role_t::splice_k;
+                spliced_duplicate |= back_link_duplicate_(new_node_id, neighbor_id, new_bytes, row_bytes,
+                                                          selected[selected_index].distance, role, context);
+                continue;
+            }
             neighbors_ref_t const neighbors = neighbors_for(neighbor_location);
 
             // Lock by exchanging the sentinel in; the displaced slot-0 value is ours to restore.
@@ -5735,53 +6250,8 @@ struct ram_index {
                 continue;
             }
 
-            // Slow path: every slot is taken, so re-run the diversity heuristic over the existing
-            // neighbors and the appended node, scored against the neighbor itself, under the lock.
-            vector_view_t const neighbor_vector = vector_for(neighbor_location);
-            vector_norms_t const neighbor_norms = norm_for(neighbor_location);
-
-            // Staged at their own slot positions, the lock-displaced slot-0 value first. The
-            // appended node stays out: its symmetric score was already recorded at selection time.
-            if (nk::failed(context.staged_ids.resize({slots_count}))) {
-                neighbors.unlock(first_slot_value);
-                ++context.saturated_walks;
-                continue;
-            }
-            // Every staged row streams in before the first quad scores, so their misses overlap.
-            location_t const first_location = chunk_schedule_t::locate(first_slot_value);
-            prefetch_vector_(first_location);
-            context.staged_ids[0] = first_slot_value;
-            context.staged_vectors[0] = vector_for(first_location);
-            context.staged_norms[0] = norm_for(first_location);
-            for (candidates_count_t slot = 1; slot != slots_count; ++slot) {
-                node_id_t const existing_id = neighbors.load_slot(slot);
-                location_t const existing_location = chunk_schedule_t::locate(existing_id);
-                prefetch_vector_(existing_location);
-                context.staged_ids[slot] = existing_id;
-                context.staged_vectors[slot] = vector_for(existing_location);
-                context.staged_norms[slot] = norm_for(existing_location);
-            }
-
-            // The candidates are every neighbor plus the appended node; that "+ 1" lives in the
-            // sorted candidates alone, never in an operand shape.
-            refining_candidates.clear();
-            selection_t& refined = context.refined_neighbors;
-            std::size_t refine_distances = 0;
-            refine_distances = stage_scores_via_quads(neighbor_vector, neighbor_norms, new_node_id,
-                                                      selected[selected_index].distance, context);
-            refine_distances += select_diverse_via_quads(refining_candidates, neighbor_id, node_connectivity, refined,
-                                                         context);
-            context.computed_distances += refine_distances;
-            context.computed_distances_in_reverse_refines += refine_distances;
-
-            // Rewrite the tail slots, sentinel-terminate any shrink, and unlock with the new head.
-            // A non-empty refined fill always holds: the heuristic never rejects the nearest candidate.
-            candidates_count_t const refined_count = static_cast<candidates_count_t>(refined.size());
-            for (candidates_count_t slot = 1; slot < refined_count; ++slot)
-                neighbors.store_slot(slot, refined[slot].node_id);
-            for (candidates_count_t slot = refined_count; slot < slots_count; ++slot)
-                neighbors.store_slot(slot, node_id_unknown_k);
-            neighbors.unlock(refined[0].node_id);
+            reselect_locked_neighbors_(neighbor_id, neighbor_location, neighbors, first_slot_value, new_node_id,
+                                       selected[selected_index].distance, context);
         }
     }
 
@@ -5896,18 +6366,23 @@ struct ram_index {
         // node zero alone.
         std::size_t const expansion_factor = non_zero_expansion_factor(config);
         std::size_t const wanted = min_of<std::size_t>(geometry_.connectivity, expansion_factor);
+        vector_view_t const owned_view {owned_vector};
         for (bool waited = false;; waited = true) {
             node_id_t const first_invisible_id =
                 atomic_ref<node_id_t>(last_visible_id_).load(std::memory_order_acquire);
             node_id_t const first_undispensed_id =
                 atomic_ref<node_id_t>(next_dispensed_id_).load(std::memory_order_acquire);
             dispensed_admission_t const admission {this, first_invisible_id, first_undispensed_id, new_node_id};
-            if (failed(search_around(vector_view_t(owned_vector), new_norms, admission, expansion_factor, context,
-                                     context.results, dummy_fold_t {}, {}, single_zero_rescoring_t {}))) {
+            single_duplicate_rescoring_t duplicate_rescoring {owned_view.byte_data(), vector_bytes_(),
+                                                              duplicate_links_for(geometry_.connectivity)};
+            if (failed(search_around(owned_view, new_norms, admission, expansion_factor, context, context.results,
+                                     dummy_fold_t {}, {}, duplicate_rescoring))) {
                 ++context.saturated_walks;
                 break;
             }
-            if (waited || first_invisible_id == new_node_id || context.results.size() >= wanted) break;
+            if (waited || first_invisible_id == new_node_id ||
+                context.results.size() + duplicate_rescoring.suppressed_duplicates >= wanted)
+                break;
             for (node_id_t ahead = first_invisible_id; ahead != new_node_id; ++ahead) {
                 neighbors_ref_t const neighbors = neighbors_for(chunk_schedule_t::locate(ahead));
                 while (neighbors.peek_first() == node_id_unknown_k) neighbors.wait_while_locked();
@@ -6563,7 +7038,7 @@ struct ram_index {
                                            admission_type_ const& admission, std::size_t expansion_factor,
                                            traversal_context_t& context, std::span<node_id_t const>& seeds,
                                            fold_type_&& fold = fold_type_ {},
-                                           rescoring_type_ const& rescoring = {}) noexcept {
+                                           rescoring_type_&& rescoring = {}) noexcept {
         results_array_t& results = context.results;
         frontier_queue_t& frontier = context.frontier;
         visited_set_t& visited = context.visited;
@@ -6641,8 +7116,7 @@ struct ram_index {
         settle_fold(fold);
         network_sort(scored, closer_scored_node_t {});
         std::span<scored_node_t> admitted = scored;
-        if constexpr (std::is_same_v<rescoring_type_, single_zero_rescoring_t>)
-            admitted = single_zero_rescoring_t::admitted(scored, results);
+        if constexpr (a_duplicate_filtering_rescoring<rescoring_type_>) admitted = rescoring.admitted(scored);
         results.insert(admitted, expansion_factor);
         for (std::size_t lane = 0; lane != admitted.size(); ++lane)
             if (status_t const queued = frontier.insert(scored_node_t(admitted[lane])); failed(queued))
@@ -6680,7 +7154,7 @@ struct ram_index {
     status_t search_around(vector_view_t query, vector_norms_t query_norms, admission_type_ const& admission,
                            std::size_t expansion_factor, traversal_context_t& context, results_array_t const& bound,
                            fold_type_&& fold = fold_type_ {}, std::span<node_id_t const> seeds = {},
-                           rescoring_type_ const& rescoring = {}) noexcept {
+                           rescoring_type_&& rescoring = {}) noexcept {
         results_array_t& results = context.results;
         frontier_queue_t& frontier = context.frontier;
         visited_set_t& visited = context.visited;
@@ -6709,7 +7183,10 @@ struct ram_index {
             if (frontier.empty() && context.ahead.empty()) {
                 // Re-seed until the bound fills - a filtered walk's matches may hide in regions the
                 // drained frontier never reached.
-                if (bound.size() >= expansion_factor) break;
+                std::size_t explored = bound.size();
+                if constexpr (a_duplicate_filtering_rescoring<rescoring_type_>)
+                    explored += rescoring.suppressed_duplicates;
+                if (explored >= expansion_factor) break;
                 auto const [seeding, seed_status] = sample_landmarks<synchronization_>(
                     query, query_norms, admission, expansion_factor, context, seeds, fold, rescoring);
                 if (failed(seed_status)) return seed_status;
@@ -6842,8 +7319,7 @@ struct ram_index {
                     return status_code_t::success_k;
                 network_sort(scored, closer_scored_node_t {});
                 std::span<scored_node_t> admitted = scored;
-                if constexpr (std::is_same_v<rescoring_type_, single_zero_rescoring_t>)
-                    admitted = single_zero_rescoring_t::admitted(scored, results);
+                if constexpr (a_duplicate_filtering_rescoring<rescoring_type_>) admitted = rescoring.admitted(scored);
 
                 // One merge folds the ascending quad into the candidates; only its accepted prefix
                 // enters the frontier. The merge precedes the marks, so a refusal keeps the quad.
