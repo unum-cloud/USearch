@@ -105,6 +105,80 @@ void test_sorted_buffer_batch_parity(u64_t seed) noexcept {
     }
 }
 
+/** Boundary parity of @c sorted_buffer::insert(span,limit) over keyed entries with distinct
+ *  payloads: fast-reject, boundary ties, single-accepted binary-search placement, empty batches,
+ *  zero limit, and truncation when @c limit falls below the current fill. */
+void test_sorted_buffer_batch_edges(u64_t seed) noexcept {
+    struct keyed_entry_t {
+        u32_t key;
+        u32_t payload;
+    };
+    struct by_key_t {
+        bool operator()(keyed_entry_t const& first, keyed_entry_t const& second) const noexcept {
+            return first.key < second.key;
+        }
+    };
+
+    auto reference_insert = [](std::vector<keyed_entry_t>& kept, std::span<keyed_entry_t const> batch,
+                               std::size_t limit) noexcept {
+        std::size_t const total = kept.size() + batch.size();
+        std::size_t const new_size = total < limit ? total : limit;
+        std::size_t const drop = total - new_size;
+        std::size_t existing_tail = kept.size(), batch_tail = batch.size();
+        by_key_t less {};
+        for (std::size_t step = 0; step != drop; ++step) {
+            bool const pop_batch = !existing_tail ||
+                                   (batch_tail && less(kept[existing_tail - 1], batch[batch_tail - 1]));
+            if (pop_batch) --batch_tail;
+            else --existing_tail;
+        }
+        std::size_t const accepted = batch_tail;
+        std::vector<keyed_entry_t> merged(new_size);
+        for (std::size_t write = new_size; write-- != 0;) {
+            bool const pick_batch = !existing_tail ||
+                                    (batch_tail && less(kept[existing_tail - 1], batch[batch_tail - 1]));
+            merged[write] = pick_batch ? batch[--batch_tail] : kept[--existing_tail];
+        }
+        kept = std::move(merged);
+        return accepted;
+    };
+
+    split_mix_generator_t random_generator {seed};
+    for (std::size_t limit : {0uz, 1uz, 2uz, 4uz, 8uz, 32uz, 64uz}) {
+        for (std::size_t batch_size : {0uz, 1uz, 2uz, 4uz, 8uz}) {
+            sorted_buffer<keyed_entry_t, by_key_t> tested {global_allocator};
+            expect_true(succeeded(tested.reserve(limit + batch_size + 4)));
+            std::vector<keyed_entry_t> expected;
+            std::vector<keyed_entry_t> batch(batch_size);
+            for (u32_t step = 0; step != 40; ++step) {
+                for (u32_t lane = 0; lane != batch_size; ++lane)
+                    batch[lane] = {static_cast<u32_t>(random_generator() % 7u), step * 16u + lane};
+                std::stable_sort(batch.begin(), batch.end(), by_key_t {});
+                std::size_t const got_accepted = tested.insert(std::span<keyed_entry_t const>(batch), limit);
+                std::size_t const want_accepted = reference_insert(expected, std::span<keyed_entry_t const>(batch),
+                                                                   limit);
+                expect_equal(got_accepted, want_accepted);
+                expect_equal(tested.size(), expected.size());
+                for (std::size_t index = 0; index != expected.size(); ++index) {
+                    expect_equal(tested[index].key, expected[index].key);
+                    expect_equal(tested[index].payload, expected[index].payload);
+                }
+            }
+        }
+    }
+
+    // Truncation when a caller passes a limit narrower than the current fill with zero accepted.
+    sorted_buffer<keyed_entry_t, by_key_t> shrinking {global_allocator};
+    expect_true(succeeded(shrinking.reserve(16)));
+    for (u32_t key = 0; key != 6; ++key) shrinking.insert_reserved(keyed_entry_t {key, key});
+    std::array<keyed_entry_t, 2> const high {{{100u, 10u}, {200u, 20u}}};
+    expect_equal(shrinking.insert(std::span<keyed_entry_t const>(high), 3), 0uz);
+    expect_equal(shrinking.size(), 3uz);
+    expect_equal(shrinking[2].key, 2u);
+    expect_equal(shrinking.insert(std::span<keyed_entry_t const> {}, 2), 0uz);
+    expect_equal(shrinking.size(), 2uz);
+}
+
 #pragma endregion Sorted Buffer
 
 #pragma region Radix Group
@@ -595,6 +669,8 @@ void run_ram_buffers_cases() {
                   stream_key(seed, "sorted_buffer_batch_parity"));
     run_test_case("test_sorted_buffer_batch_parity<16>", test_sorted_buffer_batch_parity<16>,
                   stream_key(seed, "sorted_buffer_batch_parity", 1));
+    run_test_case("test_sorted_buffer_batch_edges", test_sorted_buffer_batch_edges,
+                  stream_key(seed, "sorted_buffer_batch_edges"));
     run_test_case("test_radix_groups", test_radix_groups, stream_key(seed, "radix_groups"));
 
     run_test_case("test_hash_set_single_element", test_hash_set_single_element);

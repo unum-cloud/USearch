@@ -6650,6 +6650,68 @@ struct ram_index {
         return {walk_step_t::advanced_k, status_code_t::success_k};
     }
 
+    /** Stages the unvisited, admitted neighbors of one row in a single pass, deduplicating under
+     *  concurrent rewrites and prefetching each vector and norm as it is located. */
+    template <synchronization_t synchronization_, typename admission_type_>
+    [[gnu::always_inline]] inline candidates_count_t stage_unvisited_neighbors_(
+        neighbors_ref<synchronization_> const& candidate_neighbors, node_id_t first_neighbor_id,
+        admission_type_ const& admission, visited_set_t const& visited,
+        std::array<node_id_t, connectivity_128_k>& unvisited_ids,
+        std::array<scalar_t const*, connectivity_128_k>& unvisited_vectors,
+        std::array<vector_norms_t const*, connectivity_128_k>& unvisited_norms, bool has_norms) const noexcept {
+        candidates_count_t const slots_count = candidate_neighbors.capacity();
+        assert(slots_count <= connectivity_128_k && "Connectivity never exceeds 128 neighbors");
+        std::size_t const vector_bytes = vectors_.columns() * sizeof(scalar_t);
+        candidates_count_t count = 0;
+        for (candidates_count_t slot = 0; slot != slots_count; ++slot) {
+            node_id_t const neighbor_id = slot ? candidate_neighbors.load_slot(slot) : first_neighbor_id;
+            if (neighbor_id == node_id_unknown_k) break;
+            if (!admission.admits(neighbor_id) || visited.contains(neighbor_id)) continue;
+            // A row rewritten mid-read may repeat a node inside one neighbor row.
+            if constexpr (synchronization_ == synchronization_t::concurrent_k) {
+                bool repeated = false;
+                for (candidates_count_t prev = 0; prev != count; ++prev) repeated |= unvisited_ids[prev] == neighbor_id;
+                if (repeated) continue;
+            }
+            location_t const neighbor_location = chunk_schedule_t::locate(neighbor_id);
+            scalar_t const* const vector_ptr = vectors_[neighbor_location];
+            vector_norms_t const* const norm_ptr = has_norms ? &norms_[neighbor_location] : nullptr;
+            if constexpr (prefetcher_t::prefetches_k) {
+                prefetcher_.prefetch(vector_ptr, vector_bytes);
+                if (norm_ptr) prefetcher_.prefetch(norm_ptr, sizeof(vector_norms_t));
+            }
+            unvisited_ids[count] = neighbor_id;
+            unvisited_vectors[count] = vector_ptr;
+            unvisited_norms[count] = norm_ptr;
+            ++count;
+        }
+        return count;
+    }
+
+    /** Whether any lane of @p scored can enter or tie @p results at @p expansion_factor. */
+    [[gnu::always_inline]] static inline bool quad_contends_(std::span<scored_node_t const> scored,
+                                                             results_array_t const& results,
+                                                             std::size_t expansion_factor) noexcept {
+        if (results.size() < expansion_factor) return true;
+        scored_node_t const worst = results.top();
+        for (scored_node_t const& lane : scored)
+            if (!closer_scored_node_t {}(worst, lane)) return true;
+        return false;
+    }
+
+    /** Merges @p scored into @p results when any lane contends, returning how many entered. */
+    template <typename rescoring_type_>
+    [[gnu::always_inline]] static inline std::size_t merge_scored_quad_(std::span<scored_node_t> scored,
+                                                                        results_array_t& results,
+                                                                        std::size_t expansion_factor,
+                                                                        std::span<scored_node_t>& admitted) noexcept {
+        if (!quad_contends_(scored, results, expansion_factor)) return 0;
+        network_sort(scored, closer_scored_node_t {});
+        if constexpr (std::is_same_v<rescoring_type_, single_zero_rescoring_t>)
+            admitted = single_zero_rescoring_t::admitted(scored, results);
+        return results.insert(admitted, expansion_factor);
+    }
+
     /**
      *  @brief Greedy best-first NSW walk from random published landmarks toward the @p query.
      *
@@ -6760,14 +6822,17 @@ struct ram_index {
             // The node is live and readable - commit to it and drop it from the frontier.
             source.pop();
             ++context.visited_members;
-            // The row's unvisited vectors stream in before its first quad, so the misses overlap.
-            if constexpr (prefetcher_t::prefetches_k)
-                for (candidates_count_t slot = 0; slot != candidate_neighbors.capacity(); ++slot) {
-                    node_id_t const neighbor_id = slot ? candidate_neighbors.load_slot(slot) : first_neighbor_id;
-                    if (neighbor_id == node_id_unknown_k) break;
-                    if (admission.admits(neighbor_id) && !visited.contains(neighbor_id))
-                        prefetch_vector_(chunk_schedule_t::locate(neighbor_id));
-                }
+            // Slot 0 comes from the acquiring load above - never re-read it, a writer may have
+            // locked the node since. Stage every unvisited neighbor once, prefetching its vector
+            // and norm in the same pass.
+            std::array<node_id_t, connectivity_128_k> unvisited_ids;
+            std::array<scalar_t const*, connectivity_128_k> unvisited_vectors;
+            std::array<vector_norms_t const*, connectivity_128_k> unvisited_norms;
+            std::size_t const vector_dimensions = vectors_.columns() * nk::dimensions_per_value<scalar_t>();
+            bool const has_norms = stores_norms();
+            candidates_count_t const unvisited_count = stage_unvisited_neighbors_<synchronization_>(
+                candidate_neighbors, first_neighbor_id, admission, visited, unvisited_ids, unvisited_vectors,
+                unvisited_norms, has_norms);
             // Idle threads give the walk their share of the memory queues: keep `walk_width - 1`
             // rows popped ahead inside the radius, their rows streaming toward L2.
             while (context.ahead.size() + 1 < context.walk_width && !frontier.empty() &&
@@ -6777,58 +6842,43 @@ struct ram_index {
                 frontier.pop();
             }
 
-            // Slot 0 comes from the acquiring load above - never re-read it, a writer may have
-            // locked the node since. The remaining slots are relaxed reads of a row a back-link may
-            // rewrite meanwhile, so they mix old and new neighbors and may name one node twice.
-            candidates_count_t const slots_count = candidate_neighbors.capacity();
-            candidates_count_t neighbor_slot = 0;
-            bool list_ended = false;
-            while (!list_ended && neighbor_slot != slots_count) {
+            auto const next_quad_vectors = [&](candidates_count_t next_start,
+                                               quad<vector_view_t> fallback) noexcept -> quad<vector_view_t> {
+                if constexpr (!prefetcher_t::prefetches_k) return fallback;
+                if (next_start < unvisited_count) {
+                    candidates_count_t const lanes = min_of<candidates_count_t>(quad_lanes_k,
+                                                                                unvisited_count - next_start);
+                    for (candidates_count_t lane = 0; lane != lanes; ++lane)
+                        fallback[lane] = {unvisited_vectors[next_start + lane], vector_dimensions};
+                    return fallback;
+                }
+                if (context.ahead.empty()) return fallback;
+                return vectors_quad_of(
+                    neighbors_for<synchronization_>(chunk_schedule_t::locate(context.ahead.top().node_id)), 0,
+                    admission.first_invisible_id, fallback);
+            };
 
+            for (candidates_count_t quad_start = 0; quad_start < unvisited_count; quad_start += quad_lanes_k) {
+                candidates_count_t const gathered_count = min_of<candidates_count_t>(quad_lanes_k,
+                                                                                     unvisited_count - quad_start);
                 quad<node_id_t> gathered_ids;
                 quad<vector_view_t> gathered_vectors;
                 quad<vector_norms_t> gathered_norms;
-                candidates_count_t gathered_count = 0;
-                for (; gathered_count != gathered_ids.size() && neighbor_slot != slots_count; ++neighbor_slot) {
-                    node_id_t const neighbor_id = neighbor_slot ? candidate_neighbors.load_slot(neighbor_slot) //
-                                                                : first_neighbor_id;
-                    if (neighbor_id == node_id_unknown_k) {
-                        list_ended = true;
-                        break;
-                    }
-                    // Translation-frontier invariant: only IDs below the watermark snapshot, or the published
-                    // rows dispensed before an insertion's walk, may be located. A fresher one has no
-                    // happens-before edge to its hosting chunk yet, so skip it; a later traversal meets it.
-                    if (!admission.admits(neighbor_id)) continue;
-                    if (visited.contains(neighbor_id)) continue;
-                    // A row rewritten mid-read may repeat a node inside one quad.
-                    bool repeated = false;
-                    for (candidates_count_t lane = 0; lane != gathered_count; ++lane)
-                        repeated |= gathered_ids[lane] == neighbor_id;
-                    if (repeated) continue;
-                    location_t const neighbor_location = chunk_schedule_t::locate(neighbor_id);
-                    gathered_ids[gathered_count] = neighbor_id;
-                    gathered_vectors[gathered_count] = vector_for(neighbor_location);
-                    gathered_norms[gathered_count] = norm_for(neighbor_location);
-                    ++gathered_count;
+                for (candidates_count_t lane = 0; lane != gathered_count; ++lane) {
+                    candidates_count_t const staged = quad_start + lane;
+                    gathered_ids[lane] = unvisited_ids[staged];
+                    gathered_vectors[lane] = {unvisited_vectors[staged], vector_dimensions};
+                    gathered_norms[lane] = has_norms ? *unvisited_norms[staged] : vector_norms_t {};
                 }
-                if (!gathered_count) continue;
-
                 // Pad the tail lanes with lane zero; the padded outputs are never consumed.
                 for (candidates_count_t lane = gathered_count; lane != gathered_ids.size(); ++lane) {
                     gathered_ids[lane] = gathered_ids[0];
                     gathered_vectors[lane] = gathered_vectors[0];
                     gathered_norms[lane] = gathered_norms[0];
                 }
-                scores_result<dot_result_t> gathered_scores = scores( //
+                scores_result<dot_result_t> gathered_scores = scores(
                     query, query_norms, gathered_vectors, gathered_norms,
-                    // A row's last quad streams in the first quad of the row held next.
-                    (!list_ended && neighbor_slot != slots_count) || context.ahead.empty()
-                        ? vectors_quad_of(candidate_neighbors, neighbor_slot, admission.first_invisible_id,
-                                          gathered_vectors)
-                        : vectors_quad_of(
-                              neighbors_for<synchronization_>(chunk_schedule_t::locate(context.ahead.top().node_id)), 0,
-                              admission.first_invisible_id, gathered_vectors));
+                    next_quad_vectors(quad_start + quad_lanes_k, gathered_vectors));
                 rescoring(gathered_ids, gathered_vectors, gathered_norms, gathered_scores, gathered_count);
                 context.computed_distances += gathered_count;
                 quad<scored_node_t> scored_batch;
@@ -6840,14 +6890,11 @@ struct ram_index {
                 if (fold.absorb(scored, scored_head_dots(rescoring, gathered_scores, gathered_count)) ==
                     walk_demand_t::sated_k)
                     return status_code_t::success_k;
-                network_sort(scored, closer_scored_node_t {});
+                // One merge folds the ascending quad; only its accepted prefix enters the
+                // frontier. Merging precedes the marks so a refusal keeps the quad.
                 std::span<scored_node_t> admitted = scored;
-                if constexpr (std::is_same_v<rescoring_type_, single_zero_rescoring_t>)
-                    admitted = single_zero_rescoring_t::admitted(scored, results);
-
-                // One merge folds the ascending quad into the candidates; only its accepted prefix
-                // enters the frontier. The merge precedes the marks, so a refusal keeps the quad.
-                std::size_t const accepted_count = results.insert(admitted, expansion_factor);
+                std::size_t const accepted_count = merge_scored_quad_<rescoring_type_>(scored, results,
+                                                                                       expansion_factor, admitted);
 
                 // Grow the visited set ahead of the marks - `set()` itself never rehashes.
                 // Full quads - the hot case - mark all four lanes in one interleaved probe sweep.

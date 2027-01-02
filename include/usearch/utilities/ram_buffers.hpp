@@ -749,6 +749,8 @@ class sorted_buffer {
      */
     inline std::size_t insert(std::span<element_t const> batch, std::size_t limit) noexcept {
         std::size_t const count = batch.size();
+        // Fast-reject when the buffer is full and even the smallest batch entry loses to its top.
+        if (size_ == limit && (!count || !size_ || less(elements_[size_ - 1], batch[0]))) return 0;
         std::size_t const total = size_ + count;
         std::size_t const new_size = total < limit ? total : limit;
         std::size_t const drop = total - new_size;
@@ -763,6 +765,18 @@ class sorted_buffer {
             else --existing_tail;
         }
         std::size_t const accepted = batch_tail;
+        if (!accepted) {
+            size_ = new_size;
+            return 0;
+        }
+        if (accepted == 1) {
+            std::size_t const slot = lower_bound(std::span(elements_, existing_tail), batch[0], comparator_t {}) -
+                                     elements_;
+            shift_right(slot, existing_tail);
+            elements_[slot] = batch[0];
+            size_ = new_size;
+            return 1;
+        }
 
         // Merge phase - write the surviving `new_size` entries from back to front.
         std::size_t write_index = new_size;
@@ -800,9 +814,14 @@ class sorted_buffer {
     /** Opens a slot at @p slot by moving the [@p slot, @p tail) range one position
      *  right, back to front, so the overlap never clobbers unread elements. */
     void shift_right(std::size_t slot, std::size_t tail) noexcept {
-        std::size_t to_move = tail - slot;
-        element_t* source = elements_ + tail - 1;
-        for (; to_move; --to_move, --source) source[1] = source[0];
+        if (slot >= tail) return;
+        std::size_t const to_move = tail - slot;
+        if constexpr (std::is_trivially_copyable_v<element_t>)
+            std::memmove(elements_ + slot + 1, elements_ + slot, to_move * sizeof(element_t));
+        else {
+            element_t* source = elements_ + tail - 1;
+            for (std::size_t remaining = to_move; remaining; --remaining, --source) source[1] = source[0];
+        }
     }
 };
 
