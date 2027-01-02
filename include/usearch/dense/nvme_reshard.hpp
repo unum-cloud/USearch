@@ -1441,12 +1441,13 @@ struct [[nodiscard]] nvme_reshard_plan {
     /** One neighborhood of @p width entries, with its links and every one leading out staged. */
     restitch_slices_t restitch_slices_(std::size_t width, carver_t& carver) const noexcept {
         std::size_t const connectivity = connectivity_();
+        std::size_t const mate_stride = connectivity + duplicate_links_max_k + 4u;
         return {carve_<byte_t>(carver, width * (1 + connectivity) * value_row_bytes_()),
                 carve_<vector_norms_t>(carver, width),
                 carve_<byte_t>(carver, packs_bytes_(width)),
                 carve_<node_id_t>(carver, width * connectivity),
                 carve_<u32_t>(carver, width * connectivity),
-                carve_<scored_node_t>(carver, width * connectivity),
+                carve_<scored_node_t>(carver, width * mate_stride),
                 carve_<node_id_t>(carver, width * (1 + connectivity))};
     }
 
@@ -1767,6 +1768,53 @@ struct [[nodiscard]] nvme_reshard_plan {
                     continue;
                 if (!take_shallower_in_link_if_spare_(member.node_id)) keep(member);
             }
+    }
+
+    /** Ensures an island entry whose @p selected picks hold no member of the root's component links
+     *  to the nearest component member among @p candidates or @p inward, preserving self-duplicate
+     *  and reach-rule slots on a full row so the closing heal can follow it without distances. */
+    template <typename node_of_type_>
+    void keep_link_into_component_(std::size_t node, byte_t const* row, byte_t const* rows, std::size_t row_bytes,
+                                   std::size_t logical_bytes, std::span<scored_node_t const> candidates,
+                                   scored_node_t inward, scored_node_t* selected, std::size_t& picks,
+                                   std::size_t connectivity, node_of_type_ const& node_of) const noexcept {
+        if (!connectivity) return;
+        for (std::size_t pick = 0; pick != picks; ++pick)
+            if (in_component_(selected[pick].node_id)) return;
+        scored_node_t bridge = inward;
+        for (scored_node_t const candidate : candidates) {
+            node_id_t const candidate_id = node_of(candidate.node_id);
+            if (!in_component_(candidate_id)) continue;
+            scored_node_t const offered {candidate_id, candidate.distance};
+            if (bridge.node_id == node_id_unknown_k || further_(bridge, offered)) bridge = offered;
+            break;
+        }
+        if (bridge.node_id == node_id_unknown_k) return;
+        if (picks < connectivity) {
+            selected[picks++] = bridge;
+            return;
+        }
+        auto is_self_duplicate = [&](node_id_t member_id) noexcept {
+            for (scored_node_t const candidate : candidates)
+                if (node_of(candidate.node_id) == member_id)
+                    return same_row_bytes(row, rows + std::size_t {candidate.node_id} * row_bytes, logical_bytes);
+            return false;
+        };
+        u8_t const child_depth = child_depth_(depth_from_root_(node)), depth_to_root = depth_to_root_(node);
+        std::size_t replace = connectivity, fallback = connectivity;
+        for (std::size_t slot = connectivity; slot != 0; --slot) {
+            node_id_t const pick_id = selected[slot - 1].node_id;
+            if (is_self_duplicate(pick_id)) continue;
+            if (fallback == connectivity) fallback = slot - 1;
+            bool const keep_child = child_depth != unknown_depth_k && depth_from_root_(pick_id) == child_depth;
+            bool const keep_way = depth_to_root != unknown_depth_k && depth_to_root_(pick_id) < depth_to_root;
+            if (!keep_child && !keep_way) {
+                replace = slot - 1;
+                break;
+            }
+        }
+        if (replace == connectivity) replace = fallback != connectivity ? fallback : connectivity - 1;
+        selected[replace] = bridge;
     }
 
 #pragma endregion Reach
@@ -2090,7 +2138,7 @@ struct [[nodiscard]] nvme_reshard_plan {
                 {carve_share_<raw_dot_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
                 {carve_share_<f32_t>(carver, step_rows * columns), step_rows, columns},
                 carve_share_<scored_node_t>(carver, connectivity),
-                carve_share_<scored_node_t>(carver, 2 * connectivity),
+                carve_share_<scored_node_t>(carver, 2 * connectivity + duplicate_links_max_k),
                 carve_share_<scored_node_t>(carver, connectivity),
                 carve_share_<u32_t>(carver, connectivity),
                 carve_share_<vector_norms_t>(carver, connectivity)};
@@ -2357,11 +2405,29 @@ struct [[nodiscard]] nvme_reshard_plan {
         return status_code_t::success_k;
     }
 
-    /** Links @p member from @p owner 's row, as the RAM heal does: a free slot first; else, inside
-     *  the root's component, the slot whose resident is linked to by the most entries, when it
-     *  stays linked to by more than @p member, @p keeps does not hold it and the reach rule
-     *  releases it. The owner's row stages in @p row, and a written link counts the member's
-     *  in-link and files its depths. */
+    /** Picks the slot of @p owner 's full row to displace for @p member: inside the root's
+     *  component the richest link staying above @p member 's in-links; outside it, a stranded
+     *  island escaping into the component, the link with the most in-links. */
+    template <typename keeps_type_>
+    std::size_t choose_swap_slot_(node_id_t const* row, node_id_t owner, node_id_t member, std::size_t nodes,
+                                  std::size_t connectivity, keeps_type_ const& keeps) const noexcept {
+        bool const in_root = in_component_(owner);
+        std::size_t richest = connectivity;
+        unsigned richest_links = in_root ? in_links_(member) + 1u : 0u;
+        for (std::size_t slot = 0; slot != connectivity; ++slot) {
+            if (row[slot] >= nodes || keeps(row[slot]) || (!in_root && in_component_(row[slot]))) continue;
+            unsigned const resident_links = in_links_(row[slot]);
+            if (in_root ? resident_links <= richest_links
+                        : (richest != connectivity && resident_links <= richest_links))
+                continue;
+            richest = slot, richest_links = resident_links;
+        }
+        return richest;
+    }
+
+    /** Links @p member from @p owner 's row, as the RAM heal does: a free slot first; else a swap
+     *  chosen by @ref choose_swap_slot_. The owner's row stages in @p row, and a written link
+     *  counts the member's in-link and files its depths. */
     template <typename keeps_type_>
     expected<bool> link_island_(target_t& target, node_id_t owner, node_id_t member, node_id_t* row,
                                 keeps_type_ const& keeps) noexcept {
@@ -2375,15 +2441,14 @@ struct [[nodiscard]] nvme_reshard_plan {
             if (row[slot] == member) return {false, status_code_t::success_k};
             if (free_slot == connectivity && row[slot] >= nodes) free_slot = slot;
         }
-        if (free_slot == connectivity && in_component_(owner)) {
-            std::size_t richest = connectivity;
-            unsigned richest_links = in_links_(member);
-            for (std::size_t slot = 0; slot != connectivity; ++slot) {
-                if (row[slot] >= nodes || in_links_(row[slot]) <= richest_links + 1u || keeps(row[slot])) continue;
-                richest = slot, richest_links = in_links_(row[slot]);
-            }
-            if (richest == connectivity || !take_link_under_lock_if_spare_(owner, row[richest]))
-                return {false, status_code_t::success_k};
+        if (free_slot == connectivity) {
+            std::size_t const richest = choose_swap_slot_(row, owner, member, nodes, connectivity, keeps);
+            if (richest == connectivity) return {false, status_code_t::success_k};
+            bool const in_root = in_component_(owner);
+            bool const spare = in_root ? take_link_under_lock_if_spare_(owner, row[richest])
+                                       : take_link_for_swap_if_spare_(owner, row[richest]);
+            if (in_root && !spare) return {false, status_code_t::success_k};
+            if (!in_root && !spare) ++islands_waiting_;
             static_cast<void>(take_in_link_if_spare_(row[richest]));
             free_slot = richest;
         }
@@ -2621,11 +2686,30 @@ struct [[nodiscard]] nvme_reshard_plan {
                                 slices.packs + block * pack_stride);
         }
 
-        // Every entry's own heap, so the threads scoring other steps never touch it.
-        std::span<scored_node_t> const mates {slices.mates, width * connectivity};
+        // Every entry's own heap, self-duplicate mates, inward bridge and duplicate-class tags, so
+        // the threads scoring disjoint row strips never touch one another's slices.
+        std::size_t const logical_bytes = packed_bytes(ram_index_t::vector_dtype_k, dimensions_());
+        std::size_t const duplicate_limit = duplicate_links_for(connectivity);
+        std::size_t const mates_span = width * connectivity, self_span = width * duplicate_links_max_k;
+        std::span<scored_node_t> const mates {slices.mates, mates_span};
+        std::span<scored_node_t> const self_mates {slices.mates + mates_span, self_span};
+        std::span<scored_node_t> const inward {slices.mates + mates_span + self_span, width};
+        std::span<scored_node_t> const row_hashes {slices.mates + mates_span + self_span + width, width};
+        std::span<scored_node_t> const class_rank {slices.mates + mates_span + self_span + 2 * width, width};
+        std::span<scored_node_t> const class_size {slices.mates + mates_span + self_span + 3 * width, width};
+        for (std::size_t position = 0; position != width; ++position)
+            row_hashes[position] = {hash_row_bytes(rows + position * row_bytes, logical_bytes), 0};
+        std::size_t const unique_classes = classify_neighborhood_rows(rows, row_bytes, logical_bytes, members,
+                                                                      row_hashes, inward, class_rank, class_size);
+        std::size_t const max_stripes = max_of<std::size_t>(1u, unique_classes / max_of<std::size_t>(connectivity, 1u));
         for (scored_node_t& mate : mates) mate = farthest_;
+        for (scored_node_t& mate : self_mates) mate = farthest_;
+        for (scored_node_t& mate : inward) mate = farthest_;
         auto mates_of = [&](std::size_t position) noexcept {
             return mates.subspan(position * connectivity, connectivity);
+        };
+        auto self_mates_of = [&](std::size_t position) noexcept {
+            return self_mates.subspan(position * duplicate_links_max_k, duplicate_limit);
         };
         std::size_t const step_rows = scan_scorer_t::step_rows_k;
         auto score_step = [&](std::size_t step, std::size_t thread, std::size_t) noexcept {
@@ -2640,9 +2724,20 @@ struct [[nodiscard]] nvme_reshard_plan {
                 auto keep = [&](std::size_t column, scored_node_t row) noexcept {
                     std::size_t const mate = first_column + column;
                     if (mate == row.node_id) return farthest_.distance;
-                    std::span<scored_node_t> const heap = mates_of(row.node_id);
+                    std::size_t const owner = row.node_id;
                     scored_node_t const offered {static_cast<node_id_t>(mate), row.distance};
-                    if (further_(heap[0], offered)) replace_farthest(heap, offered, further_);
+                    if (!in_component_(members[owner]) && in_component_(members[mate]) &&
+                        further_(inward[owner], offered))
+                        inward[owner] = offered;
+                    if (row_hashes[owner].node_id == row_hashes[mate].node_id &&
+                        same_row_bytes(rows + owner * row_bytes, rows + mate * row_bytes, logical_bytes)) {
+                        offer_self_mate(self_mates_of(owner), duplicate_limit, members, members[owner], offered);
+                        return farthest_.distance;
+                    }
+                    if (accepts_striped_mate(class_size[owner].node_id, class_rank[owner].node_id, max_stripes,
+                                             members[mate]))
+                        offer_distinct_mate(mates_of(owner), members, members[owner], rows, row_bytes, logical_bytes,
+                                            row_hashes, offered, further_);
                     return farthest_.distance;
                 };
                 scan_scorer_t const scorer {kernel_(),
@@ -2673,12 +2768,14 @@ struct [[nodiscard]] nvme_reshard_plan {
                 share.live[live++] = {links[slot], distance};
                 share.candidates[candidates++] = {static_cast<node_id_t>(staged), distance};
             }
-            for (scored_node_t const mate : mates_of(position)) {
-                bool listed = mate.node_id == node_id_unknown_k;
-                for (std::size_t rank = 0; rank != live && !listed; ++rank)
-                    listed = share.candidates[rank].node_id == mate.node_id;
-                if (!listed) share.candidates[candidates++] = mate;
-            }
+            auto append_mate = [&](scored_node_t mate) noexcept {
+                if (mate.node_id == node_id_unknown_k) return;
+                for (std::size_t rank = 0; rank != candidates; ++rank)
+                    if (share.candidates[rank].node_id == mate.node_id) return;
+                share.candidates[candidates++] = mate;
+            };
+            for (scored_node_t const mate : self_mates_of(position)) append_mate(mate);
+            for (scored_node_t const mate : mates_of(position)) append_mate(mate);
             // Equal distances order on the hashed ring around the entry, so a duplicate class links
             // in a ring, not a star.
             partial_sort(std::span<scored_node_t>(share.candidates, candidates), candidates,
@@ -2687,30 +2784,55 @@ struct [[nodiscard]] nvme_reshard_plan {
                              return ring_offset(node_of(first.node_id), node) <
                                     ring_offset(node_of(second.node_id), node);
                          });
-            // The diverse picks alone: a candidate stays only when no kept one is nearer to it than
-            // the entry is; a second duplicate of the entry would only repeat the first's links.
-            std::size_t picks = 0;
-            bool kept_zero = false;
-            for (std::size_t rank = 0; rank != candidates && picks != connectivity; ++rank) {
+            // Keep up to `duplicate_limit` byte-identical copies of this entry and at most one copy
+            // of any other duplicate class, with standard diversity over distinct candidates.
+            std::size_t picks = 0, kept_duplicates = 0, rank = 0;
+            for (; rank != candidates && picks != connectivity; ++rank) {
                 scored_node_t const candidate = share.candidates[rank];
-                if (kept_zero && candidate.distance == 0) continue;
                 byte_t const* const candidate_row = rows + candidate.node_id * row_bytes;
                 vector_norms_t const candidate_norms = candidate.node_id < width ? norms[candidate.node_id]
                                                                                  : norms_of_(candidate_row);
+                if (same_row_bytes(row, candidate_row, logical_bytes)) {
+                    if (kept_duplicates >= duplicate_limit) continue;
+                    ++kept_duplicates;
+                    share.selected[picks] = {node_of(candidate.node_id), candidate.distance};
+                    share.kept_rows[picks] = candidate.node_id;
+                    share.kept_norms[picks++] = candidate_norms;
+                    continue;
+                }
                 std::size_t kept = 0;
                 for (; kept != picks; ++kept) {
                     ++local_computed;
-                    if (distance_(candidate_row, candidate_norms, rows + share.kept_rows[kept] * row_bytes,
-                                  share.kept_norms[kept]) < candidate.distance)
+                    byte_t const* const kept_row = rows + share.kept_rows[kept] * row_bytes;
+                    if (same_row_bytes(candidate_row, kept_row, logical_bytes) ||
+                        distance_(candidate_row, candidate_norms, kept_row, share.kept_norms[kept]) <
+                            candidate.distance)
                         break;
                 }
                 if (kept != picks) continue;
-                kept_zero |= candidate.distance == 0;
                 share.selected[picks] = {node_of(candidate.node_id), candidate.distance};
                 share.kept_rows[picks] = candidate.node_id;
                 share.kept_norms[picks++] = candidate_norms;
             }
+            if (kernel_() == nk_kernel_dot_k && !kept_duplicates && picks == connectivity && connectivity) {
+                for (; rank != candidates; ++rank) {
+                    byte_t const* const candidate_row = rows + share.candidates[rank].node_id * row_bytes;
+                    if (!same_row_bytes(row, candidate_row, logical_bytes)) continue;
+                    share.selected[connectivity - 1] = {node_of(share.candidates[rank].node_id),
+                                                        share.candidates[rank].distance};
+                    share.kept_rows[connectivity - 1] = share.candidates[rank].node_id;
+                    break;
+                }
+            }
             keep_reach_(node, {share.live, live}, share.selected, picks);
+            if (!in_component_(node)) {
+                scored_node_t const bridge = inward[position].node_id == node_id_unknown_k
+                                                 ? inward[position]
+                                                 : scored_node_t {members[inward[position].node_id],
+                                                                  inward[position].distance};
+                keep_link_into_component_(node, row, rows, row_bytes, logical_bytes, {share.candidates, candidates},
+                                          bridge, share.selected, picks, connectivity, node_of);
+            }
             std::size_t kept = 0;
             for (std::size_t pick = 0; pick != picks; ++pick)
                 for (std::size_t rank = 0; rank != live; ++rank)
